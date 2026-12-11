@@ -50,9 +50,7 @@ if (typeof web !== 'string' || web === '') {
 
 if (typeof server === 'string' && server !== '') {
   if (!(await exists(`apps/${server}`))) {
-    problems.push(
-      `apps/${server} tidak ada, padahal workspace-roots.mjs menyebut '${server}'`,
-    );
+    problems.push(`apps/${server} tidak ada, padahal workspace-roots.mjs menyebut '${server}'`);
   }
   if (!(await exists(`apps/${server}/package.json`))) {
     problems.push(`apps/${server}/package.json tidak ada`);
@@ -115,4 +113,6 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log(`OK: server=apps/${String(server)}, web=apps/${String(web)} — satu sumber, semua setuju.`);
+console.log(
+  `OK: server=apps/${String(server)}, web=apps/${String(web)} — satu sumber, semua setuju.`,
+);
