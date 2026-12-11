@@ -1,5 +1,5 @@
 # Integrasi: Accurate Online / Mekari Jurnal
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: integrasi Accurate Online / Mekari Jurnal
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.2 · Sumber kebenaran untuk: integrasi Accurate Online / Mekari Jurnal
 
 | Aspek | Isi |
 |---|---|
@@ -11,7 +11,7 @@
 
 Kontrak adapter umum: [README.md](README.md). Endpoint, nama event, batas rate, dan format provider **wajib dicek ke dokumentasi resmi saat implementasi**; file ini tidak menetapkan angka provider.
 
-### Keputusan (OD-21, v.1.1)
+### Keputusan (OD-21, v.1.2)
 
 - Integrasi akuntansi adalah **modul** dengan pilihan provider di halaman konfigurasi. Maksimal satu provider aktif per company (ADR-005).
 - **Accurate Online** dibangun lebih dulu (R3). **Mekari Jurnal** dibangun sebelum SaaS GA.

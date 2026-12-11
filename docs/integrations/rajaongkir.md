@@ -1,5 +1,5 @@
 # Integrasi: RajaOngkir
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: integrasi RajaOngkir
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.2 · Sumber kebenaran untuk: integrasi RajaOngkir
 
 | Aspek | Isi |
 |---|---|
@@ -11,7 +11,7 @@
 
 Kontrak adapter umum: [README.md](README.md). Endpoint, nama event, batas rate, dan format provider **wajib dicek ke dokumentasi resmi saat implementasi**; file ini tidak menetapkan angka provider.
 
-### Keputusan (OD-19, v.1.1)
+### Keputusan (OD-19, v.1.2)
 
 - RajaOngkir dipakai sebagai **agregator tarif dan API logistik**. Solva tidak membangun integrasi per kurir.
 - Aktivasi per company: Owner/Admin memasukkan API key di halaman konfigurasi integrasi, sistem memvalidasi key dengan satu panggilan uji, lalu modul berstatus `ACTIVE`. Kegagalan validasi tidak mengaktifkan modul.

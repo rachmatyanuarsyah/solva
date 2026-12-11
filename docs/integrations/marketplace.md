@@ -1,5 +1,5 @@
 # Integrasi: Marketplace pertama — Shopee
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: integrasi Marketplace pertama
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.2 · Sumber kebenaran untuk: integrasi Marketplace pertama
 
 | Aspek | Isi |
 |---|---|
@@ -13,7 +13,7 @@ Kontrak adapter umum: [README.md](README.md). Endpoint, nama event, batas rate, 
 
 ### 11.3 Marketplace connector pertama [R3]
 
-**Connector pertama: Shopee** (OD-07, diputuskan v.1.1). Akses API melalui Shopee Open Platform; syarat pendaftaran partner, proses persetujuan aplikasi, cakupan API, rate limit, dan webhook **wajib dicek ke dokumentasi resmi** sebelum masuk Definition of Ready. Kriteria evaluasi connector berikutnya: target pengguna, volume, akses API, order import, SKU mapping, sync stok/harga, pembatalan, fulfillment, retur/refund, settlement, dan webhook. Connector tidak boleh diklaim mendukung kapabilitas yang belum lulus contract test. Order marketplace tidak terlacak pixel web dan dilaporkan terpisah per channel (Bagian 16).
+**Connector pertama: Shopee** (OD-07, diputuskan v.1.2). Akses API melalui Shopee Open Platform; syarat pendaftaran partner, proses persetujuan aplikasi, cakupan API, rate limit, dan webhook **wajib dicek ke dokumentasi resmi** sebelum masuk Definition of Ready. Kriteria evaluasi connector berikutnya: target pengguna, volume, akses API, order import, SKU mapping, sync stok/harga, pembatalan, fulfillment, retur/refund, settlement, dan webhook. Connector tidak boleh diklaim mendukung kapabilitas yang belum lulus contract test. Order marketplace tidak terlacak pixel web dan dilaporkan terpisah per channel (Bagian 16).
 
 ---
 

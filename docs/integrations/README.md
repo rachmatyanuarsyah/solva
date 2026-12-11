@@ -11,7 +11,7 @@ Kemampuan provider tidak boleh diasumsikan sama antar-plan atau versi. Semua end
 
 | Integrasi | Rilis |
 |---|---|
-| [Provider email transaksional (OD-15)](email.md) | R1a |
+| [Provider email transaksional — Resend (OD-15)](email.md) | R1a |
 | [GA4 Measurement Protocol](ga4-measurement-protocol.md) | R1a |
 | [Meta Conversions API](meta-conversions-api.md) | R1a |
 | [TikTok Events API](tiktok-events-api.md) | R1a |

@@ -1,5 +1,5 @@
 # Integrasi: Payment gateway
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: integrasi Payment gateway
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.2 · Sumber kebenaran untuk: integrasi Payment gateway
 
 | Aspek | Isi |
 |---|---|
@@ -11,7 +11,7 @@
 
 Kontrak adapter umum: [README.md](README.md). Endpoint, nama event, batas rate, dan format provider **wajib dicek ke dokumentasi resmi saat implementasi**; file ini tidak menetapkan angka provider.
 
-### Keputusan (OD-20, v.1.1)
+### Keputusan (OD-20, v.1.2)
 
 - Payment gateway adalah **modul** (`payment.gateway`). Saat diaktifkan di halaman konfigurasi, company memilih salah satu provider yang didukung, lalu mengisi kredensial provider tersebut. Setiap provider adalah adapter terpisah yang mengikuti kontrak 11.1.
 - Transfer manual tetap metode default dan tetap berjalan saat modul aktif (ADR-003).
