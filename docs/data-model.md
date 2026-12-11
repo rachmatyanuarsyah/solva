@@ -76,7 +76,8 @@ tenants(
 companies(
   id PK, tenant_id FK, legal_name, display_name, registration_no NULL, tax_id NULL,
   base_currency CHAR(3) NOT NULL DEFAULT 'IDR', timezone NOT NULL DEFAULT 'Asia/Jakarta',
-  fiscal_year_start_month SMALLINT NOT NULL DEFAULT 1, cut_over_date DATE NULL, status,
+  fiscal_year_start_month SMALLINT NOT NULL DEFAULT 1 CHECK (fiscal_year_start_month BETWEEN 1 AND 12),   -- dikunci setelah ada posting (3.1.15.7)
+  cut_over_date DATE NULL, status,
   UNIQUE (tenant_id, id), UNIQUE (tenant_id, legal_name)
 )
 

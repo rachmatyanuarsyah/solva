@@ -13,7 +13,7 @@
 | FR-070 | SLA review admin dengan alert | Must | R1a |
 | FR-071 | Impor mutasi bank CSV/Excel dan pencocokan otomatis (mode `ADD_1_999`) | Should | R1b |
 | FR-072 | Toleransi kurang bayar | Could | R1b |
-| FR-073 | Payment gateway | Should | R3 |
+| FR-073 | Payment gateway (modul dengan pilihan provider; OD-20) | Should | R3, sebelum SaaS GA |
 
 ##### 3.1.9.1 Rekening tujuan
 

@@ -2,7 +2,7 @@
 
 | Versi | Tanggal | Status |
 |---|---|---|
-| v.1.1 | 2026-12-11 | Disetujui pemilik produk; diturunkan ke file terpisah (Tahap 2); revisi keputusan OD-04, OD-05, OD-11, Lampiran B |
+| v.1.2 | 2026-12-11 | Disetujui pemilik produk; diturunkan ke file terpisah (Tahap 2); revisi keputusan OD-04, OD-05, OD-11, Lampiran B (v.1.1) dan OD-01, OD-02, OD-03, OD-06, OD-07, OD-08, OD-15 (v.1.2) |
 
 ## Ringkasan
 
@@ -104,24 +104,27 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 
 | ID | Keputusan | Default | Owner | Memblokir |
 |---|---|---|---|---|
-| OD-01 | Master data dibagi lintas company? | Tidak; company-scoped | Product Owner + Finance | — (perubahan perlu ADR) |
-| OD-02 | Keunikan SKU | Per company | Product Owner | — |
-| OD-03 | Base currency, fiscal year, timezone | IDR, Januari, Asia/Jakarta | Finance | Go-live company |
+| OD-01 | Master data dibagi lintas company? | **Diputuskan v.1.2:** tidak; master data company-scoped | Product Owner + Finance | — (perubahan perlu ADR) |
+| OD-02 | Keunikan SKU | **Diputuskan v.1.2:** per company | Product Owner | — |
+| OD-03 | Base currency, fiscal year, timezone | **Diputuskan v.1.2:** IDR dan Asia/Jakarta; bulan awal tahun buku per company sesuai akta/data DJP (default Januari), selalu mulai tanggal 1, dikunci setelah ada periode terposting (3.1.15.7) | Finance | Go-live company (bulan awal tahun buku wajib diisi) |
 | OD-04 | Pengesahan kebijakan posting, COA template (Lampiran B), dan perilaku WAC pada posting cut-off | **Diputuskan v.1.1 (ADR-026):** pengesahan Owner dengan review agen AI dan pemeriksaan Finance untuk tenant pertama, termasuk PPN dan laporan tahunan; review akuntan hanya sebelum tenant kedua (3.1.15.11) | Owner + Finance + agen AI; akuntan sebelum tenant kedua | Pengesahan internal: go-live R1a. Review akuntan: tenant kedua |
 | OD-05 | Dasar alokasi landed cost | **Diputuskan v.1.1:** per jenis biaya (ongkos angkut `WEIGHT`; bea masuk dan asuransi `VALUE`; lainnya `VALUE`), fallback `VALUE` bila berat tidak lengkap, override per dokumen (3.1.14.9) | Finance + Inventory | — |
-| OD-06 | Siapa yang boleh reopen periode | Owner atau Finance dengan izin | Finance | — |
-| OD-07 | Marketplace connector pertama | Belum dipilih | Product Owner | R3 marketplace |
-| OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | Belum dipilih | Integration Owner | R3 terkait |
+| OD-06 | Siapa yang boleh reopen periode | **Diputuskan v.1.2:** role Owner dan Finance memegang `accounting.period.reopen` secara default; role lain tidak; alasan dan audit wajib (3.1.15.7) | Pemilik produk | — |
+| OD-07 | Marketplace connector pertama | **Diputuskan v.1.2:** Shopee ([integrations/marketplace.md](integrations/marketplace.md)) | Product Owner | — |
+| OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | **Dipecah v.1.2** menjadi OD-19 (RajaOngkir), OD-20 (payment gateway), OD-21 (integrasi akuntansi) | — | — |
 | OD-09 | Target beban, jumlah tenant, SLA kontraktual | NFR 3.2 dan A-03 | Product Owner + DevOps | SaaS GA |
 | OD-10 | Isi dan harga paket SaaS | Plan catalog kosong | Business Owner | Peluncuran komersial |
 | OD-11 | Tarif PPN, faktor DPP, perlakuan PPN ongkir titipan dan kode unik, tax point order prabayar | **Diputuskan v.1.1 (ADR-026):** tanpa konsultan pajak; agen AI menyiapkan dengan rujukan peraturan wajib, Finance memeriksa, Owner mengesahkan (3.1.7.8). Nilai parameter diisi saat aktivasi | Owner + Finance + agen AI | Aktivasi `tax.vat` (sampai profil disahkan) |
 | OD-12 | Masa retensi data transaksi dan akuntansi | Usulan 10 tahun untuk catatan akuntansi; konfirmasi hukum | Legal + Finance | Penghapusan data pertama |
 | OD-13 | Lisensi dan mekanisme update self-hosted | Belum ditentukan | Business Owner | R6 |
 | OD-14 | Perlakuan ongkir bila memakai tarif flat, dan perlakuan surplus titipan | **Diputuskan pemilik produk (11 Des 2026):** tarif flat boleh; selisih lewat S-05/S-06; surplus menjadi pendapatan lain-lain dan tidak dikembalikan. Penilaian agen/prinsipal ikut review kebijakan posting (3.1.15.11, Lampiran C.2) | Pemilik produk | — |
-| OD-15 | Provider email transaksional | Belum dipilih | Product Owner + DevOps | Go-live R1a |
+| OD-15 | Provider email transaksional | **Diputuskan v.1.2:** Resend untuk R1a lewat adapter; Amazon SES sebagai jalur pindah saat volume besar ([integrations/email.md](integrations/email.md)) | Product Owner + DevOps | — |
 | OD-16 | Template DPA, tenggat notifikasi kebocoran, tenggat hak subjek data menurut UU PDP | Belum ditinjau | Legal | SaaS GA (tenant di luar bisnis pemilik) |
 | OD-17 | Saat Tahap 2, apakah 17.4–17.6 (acceptance, DoR/DoD, panduan kontraktor) menjadi file sendiri (`docs/acceptance.md`, `docs/delivery-process.md`) atau tetap di `docs/roadmap.md` | Tetap di `docs/roadmap.md` (diterapkan pada Tahap 2; dapat dipindah kapan saja tanpa mengubah isi) | Product Owner | — |
 | OD-18 | Standar akuntansi yang dipakai company (SAK EMKM atau SAK EP) | Belum dipilih; COA template netral terhadap keduanya. Bila Accurate/Mekari aktif [R3], laporan berstandar disusun di provider (3.1.15.1) | Owner + agen AI | Laporan keuangan tahunan pertama |
+| OD-19 | Integrasi RajaOngkir (Komerce) | **Diputuskan v.1.2:** dipakai sebagai agregator tarif dan API logistik; diaktifkan per company dengan memasukkan API key di halaman konfigurasi; plan dan kapabilitas dibaca dari capability flag ([integrations/rajaongkir.md](integrations/rajaongkir.md)) | Integration Owner | — |
+| OD-20 | Payment gateway | **Diputuskan v.1.2:** modul dengan pilihan provider di halaman konfigurasi; dibangun sebelum SaaS GA; provider pertama dipilih saat itu ([integrations/payment-gateway.md](integrations/payment-gateway.md)) | Product Owner | Pemilihan provider: sebelum SaaS GA |
+| OD-21 | Integrasi akuntansi eksternal | **Diputuskan v.1.2:** modul dengan pilihan provider; Accurate Online lebih dulu (Client ID, Client Secret, pilihan database, pilihan gudang); Mekari Jurnal sebelum SaaS GA ([integrations/accurate-mekari.md](integrations/accurate-mekari.md)) | Product Owner | — |
 
 ---
 
@@ -132,3 +135,4 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 | v.1 | 2026-12-11 | Versi pertama |
 | v.1 — Tahap 2 | 2026-12-11 | Blueprint diturunkan menjadi file terpisah; file ini menjadi peta. Isi dan ID tidak berubah |
 | v.1.1 | 2026-12-11 | Keputusan pemilik produk: OD-05 (alokasi landed cost per jenis biaya), OD-04/3.1.15.11 dan OD-11 (pengesahan Owner + agen AI; akuntan hanya sebelum tenant kedua; tanpa konsultan pajak; ADR-026), Lampiran B (COA disusun agen AI). Rincian: [changelog.md](changelog.md) A.4 |
+| v.1.2 | 2026-12-11 | Keputusan pemilik produk: OD-01 dan OD-02 dikukuhkan; OD-03 (tahun buku per company); OD-06 (reopen oleh Owner dan Finance); OD-07 (Shopee); OD-08 dipecah menjadi OD-19 RajaOngkir, OD-20 payment gateway, OD-21 integrasi akuntansi; OD-15 (Resend). Rincian: [changelog.md](changelog.md) A.5 |

@@ -13,7 +13,7 @@
 | FR-115 | Periode `OPEN`/`CLOSING`/`CLOSED` dan period close dengan rekonsiliasi | Must | R1b |
 | FR-116 | Laporan subledger: deposit customer, titipan ongkir, AP terbuka (R1a); GRNI dan refund payable (R1b) | Must | R1a |
 | FR-117 | P&L, Balance Sheet, aging AR/AP | Should | R2 |
-| FR-118 | Adapter Accurate Online / Mekari Jurnal | Should | R3 |
+| FR-118 | Adapter Accurate Online (R3) / Mekari Jurnal (sebelum SaaS GA); OD-21 | Should | R3 |
 | FR-119 | Ekspor jurnal dan GL untuk akuntan (CSV/Excel) | Must | R1a |
 | FR-120 | Rekonsiliasi bank otomatis | Could | R6 |
 | FR-142 | Intercompany dan konsolidasi | Could | R6 |
@@ -96,8 +96,11 @@ Catatan: semua order v1 prabayar, sehingga P-02 selalu didebit ke `CUSTOMER_DEPO
 
 ##### 3.1.15.7 Periode dan currency
 
-- Base currency (default IDR), fiscal year start (default Januari), timezone (default Asia/Jakarta) per company (OD-03). Currency lain ditolak.
-- Periode bulanan: `OPEN → CLOSING → CLOSED`. `CLOSING` diaktifkan Finance setelah akhir bulan; selama `CLOSING` hanya posting cut-off (3.1.14.8) dan jurnal manual yang diizinkan. Reopen `CLOSED → OPEN` memerlukan `accounting.period.reopen`, alasan, dan audit (OD-06).
+- Base currency IDR dan timezone Asia/Jakarta per company. Currency lain ditolak (OD-03).
+- **Tahun buku (OD-03, diputuskan v.1.2):** `fiscal_year_start_month` per company (1–12, default Januari) diisi saat setup company **sesuai akta pendirian atau data tahun buku di DJP**, bukan diturunkan dari tanggal company dibuat di Solva. Tahun buku selalu dimulai tanggal 1 bulan tersebut dan berlangsung 12 bulan, sehingga periode bulanan sejajar dengan masa pajak.
+- Tahun buku pertama boleh pendek: periode pertama dimulai dari bulan `cut_over_date` (3.1.16) dan berakhir pada akhir tahun buku berjalan.
+- `fiscal_year_start_month` **dikunci** setelah ada periode dengan posting. Perubahan sesudahnya hanya oleh Owner lewat aksi sensitif (3.1.2.4) dengan lampiran surat keputusan persetujuan perubahan tahun buku dari DJP, berlaku mulai tahun buku berikutnya, dan tercatat di audit log.
+- Periode bulanan: `OPEN → CLOSING → CLOSED`. `CLOSING` diaktifkan Finance setelah akhir bulan; selama `CLOSING` hanya posting cut-off (3.1.14.8) dan jurnal manual yang diizinkan. Reopen `CLOSED → OPEN` memerlukan `accounting.period.reopen`, alasan, dan audit. Permission ini secara default hanya ada di template role **Owner** dan **Finance**, dan tidak boleh ditambahkan ke role kustom lain (OD-06, diputuskan v.1.2). Satu pemegang permission cukup untuk melakukan reopen; aturan aksi sensitif 3.1.2.4 tetap berlaku.
 - Period close ditolak bila: ada error posting belum selesai, run rekonsiliasi inventory terakhir setelah posting terakhir periode tidak `PASSED`, ada reversal tertunda, atau trial balance tidak seimbang. Posting ke periode `CLOSED` ditolak `PERIOD_CLOSED`.
 - R1a: semua periode `OPEN`; period close mulai R1b.
 
