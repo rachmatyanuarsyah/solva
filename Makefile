@@ -32,20 +32,7 @@ help: ## Tampilkan daftar target
 
 .PHONY: check
 check: ## Pastikan nama folder server konsisten di semua tempat
-	@set -eu; \
-	if [ -z "$(SERVER_DIR)" ]; then \
-		echo "GAGAL: tidak bisa membaca 'server' dari packages/config/workspace-roots.mjs"; exit 1; \
-	fi; \
-	if [ ! -d "apps/$(SERVER_DIR)" ]; then \
-		echo "GAGAL: apps/$(SERVER_DIR) tidak ada (workspace-roots.mjs menyebut '$(SERVER_DIR)')"; exit 1; \
-	fi; \
-	compose_default="$$(grep -oE 'SOLVA_SERVER_DIR:-[a-z]+' docker-compose.yml | head -1 | sed 's/.*:-//')"; \
-	if [ "$$compose_default" != "$(SERVER_DIR)" ]; then \
-		echo "GAGAL: docker-compose.yml default SOLVA_SERVER_DIR='$$compose_default' != '$(SERVER_DIR)'"; \
-		echo "       Ubah keduanya bersamaan, atau cukup workspace-roots.mjs bila compose memakai variabel."; \
-		exit 1; \
-	fi; \
-	echo "OK: server=apps/$(SERVER_DIR), web=apps/$(WEB_DIR), compose default=$$compose_default"
+	@node scripts/check-workspace-roots.mjs
 
 .PHONY: env
 env: ## Salin .env.example -> .env bila belum ada (tidak pernah menimpa)
@@ -112,9 +99,9 @@ test: ## Unit test
 	pnpm test
 
 .PHONY: lint
-lint: ## ESLint + Prettier --check
+lint: ## ESLint + Prettier --check (kode)
 	pnpm lint
-	pnpm format:check
+	pnpm format:check:code
 
 .PHONY: typecheck
 typecheck: ## tsc --noEmit di semua paket

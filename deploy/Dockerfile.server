@@ -18,6 +18,10 @@ ARG NODE_VERSION=20
 FROM node:${NODE_VERSION}-bookworm-slim AS deps
 WORKDIR /repo
 
+# Dideklarasikan ulang di stage ini karena ARG sebelum FROM tidak otomatis
+# tersedia di dalam stage. Dipakai untuk COPY manifest di bawah.
+ARG SERVER_DIR=api
+
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     CI=true
 
@@ -26,7 +30,7 @@ RUN corepack enable
 # Manifest dulu, sumber belakangan: layer install tetap ter-cache selama
 # package.json dan pnpm-lock.yaml tidak berubah.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-COPY apps/api/package.json apps/api/
+COPY apps/${SERVER_DIR}/package.json apps/${SERVER_DIR}/
 COPY apps/web/package.json apps/web/
 COPY packages/config/package.json packages/config/
 COPY packages/db/package.json packages/db/
@@ -48,8 +52,7 @@ ENV SERVER_DIR=${SERVER_DIR}
 COPY . .
 
 # Server mengimpor paket workspace (@solva/shared, @solva/db) yang harus sudah
-# ter-build, jadi build lewat turbo (urut dependensi), lalu build server
-# sekali lagi supaya argumen SERVER_DIR benar-benar dipakai.
+# ter-build, jadi build lewat turbo (urut dependensi).
 RUN pnpm build
 
 # ---------------------------------------------------------------------------
