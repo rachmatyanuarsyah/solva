@@ -118,8 +118,11 @@ jobs:
       - name: .env.example harus cocok dengan variabel yang dibaca kode
         run: node scripts/check-env-example.mjs
 
+      # Skrip mandiri, bukan `make check`: Makefile baru ada di PR R0-05, dan
+      # job ini tidak boleh gagal karena berkas yang belum ada. `make check`
+      # memanggil skrip yang sama, jadi tetap satu definisi.
       - name: Nama folder server konsisten (workspace-roots vs compose)
-        run: make check
+        run: node scripts/check-workspace-roots.mjs
 
       # Sengaja hanya kode, bukan `prettier --check .`: 110 berkas docs/ di
       # `main` belum pernah diformat. Menjadikannya gate akan membuat CI merah
