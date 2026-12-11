@@ -56,3 +56,4 @@
 | OD-01: master data tidak dibagi lintas company (company-scoped) — default dikukuhkan | 3.1.1, Bagian 18 |
 | OD-02: keunikan SKU per company — default dikukuhkan | 3.1.4, Bagian 18 |
 | OD-07: marketplace connector pertama adalah Shopee | 11.3, 17.2 |
+| OD-08 dipecah: OD-19 RajaOngkir via API key di konfigurasi; OD-20 payment gateway sebagai modul berpilihan provider, sebelum SaaS GA; OD-21 integrasi akuntansi berpilihan provider — Accurate Online (Client ID/Secret, database, gudang) di R3, Mekari Jurnal sebelum SaaS GA | 11.2, integrasi RajaOngkir/payment gateway/Accurate, FR-073, FR-087, FR-118 |

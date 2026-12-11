@@ -23,7 +23,7 @@ Setiap PR mencantumkan ID yang dikerjakan (FR-xxx, NFR-xxx, US-xxx, SCR-xxx, ADR
 Buat issue berlabel `doc-defect` atau `decision-needed` dan hentikan pekerjaan di bagian itu bila:
 
 - Dua aturan di dokumen saling bertentangan, atau dokumen diam tentang perilaku yang harus diputuskan.
-- Tugas menyentuh **keputusan terbuka** yang statusnya belum diputuskan di tabel OD ([docs/blueprint.md](docs/blueprint.md)). Saat file ini ditulis: OD-08 (provider RajaOngkir/gateway/Accurate), OD-09, OD-10, OD-12 (retensi — legal), OD-13, OD-15 (provider email), OD-16 (UU PDP — legal), OD-18 (SAK EMKM/EP). Selalu cek tabel terkini, bukan daftar ini.
+- Tugas menyentuh **keputusan terbuka** yang statusnya belum diputuskan di tabel OD ([docs/blueprint.md](docs/blueprint.md)). Saat file ini ditulis: OD-20 (provider payment gateway pertama), OD-09, OD-10, OD-12 (retensi — legal), OD-13, OD-15 (provider email), OD-16 (UU PDP — legal), OD-18 (SAK EMKM/EP). Selalu cek tabel terkini, bukan daftar ini.
 - Implementasi yang benar memerlukan penyimpangan dari ADR. Penyimpangan **wajib** lewat ADR baru (ID baru, tidak pernah memakai ulang ID; ADR lama tidak diedit, hanya diberi status "Digantikan oleh ADR-NNN").
 - Versi atau API library/framework tidak pasti → cek dokumentasi resmi, jangan mengandalkan ingatan.
 
