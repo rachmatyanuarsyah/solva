@@ -1,0 +1,47 @@
+# Caddy untuk LINGKUNGAN DEVELOPMENT (bukan production — production ada di
+# blueprint §13.2 dengan TLS on-demand dan droplet terpisah).
+#
+# Satu pintu masuk :8080 supaya pengembang memakai URL yang sama bentuknya
+# dengan production, tanpa perlu mengingat port per layanan:
+#   http://localhost:8080/health   -> api
+#   http://localhost:8080/api/*    -> api, prefiks /api DILEPAS
+#   http://localhost:8080/*        -> web (Vite dev server di host)
+#
+# Pelepasan prefiks /api penting: server hanya melayani /health dan /healthz,
+# bukan /api/health. Aturan yang sama dipakai proxy Vite (apps/web/vite.config.ts),
+# jadi perilaku browser dan curl tidak berbeda.
+
+{
+	# Dev: tanpa TLS, tanpa admin API yang terbuka.
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode zstd gzip
+
+	# Health API langsung, tanpa prefiks.
+	handle /health {
+		reverse_proxy {$API_UPSTREAM}
+	}
+
+	handle /healthz {
+		reverse_proxy {$API_UPSTREAM}
+	}
+
+	# /api/* -> server, prefiks dilepas.
+	handle_path /api/* {
+		reverse_proxy {$API_UPSTREAM}
+	}
+
+	# Sisanya -> admin web (Vite). WebSocket ikut diteruskan (HMR Vite
+	# memakai ws://), reverse_proxy menanganinya otomatis.
+	handle {
+		reverse_proxy {$WEB_UPSTREAM}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

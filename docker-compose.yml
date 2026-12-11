@@ -1,0 +1,152 @@
+# Lingkungan development Solva — blueprint §13.3 (droplet 1 vCPU / 1 GB / 25 GB).
+#
+# Yang dinyalakan:
+#   postgres  PostgreSQL 15 (kontrak R0-01 diverifikasi pada 15.20)
+#   redis     cache + antrean BullMQ (bukan sumber kebenaran; outbox di PG)
+#   caddy     reverse proxy dev, satu pintu masuk untuk api + web
+#   api       server hasil build (profil "app"; tidak wajib untuk `pnpm dev`)
+#
+# Pendekatan memori (1 GB, jangan dilewati):
+#   shared_buffers 128 MB, max_connections 20, Redis maxmemory 64 MB,
+#   dan SEMUA container diberi batas `mem_limit` supaya satu container tidak
+#   bisa menghabiskan RAM droplet. Swap 2 GB WAJIB dibuat lebih dulu —
+#   lihat docs/deployment.md §13.3.1 ("Swap 2 GB").
+#
+# Nama folder server tidak ditulis di banyak tempat: default di bawah ini
+# dibaca dari packages/config/workspace-roots.mjs (satu sumber). Bila Principal
+# Architect memutuskan `apps/server`, ubah workspace-roots.mjs DAN default di
+# sini — `make check` + CI gagal bila keduanya berbeda.
+name: solva-dev
+
+services:
+  postgres:
+    image: postgres:15.20-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-solva}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-solva}
+      POSTGRES_DB: ${POSTGRES_DB:-solva}
+      # Urutan kolasi tetap: index teks bisa dipakai lintas mesin tanpa rebuild.
+      POSTGRES_INITDB_ARGS: '--encoding=UTF8 --locale=C'
+      TZ: ${APP_TIMEZONE:-Asia/Jakarta}
+      PGTZ: ${APP_TIMEZONE:-Asia/Jakarta}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=20
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - timezone=${APP_TIMEZONE:-Asia/Jakarta}
+      # log lambat membantu saat droplet 1 GB mulai menukar ke disk.
+      - -c
+      - log_min_duration_statement=500
+    ports:
+      # Bind ke loopback saja: database development tidak boleh terbuka ke internet.
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-solva} -d ${POSTGRES_DB:-solva}']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 384m
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --maxmemory
+      - 64mb
+      # noeviction: Redis menyimpan antrean BullMQ. Mengusir job demi cache
+      # berarti job hilang tanpa jejak; lebih baik penulisan gagal lantang.
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - 'yes'
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - '8080:8080'
+    environment:
+      DOMAIN: ${DEV_DOMAIN:-localhost}
+      API_UPSTREAM: ${API_UPSTREAM:-api:3000}
+      WEB_UPSTREAM: ${WEB_UPSTREAM:-host.docker.internal:5173}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    extra_hosts:
+      # Supaya Caddy bisa menjangkau `pnpm dev` yang jalan di host (web Vite).
+      - 'host.docker.internal:host-gateway'
+    mem_limit: 96m
+
+  api:
+    # Profil "app": `make up` hanya menyalakan infrastruktur (pg/redis/caddy)
+    # dan aplikasi jalan di host lewat `pnpm dev`. Pakai `--profile app` bila
+    # ingin server ikut di dalam compose.
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.server
+      args:
+        # Default HARUS sama dengan `server` di packages/config/workspace-roots.mjs.
+        SERVER_DIR: ${SOLVA_SERVER_DIR:-api}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: development
+      # Nama host mengikuti jaringan compose, bukan localhost: di dalam
+      # container, localhost adalah container itu sendiri.
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: '3000'
+      DATABASE_URL: postgres://${POSTGRES_USER:-solva}:${POSTGRES_PASSWORD:-solva}@postgres:5432/${POSTGRES_DB:-solva}
+      REDIS_URL: redis://redis:6379
+    expose:
+      - '3000'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then((r)=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 256m
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:
