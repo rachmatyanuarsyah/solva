@@ -218,6 +218,30 @@ export const configParameterDefinitions = pgTable(
   ],
 );
 
+/**
+ * Registry permission (M2). Katalog permission adalah DATA, bukan dokumen.
+ * `role_permissions.permission_key` ber-FK ke sini, sehingga key yang salah ketik
+ * ditolak database — pola yang sama dengan `module_definitions` dan
+ * `config_parameter_definitions`.
+ *
+ * `is_platform_only = true` menutup jalur "permission platform dipakai di role tenant"
+ * secara struktural (trigger `role_permissions_platform_guard`), bukan lewat lint.
+ */
+export const permissions = pgTable(
+  'permissions',
+  {
+    id: uuid('id').primaryKey(),
+    key: text('key').notNull(),
+    category: text('category').notNull(),
+    description: text('description').notNull(),
+    availableFrom: text('available_from').notNull(),
+    isPlatformOnly: boolean('is_platform_only').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique('permissions_key_uq').on(t.key)],
+);
+
 /* ===========================================================================
  * 2. IDENTITY — global
  * ========================================================================= */
@@ -547,7 +571,9 @@ export const rolePermissions = pgTable(
     id: uuid('id').primaryKey(),
     tenantId: uuid('tenant_id').notNull(),
     roleId: uuid('role_id').notNull(),
-    permissionKey: text('permission_key').notNull(),
+    permissionKey: text('permission_key')
+      .notNull()
+      .references(() => permissions.key, { onDelete: 'restrict' }),
     scope: text('scope').notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -577,7 +603,8 @@ export const roleAssignments = pgTable(
       .references(() => users.id, { onDelete: 'restrict' }),
     roleId: uuid('role_id').notNull(),
     scopeType: text('scope_type').notNull(),
-    scopeId: uuid('scope_id'),
+    branchId: uuid('branch_id'),
+    warehouseId: uuid('warehouse_id'),
     grantedBy: uuid('granted_by').references(() => users.id),
     grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -595,9 +622,18 @@ export const roleAssignments = pgTable(
       columns: [t.tenantId, t.companyId],
       foreignColumns: [companies.tenantId, companies.id],
     }),
-    uniqueIndex('role_assignments_active_uq')
-      .on(t.tenantId, t.companyId, t.userId, t.roleId, t.scopeType, t.scopeId)
-      .where(sql`${t.revokedAt} IS NULL`),
+    // M3: scope BRANCH terikat ke `branches` lewat FK komposit — tidak bisa menggantung.
+    foreignKey({
+      name: 'role_assignments_branch_fk',
+      columns: [t.tenantId, t.companyId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.companyId, branches.id],
+    }),
+    // B1: UQ aktif TIDAK ditulis di sini. Index-nya partial DAN butuh NULLS NOT DISTINCT,
+    // dan `nullsNotDistinct()` tidak tersedia pada `uniqueIndex()`. Wajib SQL mentah di
+    // migration 0001 (lihat 09-sql-mentah-migration-0001.md):
+    //   CREATE UNIQUE INDEX role_assignments_active_uq ON role_assignments
+    //     (tenant_id, company_id, user_id, role_id, scope_type, branch_id, warehouse_id)
+    //     NULLS NOT DISTINCT WHERE revoked_at IS NULL;
     index('role_assignments_user_idx')
       .on(t.userId, t.tenantId)
       .where(sql`${t.revokedAt} IS NULL`),
@@ -606,12 +642,20 @@ export const roleAssignments = pgTable(
       sql`${t.scopeType} IN ('TENANT','COMPANY','BRANCH','WAREHOUSE')`,
     ),
     check(
-      'role_assignments_scope_id_ck',
-      sql`${t.scopeType} IN ('TENANT','COMPANY') OR ${t.scopeId} IS NOT NULL`,
-    ),
-    check(
       'role_assignments_tenant_scope_ck',
       sql`${t.scopeType} <> 'TENANT' OR ${t.companyId} IS NULL`,
+    ),
+    check(
+      'role_assignments_company_required_ck',
+      sql`${t.scopeType} IN ('TENANT','COMPANY') OR ${t.companyId} IS NOT NULL`,
+    ),
+    check(
+      'role_assignments_branch_ck',
+      sql`(${t.scopeType} = 'BRANCH') = (${t.branchId} IS NOT NULL)`,
+    ),
+    check(
+      'role_assignments_warehouse_ck',
+      sql`(${t.scopeType} = 'WAREHOUSE') = (${t.warehouseId} IS NOT NULL)`,
     ),
   ],
 );
@@ -834,7 +878,14 @@ export const inboxProcessedEvents = pgTable(
     tenantId: uuid('tenant_id').notNull(),
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ name: 'inbox_processed_events_pk', columns: [t.consumer, t.eventId] })],
+  (t) => [
+    primaryKey({ name: 'inbox_processed_events_pk', columns: [t.consumer, t.eventId] }),
+    foreignKey({
+      name: 'inbox_processed_events_tenant_fk',
+      columns: [t.tenantId],
+      foreignColumns: [tenants.id],
+    }),
+  ],
 );
 
 export const idempotencyRecords = pgTable(
@@ -922,7 +973,17 @@ export const jobRuns = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    unique('job_runs_uq').on(t.jobName, t.jobKey),
+    foreignKey({
+      name: 'job_runs_company_fk',
+      columns: [t.tenantId, t.companyId],
+      foreignColumns: [companies.tenantId, companies.id],
+    }),
+    foreignKey({
+      name: 'job_runs_tenant_fk',
+      columns: [t.tenantId],
+      foreignColumns: [tenants.id],
+    }),
+    unique('job_runs_uq').on(t.tenantId, t.jobName, t.jobKey).nullsNotDistinct(),
     check(
       'job_runs_status_ck',
       sql`${t.status} IN ('RUNNING','SUCCEEDED','FAILED','SKIPPED')`,
@@ -942,5 +1003,7 @@ export const jobRuns = pgTable(
  *    memodelkan trigger.
  * 5. RLS policy juga migration SQL terpisah; lihat 01-erd-fisik-r0.md §7.
  * 6. Seed `plans`, `platform_roles`, `module_definitions`,
- *    `config_parameter_definitions` terpisah dari migration (9.8).
+ *    `config_parameter_definitions`, `permissions` terpisah dari migration (9.8).
+ * 7. `role_assignments_active_uq` (B1) dan trigger `role_permissions_platform_guard` (M2)
+ *    adalah SQL mentah di migration 0001 — lihat 09-sql-mentah-migration-0001.md.
  * ========================================================================= */

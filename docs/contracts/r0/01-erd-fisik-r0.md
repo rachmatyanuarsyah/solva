@@ -8,11 +8,11 @@
 
 R0 hanya memuat tabel yang dibutuhkan untuk membuktikan enam kriteria **[K]** di 17.3: isolasi tenant, isolasi company, konteks server, provisioning idempotent, recovery code, dan schema lint. Tabel commerce (order, inventory, jurnal) **tidak** dibuat di R0; yang dibuat adalah fondasi yang membuat tabel itu tidak bisa salah bentuk nanti.
 
-29 tabel, dikelompokkan per scope:
+30 tabel, dikelompokkan per scope:
 
 | # | Scope | Tabel |
 |---|---|---|
-| 1 | Platform | `plans`, `tenants`, `tenant_entitlements`, `platform_roles`, `platform_role_assignments`, `module_definitions`, `config_parameter_definitions` |
+| 1 | Platform | `plans`, `tenants`, `tenant_entitlements`, `platform_roles`, `platform_role_assignments`, `module_definitions`, `config_parameter_definitions`, `permissions` |
 | 2 | Platform (registry, membawa tenant/company) | `storefront_domains` |
 | 3 | Identity (global) | `users`, `user_credentials`, `mfa_recovery_codes`, `sessions` |
 | 4 | Identity (tenant) | `tenant_memberships`, `company_memberships`, `roles`, `role_permissions`, `role_assignments` |
@@ -162,6 +162,21 @@ config_parameter_definitions(
   created_at, updated_at
 )
 -- Sumber: Bagian 3.3. Seed terpisah dari migration (9.8).
+
+permissions(
+  id uuid PK,
+  key text NOT NULL UQ,                  -- 'payment.recordReceipt','role.manage',...
+  category text NOT NULL,                -- 'platform','tenant','catalog','order',...
+  description text NOT NULL,
+  available_from text NOT NULL,          -- 'R0','R1a','R1b','R2','R3','R5'
+  is_platform_only boolean NOT NULL DEFAULT false,  -- true = tidak pernah sah di konteks tenant
+  created_at, updated_at
+)
+-- Registry permission sebagai DATA, bukan dokumen (M2). `role_permissions.permission_key`
+-- ber-FK ke sini, sehingga key yang salah ketik ditolak database — pola yang sama dengan
+-- `module_definitions` dan `config_parameter_definitions`.
+-- `is_platform_only = true` menutup jalur "permission platform dipakai di role tenant"
+-- secara struktural (trigger `role_permissions_platform_guard`), bukan lewat lint.
 ```
 
 ### 4.2 Registry domain storefront
@@ -302,6 +317,7 @@ role_permissions(
   scope text NOT NULL CK (scope IN ('TENANT','COMPANY','BRANCH','WAREHOUSE','OWN_RECORD')),
   created_at, updated_at,
   FK (tenant_id, role_id) → roles(tenant_id, id),
+  FK permission_key → permissions(key) ON DELETE RESTRICT,
   UQ (role_id, permission_key, scope)
 )
 
@@ -312,17 +328,30 @@ role_assignments(
   user_id uuid NOT NULL FK→ users(id) ON DELETE RESTRICT,
   role_id uuid NOT NULL,
   scope_type text NOT NULL CK (scope_type IN ('TENANT','COMPANY','BRANCH','WAREHOUSE')),
-  scope_id uuid NULL,                    -- branch_id / warehouse_id; NULL untuk TENANT/COMPANY
+  branch_id uuid NULL,                   -- terisi HANYA bila scope_type='BRANCH'
+  warehouse_id uuid NULL,                -- terisi HANYA bila scope_type='WAREHOUSE' (FK menyusul di R1a)
   granted_by uuid NULL FK→ users(id),
   granted_at timestamptz NOT NULL DEFAULT now(),
   revoked_at timestamptz NULL,
   created_at, updated_at,
   FK (tenant_id, role_id) → roles(tenant_id, id),
   FK (tenant_id, company_id) → companies(tenant_id, id),
-  CK (scope_type IN ('TENANT','COMPANY') OR scope_id IS NOT NULL),
+  FK (tenant_id, company_id, branch_id) → branches(tenant_id, company_id, id),
   CK (scope_type <> 'TENANT' OR company_id IS NULL),
-  UQ (tenant_id, company_id, user_id, role_id, scope_type, scope_id) WHERE revoked_at IS NULL
+  CK (scope_type IN ('TENANT','COMPANY') OR company_id IS NOT NULL),
+  CK ((scope_type = 'BRANCH') = (branch_id IS NOT NULL)),
+  CK ((scope_type = 'WAREHOUSE') = (warehouse_id IS NOT NULL))
 )
+-- M3: `scope_id` tunggal DIGANTI `branch_id` + `warehouse_id`. Satu kolom tidak bisa
+-- ber-FK ke dua tabel, dan FK bersyarat tidak ada di PostgreSQL. Dua kolom + dua CHECK
+-- membuat scope BRANCH benar-benar terikat ke `branches` (bukan menggantung), sementara
+-- scope WAREHOUSE menunggu tabel `warehouses` di R1a — dan itu dinyatakan, bukan disembunyikan.
+--
+-- B1: UQ aktif TIDAK bisa ditulis di Drizzle — index-nya partial DAN butuh NULLS NOT DISTINCT.
+-- Wajib SQL mentah di migration 0001 (lihat 09-sql-mentah-migration-0001.md):
+--   CREATE UNIQUE INDEX role_assignments_active_uq
+--     ON role_assignments (tenant_id, company_id, user_id, role_id, scope_type, branch_id, warehouse_id)
+--     NULLS NOT DISTINCT WHERE revoked_at IS NULL;
 ```
 
 ### 4.4 Organisasi
@@ -523,7 +552,9 @@ job_runs(
   attempt smallint NOT NULL DEFAULT 1,
   detail jsonb NOT NULL DEFAULT '{}',
   created_at, updated_at,
-  UQ (job_name, job_key)
+  FK (tenant_id, company_id) → companies(tenant_id, id),
+  FK tenant_id → tenants(id),
+  UQ (tenant_id, job_name, job_key) NULLS NOT DISTINCT
 )
 ```
 
@@ -555,6 +586,11 @@ Ini daftar yang **wajib** lulus schema lint (9.8). Setiap baris adalah satu asse
 | `outbox_events` | `(tenant_id, company_id)` | `companies` | `(tenant_id, id)` |
 | `idempotency_records` | `(tenant_id, company_id)` | `companies` | `(tenant_id, id)` |
 | `audit_logs` | `(tenant_id, company_id)` | `companies` | `(tenant_id, id)` |
+| `role_assignments` | `(tenant_id, company_id, branch_id)` | `branches` | `(tenant_id, company_id, id)` |
+| `role_permissions` | `permission_key` | `permissions` | `(key)` |
+| `job_runs` | `(tenant_id, company_id)` | `companies` | `(tenant_id, id)` |
+| `job_runs` | `tenant_id` | `tenants` | `(id)` |
+| `inbox_processed_events` | `tenant_id` | `tenants` | `(id)` |
 
 **Celah yang harus ditutup lint, bukan diabaikan:** FK komposit dengan `company_id` nullable memakai semantik `MATCH SIMPLE` — bila `company_id IS NULL`, PostgreSQL **tidak memeriksa FK sama sekali**. Artinya baris `module_settings`/`config_parameters`/`sessions`/`outbox_events`/`audit_logs` dengan `tenant_id` terisi dan `company_id` NULL lolos tanpa validasi tenant. Mitigasi berlapis:
 
@@ -566,7 +602,8 @@ Ini daftar yang **wajib** lulus schema lint (9.8). Setiap baris adalah satu asse
 
 | Trigger | Tabel | Aturan |
 |---|---|---|
-| `*_append_only` | `audit_logs`, `mfa_recovery_codes` (kecuali `used_at`), `outbox_events` (kolom domain) | Tolak `UPDATE`/`DELETE` pada kolom yang dilindungi |
+| `*_append_only` | `audit_logs` (semua kolom), `mfa_recovery_codes` (semua kolom kecuali `used_at`), `outbox_events` (kolom domain) | Tolak `UPDATE`/`DELETE` pada kolom yang dilindungi |
+| `role_permissions_platform_guard` | `role_permissions` | Tolak `permission_key` yang `permissions.is_platform_only = true` — FR-020 ditegakkan data, bukan konvensi |
 | `module_settings_scope_guard` | `module_settings` | `company_id IS NULL` hanya sah bila `module_definitions.scope IN ('PLATFORM','TENANT')` |
 | `config_parameters_scope_guard` | `config_parameters` | Nullability `company_id`/`storefront_id` harus cocok dengan `config_parameter_definitions.scope` |
 | `companies_fiscal_year_lock` | `companies` | Tolak perubahan `fiscal_year_start_month` bila `fiscal_year_locked_at IS NOT NULL` |
@@ -574,7 +611,9 @@ Ini daftar yang **wajib** lulus schema lint (9.8). Setiap baris adalah satu asse
 
 ## 7. RLS
 
-RLS aktif pada **semua tabel yang punya `tenant_id`** (defense-in-depth, 7.6). Tabel platform murni (`plans`, `tenants`, `platform_roles`, `module_definitions`, `config_parameter_definitions`, `users`) tidak memakai RLS tenant; aksesnya dijaga role database + procedure.
+RLS aktif pada **semua tabel yang punya `tenant_id`** (defense-in-depth, 7.6). Tabel platform murni (`plans`, `tenants`, `platform_roles`, `module_definitions`, `config_parameter_definitions`, `permissions`, `users`) tidak memakai RLS tenant; aksesnya dijaga role database + procedure.
+
+**Kolom append-only `outbox_events` yang dilindungi trigger** (enumerasi eksplisit, m4): `id`, `tenant_id`, `company_id`, `event_type`, `event_version`, `aggregate_type`, `aggregate_id`, `payload`, `headers`, `occurred_at`, `recorded_at`. Kolom pengiriman yang **boleh** berubah: `published_at`, `attempt_count`, `next_attempt_at`, `status`, `last_error`. Tanpa enumerasi ini, "kolom domain" adalah frasa yang tidak bisa diuji.
 
 Variabel sesi yang di-set per transaksi:
 
@@ -640,6 +679,22 @@ Keputusan yang harus dikunci di ADR R0-02: **apakah `app.company_id` NULL berart
 
 **Batas RLS yang harus jujur disebut:** RLS memfilter baris, bukan kolom, dan tidak tahu tentang membership. Isolasi company (kriteria **[K]** kedua) **tidak** bisa diserahkan ke RLS saja — user dengan `app.tenant_id` benar tetapi tanpa `company_memberships` akan lolos policy. Karena itu pemeriksaan membership wajib di `companyProcedure` (lihat `03-kontrak-trpc.md` §3), dan R0-17 harus menguji keduanya secara terpisah.
 
+### 7.3 Pengecualian yang disengaja: resolver domain pra-autentikasi (B3)
+
+`storefront_domains` punya `tenant_id`, jadi RLS aktif di atasnya. Tetapi resolver domain (host → tenant/company/storefront) berjalan **sebelum** konteks tenant ada — ia justru yang menentukan tenant. Dengan RLS fail-closed, resolver tidak akan menemukan baris apa pun: jalan buntu.
+
+**Keputusan (dikunci di ADR-0034):** resolver memakai fungsi `SECURITY DEFINER` khusus, `resolve_storefront_by_host(host text)`, yang:
+
+1. hanya mengembalikan `(tenant_id, company_id, storefront_id, status)` — tidak pernah `SELECT *`;
+2. hanya mengembalikan baris dengan `status = 'ACTIVE'` dan storefront/company/tenant yang juga `ACTIVE`;
+3. menetapkan `SET search_path = pg_catalog, public` (wajib untuk `SECURITY DEFINER`);
+4. `EXECUTE` hanya diberikan ke role aplikasi; `PUBLIC` dicabut;
+5. tidak menerima parameter selain `host`, sehingga tidak bisa dipakai untuk membaca tenant lain.
+
+Alternatif yang ditolak: mengecualikan tabel dari RLS (membuka seluruh registry domain ke setiap koneksi) dan role `BYPASSRLS` terpisah (menambah satu jalur koneksi yang bisa lupa di-audit). `SECURITY DEFINER` adalah satu-satunya opsi yang membuka **tepat satu query** dan menutup sisanya.
+
+RLS pada `storefront_domains` **tetap aktif** untuk semua jalur lain (console admin, verifikasi domain harian) — pengecualiannya adalah fungsi itu, bukan tabelnya.
+
 ## 8. Index minimum R0
 
 | Tabel | Index | Alasan |
@@ -669,6 +724,10 @@ Keputusan yang harus dikunci di ADR R0-02: **apakah `app.company_id` NULL berart
 | INV-08 | `audit_logs` menolak `UPDATE`/`DELETE` | Trigger |
 | INV-09 | `fiscal_year_start_month` terkunci setelah `fiscal_year_locked_at` diisi | Update langsung |
 | INV-10 | `sessions` menolak `audience='PLATFORM'` dengan `tenant_id` terisi | CHECK |
+| INV-11 | Dua assignment `TENANT` identik tidak bisa masuk | Insert dua kali `(tenant, NULL, user, role, 'TENANT', NULL, NULL)` → gagal (B1) |
+| INV-12 | `role_assignments.branch_id` tidak bisa menunjuk cabang company lain | Insert langsung via SQL → gagal FK komposit (M3) |
+| INV-13 | `role_permissions.permission_key` yang tidak terdaftar ditolak | Insert `'ghost.permission'` → gagal FK ke `permissions` (M2) |
+| INV-14 | Permission `is_platform_only` tidak bisa masuk role tenant | Insert `platform.tenant.provision` ke `role_permissions` → gagal trigger (M2) |
 
 ## 10. Ambiguitas yang ditemukan (bukan ditebak)
 
