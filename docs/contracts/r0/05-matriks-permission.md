@@ -32,6 +32,14 @@ allow = ∃ assignment aktif
 
 Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di R0-10; sisanya didefinisikan sekarang supaya role template tidak perlu diubah setiap rilis.
 
+**Aturan bentuk katalog (mengikat, hasil rekonsiliasi B2):**
+
+1. **Satu baris = satu key lengkap.** Tidak ada notasi singkat (`a.b` / `.c`). Notasi singkat membuat pemeriksaan silang programatik gagal — itulah yang membuat `tax.vat.deactivate`, `fulfillment.pack`, dan delapan key lain tampak "hilang dari §2" padahal ada. Setiap key ditulis penuh.
+2. **Tidak ada wildcard.** `platform.*` tidak bisa ditegakkan lint maupun registry; ia dihapus dan diganti baris eksplisit.
+3. **Katalog ini adalah data, bukan dokumen.** Setiap key di bawah menjadi satu baris di tabel `permissions` (lihat `01-erd-fisik-r0.md` §4.1), dan `role_permissions.permission_key` ber-FK ke sana. Key yang tidak terdaftar ditolak database.
+4. **`is_platform_only`.** Semua key §2.1 ditandai `is_platform_only = true`; trigger `role_permissions_platform_guard` menolak key itu masuk ke role tenant. FR-020 ditegakkan data, bukan disiplin.
+5. **Setiap key baru wajib lewat registry + ADR** (DEF-15).
+
 ### 2.1 Platform (tidak pernah dipakai di konteks tenant)
 
 | Permission | R | Keterangan |
@@ -54,7 +62,8 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `tenant.manage` | R1b | Ubah profil tenant |
 | `company.read` | R0 | Lihat company |
 | `company.manage` | R1b | Ubah profil company |
-| `branch.read` / `branch.manage` | R1a | Cabang |
+| `branch.read` | R1a | Lihat cabang |
+| `branch.manage` | R1a | Ubah cabang |
 | `membership.read` | R0 | Lihat anggota |
 | `membership.manage` | R0 | Undang/ubah/cabut anggota |
 | `role.read` | R0 | Lihat role |
@@ -77,7 +86,8 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `pricing.read` | R1a |
 | `pricing.manage` | R1a |
 | `pricing.approve` | R2 |
-| `promotion.read` / `promotion.manage` | R1b |
+| `promotion.read` | R1b |
+| `promotion.manage` | R1b |
 
 ### 2.4 Storefront, CMS, customer
 
@@ -86,7 +96,9 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `storefront.read` | R1a |
 | `storefront.manage` | R1a |
 | `storefront.domain.manage` | R1a |
-| `cms.read` / `cms.manage` / `cms.publish` | R1a |
+| `cms.read` | R1a |
+| `cms.manage` | R1a |
+| `cms.publish` | R1a |
 | `customer.read` | R1a |
 | `customer.manage` | R1a |
 | `customer.dataRequest.manage` | R1b |
@@ -108,10 +120,15 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `refund.approve` | R1a |
 | `refund.markPaid` | R1a |
 | `fulfillment.read` | R1a |
-| `fulfillment.allocate` / `.pack` / `.handOver` | R1a |
-| `shipment.book` / `.markDelivered` | R1a |
+| `fulfillment.allocate` | R1a |
+| `fulfillment.pack` | R1a |
+| `fulfillment.handOver` | R1a |
+| `shipment.book` | R1a |
+| `shipment.markDelivered` | R1a |
 | `returns.read` | R1b |
-| `returns.approve` / `.receive` / `.inspect` | R1b |
+| `returns.approve` | R1b |
+| `returns.receive` | R1b |
+| `returns.inspect` | R1b |
 
 ### 2.6 Inventory & costing
 
@@ -121,7 +138,10 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `inventory.cost.read` | R1a |
 | `inventory.adjustment.create` | R1a |
 | `inventory.adjustment.approve` | R1a |
-| `inventory.stockCount.create` / `.submit` / `.approve` / `.post` | R1a |
+| `inventory.stockCount.create` | R1a |
+| `inventory.stockCount.submit` | R1a |
+| `inventory.stockCount.approve` | R1a |
+| `inventory.stockCount.post` | R1a |
 | `inventory.transfer.manage` | R1b |
 | `inventory.transfer.dispatch` | R1b |
 | `inventory.transfer.receive` | R1b |
@@ -129,7 +149,8 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `inventory.transfer.discrepancy.approve` | R1b |
 | `inventory.transfer.recall` | R1b |
 | `inventory.transfer.receipt.reverse` | R1b |
-| `inventory.reconciliation.run` / `.read` | R1a |
+| `inventory.reconciliation.run` | R1a |
+| `inventory.reconciliation.read` | R1a |
 | `inventory.projection.rebuild` | R1a |
 
 ### 2.7 Purchasing
@@ -162,7 +183,8 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 | `accounting.export.create` | R1a |
 | `tax.profile.manage` | R1b |
 | `tax.profile.approve` | R1b |
-| `tax.vat.activate` / `.deactivate` | R1b |
+| `tax.vat.activate` | R1b |
+| `tax.vat.deactivate` | R1b |
 | `tax.export.create` | R1b |
 | `postingPolicy.approve` | R1a |
 
@@ -170,10 +192,18 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 
 | Permission | R |
 |---|---|
-| `notifications.template.read` / `.manage` | R1a |
+| `notifications.template.read` | R1a |
+| `notifications.template.manage` | R1a |
 | `analytics.read` | R1a |
 | `analytics.consent.read` | R1a |
-| `manufacturing.read` / `.manage` | R5 |
+| `manufacturing.read` | R5 |
+| `manufacturing.manage` | R5 |
+
+### 2.10 Integrasi
+
+| Permission | R | Keterangan |
+|---|---|---|
+| `integration.credentials.manage` | R3 | Kelola kredensial integrasi (provider pembayaran, pengiriman, akuntansi). Aksi sensitif — lihat §5 |
 
 ## 3. Matriks role tenant × permission
 
@@ -198,8 +228,16 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 
 | Permission | Owner | Tenant Admin | Finance | Inv. Manager | Wh. Operator | Purchasing | Prod. Mgr | Marketing | Support | Auditor |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **Platform** | | | | | | | | | | |
-| `platform.*` | — | — | — | — | — | — | — | — | — | — |
+| **Platform** (semua `is_platform_only`, tidak pernah sah di role tenant) | | | | | | | | | |
+| `platform.tenant.read` | — | — | — | — | — | — | — | — | — | — |
+| `platform.tenant.provision` | — | — | — | — | — | — | — | — | — | — |
+| `platform.tenant.setStatus` | — | — | — | — | — | — | — | — | — | — |
+| `platform.entitlement.set` | — | — | — | — | — | — | — | — | — | — |
+| `platform.supportGrant.request` | — | — | — | — | — | — | — | — | — | — |
+| `platform.supportGrant.approve` | — | — | — | — | — | — | — | — | — | — |
+| `platform.breakGlass.resetMfa` | — | — | — | — | — | — | — | — | — | — |
+| `platform.event.replay` | — | — | — | — | — | — | — | — | — | — |
+| `platform.billing.read` | — | — | — | — | — | — | — | — | — | — |
 | **Tenant & org** | | | | | | | | | | |
 | `tenant.read` | T | T | C | C | — | C | C | C | C | T |
 | `tenant.manage` | T | T | — | — | — | — | — | — | — | — |
@@ -379,11 +417,23 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | P-07 | Tenant Administrator tidak bisa memanggil `payment.recordReceipt` |
 | P-08 | `accounting.period.reopen` ditolak untuk Finance |
 
-## 7. Ambiguitas
+## 7. Penegakan DEF-14 — role kustom tidak boleh melebihi pembuatnya
+
+Dikonfirmasi Backend Architect 2026-12-11. Lima batas yang mengikat (dikunci di ADR-0032):
+
+1. **Dua titik penegakan.** (a) Saat membuat/mengubah role: himpunan permission yang dimasukkan ⊆ himpunan permission pembuat. (b) Saat menetapkan role: pembuat tidak bisa menetapkan role yang melebihi dirinya.
+2. **Dibandingkan pada scope yang sama, bukan hanya key.** `payment.recordReceipt` pada scope `COMPANY` ≠ pada scope `TENANT`. Perbandingan memakai pasangan `(permission_key, scope)`.
+3. **`OWNER` dikecualikan hanya untuk tenant-nya sendiri**, tidak pernah untuk platform.
+4. **Tidak ada kaskade surut.** Pencabutan permission pembuat **tidak** mencabut permission role yang sudah dibuat. Ini dinyatakan eksplisit supaya tidak menjadi bug.
+5. **Role `is_system`/`is_template` tidak bisa diubah permission-nya oleh non-`OWNER`.**
+
+Uji: P-09 (Tenant Admin tidak bisa membuat role berisi `payment.recordReceipt`), P-10 (Tenant Admin tidak bisa menetapkan role yang melebihi dirinya), P-11 (pencabutan permission pembuat tidak mengubah role yang sudah ada).
+
+## 8. Ambiguitas
 
 | ID | Temuan | Usulan |
 |---|---|---|
-| DEF-14 | 3.1.2.3 menyebut "role kustom boleh dibuat dari permission yang tersedia" tetapi tidak menetapkan apakah role kustom boleh melebihi role pembuatnya | Usul: **tidak boleh** — pemberi role hanya bisa memberikan permission yang ia miliki (mencegah eskalasi). Perlu konfirmasi |
-| DEF-15 | Tidak ada daftar resmi permission di dokumen; 10.5 hanya menyebut peran per procedure | Katalog §2 adalah usulan; perlu disahkan sebagai bagian blueprint atau ADR |
+| DEF-14 | 3.1.2.3 menyebut "role kustom boleh dibuat dari permission yang tersedia" tetapi tidak menetapkan apakah role kustom boleh melebihi role pembuatnya | **DIPUTUSKAN: tidak boleh.** Dikonfirmasi Backend Architect 2026-12-11; dikunci di ADR-0032. Penegakan di dua titik + lima batas — lihat §7 |
+| DEF-15 | Tidak ada daftar resmi permission di dokumen; 10.5 hanya menyebut peran per procedure | **DISAHKAN sebagai baseline R0** oleh Backend Architect 2026-12-11, bersyarat setelah B2 + M2 selesai (keduanya selesai di revisi ini). Katalog §2 menjadi sumber kebenaran tunggal; key baru wajib lewat registry + ADR |
 | DEF-16 | `Production Manager` [R5] dimasukkan ke 10 template tetapi rilisnya R5 | Kontrak: template dibuat di R0 dengan permission `manufacturing.*` yang belum aktif; modul `manufacturing` `DISABLED` |
 | DEF-17 | Tidak jelas apakah `audit.read` untuk Finance mencakup audit tenant-level atau hanya company | Kontrak: Finance `C` (company saja); Auditor `T` |

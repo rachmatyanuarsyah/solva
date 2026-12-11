@@ -28,8 +28,8 @@
 ```
 1. session ada & belum kedaluwarsa & belum dicabut        → UNAUTHORIZED
 2. audience cocok dengan builder                          → FORBIDDEN
-3. tenant ACTIVE (bila konteks tenant)                    → TENANT_SUSPENDED
-4. membership tenant ACTIVE                               → FORBIDDEN
+3. membership tenant ACTIVE                               → FORBIDDEN
+4. tenant ACTIVE (bila konteks tenant)                    → TENANT_SUSPENDED
 5. company milik tenant (bila konteks company)            → FORBIDDEN
 6. membership company ACTIVE                              → FORBIDDEN
 7. permission + scope                                     → FORBIDDEN
@@ -40,6 +40,8 @@
 ```
 
 Langkah 5 dan 6 **terpisah dan keduanya wajib**. Ini inti kriteria **[K]** "isolasi company": user dengan membership tenant yang sah tetapi tanpa `company_memberships` untuk Company A harus ditolak, walaupun `tenant_id`-nya benar dan RLS meloloskannya.
+
+**Mengapa membership (3) mendahului status tenant (4)** — m3, hasil review Backend Architect: bila status tenant diperiksa lebih dulu, pemanggil yang **bukan anggota** tenant menerima `TENANT_SUSPENDED` dan bisa menyimpulkan status tenant yang bukan miliknya. Dengan urutan ini, non-anggota selalu menerima `FORBIDDEN` yang seragam dan tidak belajar apa pun tentang tenant itu. Anggota yang sah tetap menerima `TENANT_SUSPENDED` yang informatif — ia memang berhak tahu.
 
 ### 2.2 Mengapa langkah 5 mendahului 6
 
@@ -52,7 +54,7 @@ Bila urutannya dibalik, penyerang bisa membedakan "company tidak ada" dari "comp
 export type Audience = 'STAFF' | 'CUSTOMER' | 'PLATFORM';
 
 export interface RequestContext {
-  requestId: string;          // correlation_id
+  correlationId: string;      // = audit_logs.correlation_id; satu nama, bukan dua
   audience: Audience;
   userId: string | null;
   tenantId: string | null;
@@ -104,14 +106,18 @@ Aturan pembentukan:
 | `OPENING_BALANCE_NOT_ALLOWED` | 409 | Tampilkan alasan | R1a |
 | `TAX_ACTIVATION_INCOMPLETE` | 409 | Tampilkan syarat kurang | R1b |
 | `PROOF_REQUIRED` | 409 | Minta bukti | R1a |
+| `INTERNAL_ERROR` | 500 | Tampilkan "terjadi kesalahan", sertakan `correlationId` | **R0** — catch-all untuk exception tak tertangani |
+| `RATE_LIMITED` | 429 | Hormati `Retry-After`, backoff | **R0** — `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` |
+
+**Mengapa dua kode ini wajib ada (M1):** tanpa `INTERNAL_ERROR`, setiap exception tak tertangani harus dipetakan ke kode yang salah makna — dan kode yang salah makna akan ditangani klien dengan cara yang salah. Tanpa `RATE_LIMITED`, rate limit pada endpoint login (yang sudah dinyatakan di arsitektur) tidak punya cara memberi tahu klien untuk menunggu. Keduanya adalah kode R0, bukan R1a.
 
 **Bentuk error wire** (satu bentuk untuk semua kode):
 
 ```ts
 interface AppErrorShape {
-  code: ErrorCode;            // dari daftar 10.3
+  code: ErrorCode;            // dari daftar 10.3 + INTERNAL_ERROR + RATE_LIMITED
   message: string;            // bahasa Indonesia, aman ditampilkan
-  requestId: string;          // correlation_id untuk support
+  correlationId: string;      // = audit_logs.correlation_id, untuk support
   details?: Record<string, unknown>;  // hanya field-level untuk VALIDATION_FAILED
 }
 ```
@@ -173,7 +179,7 @@ Aturan yang mengikat:
 | `rbac.role.list` | `tenantProcedure` + `permission('role.read','TENANT')` | `role.read` | `{ includeTemplates? }` | `{ roles: [{ id, key, name, isTemplate, permissions[] }] }` |
 | `rbac.role.create` | `tenantProcedure` + `permission('role.manage','TENANT')` | `role.manage` | `{ key, name, permissions: [{ key, scope }] }` | `{ roleId }` |
 | `rbac.role.update` | idem | `role.manage` | `{ roleId, name?, permissions? }` | `{ roleId }` |
-| `rbac.assignment.grant` | `tenantProcedure` + `permission('role.assign','TENANT')` | `role.assign` | `{ userId, roleId, scopeType, scopeId?, companyId? }` | `{ assignmentId }` |
+| `rbac.assignment.grant` | `tenantProcedure` + `permission('role.assign','TENANT')` | `role.assign` | `{ userId, roleId, scopeType, companyId?, branchId?, warehouseId? }` | `{ assignmentId }` |
 | `rbac.assignment.revoke` | idem | `role.assign` | `{ assignmentId }` | `{ ok: true }` |
 | `membership.list` | `tenantProcedure` + `permission('membership.read','TENANT')` | `membership.read` | `{ companyId? }` | `{ members[] }` |
 | `membership.invite` | `tenantProcedure` + `permission('membership.manage','TENANT')` | `membership.manage` | `{ email, displayName, companyIds[], roleId }` | `{ userId, invitationSent }` |
@@ -252,6 +258,9 @@ COMMIT;
 | T-13 | `modules.setState` menonaktifkan `accounting.basic` | `FORBIDDEN` |
 | T-14 | `context.switchCompany` ke company tenant lain | `FORBIDDEN` |
 | T-15 | `SET LOCAL` tidak bocor antar-request | Dua request paralel dengan tenant berbeda tidak saling melihat |
+| T-16 | Non-anggota memanggil procedure pada tenant `SUSPENDED` | `FORBIDDEN` (bukan `TENANT_SUSPENDED`) — tidak membocorkan status tenant (m3) |
+| T-17 | Exception tak tertangani | `INTERNAL_ERROR` 500 dengan `correlationId`, tanpa stack trace di `details` (M1) |
+| T-18 | 11 panggilan `auth.login` berturut-turut | `RATE_LIMITED` 429 dengan `Retry-After` (M1) |
 
 ## 8. Ambiguitas
 
@@ -261,3 +270,4 @@ COMMIT;
 | DEF-08 | 10.4 mewajibkan `idempotencyKey` untuk "status dokumen", tetapi tidak menetapkan TTL record | Kontrak: 24 jam default, 30 hari untuk provisioning |
 | DEF-09 | Tidak ada kode error untuk "MFA belum terdaftar padahal wajib" | Usul: `FORBIDDEN` dengan `details.reason='MFA_ENROLLMENT_REQUIRED'`, atau tambah kode baru lewat ADR |
 | DEF-10 | `auth.login` untuk `audience='CUSTOMER'` tidak dijelaskan (customer login lewat storefront) | Kontrak R0 hanya melayani `STAFF`/`PLATFORM`; customer login masuk R1a |
+| DEF-18 | 10.3 tidak punya kode catch-all maupun kode rate limit | **Diselesaikan di kontrak:** `INTERNAL_ERROR` (500) + `RATE_LIMITED` (429) ditambahkan (M1). Karena 10.3 adalah sumber kebenaran, penambahan ini perlu disahkan lewat ADR-0033 |
