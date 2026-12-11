@@ -11,13 +11,13 @@ Kemampuan provider tidak boleh diasumsikan sama antar-plan atau versi. Semua end
 
 | Integrasi | Rilis |
 |---|---|
-| [Provider email transaksional (OD-15)](email.md) | R1a |
+| [Provider email transaksional — Resend (OD-15)](email.md) | R1a |
 | [GA4 Measurement Protocol](ga4-measurement-protocol.md) | R1a |
 | [Meta Conversions API](meta-conversions-api.md) | R1a |
 | [TikTok Events API](tiktok-events-api.md) | R1a |
 | [Ekspor data faktur DJP](djp-ekspor-faktur.md) | R1b |
 | [RajaOngkir](rajaongkir.md) | R3 |
-| [Payment gateway](payment-gateway.md) | R3 |
-| [Accurate Online / Mekari Jurnal](accurate-mekari.md) | R3 |
-| [Marketplace pertama](marketplace.md) | R3 |
+| [Payment gateway](payment-gateway.md) | R3, sebelum SaaS GA (OD-20) |
+| [Accurate Online / Mekari Jurnal](accurate-mekari.md) | Accurate R3; Mekari sebelum SaaS GA (OD-21) |
+| [Marketplace pertama — Shopee](marketplace.md) | R3 |
 | [WhatsApp](whatsapp.md) | R3 |

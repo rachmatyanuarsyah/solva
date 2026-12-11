@@ -12,7 +12,7 @@
 
 - Notifikasi dipicu event outbox; worker merender template (Bahasa Indonesia, variabel dari snapshot) per storefront/company, lalu mengirim lewat channel. Idempotent per `(event_id, template_key, recipient)`; retry dengan backoff; status pengiriman tercatat.
 - Hanya notifikasi transaksional di v1; pemasaran di luar scope.
-- Domain pengirim wajib SPF, DKIM, dan DMARC. Provider email: OD-15.
+- Domain pengirim wajib SPF, DKIM, dan DMARC. Provider email: Resend (OD-15, [integrations/email.md](../integrations/email.md)).
 
 | Penerima | Notifikasi minimum |
 |---|---|
