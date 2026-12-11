@@ -72,6 +72,14 @@ pnpm --filter @solva/web dev
 `/api`** (server hanya melayani `/health`, bukan `/api/health`), jadi jalankan
 API lebih dulu bila ingin layar admin menampilkan status terhubung.
 
+**Dev server web bind ke `0.0.0.0`, bukan loopback.** Ini wajib bila Anda
+memakai `make up` + Caddy: Caddy berjalan di container dan menjangkau host
+lewat gateway bridge (`host.docker.internal`), bukan `127.0.0.1`, sehingga dev
+server yang hanya listen di loopback membuat semua path non-`/api` di
+`http://localhost:8080` berakhir **502**. Konsekuensinya dev server juga
+terbuka di LAN mesin Anda. Bila Anda tidak memakai Caddy dan ingin loopback
+saja, jalankan dengan `WEB_HOST=127.0.0.1 pnpm --filter @solva/web dev`.
+
 ### Database
 
 `make up` menyalakan PostgreSQL 15 di `127.0.0.1:5432` (user/db `solva`,

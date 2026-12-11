@@ -94,7 +94,10 @@ Langkah ini harus bisa diikuti anggota tim baru tanpa bertanya. Semua perintah
 dijalankan dari root repo, di depan (tidak ada `&`, tidak ada background job).
 
 ```bash
-# 0. Prasyarat: Node >= 20.11, pnpm >= 9.15, Docker + plugin compose.
+# 0. Prasyarat: Node >= 20.11, pnpm >= 9.15, Docker + plugin compose >= 2.20.
+#    Compose >= 2.20 wajib: `depends_on.required: false` (dipakai caddy -> api)
+#    baru dikenal sejak versi itu. Di versi lebih lama, `make up` gagal dengan
+#    "service caddy depends on undefined service api".
 node --version && pnpm --version && docker compose version
 
 # 1. Dependensi — memakai lockfile, bukan resolusi ulang.

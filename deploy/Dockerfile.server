@@ -55,6 +55,15 @@ COPY . .
 # ter-build, jadi build lewat turbo (urut dependensi).
 RUN pnpm build
 
+# Gerbang build-time: pastikan artefak yang akan dijalankan CMD benar-benar ada.
+# Tanpa ini, SERVER_DIR yang salah (atau kosong) baru ketahuan saat container
+# start dengan pesan "Cannot find module" yang tidak menyebut penyebabnya.
+# Gagal di sini = build merah, bukan container yang diam-diam crash-loop.
+RUN test -f "apps/${SERVER_DIR}/dist/index.js" \
+ || { echo "GAGAL: apps/${SERVER_DIR}/dist/index.js tidak ada setelah build." >&2; \
+      echo "SERVER_DIR='${SERVER_DIR}'. Cek build arg / packages/config/workspace-roots.mjs." >&2; \
+      exit 1; }
+
 # ---------------------------------------------------------------------------
 # runtime: hanya artefak yang dibutuhkan, tanpa toolchain build.
 # ---------------------------------------------------------------------------
@@ -62,9 +71,14 @@ FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 WORKDIR /app
 
 ARG SERVER_DIR=api
+# ARG hanya hidup saat build; CMD dieksekusi saat runtime, di mana ARG sudah
+# tidak ada. Tanpa ENV ini, `${SERVER_DIR}` di CMD diekspansi jadi string
+# kosong -> `apps//dist/index.js` -> "Cannot find module". Stage `build` sudah
+# punya baris ini; stage `runtime` sebelumnya terlewat.
 ENV NODE_ENV=development \
     SERVER_HOST=0.0.0.0 \
-    SERVER_PORT=3000
+    SERVER_PORT=3000 \
+    SERVER_DIR=${SERVER_DIR}
 
 # Jalan sebagai non-root.
 RUN groupadd --system --gid 1001 solva \
@@ -84,6 +98,7 @@ USER solva
 # hanya ada satu sumber kebenaran port dan path.
 EXPOSE 3000
 
-# SERVER_DIR di-inline saat build image, jadi perintah start tidak bergantung
-# pada env yang bisa lupa di-set saat `docker run`.
+# SERVER_DIR sekarang tersedia saat runtime lewat ENV di atas, jadi perintah
+# start tidak bergantung pada env yang bisa lupa di-set saat `docker run`.
+# `exec` supaya node menjadi PID 1 dan menerima SIGTERM langsung.
 CMD ["sh", "-c", "exec node apps/${SERVER_DIR}/dist/index.js"]
