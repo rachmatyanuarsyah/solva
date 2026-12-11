@@ -1,0 +1,74 @@
+name: Lockfile bootstrap (sementara)
+
+# SEKALI PAKAI. Workflow ini hanya ada untuk menghasilkan pnpm-lock.yaml
+# sungguhan dari `pnpm install` di runner bersih, lalu meng-commit-nya.
+# Setelah lockfile masuk, workflow ini DIHAPUS dari branch.
+#
+# Kenapa tidak dibuat manual: lockfile 97 KB berisi integrity hash setiap
+# paket. Menyalinnya dengan tangan berisiko satu karakter salah dan seluruh
+# rantai dependensi jadi tidak bisa diverifikasi. `pnpm install` di runner
+# bersih adalah sumber yang paling bisa dipercaya.
+#
+# Idempoten: bila `pnpm install --frozen-lockfile` sudah lolos, tidak ada
+# yang di-commit. Commit yang dibuat GITHUB_TOKEN juga tidak memicu workflow
+# baru, jadi tidak ada loop.
+
+on:
+  push:
+    branches: [r0-04-ci-pipeline]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: r0-04-ci-pipeline
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Cek apakah lockfile sudah sinkron
+        id: check
+        run: |
+          corepack enable
+          corepack prepare --activate
+          pnpm --version
+          if pnpm install --frozen-lockfile; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Lockfile sudah ada dan sinkron - tidak ada yang di-commit."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Lockfile belum ada / tidak sinkron - akan dibuat."
+          fi
+
+      - name: Buat lockfile dengan pnpm install
+        if: steps.check.outputs.skip == 'false'
+        run: pnpm install
+
+      - name: Commit lockfile
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pnpm-lock.yaml
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan."
+            exit 0
+          fi
+          git commit -m "chore: commit pnpm-lock.yaml hasil pnpm install (R0-04)"
+          git push origin HEAD:r0-04-ci-pipeline
+          echo "sha256: $(sha256sum pnpm-lock.yaml)"
+          echo "bytes: $(wc -c < pnpm-lock.yaml)"
