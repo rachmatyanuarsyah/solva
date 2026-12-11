@@ -21,7 +21,7 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-014 | [Larangan backdating posting inventory](0014-larangan-backdating-posting-inventory.md) | Digantikan oleh ADR-017. |
 | ADR-015 | [Storefront SSR dengan framework mapan dan cache HTML](0015-storefront-ssr-dengan-framework-mapan-dan-cache.md) | Diterima |
 | ADR-016 | [PPN modular dengan tax point saat pembayaran](0016-ppn-modular-dengan-tax-point-saat-pembayaran.md) | Diterima |
-| ADR-017 | [Tanggal posting dengan dua pengectualian sempit](0017-tanggal-posting-dengan-dua-pengectualian-sempit.md) | Diterima |
+| ADR-017 | [Tanggal posting dengan dua pengecualian sempit](0017-tanggal-posting-dengan-dua-pengecualian-sempit.md) | Diterima |
 | ADR-018 | [Ongkir sebagai titipan pass-through](0018-ongkir-sebagai-titipan-pass-through.md) | Diterima |
 | ADR-019 | [Control account](0019-control-account.md) | Diterima |
 | ADR-020 | [Topologi deployment](0020-topologi-deployment.md) | Diterima |
@@ -32,3 +32,10 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-025 | [Rekonsiliasi berbasis checkpoint](0025-rekonsiliasi-berbasis-checkpoint.md) | Diterima |
 | ADR-026 | [Pengesahan kebijakan posting dan pajak oleh Owner dengan review agen AI](0026-pengesahan-kebijakan-posting-dan-pajak-oleh-owner.md) | Diterima |
 | ADR-027 | [Greenfield — Solva dibangun dari nol, `aplikasi-aol` diarsipkan sebagai referensi](0027-greenfield-aplikasi-aol-diarsipkan-sebagai-referensi.md) | Diterima |
+| ADR-028 | [Satu tabel `sessions` dengan kolom `audience`, bukan tiga tabel](0028-satu-tabel-sessions-dengan-kolom-audience.md) | Diusulkan |
+| ADR-029 | [RLS dengan `nullif(current_setting(...), '')` dan `SET LOCAL` per transaksi](0029-rls-dengan-nullif-dan-set-local-per-transaksi.md) | Diusulkan |
+| ADR-030 | [Bentuk `idempotency_records` dan alur idempotensi mutation](0030-bentuk-idempotency-records-dan-alur-mutation.md) | Diusulkan |
+| ADR-031 | [Batas registry parameter — definisi terpisah dari nilai, scope eksplisit, validasi data](0031-batas-registry-parameter.md) | Diusulkan |
+| ADR-032 | [Role kustom tidak boleh melebihi role pembuatnya](0032-role-kustom-tidak-boleh-melebihi-pembuatnya.md) | Diusulkan |
+| ADR-033 | [Kode error `INTERNAL_ERROR` dan `RATE_LIMITED` di luar daftar 10.3](0033-kode-error-internal-error-dan-rate-limited.md) | Diusulkan |
+| ADR-034 | [Resolver domain pra-autentikasi memakai `SECURITY DEFINER`](0034-resolver-domain-pra-autentikasi-security-definer.md) | Diusulkan |
