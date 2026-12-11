@@ -43,6 +43,20 @@ idempotency_records(
 `idempotency_key` saja. Dua tenant boleh memakai UUID yang sama; dua operasi
 berbeda pada tenant yang sama juga boleh.
 
+**Kunci idempotensi bersifat tenant-wide, bukan company-scoped.** `company_id`
+ada di record sebagai atribut (untuk audit dan untuk memeriksa bahwa retry
+menyasar company yang sama), tetapi **tidak** menjadi bagian kunci unik. Ini
+disengaja: satu `idempotencyKey` yang sama dipakai ulang pada dua company dalam
+tenant yang sama akan ditolak `IDEMPOTENCY_CONFLICT`, bukan diterima sebagai dua
+operasi berbeda. Alasannya: klien yang mengirim ulang request setelah gagal
+jaringan tidak selalu tahu company mana yang sudah terlanjur diproses, dan
+menerima dua operasi untuk satu key adalah kegagalan yang lebih mahal daripada
+menolak retry yang sah (klien cukup memakai key baru).
+
+Bila kelak ada operasi yang memang sah berulang lintas company dengan key sama,
+kunci harus diperluas menjadi `(tenant_id, company_id, operation, idempotency_key)`
+— dan itu perubahan kontrak yang butuh ADR baru, bukan penafsiran ulang ADR ini.
+
 ### 2. Alur
 
 ```

@@ -36,3 +36,6 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-029 | [RLS dengan `nullif(current_setting(...), '')` dan `SET LOCAL` per transaksi](0029-rls-dengan-nullif-dan-set-local-per-transaksi.md) | Diusulkan |
 | ADR-030 | [Bentuk `idempotency_records` dan alur idempotensi mutation](0030-bentuk-idempotency-records-dan-alur-mutation.md) | Diusulkan |
 | ADR-031 | [Batas registry parameter — definisi terpisah dari nilai, scope eksplisit, validasi data](0031-batas-registry-parameter.md) | Diusulkan |
+| ADR-032 | [Role kustom tidak boleh melebihi role pembuatnya](0032-role-kustom-tidak-boleh-melebihi-pembuatnya.md) | Diusulkan |
+| ADR-033 | [Kode error `INTERNAL_ERROR` dan `RATE_LIMITED` di luar daftar 10.3](0033-kode-error-internal-error-dan-rate-limited.md) | Diusulkan |
+| ADR-034 | [Resolver domain pra-autentikasi memakai `SECURITY DEFINER`](0034-resolver-domain-pra-autentikasi-security-definer.md) | Diusulkan |
