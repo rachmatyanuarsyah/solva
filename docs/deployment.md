@@ -51,6 +51,136 @@ flowchart LR
 - Backup `pg_dump` harian ke Spaces hanya untuk kenyamanan development; ini **bukan** strategi backup production.
 - Saat memori tidak cukup untuk uji tertentu, droplet boleh di-resize sementara tanpa menaikkan disk (agar bisa diturunkan kembali).
 
+#### 13.3.1 Swap 2 GB (WAJIB, sekali per droplet)
+
+Droplet 1 GB tanpa swap akan membunuh proses saat `pnpm build` atau saat
+PostgreSQL + Redis + Caddy berjalan bersamaan. OOM killer tidak memberi pesan
+yang berguna — proses hilang begitu saja. Karena itu swap dibuat **sebelum**
+`make up` pertama.
+
+```bash
+# Sekali saja, butuh sudo. Idempoten: aman dijalankan ulang.
+sudo make swap
+```
+
+Yang dilakukan target itu (bila ingin manual):
+
+```bash
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+# Bertahan setelah reboot:
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+# Droplet kecil: hindari menukar terlalu agresif.
+echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-solva-swap.conf
+sudo sysctl --system
+```
+
+Verifikasi:
+
+```bash
+swapon --show      # harus menampilkan /swapfile 2G
+free -h            # baris Swap: total 2,0Gi
+```
+
+Catatan jujur: swap membuat droplet **tidak mati**, bukan membuatnya cepat.
+Bila `free -h` menunjukkan swap terpakai terus-menerus, itu tanda droplet sudah
+di ambang batas — lihat pemicu naik kelas di 13.9.
+
+#### 13.3.2 Menyalakan lingkungan dari nol
+
+Langkah ini harus bisa diikuti anggota tim baru tanpa bertanya. Semua perintah
+dijalankan dari root repo, di depan (tidak ada `&`, tidak ada background job).
+
+```bash
+# 0. Prasyarat: Node >= 20.11, pnpm >= 9.15, Docker + plugin compose.
+node --version && pnpm --version && docker compose version
+
+# 1. Dependensi — memakai lockfile, bukan resolusi ulang.
+corepack enable && corepack prepare --activate
+pnpm install --frozen-lockfile
+
+# 2. Variabel lingkungan. .env TIDAK pernah di-commit.
+cp .env.example .env
+#    Ganti SESSION_SECRET sebelum lingkungan dipakai bersama.
+
+# 3. Infrastruktur: PostgreSQL 15 + Redis + Caddy.
+make up
+#    -> PostgreSQL 127.0.0.1:5432, Redis 127.0.0.1:6379, Caddy :8080
+
+# 4. Build paket & aplikasi.
+pnpm build
+
+# 5. Jalankan server + web di terminal ini.
+make dev
+#    -> api  http://127.0.0.1:3000
+#    -> web  http://127.0.0.1:5173
+
+# 6. Bukti sehat, di terminal lain.
+make health
+#    -> GET http://127.0.0.1:3000/health -> 200
+```
+
+`make up` hanya menyalakan infrastruktur; aplikasi berjalan di host lewat
+`make dev` supaya perubahan kode langsung terlihat. Bila ingin server ikut di
+dalam compose: `make up-app` (profil `app`).
+
+**Migration belum ada.** `make migrate` sengaja gagal dengan pesan jelas:
+schema R0 dimiliki R0-06 (Data Engineer). Tidak ada schema karangan di sini.
+
+#### 13.3.3 Batas memori yang dipasang
+
+| Layanan | Batas | Alasan |
+|---|---|---|
+| postgres | 384 MB | `shared_buffers` 128 MB + `max_connections` 20 |
+| redis | 128 MB | `maxmemory` 64 MB + overhead; `noeviction` karena menyimpan antrean BullMQ |
+| caddy | 96 MB | reverse proxy, tanpa TLS di dev |
+| api | 256 MB | server Node tanpa worker |
+
+Total batas ±864 MB. Tanpa batas ini satu container bisa menghabiskan seluruh
+RAM droplet dan memicu OOM pada container lain.
+
+#### 13.3.4 Nama folder server (`apps/api` vs `apps/server`)
+
+Blueprint §7.3 menamai container server `apps/server`; scaffold R0-03 memakai
+`apps/api`. **Keputusan itu milik Principal Architect dan belum diambil.**
+
+Supaya keputusan itu murah, nama folder hanya ditulis di **satu** tempat:
+
+```
+packages/config/workspace-roots.mjs   ->  export const server = 'api';
+```
+
+Dibaca oleh: `.github/workflows/ci.yml`, `Makefile`, `docker-compose.yml`
+(lewat `SOLVA_SERVER_DIR`), dan `deploy/Dockerfile.server` (lewat build arg).
+`make check` + job `lint` di CI gagal bila `workspace-roots.mjs` dan default
+compose berbeda pendapat.
+
+Rename yang sudah diuji (build + `GET /health` 200 tetap hijau):
+
+```bash
+sed -i "s/export const server = 'api';/export const server = 'server';/" \
+  packages/config/workspace-roots.mjs
+git mv apps/api apps/server
+# ubah default SOLVA_SERVER_DIR di docker-compose.yml menjadi 'server'
+make check && pnpm build && make health
+```
+
+#### 13.3.5 Caddy di development
+
+Satu pintu masuk `http://localhost:8080`:
+
+| Path | Diteruskan ke | Catatan |
+|---|---|---|
+| `/health`, `/healthz` | api | tanpa prefiks |
+| `/api/*` | api | prefiks `/api` **dilepas** |
+| `*` | web (Vite di host) | WebSocket HMR ikut |
+
+Pelepasan prefiks `/api` sama dengan proxy Vite (`apps/web/vite.config.ts`),
+jadi perilaku browser dan `curl` tidak berbeda. Server hanya melayani `/health`,
+bukan `/api/health`.
+
 ### 13.4 CI/CD dan rilis
 
 - CI (mis. GitHub Actions): lint, typecheck, unit test, integration test dengan PostgreSQL nyata, schema lint (9.8), build image, push ke container registry.
