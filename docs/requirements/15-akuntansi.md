@@ -13,7 +13,7 @@
 | FR-115 | Periode `OPEN`/`CLOSING`/`CLOSED` dan period close dengan rekonsiliasi | Must | R1b |
 | FR-116 | Laporan subledger: deposit customer, titipan ongkir, AP terbuka (R1a); GRNI dan refund payable (R1b) | Must | R1a |
 | FR-117 | P&L, Balance Sheet, aging AR/AP | Should | R2 |
-| FR-118 | Adapter Accurate Online / Mekari Jurnal | Should | R3 |
+| FR-118 | Adapter Accurate Online (R3) / Mekari Jurnal (sebelum SaaS GA); OD-21 | Should | R3 |
 | FR-119 | Ekspor jurnal dan GL untuk akuntan (CSV/Excel) | Must | R1a |
 | FR-120 | Rekonsiliasi bank otomatis | Could | R6 |
 | FR-142 | Intercompany dan konsolidasi | Could | R6 |
