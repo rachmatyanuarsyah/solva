@@ -6,10 +6,10 @@ Platform commerce + operasi bisnis multi-tenant. Monorepo pnpm + Turborepo.
 
 ## Prasyarat
 
-| Alat       | Versi                                           |
-| ---------- | ----------------------------------------------- |
-| Node.js    | ≥ 20.11 (`.nvmrc` → 20)                         |
-| pnpm       | ≥ 9.15 (`packageManager` → 9.15.4)              |
+| Alat       | Versi                                        |
+| ---------- | -------------------------------------------- |
+| Node.js    | ≥ 20.11 (`.nvmrc` → 20)                      |
+| pnpm       | ≥ 9.15 (`packageManager` → 9.15.4)           |
 | PostgreSQL | ≥ 15 — **hanya** bila menjalankan `packages/db` |
 
 `pnpm` diaktifkan lewat Corepack (sudah ikut Node 20):
@@ -32,6 +32,11 @@ cp .env.example .env
 pnpm build
 ```
 
+`.env` **wajib ada** sebelum menjalankan server. `pnpm --filter @solva/api start`
+memuatnya lewat `node --env-file=../../.env`, dan Node berhenti dengan
+`node: ../../.env: not found` bila berkas itu belum disalin. Ini disengaja:
+lebih baik gagal lantang daripada diam-diam memakai port/database default.
+
 ### Server API
 
 ```bash
@@ -48,20 +53,33 @@ pnpm --filter @solva/web dev
 # → http://127.0.0.1:5173
 ```
 
-`vite.config.ts` mem-proxy `/api` ke `API_BASE_URL`, jadi jalankan API lebih dulu
-bila ingin layar admin menampilkan status terhubung.
+`vite.config.ts` mem-proxy `/api` ke `API_BASE_URL` **dan melepas prefiks
+`/api`** (server hanya melayani `/health`, bukan `/api/health`), jadi jalankan
+API lebih dulu bila ingin layar admin menampilkan status terhubung.
+
+## Uji
+
+```bash
+pnpm test                          # semua paket
+pnpm --filter @solva/shared test   # hanya utilitas bersama
+```
+
+Test memakai test runner bawaan Node (`node --test`) — tanpa dependency test
+tambahan. `packages/shared` mengompilasi `src` + `tests` ke `.test-dist/` lalu
+menjalankannya.
 
 ## Perintah root
 
-| Perintah            | Isi                                                   |
-| ------------------- | ----------------------------------------------------- |
-| `pnpm install`      | Pasang seluruh workspace                              |
-| `pnpm build`        | Build semua paket & aplikasi (Turbo, urut dependensi) |
-| `pnpm typecheck`    | `tsc --noEmit` di semua paket                         |
-| `pnpm lint`         | ESLint di semua paket (`--max-warnings=0`)            |
-| `pnpm format`       | Prettier `--write`                                    |
-| `pnpm format:check` | Prettier `--check`                                    |
-| `pnpm clean`        | Hapus `dist/` dan cache Turbo                         |
+| Perintah            | Isi                                                          |
+| ------------------- | ------------------------------------------------------------ |
+| `pnpm install`      | Pasang seluruh workspace                                     |
+| `pnpm build`        | Build semua paket & aplikasi (Turbo, urut dependensi)        |
+| `pnpm typecheck`    | `tsc --noEmit` di semua paket                                |
+| `pnpm test`         | Test di semua paket yang punya script `test`                 |
+| `pnpm lint`         | ESLint di semua paket (`--max-warnings=0`)                   |
+| `pnpm format`       | Prettier `--write`                                           |
+| `pnpm format:check` | Prettier `--check`                                           |
+| `pnpm clean`        | Hapus `dist/` dan cache Turbo                                |
 
 Semua perintah berjalan di depan (tidak ada background process, tidak ada `&`).
 
@@ -85,7 +103,8 @@ Pemetaan ke blueprint §7.3 dan `AGENTS.md` §7 ada di
   `noUnusedLocals`. Base ada di `packages/config/tsconfig/base.json`.
 - **Batas publik tanpa `any`** — dijaga `@typescript-eslint/no-explicit-any: error`.
 - **Nominal uang adalah `string`**, bukan `number` (ADR-011); operasi lewat
-  `addMoney` di `@solva/shared`.
+  `addMoney` di `@solva/shared`. Batas penyimpanan `NUMERIC(19,4)` dijaga
+  `MAX_SCALED_INTEGER` — nilai di luarnya melempar `RangeError`.
 - **ESM** (`"type": "module"`), import relatif memakai ekstensi `.js`.
 - **Tidak ada koneksi database saat modul diimpor** — `createDb()` dipanggil eksplisit.
 
@@ -93,13 +112,13 @@ Pemetaan ke blueprint §7.3 dan `AGENTS.md` §7 ada di
 
 Scaffold ini **tidak** menyentuh area wajib-review manusia:
 
-| Area                              | Task pemilik          |
-| --------------------------------- | --------------------- |
-| Migration / schema                | R0-06 (Data Engineer) |
-| Schema lint                       | R0-07                 |
-| Auth / identity                   | R0-09, R0-10          |
-| Isolasi tenant (RLS, FK komposit) | R0-08                 |
-| Posting inventory / akuntansi     | R1                    |
+| Area                                | Task pemilik          |
+| ----------------------------------- | --------------------- |
+| Migration / schema                  | R0-06 (Data Engineer) |
+| Schema lint                         | R0-07                 |
+| Auth / identity                     | R0-09, R0-10          |
+| Isolasi tenant (RLS, FK komposit)   | R0-08                 |
+| Posting inventory / akuntansi       | R1                    |
 
 `packages/db/src/schema/` sengaja kosong. Tidak ada secret, tidak ada data
 customer nyata, tidak ada akses production.

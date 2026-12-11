@@ -18,10 +18,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
     "lint": "eslint . --max-warnings=0",
-    "clean": "rm -rf dist .turbo"
+    "clean": "rm -rf dist .test-dist .turbo"
   },
   "devDependencies": {
+    "@types/node": "^22.10.5",
     "typescript": "^5.7.3"
   }
 }

@@ -2,7 +2,7 @@
  * Titik masuk server Solva.
  *
  * R0-03 hanya menyediakan kerangka: satu HTTP server tanpa dependency runtime
- * pihak ketiga, dengan endpoint kesehatan. Router tRPC dan keenam jenis
+ * pihak ketiga, dengan endpoint kesehatan. Router tRPC dan keena jenis
  * procedure (`docs/contracts/r0/03-kontrak-trpc.md`) dibangun di R0-09/R0-13.
  *
  * Tidak ada koneksi database yang dibuat saat modul diimpor; `createDb()`
@@ -10,6 +10,7 @@
  */
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { SOLVA_RELEASE, SOLVA_VERSION } from '@solva/shared';
 
 export interface ApiConfig {
@@ -66,16 +67,41 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 }
 
 export function createApiServer(config: ApiConfig = loadApiConfig()): Server {
-  return createServer(handleRequest).listen(config.port, config.host);
+  const server = createServer(handleRequest);
+
+  // Tanpa handler ini, `EADDRINUSE` (dan kegagalan listen lain) muncul sebagai
+  // stack mentah yang tidak bisa dibaca operator.
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    const detail =
+      error.code === 'EADDRINUSE'
+        ? `port ${config.port} sudah dipakai proses lain`
+        : (error.message ?? String(error));
+    process.stderr.write(`solva api gagal start: ${detail}\n`);
+    process.exitCode = 1;
+  });
+
+  return server.listen(config.port, config.host);
 }
 
+/** Dipanggil hanya setelah socket benar-benar listening. */
+export function announceListening(server: Server, config: ApiConfig): void {
+  server.once('listening', () => {
+    process.stdout.write(`solva api siap di http://${config.host}:${config.port}\n`);
+  });
+}
+
+/**
+ * `pathToFileURL` dipakai, bukan `file://${process.argv[1]}`: bentuk string
+ * gagal senyap pada path berspasi, non-ASCII, atau Windows (server tidak
+ * pernah start, tanpa error).
+ */
 const isEntrypoint =
-  process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
   const config = loadApiConfig();
   const server = createApiServer(config);
-  process.stdout.write(`solva api siap di http://${config.host}:${config.port}\n`);
+  announceListening(server, config);
 
   const shutdown = (signal: string): void => {
     process.stdout.write(`menerima ${signal}, menutup server\n`);
