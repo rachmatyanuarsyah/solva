@@ -9,7 +9,9 @@
 | Status | Jumlah | ID |
 |---|---|---|
 | Diputuskan di kontrak (perlu dikunci ADR R0-02) | 7 | DEF-02, DEF-03, DEF-05, DEF-07, DEF-08, DEF-11, DEF-13 |
-| Butuh keputusan PM/Owner | 8 | DEF-01, DEF-04, DEF-09, DEF-12, DEF-14, DEF-15, DEF-16, DEF-17 |
+| **Diputuskan reviewer 2026-12-11** | 2 | DEF-14 (ADR-0032), DEF-15 (katalog disahkan) |
+| **Diselesaikan di revisi kontrak** | 1 | DEF-18 (ADR-0033) |
+| Butuh keputusan PM/Owner | 6 | DEF-01, DEF-04, DEF-09, DEF-12, DEF-16, DEF-17 |
 | Diselesaikan di task lain | 2 | DEF-06, DEF-10 |
 
 ---
@@ -210,7 +212,7 @@
 
 **Usulan:** pemberi role hanya bisa memberikan permission yang **ia miliki pada scope yang sama atau lebih luas**. Ditegakkan di `rbac.role.create`/`rbac.assignment.grant`.
 
-**Butuh:** keputusan PM/Owner. Bila tidak dibatasi, R0-10 harus mendokumentasikan risiko ini secara eksplisit.
+**Butuh:** ~~keputusan PM/Owner~~ **DIPUTUSKAN 2026-12-11 oleh Backend Architect: tidak boleh.** Dikunci di ADR-0032 dengan lima batas (dua titik penegakan, perbandingan `(permission_key, scope)`, `OWNER` hanya untuk tenant sendiri, tanpa kaskade surut, role sistem tidak bisa diubah non-`OWNER`). Penegakan di R0-10; uji P-09/P-10/P-11.
 
 ---
 
@@ -224,7 +226,7 @@
 
 **Usulan:** sahkan `05-matriks-permission.md` §2 sebagai bagian blueprint (Bagian 3.1.2 atau lampiran baru), atau sebagai ADR.
 
-**Butuh:** keputusan PM. Ini yang paling berdampak jangka panjang dari 17 temuan.
+**Butuh:** ~~keputusan PM~~ **DISAHKAN 2026-12-11 oleh Backend Architect sebagai baseline R0**, bersyarat setelah B2 + M2 selesai — keduanya selesai di revisi ini. Katalog §2 menjadi sumber kebenaran tunggal dan materialisasi sebagai tabel `permissions` (M2), sehingga key baru wajib lewat registry + ADR.
 
 ---
 
@@ -261,5 +263,19 @@
 Setiap DEF di atas menjadi satu issue `doc-defect` dengan label `r0`, `contract`, dan `blocker` bila menyentuh R0-15/R0-17. Isi issue: ID DEF, kutipan dokumen, masalah, usulan, dampak bila tidak diputuskan.
 
 **Blocker R0-15:** DEF-01, DEF-04, DEF-05.
-**Blocker R0-17:** DEF-01, DEF-14, DEF-15.
-**Blocker R0-10:** DEF-14, DEF-15, DEF-16, DEF-17.
+**Blocker R0-17:** DEF-01.
+**Blocker R0-10:** DEF-16, DEF-17.
+
+---
+
+## DEF-18 · 10.3 tidak punya kode catch-all maupun kode rate limit
+
+**Dokumen:** 10.3 menetapkan daftar kode error sebagai sumber kebenaran. Daftar itu tidak memuat kode untuk exception tak tertangani, dan tidak memuat kode untuk rate limit — padahal arsitektur menyatakan rate limit pada `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode`.
+
+**Masalah:** tanpa catch-all, exception tak terduga dipetakan ke kode yang salah makna (mis. `VALIDATION_FAILED`), dan klien menanganinya dengan cara yang salah. Tanpa kode rate limit, klien tidak tahu harus menunggu dan mencoba lagi segera — memperparah limit.
+
+**Dampak:** setiap procedure R0; khususnya R0-09 (auth).
+
+**Usulan:** tambahkan `INTERNAL_ERROR` (500) dan `RATE_LIMITED` (429) ke 10.3.
+
+**Status:** **diselesaikan di revisi kontrak** — ditambahkan ke `03-kontrak-trpc.md` §5 dan dikunci di ADR-0033. Karena 10.3 adalah sumber kebenaran, ADR-0033 perlu disetujui agar blueprint ikut diperbarui.

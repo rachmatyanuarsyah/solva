@@ -140,3 +140,53 @@ sed 's/--> statement-breakpoint//' out/0000_r0_contract.sql | psql -d solva_r0 -
 ```
 
 Semua langkah di atas dijalankan di sandbox dengan data sintetis. Tidak ada kredensial, tidak ada data customer nyata.
+
+---
+
+## 9. Verifikasi revisi (2026-12-11, setelah review Backend Architect)
+
+Revisi menutup B1–B3 dan M1–M3. Semua uji di bawah dijalankan pada **database baru** (`dropdb && createdb`), bukan database yang sudah terpakai — supaya tidak ada noise "already exists" yang menyamarkan hasil.
+
+### 9.1 Kompilasi & generate
+
+| Langkah | Hasil |
+|---|---|
+| `tsc --strict --noEmit` | **0 error** |
+| `drizzle-kit generate` | **30 tabel** (29 + `permissions`) |
+| Terapkan ke PostgreSQL 15.20 | **exit 0**, 30 tabel di `public` |
+
+### 9.2 Uji negatif — hasil run bersih
+
+| ID | Uji | Hasil | Bukti |
+|---|---|---|---|
+| **S-01** | Dua assignment `TENANT` identik | **DITOLAK** | `duplicate key value violates unique constraint "role_assignments_active_uq"` — `Key (tenant_id, company_id, user_id, role_id, scope_type, branch_id, warehouse_id)=(…b1, null, …d1, …e1, TENANT, null, null) already exists` |
+| **S-02** | Setelah satu dicabut, insert baru | **DITERIMA** | `UPDATE 1` + `INSERT 0 1` — index partial bekerja |
+| **S-03** | `platform.tenant.provision` ke role tenant | **DITOLAK** | `permission platform.tenant.provision bersifat platform-only dan tidak sah di role tenant` (trigger `role_permissions_platform_guard`) |
+| **S-04** | `permission_key` tidak terdaftar | **DITOLAK** | `violates foreign key constraint "role_permissions_permission_key_permissions_key_fk"` — `Key (permission_key)=(ghost.permission) is not present in table "permissions"` |
+| **S-04b** | Permission sah | **DITERIMA** | `INSERT 0 1` |
+| **S-05** | Scope `BRANCH` menunjuk cabang company lain | **DITOLAK** | `violates foreign key constraint "role_assignments_branch_fk"` — `Key (tenant_id, company_id, branch_id)=(…b1, …c1, …f2) is not present in table "branches"` |
+| **S-05b** | Scope `BRANCH` cabang sendiri | **DITERIMA** | `INSERT 0 1` |
+| **S-05c** | Scope `BRANCH` tanpa `branch_id` | **DITOLAK** | `violates check constraint "role_assignments_branch_ck"` |
+| **S-06** | Resolver host tak dikenal | **0 baris** | — |
+| **S-07** | Resolver host `ACTIVE` | **1 baris** | empat kolom, tidak ada `SELECT *` |
+| **S-08** | `UPDATE audit_logs` | **BERHASIL (celah)** | `action` berubah menjadi `tampered` — trigger append-only **belum ada**, wajib R0-06 |
+
+S-08 sengaja dijalankan untuk membuktikan celahnya masih terbuka. Ini bukan regresi: trigger append-only memang di luar lingkup R0-01 dan sudah tercatat di §5.
+
+### 9.3 Pemeriksaan silang katalog permission (B2)
+
+Diperiksa secara programatik dari `05-matriks-permission.md`:
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Key di §3.2 yang tidak ada di §2 | **0** |
+| Key di §5 yang tidak ada di §2 | **0** |
+| Wildcard `platform.*` sebagai entri katalog | **0** (hanya tersisa di kalimat aturan yang melarangnya) |
+| Notasi singkat (`a.b` / `.c`) di §2 | **0** |
+| 14 key yang disebut reviewer | **semua ada di §2** |
+
+### 9.4 Yang masih belum diverifikasi
+
+- Trigger append-only, scope guard, fiscal-year lock — **belum ada**, R0-06.
+- RLS diuji ulang pada revisi ini? **Tidak** — tidak ada perubahan pada policy; hasil 6/6 di §6 tetap berlaku.
+- `SECURITY DEFINER` diuji sebagai role non-superuser? **Belum** — S-06/S-07 dijalankan sebagai `postgres`. R0-17 wajib mengulang sebagai `app_rw`.
