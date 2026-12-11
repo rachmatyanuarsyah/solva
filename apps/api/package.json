@@ -1,0 +1,23 @@
+{
+  "name": "@solva/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Server Solva: HTTP + tRPC (procedure menyusul R0-09/R0-13)",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "start": "node dist/index.js",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@solva/db": "workspace:*",
+    "@solva/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3"
+  }
+}
