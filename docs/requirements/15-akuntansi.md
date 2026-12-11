@@ -1,5 +1,5 @@
 # Kebutuhan 3.1.15 Akuntansi
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: FR dan aturan normatif Akuntansi
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: FR dan aturan normatif Akuntansi
 
 #### 3.1.15 Akuntansi
 
@@ -115,16 +115,16 @@ Module state, kredensial OAuth/API, mapping akun dan master, sync job, status ke
 
 ##### 3.1.15.11 Release gate akuntansi
 
-Pengesahan kebijakan posting dan COA template dilakukan **bertahap** (OD-04). Pengesahan internal dicatat **per company** di `company_policy_approvals`; review akuntan dicatat **per versi kebijakan** di `posting_policy_versions.review_status` (`NOT_REVIEWED`, `ACCOUNTANT_REVIEWED`), karena satu versi kebijakan berlaku untuk semua tenant. Di deployment production, checkout dan posting `SYSTEM` pada company yang belum memiliki pengesahan internal untuk versi kebijakan aktif ditolak `POLICY_APPROVAL_REQUIRED`.
+Pengesahan kebijakan posting dan COA template dilakukan **bertahap** (OD-04, diubah v.1.1; ADR-026). Pengesahan internal dicatat **per company** di `company_policy_approvals`; review akuntan dicatat **per versi kebijakan** di `posting_policy_versions.review_status` (`NOT_REVIEWED`, `ACCOUNTANT_REVIEWED`), karena satu versi kebijakan berlaku untuk semua tenant. Di deployment production, checkout dan posting `SYSTEM` pada company yang belum memiliki pengesahan internal untuk versi kebijakan aktif ditolak `POLICY_APPROVAL_REQUIRED`.
 
 | Tahap | Siapa | Syarat | Membuka |
 |---|---|---|---|
-| **Pengesahan internal** | Owner atau Finance company tenant pertama | Checklist Lampiran C lengkap; test akuntansi R1a di 17.3 lulus; COA template Lampiran B ditinjau | Transaksi nyata R1a untuk company **non-PKP** milik tenant pertama |
-| **Review akuntan** (sekali per versi kebijakan, bukan pendampingan rutin) | Akuntan yang ditunjuk pemilik produk | Memeriksa kebijakan posting, COA template, contoh jurnal Lampiran C, dan perilaku WAC pada posting cut-off; hasil dan nama pemeriksa dicatat | Lihat pemicu di bawah |
+| **Pengesahan internal** | Owner company, dibantu staf Finance; review agen AI sebagai bahan | Checklist Lampiran C lengkap; laporan review agen AI atas kebijakan posting dan COA (Lampiran C.2) dilampirkan; test akuntansi di 17.3 lulus | Transaksi nyata untuk company milik tenant pertama, termasuk laporan keuangan tahunan, SPT, pengajuan kredit, dan pelaporan ke investor |
+| **Review akuntan** (sekali per versi kebijakan, bukan pendampingan rutin) | Akuntan yang ditunjuk pemilik produk | Memeriksa cakupan Lampiran C.2; hasil dan nama pemeriksa dicatat | Provisioning tenant selain tenant pertama |
 
-Review akuntan **wajib selesai sebelum** salah satu pemicu berikut, dan sistem menegakkannya:
-1. Aktivasi `tax.vat` pada company mana pun → ditolak `TAX_ACTIVATION_INCOMPLETE` bila versi kebijakan aktif belum `ACCOUNTANT_REVIEWED`. Untuk company PKP, profil pajak juga dikonfirmasi konsultan pajak (OD-11).
-2. Provisioning tenant selain tenant pertama → ditolak `POLICY_REVIEW_REQUIRED`, karena kebijakan posting berlaku untuk semua tenant.
-3. Laporan keuangan tahunan pertama atau SPT Tahunan → laporan P&L/Balance Sheet [R2] menampilkan banner "Kebijakan posting belum direview akuntan" sampai status `ACCOUNTANT_REVIEWED`; sebelum R2, kewajiban ini dipantau Owner lewat dashboard.
+Penegakan oleh sistem:
+1. **Provisioning tenant selain tenant pertama** → ditolak `POLICY_REVIEW_REQUIRED` bila versi kebijakan aktif belum `ACCOUNTANT_REVIEWED`, karena kebijakan posting berlaku untuk pembukuan tenant lain. Ini satu-satunya pemicu yang mewajibkan review akuntan.
+2. **Aktivasi `tax.vat`** → mengikuti syarat 3.1.7.2 (profil pajak disahkan Owner dan Finance dengan rujukan peraturan). Status `ACCOUNTANT_REVIEWED` **tidak** disyaratkan.
+3. **Laporan P&L/Balance Sheet [R2]** pada versi kebijakan yang belum `ACCOUNTANT_REVIEWED` menampilkan label informatif "Kebijakan posting disahkan Owner; belum direview akuntan". Label tidak memblokir laporan maupun ekspor.
 
-Setiap versi kebijakan baru memerlukan pengesahan internal ulang per company dan review akuntan ulang. Test debit-kredit seluruh peristiwa rilis, reversal, event duplikat, rekonsiliasi control account, dan refund wajib lulus untuk setiap tahap (17.3).
+Laporan review agen AI adalah bahan pengesahan, bukan pengesahan itu sendiri: keputusan dan tanggung jawab ada pada Owner. Setiap versi kebijakan baru memerlukan pengesahan internal ulang per company, dan review akuntan ulang hanya bila sudah ada tenant selain tenant pertama. Test debit-kredit seluruh peristiwa rilis, reversal, event duplikat, rekonsiliasi control account, dan refund wajib lulus untuk setiap tahap (17.3).

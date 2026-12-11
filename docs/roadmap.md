@@ -1,5 +1,5 @@
 # Roadmap, Acceptance, dan Risiko
-> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1 · Sumber kebenaran untuk: fase rilis, urutan, kriteria selesai, acceptance test, DoR/DoD, panduan kontraktor, risiko
+> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: fase rilis, urutan, kriteria selesai, acceptance test, DoR/DoD, panduan kontraktor, risiko
 
 ## 17. Roadmap & Risiko
 
@@ -21,7 +21,7 @@
 1. R0: tenancy + identity → registry modul/parameter → outbox/idempotency → mesin pajak nol → schema lint.
 2. R1a vertical slice: katalog → price list → storefront + resolver + cache → checkout + reservasi → pembayaran manual + notifikasi → fulfillment/handover (inventory issue, costing, invoice, jurnal) → saldo awal → rekonsiliasi → analytics server-side → SEO QA.
 3. R1b: supplier bill + baris kurir → transfer `IN_TRANSIT` → retur/credit note → modul PPN + ekspor faktur → period close + R-10 → console platform + entitlement.
-4. R3 memerlukan OD-07/OD-08; aktivasi pajak R1b memerlukan OD-11 dan review akuntan; go-live R1a memerlukan pengesahan internal (OD-04, 3.1.15.11).
+4. R3 memerlukan OD-07/OD-08; aktivasi pajak R1b memerlukan profil pajak yang disahkan sesuai 3.1.7.8; SaaS GA (tenant kedua) memerlukan review akuntan; go-live R1a memerlukan pengesahan internal (OD-04, 3.1.15.11).
 
 ### 17.3 Kriteria selesai per rilis
 
@@ -47,7 +47,7 @@ Seluruh test dijalankan di CI terhadap PostgreSQL nyata. **[K]** = kritis; rilis
 - [K] Handover adalah satu-satunya titik issue: movement, cost snapshot, invoice, dan jurnal P-02/P-03 terbentuk dalam satu transaksi; kegagalan di tengah tidak meninggalkan sisa (US-010).
 - Shipment manual otomatis `DELIVERED` (`ASSUMED`) sesuai parameter; order menjadi `COMPLETED`.
 - Titipan ongkir: P-01 mengkredit `SHIPPING_PASS_THROUGH`; refund pembatalan sebelum `BOOKED` mendebitnya (S-03); tagihan kurir menutup titipan order, kelebihan tagihan ke `SHIPPING_EXPENSE_SELLER`, sisa titipan ke `SHIPPING_PASS_THROUGH_SURPLUS`; contoh Lampiran C.3 tereproduksi tepat.
-- [K] Checkout dan posting ditolak `POLICY_APPROVAL_REQUIRED` pada company production tanpa pengesahan internal; aktivasi `tax.vat` dan provisioning tenant kedua ditolak sebelum `ACCOUNTANT_REVIEWED`.
+- [K] Checkout dan posting ditolak `POLICY_APPROVAL_REQUIRED` pada company production tanpa pengesahan internal; provisioning tenant kedua ditolak sebelum `ACCOUNTANT_REVIEWED`; aktivasi `tax.vat` ditolak bila profil pajak tanpa rujukan peraturan atau pengesahan Owner.
 - [K] Saldo awal terposting sekali ke tanggal cut-over dan ditolak bila sudah ada transaksi operasional (US-016).
 - [K] Jurnal manual ke control account ditolak `CONTROL_ACCOUNT_LOCKED`.
 - [K] Setiap jurnal seimbang, company-scoped, dan source posting key mencegah duplikasi.
@@ -69,7 +69,7 @@ Seluruh test dijalankan di CI terhadap PostgreSQL nyata. **[K]** = kritis; rilis
 - Break-glass memerlukan dua operator berbeda dan tercatat di audit tenant.
 - Impor mutasi bank idempotent; usulan pencocokan tidak mengubah status tanpa konfirmasi admin.
 
-**R2–R6:** acceptance rinci disusun sebagai bagian Definition of Ready modul. Minimal: approval harga tidak memublikasikan harga sebelum disetujui (R2); landed cost membagi persediaan vs COGS sesuai 3.1.14.9 (R2); kegagalan provider tidak membatalkan transaksi internal dan kredensial tidak pernah dikembalikan ke klien (R3).
+**R2–R6:** acceptance rinci disusun sebagai bagian Definition of Ready modul. Minimal: approval harga tidak memublikasikan harga sebelum disetujui (R2); landed cost membagi persediaan vs COGS sesuai 3.1.14.9, memakai dasar alokasi per jenis biaya dengan fallback `VALUE` dan jumlah alokasi tepat sama dengan nilai biaya (R2); kegagalan provider tidak membatalkan transaksi internal dan kredensial tidak pernah dikembalikan ke klien (R3).
 
 ### 17.4 Acceptance test
 
@@ -138,7 +138,7 @@ Test dijalankan di CI terhadap PostgreSQL nyata (bukan mock). **R1a:** AT-INV-01
 | RK-02 | Capability plan RajaOngkir berbeda | Tarif/tracking tidak tersedia | Capability flag; fallback flat rate |
 | RK-03 | Bukti transfer palsu | Fraud | Checklist, hash duplikat, audit; mode `ADD_1_999` dengan impor mutasi |
 | RK-04 | Race condition stok | Oversell | Reservasi atomik dengan row lock |
-| RK-05 | Kebijakan posting/pajak salah | Laporan dan SPT keliru | Kebijakan berversi; pengesahan internal untuk R1a; review akuntan wajib sebelum PPN, tenant kedua, dan laporan tahunan; konsultan pajak untuk PKP |
+| RK-05 | Kebijakan posting/pajak salah | Laporan dan SPT keliru | Kebijakan berversi; pengesahan Owner dengan review agen AI dan checklist; rujukan peraturan wajib di profil pajak; review akuntan wajib sebelum tenant kedua; konsultan pajak opsional |
 | RK-06 | Salah routing domain | Order ke company lain | FK komposit, resolver dari `storefronts`, test kritis |
 | RK-07 | Bot menahan stok | Kehilangan penjualan | Batas checkout, captcha, alert |
 | RK-08 | Verifikasi admin lambat | Pelanggan kecewa, stok tertahan | SLA review, notifikasi, impor mutasi |
@@ -148,4 +148,4 @@ Test dijalankan di CI terhadap PostgreSQL nyata (bukan mock). **R1a:** AT-INV-01
 | RK-12 | Data iklan salah | Budget iklan salah alokasi | `purchase` server-side saat pembayaran terverifikasi |
 | RK-13 | Ketidakpatuhan UU PDP | Sanksi, reputasi | DPA, klasifikasi data, runbook insiden, review legal |
 | RK-14 | Retur pasca-handover selama R1a ditangani di luar platform | Selisih stok/jurnal sementara | Pencatatan manual terkontrol; R1b diprioritaskan setelah R1a |
-| RK-15 | Penilaian agen/prinsipal ongkir berbeda dari asumsi, terutama dengan tarif flat | Restatement pendapatan | Review akuntan (3.1.15.11); laporan selisih ongkir per bulan; tarif aktual kurir di R3 |
+| RK-15 | Penilaian agen/prinsipal ongkir berbeda dari asumsi, terutama dengan tarif flat | Restatement pendapatan | Review agen AI + Owner (3.1.15.11), akuntan sebelum tenant kedua; laporan selisih ongkir per bulan; tarif aktual kurir di R3 |

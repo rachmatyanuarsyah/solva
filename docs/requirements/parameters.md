@@ -1,5 +1,5 @@
 # Registry Parameter Konfigurasi
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: parameter yang dapat dikonfigurasi tenant/company/storefront
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: parameter yang dapat dikonfigurasi tenant/company/storefront
 
 ### 3.3 Registry parameter konfigurasi
 
@@ -38,5 +38,6 @@ Hanya parameter berikut yang dapat dikonfigurasi. Field entitas (mis. `pricing_r
 | `transfer.in_transit_aging_alert_days` | Company | 14 | 1–365 | R1b | 3.1.12.9 |
 | `purchasing.over_receipt_tolerance_pct` | Company | 0 | 0–20 | R1a | 3.1.13.1 |
 | `accounting.manual_journal_requires_approval` | Company | `true` | Boolean | R1a | 3.1.15.2 |
-| `landed_cost.allocation_basis` | Company | `VALUE` | `VALUE`, `QUANTITY`, `WEIGHT` | R2 | 3.1.14.9 |
+| `landed_cost.allocation_basis` | Company | `VALUE` | `VALUE`, `QUANTITY`, `WEIGHT`; dipakai untuk jenis biaya yang tidak ada di peta per jenis biaya | R2 | 3.1.14.9 |
+| `landed_cost.allocation_basis_by_cost_type` | Company | Ongkos angkut pembelian → `WEIGHT`; bea masuk → `VALUE`; asuransi pengiriman → `VALUE` | Peta jenis biaya → `VALUE`/`QUANTITY`/`WEIGHT`; hanya untuk jenis di `landed_cost.capitalizable_cost_types` | R2 | 3.1.14.9 |
 | `landed_cost.capitalizable_cost_types` | Company | Ongkos angkut pembelian, bea masuk, asuransi pengiriman | Subset jenis biaya sistem | R2 | 3.1.14.9 |

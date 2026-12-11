@@ -1,5 +1,5 @@
 # Riwayat Penyelesaian Temuan dan Keputusan
-> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1 · Sumber kebenaran untuk: penyelesaian temuan review desain dan keputusan pemilik produk
+> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: penyelesaian temuan review desain dan keputusan pemilik produk
 
 ### A.2 Penyelesaian register DA-2026-12-11
 
@@ -41,3 +41,14 @@
 | Company PKP baru didukung mulai R1b karena modul pajak `tax.vat` rilis di R1b — disahkan | A-07, 3.1.7 |
 | Toleransi kurang bayar default 0 — disahkan | 3.1.9.3, 3.3 |
 | OD-04 dipecah: pengesahan internal untuk R1a, review akuntan sebelum PPN/tenant kedua/laporan tahunan; COA template dibuat sendiri | 3.1.15.11, Lampiran B, Lampiran C |
+
+### A.4 Keputusan pemilik produk dalam v.1.1 (2026-12-11)
+
+| Keputusan | Bagian |
+|---|---|
+| OD-05: dasar alokasi landed cost per jenis biaya (ongkos angkut `WEIGHT`; bea masuk dan asuransi `VALUE`; default `VALUE`), fallback `VALUE` bila berat SKU tidak lengkap, override per dokumen, dasar yang dipakai disimpan per alokasi, sisa pembulatan ke baris terbesar | 3.1.14.9, 3.3, 9.7 |
+| Perilaku `quantity_on_hand pool` pada rumus `r` dinyatakan eksplisit dan masuk cakupan review | 3.1.14.9, Lampiran C.2 |
+| OD-04 diubah: pengesahan oleh Owner dengan review agen AI dan pemeriksaan Finance untuk tenant pertama, termasuk aktivasi PPN, laporan tahunan, SPT, kredit bank, dan investor; review akuntan hanya wajib sebelum tenant kedua | 3.1.15.11, Lampiran C, ADR-026 |
+| OD-11: tanpa konsultan pajak; agen AI menyiapkan profil pajak dengan rujukan peraturan wajib, Finance memeriksa, Owner mengesahkan; konsultan opsional | 3.1.7.2, 3.1.7.3, 3.1.7.8, ADR-026 |
+| Lampiran B: COA template disusun agen AI dan disahkan Owner; nama akun bebas, kerangka dan mapping purpose baku | Lampiran B |
+| OD-18: owner diubah menjadi Owner + agen AI | Bagian 18 |

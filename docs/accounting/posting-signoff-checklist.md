@@ -1,9 +1,9 @@
 # Checklist Pengesahan Internal dan Contoh Jurnal
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: checklist pengesahan kebijakan posting, cakupan review akuntan, contoh jurnal
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: checklist pengesahan kebijakan posting, cakupan review kebijakan posting, contoh jurnal
 
 ## Lampiran C — Checklist Pengesahan Internal dan Contoh Jurnal
 
-Dipakai Owner/Finance untuk pengesahan internal (3.1.15.11) dan sebagai bahan review akuntan. Hasil checklist disimpan sebagai `company_policy_approvals.checklist_ref`.
+Dipakai Owner/Finance untuk pengesahan internal (3.1.15.11), sebagai daftar periksa review agen AI, dan sebagai bahan review akuntan sebelum tenant kedua. Hasil checklist disimpan sebagai `company_policy_approvals.checklist_ref`.
 
 ### C.1 Checklist pengesahan internal
 
@@ -20,13 +20,13 @@ Dipakai Owner/Finance untuk pengesahan internal (3.1.15.11) dan sebagai bahan re
 - [ ] Saldo awal (bila ada) diimpor di staging; trial balance seimbang dan nilai Ekuitas Saldo Awal masuk akal.
 - [ ] Seluruh test akuntansi R1a di 17.3 lulus pada build yang akan dirilis.
 - [ ] Company berstatus non-PKP; modul `tax.vat` `DISABLED`.
-- [ ] Jadwal review akuntan dicatat (paling lambat sebelum pemicu 3.1.15.11).
+- [ ] Laporan review agen AI atas cakupan C.2 dilampirkan; setiap catatan agen AI sudah ditanggapi Owner (diterima atau ditolak dengan alasan).
 
 Penanda tangan, jabatan, tanggal, versi kebijakan, dan nomor build dicatat di `company_policy_approvals`.
 
-### C.2 Cakupan review akuntan
+### C.2 Cakupan review kebijakan posting
 
-Kebijakan posting 3.1.15.4, COA Lampiran B, perlakuan ongkir titipan dengan tarif flat (ADR-018), perilaku WAC pada posting cut-off (3.1.14.8), perlakuan selisih harga beli, saldo awal, dan contoh C.3. Hasil review (catatan, perubahan yang diminta, nama akuntan, tanggal) disimpan di `posting_policy_versions`. Perubahan yang diminta menghasilkan versi kebijakan baru.
+Cakupan yang sama dipakai untuk review agen AI (setiap pengesahan internal) dan review akuntan (sebelum tenant kedua; 3.1.15.11): kebijakan posting 3.1.15.4, COA Lampiran B, perlakuan ongkir titipan dengan tarif flat (ADR-018), perilaku WAC pada posting cut-off (3.1.14.8), perlakuan selisih harga beli, saldo awal, contoh C.3, dan [R2] alokasi landed cost per jenis biaya serta perilaku `quantity_on_hand pool` pada rumus `r` (3.1.14.9). Laporan review agen AI disimpan sebagai `company_policy_approvals.ai_review_ref`. Hasil review akuntan (catatan, perubahan yang diminta, nama akuntan, tanggal) disimpan di `posting_policy_versions`. Perubahan yang diminta menghasilkan versi kebijakan baru.
 
 ### C.3 Contoh jurnal (company non-PKP, kode unik `NONE`, tarif flat)
 
