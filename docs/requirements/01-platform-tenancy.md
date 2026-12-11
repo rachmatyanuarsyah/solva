@@ -35,7 +35,7 @@
 ##### 3.1.1.2 Kepemilikan data
 
 - **Company-scoped (wajib):** order, pembayaran, fulfillment, inventory, costing, purchasing, jurnal, periode, pajak.
-- **Company-scoped (default v1):** produk/SKU, customer, supplier, price list, promosi, storefront. Sharing tenant-level tidak didukung (OD-01/OD-02, diputuskan v.1.1); perubahan memerlukan ADR.
+- **Company-scoped (default v1):** produk/SKU, customer, supplier, price list, promosi, storefront. Sharing tenant-level adalah OD-01/OD-02.
 - **Tenant-scoped:** membership, role assignment, role template, paket dan entitlement, audit log tenant.
 - **Platform-scoped:** user, plan catalog, registry domain storefront, registry database, role platform.
 

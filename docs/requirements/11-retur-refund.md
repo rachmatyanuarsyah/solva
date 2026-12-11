@@ -10,7 +10,7 @@
 | FR-084 | Credit note yang merujuk invoice asal | Must | R1b |
 | FR-085 | Refund ongkir dan biaya kirim retur sebagai beban penjual | Must | R1b |
 | FR-086 | Approval refund dengan maker-checker | Must | R1a |
-| FR-087 | Refund via payment gateway | Should | R3, sebelum SaaS GA |
+| FR-087 | Refund via payment gateway | Should | R3 |
 
 ##### 3.1.11.1 Objek terpisah
 

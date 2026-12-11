@@ -21,7 +21,7 @@
 1. R0: tenancy + identity → registry modul/parameter → outbox/idempotency → mesin pajak nol → schema lint.
 2. R1a vertical slice: katalog → price list → storefront + resolver + cache → checkout + reservasi → pembayaran manual + notifikasi → fulfillment/handover (inventory issue, costing, invoice, jurnal) → saldo awal → rekonsiliasi → analytics server-side → SEO QA.
 3. R1b: supplier bill + baris kurir → transfer `IN_TRANSIT` → retur/credit note → modul PPN + ekspor faktur → period close + R-10 → console platform + entitlement.
-4. R3 marketplace dimulai dari Shopee (OD-07); RajaOngkir dan Accurate Online mengikuti OD-19/OD-21; payment gateway dan Mekari Jurnal dibangun sebelum SaaS GA (OD-20/OD-21); aktivasi pajak R1b memerlukan profil pajak yang disahkan sesuai 3.1.7.8; SaaS GA (tenant kedua) memerlukan review akuntan; go-live R1a memerlukan pengesahan internal (OD-04, 3.1.15.11).
+4. R3 memerlukan OD-07/OD-08; aktivasi pajak R1b memerlukan profil pajak yang disahkan sesuai 3.1.7.8; SaaS GA (tenant kedua) memerlukan review akuntan; go-live R1a memerlukan pengesahan internal (OD-04, 3.1.15.11).
 
 ### 17.3 Kriteria selesai per rilis
 

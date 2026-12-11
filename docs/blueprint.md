@@ -104,14 +104,14 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 
 | ID | Keputusan | Default | Owner | Memblokir |
 |---|---|---|---|---|
-| OD-01 | Master data dibagi lintas company? | **Diputuskan v.1.1:** tidak; master data company-scoped | Product Owner + Finance | — (perubahan perlu ADR) |
-| OD-02 | Keunikan SKU | **Diputuskan v.1.1:** per company | Product Owner | — |
+| OD-01 | Master data dibagi lintas company? | Tidak; company-scoped | Product Owner + Finance | — (perubahan perlu ADR) |
+| OD-02 | Keunikan SKU | Per company | Product Owner | — |
 | OD-03 | Base currency, fiscal year, timezone | IDR, Januari, Asia/Jakarta | Finance | Go-live company |
 | OD-04 | Pengesahan kebijakan posting, COA template (Lampiran B), dan perilaku WAC pada posting cut-off | **Diputuskan v.1.1 (ADR-026):** pengesahan Owner dengan review agen AI dan pemeriksaan Finance untuk tenant pertama, termasuk PPN dan laporan tahunan; review akuntan hanya sebelum tenant kedua (3.1.15.11) | Owner + Finance + agen AI; akuntan sebelum tenant kedua | Pengesahan internal: go-live R1a. Review akuntan: tenant kedua |
 | OD-05 | Dasar alokasi landed cost | **Diputuskan v.1.1:** per jenis biaya (ongkos angkut `WEIGHT`; bea masuk dan asuransi `VALUE`; lainnya `VALUE`), fallback `VALUE` bila berat tidak lengkap, override per dokumen (3.1.14.9) | Finance + Inventory | — |
-| OD-06 | Siapa yang boleh reopen periode | **Diputuskan v.1.1:** role Owner dan Finance memegang `accounting.period.reopen` secara default; role lain tidak; alasan dan audit wajib (3.1.15.7) | Pemilik produk | — |
-| OD-07 | Marketplace connector pertama | **Diputuskan v.1.1:** Shopee ([integrations/marketplace.md](integrations/marketplace.md)) | Product Owner | — |
-| OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | **Dipecah v.1.1** menjadi OD-19 (RajaOngkir), OD-20 (payment gateway), OD-21 (integrasi akuntansi) | — | — |
+| OD-06 | Siapa yang boleh reopen periode | Owner atau Finance dengan izin | Finance | — |
+| OD-07 | Marketplace connector pertama | Belum dipilih | Product Owner | R3 marketplace |
+| OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | Belum dipilih | Integration Owner | R3 terkait |
 | OD-09 | Target beban, jumlah tenant, SLA kontraktual | NFR 3.2 dan A-03 | Product Owner + DevOps | SaaS GA |
 | OD-10 | Isi dan harga paket SaaS | Plan catalog kosong | Business Owner | Peluncuran komersial |
 | OD-11 | Tarif PPN, faktor DPP, perlakuan PPN ongkir titipan dan kode unik, tax point order prabayar | **Diputuskan v.1.1 (ADR-026):** tanpa konsultan pajak; agen AI menyiapkan dengan rujukan peraturan wajib, Finance memeriksa, Owner mengesahkan (3.1.7.8). Nilai parameter diisi saat aktivasi | Owner + Finance + agen AI | Aktivasi `tax.vat` (sampai profil disahkan) |
@@ -122,9 +122,6 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 | OD-16 | Template DPA, tenggat notifikasi kebocoran, tenggat hak subjek data menurut UU PDP | Belum ditinjau | Legal | SaaS GA (tenant di luar bisnis pemilik) |
 | OD-17 | Saat Tahap 2, apakah 17.4–17.6 (acceptance, DoR/DoD, panduan kontraktor) menjadi file sendiri (`docs/acceptance.md`, `docs/delivery-process.md`) atau tetap di `docs/roadmap.md` | Tetap di `docs/roadmap.md` (diterapkan pada Tahap 2; dapat dipindah kapan saja tanpa mengubah isi) | Product Owner | — |
 | OD-18 | Standar akuntansi yang dipakai company (SAK EMKM atau SAK EP) | Belum dipilih; COA template netral terhadap keduanya. Bila Accurate/Mekari aktif [R3], laporan berstandar disusun di provider (3.1.15.1) | Owner + agen AI | Laporan keuangan tahunan pertama |
-| OD-19 | Integrasi RajaOngkir (Komerce) | **Diputuskan v.1.1:** dipakai sebagai agregator tarif dan API logistik; diaktifkan per company dengan memasukkan API key di halaman konfigurasi; plan dan kapabilitas dibaca dari capability flag ([integrations/rajaongkir.md](integrations/rajaongkir.md)) | Integration Owner | — |
-| OD-20 | Payment gateway | **Diputuskan v.1.1:** modul dengan pilihan provider di halaman konfigurasi; dibangun sebelum SaaS GA; provider pertama dipilih saat itu ([integrations/payment-gateway.md](integrations/payment-gateway.md)) | Product Owner | Pemilihan provider: sebelum SaaS GA |
-| OD-21 | Integrasi akuntansi eksternal | **Diputuskan v.1.1:** modul dengan pilihan provider; Accurate Online lebih dulu (Client ID, Client Secret, pilihan database, pilihan gudang); Mekari Jurnal sebelum SaaS GA ([integrations/accurate-mekari.md](integrations/accurate-mekari.md)) | Product Owner | — |
 
 ---
 
