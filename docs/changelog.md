@@ -52,3 +52,4 @@
 | OD-11: tanpa konsultan pajak; agen AI menyiapkan profil pajak dengan rujukan peraturan wajib, Finance memeriksa, Owner mengesahkan; konsultan opsional | 3.1.7.2, 3.1.7.3, 3.1.7.8, ADR-026 |
 | Lampiran B: COA template disusun agen AI dan disahkan Owner; nama akun bebas, kerangka dan mapping purpose baku | Lampiran B |
 | OD-18: owner diubah menjadi Owner + agen AI | Bagian 18 |
+| OD-06: reopen periode oleh role Owner dan Finance; permission tidak dapat diberikan ke role lain | 3.1.15.7 |

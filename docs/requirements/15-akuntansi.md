@@ -97,7 +97,7 @@ Catatan: semua order v1 prabayar, sehingga P-02 selalu didebit ke `CUSTOMER_DEPO
 ##### 3.1.15.7 Periode dan currency
 
 - Base currency (default IDR), fiscal year start (default Januari), timezone (default Asia/Jakarta) per company (OD-03). Currency lain ditolak.
-- Periode bulanan: `OPEN → CLOSING → CLOSED`. `CLOSING` diaktifkan Finance setelah akhir bulan; selama `CLOSING` hanya posting cut-off (3.1.14.8) dan jurnal manual yang diizinkan. Reopen `CLOSED → OPEN` memerlukan `accounting.period.reopen`, alasan, dan audit (OD-06).
+- Periode bulanan: `OPEN → CLOSING → CLOSED`. `CLOSING` diaktifkan Finance setelah akhir bulan; selama `CLOSING` hanya posting cut-off (3.1.14.8) dan jurnal manual yang diizinkan. Reopen `CLOSED → OPEN` memerlukan `accounting.period.reopen`, alasan, dan audit. Permission ini secara default hanya ada di template role **Owner** dan **Finance**, dan tidak boleh ditambahkan ke role kustom lain (OD-06, diputuskan v.1.1). Satu pemegang permission cukup untuk melakukan reopen; aturan aksi sensitif 3.1.2.4 tetap berlaku.
 - Period close ditolak bila: ada error posting belum selesai, run rekonsiliasi inventory terakhir setelah posting terakhir periode tidak `PASSED`, ada reversal tertunda, atau trial balance tidak seimbang. Posting ke periode `CLOSED` ditolak `PERIOD_CLOSED`.
 - R1a: semua periode `OPEN`; period close mulai R1b.
 
