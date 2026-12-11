@@ -87,8 +87,15 @@ services:
   caddy:
     image: caddy:2.8-alpine
     restart: unless-stopped
+    # `api` hidup di profil "app", sedangkan `make up` menyalakan caddy TANPA
+    # --profile app. `required: false` membuat compose tetap menerima project
+    # saat api tidak ikut (dulu: "depends on undefined service api" -> exit 15,
+    # postgres & redis pun tidak naik), tapi tetap menunggu api lebih dulu bila
+    # `--profile app` dipakai.
     depends_on:
-      - api
+      api:
+        condition: service_started
+        required: false
     ports:
       - '8080:8080'
     environment:

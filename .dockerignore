@@ -1,0 +1,64 @@
+# Konteks build Docker — blueprint §13.3.
+#
+# `deploy/Dockerfile.server` memakai `COPY . .` di stage build. Tanpa berkas
+# ini, seluruh isi working tree host ikut terkirim ke daemon: node_modules
+# hasil `pnpm install` di host (bisa ratusan MB, dan berisi symlink yang tidak
+# cocok dengan image), artefak build lama, riwayat .git, dan — yang paling
+# berbahaya — `.env` berisi SESSION_SECRET. Layer image bisa menyimpan secret
+# itu selamanya, jadi `.env` dikecualikan di sini DAN di .gitignore.
+#
+# Yang TIDAK dikecualikan dan memang dibutuhkan build:
+#   package.json, pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc,
+#   apps/**, packages/**, tsconfig*.json, turbo.json
+
+# Dependensi & artefak build (dipasang ulang di dalam image)
+node_modules
+**/node_modules
+dist
+**/dist
+build
+**/build
+.output
+**/.output
+.turbo
+**/.turbo
+.cache
+**/.cache
+.test-dist
+**/.test-dist
+coverage
+**/coverage
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# Secret — jangan pernah masuk layer image
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+*.p12
+
+# Riwayat & metadata VCS
+.git
+.gitignore
+.github
+
+# Data lokal, log, dan berkas OS/editor
+*.log
+*.sql.gz
+*.dump
+backups
+uploads
+tmp
+.DS_Store
+Thumbs.db
+.idea
+.vscode
+
+# Berkas yang tidak dipakai build
+docs
+agents
+README.md
+AGENTS.md
