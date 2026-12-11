@@ -53,3 +53,6 @@
 | Lampiran B: COA template disusun agen AI dan disahkan Owner; nama akun bebas, kerangka dan mapping purpose baku | Lampiran B |
 | OD-18: owner diubah menjadi Owner + agen AI | Bagian 18 |
 | OD-06: reopen periode oleh role Owner dan Finance; permission tidak dapat diberikan ke role lain | 3.1.15.7 |
+| OD-01: master data tidak dibagi lintas company (company-scoped) — default dikukuhkan | 3.1.1, Bagian 18 |
+| OD-02: keunikan SKU per company — default dikukuhkan | 3.1.4, Bagian 18 |
+| OD-07: marketplace connector pertama adalah Shopee | 11.3, 17.2 |
