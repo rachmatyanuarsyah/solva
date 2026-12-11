@@ -1,0 +1,24 @@
+# Area wajib review manusia (AGENTS.md §6). Aktifkan "Require review from Code Owners" di branch protection.
+*                         @rachmatyanuarsyah
+
+/docs/                    @rachmatyanuarsyah
+/api/                     @rachmatyanuarsyah
+/AGENTS.md                @rachmatyanuarsyah
+/agents/                  @rachmatyanuarsyah
+/.github/                 @rachmatyanuarsyah
+
+# Path kode berikut akan ada setelah scaffolding R0
+**/migrations/            @rachmatyanuarsyah
+**/schema/                @rachmatyanuarsyah
+/packages/db/             @rachmatyanuarsyah
+**/identity/              @rachmatyanuarsyah
+**/auth/                  @rachmatyanuarsyah
+**/tenancy/               @rachmatyanuarsyah
+**/inventory/             @rachmatyanuarsyah
+**/costing/               @rachmatyanuarsyah
+**/accounting/            @rachmatyanuarsyah
+**/tax/                   @rachmatyanuarsyah
+Dockerfile*               @rachmatyanuarsyah
+docker-compose*.yml       @rachmatyanuarsyah
+/deploy/                  @rachmatyanuarsyah
+/scripts/                 @rachmatyanuarsyah

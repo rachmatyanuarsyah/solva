@@ -1,0 +1,217 @@
+openapi: 3.1.0
+info:
+  title: Solva — HTTP Routes
+  version: "v.1"
+  summary: Route HTTP non-tRPC milik platform Solva (Blueprint Solva v.1, Bagian 10.7).
+  description: |
+    Sumber kebenaran untuk kontrak route HTTP non-tRPC. Kontrak tRPC first-party ada di
+    docs/api.md dan tidak dideskripsikan di sini (ADR-006).
+
+    Status: kerangka. Path, method, dan validasi sudah final untuk R0–R1a. Skema request/response
+    dilengkapi per modul. Route [R3] (webhook, OAuth) dan API publik REST /api/v1 [R3]
+    ditambahkan saat R3 masuk Definition of Ready.
+
+    Semua route menerapkan rate limit, mencatat correlation ID (header X-Correlation-Id),
+    dan menyimpan payload mentah yang di-redact untuk audit.
+servers:
+  - url: https://{host}
+    description: Domain storefront/admin; untuk route internal hanya jaringan internal.
+    variables:
+      host:
+        default: app.solva.example
+tags:
+  - name: platform
+    description: Infrastruktur platform (TLS, health)
+  - name: uploads
+    description: Unggah file bertanda tangan
+  - name: integrations
+    description: Webhook dan OAuth provider [R3]
+components:
+  securitySchemes:
+    staffSession:
+      type: apiKey
+      in: cookie
+      name: solva_staff_session
+      description: Session staf (Admin SPA).
+    customerSession:
+      type: apiKey
+      in: cookie
+      name: solva_customer_session
+      description: Session customer, terikat ke storefront dan company.
+    webhookSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: Nama header dan algoritme mengikuti provider; dicek ke dokumentasi resmi saat implementasi.
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Kode error terdaftar di docs/api.md 10.3.
+          examples: [VALIDATION_FAILED]
+        message:
+          type: string
+        correlationId:
+          type: string
+          format: uuid
+    UploadSignRequest:
+      type: object
+      required: [purpose, contentType, sizeBytes]
+      properties:
+        purpose:
+          type: string
+          enum: [PAYMENT_PROOF, PRODUCT_MEDIA, CONTENT_MEDIA, OPENING_BALANCE_CSV, BANK_STATEMENT]
+        contentType:
+          type: string
+          examples: [image/jpeg]
+        sizeBytes:
+          type: integer
+          minimum: 1
+        paymentId:
+          type: string
+          format: uuid
+          description: Wajib untuk PAYMENT_PROOF.
+    UploadSignResponse:
+      type: object
+      required: [uploadUrl, objectKey, expiresAt]
+      properties:
+        uploadUrl:
+          type: string
+          format: uri
+        objectKey:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+  responses:
+    Error:
+      description: Error dengan kode terdaftar.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+paths:
+  /internal/tls/ask:
+    get:
+      tags: [platform]
+      operationId: tlsAsk
+      summary: Izin penerbitan sertifikat on-demand untuk Caddy
+      description: Hanya mengizinkan domain berstatus VERIFIED atau ACTIVE. Hanya dapat diakses dari jaringan internal.
+      x-fr: [FR-022]
+      parameters:
+        - name: domain
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Domain boleh diterbitkan sertifikatnya.
+        "404":
+          description: Domain tidak dikenal atau belum terverifikasi.
+  /healthz:
+    get:
+      tags: [platform]
+      operationId: healthz
+      summary: Liveness check (tanpa data tenant)
+      x-fr: []
+      responses:
+        "200":
+          description: Proses hidup.
+  /readyz:
+    get:
+      tags: [platform]
+      operationId: readyz
+      summary: Readiness check (database, Redis) tanpa data tenant
+      x-fr: []
+      responses:
+        "200":
+          description: Siap menerima traffic.
+        "503":
+          description: Dependensi belum siap.
+  /uploads/sign:
+    post:
+      tags: [uploads]
+      operationId: signUpload
+      summary: Membuat URL unggah bertanda tangan untuk bukti transfer atau media
+      description: Validasi session, tipe, dan ukuran file. Bukti transfer disimpan di bucket privat.
+      x-fr: [FR-030, FR-066, FR-122, FR-133]
+      security:
+        - staffSession: []
+        - customerSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadSignRequest"
+      responses:
+        "200":
+          description: URL unggah dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSignResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+  /webhooks/{provider}:
+    post:
+      tags: [integrations]
+      operationId: receiveWebhook
+      summary: "[R3] Webhook payment gateway, marketplace, atau kurir"
+      description: Verifikasi signature, proteksi replay, idempotent per ID event provider. Kerangka; skema per provider dilengkapi saat R3.
+      x-fr: [FR-073, FR-081, FR-095]
+      security:
+        - webhookSignature: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Diterima (termasuk event duplikat).
+        "401":
+          $ref: "#/components/responses/Error"
+  /oauth/{provider}/callback:
+    get:
+      tags: [integrations]
+      operationId: oauthCallback
+      summary: "[R3] OAuth callback Accurate/Mekari/marketplace"
+      description: Validasi state dan PKCE. Kerangka; dilengkapi saat R3.
+      x-fr: [FR-118]
+      security:
+        - staffSession: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Kembali ke halaman integrasi di admin.
+        "400":
+          $ref: "#/components/responses/Error"

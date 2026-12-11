@@ -1,0 +1,43 @@
+# Riwayat Penyelesaian Temuan dan Keputusan
+> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1 · Sumber kebenaran untuk: penyelesaian temuan review desain dan keputusan pemilik produk
+
+### A.2 Penyelesaian register DA-2026-12-11
+
+| Temuan | Keputusan | Perubahan |
+|---|---|---|
+| DA-001 Order dibayar kedaluwarsa | Diterima | Batas waktu untuk transfer/unggah bukti; `UNDER_REVIEW` tidak di-expire; SLA review; late payment (3.1.8.3, 3.1.9.3, FR-060, FR-061, FR-070) |
+| DA-002 Tidak ada saldo awal | Diterima | Modul saldo awal (3.1.16, FR-121–FR-124, P-16, ADR-017) |
+| DA-003 Tax point PPN | Diterima | PPN saat receipt, alokasi proporsional, `tax_point_entries` (3.1.7.5, P-01/P-02/P-04, ADR-016) |
+| DA-004 Kode unik merusak deposit | Diterima | Kode bukan tagihan, `UNIQUE_CODE_CLEARING`, toleransi kurang bayar (3.1.9.2, ADR-024) |
+| DA-005 Refund ongkir tanpa jurnal | Diterima | Ongkir titipan dan S-01–S-08; refund ongkir di credit note (3.1.10.5, 3.1.11.4, 3.1.15.4, ADR-018) |
+| DA-006 Jurnal manual ke akun kontrol | Diterima | Control account dan `CONTROL_ACCOUNT_LOCKED` (3.1.15.5, ADR-019) |
+| DA-007 Cut-off tanpa backdating | Diterima | Periode `CLOSING` dan posting cut-off (3.1.14.8, 3.1.15.7, ADR-017) |
+| DA-008 FK domain tidak komposit | Diterima | FK komposit, resolver dari `storefronts`, hanya `ACTIVE`, lint diperluas (3.1.3.1, 9.4, 9.8) |
+| DA-009 Guest menahan stok | Diterima | Parameter batas guest/customer, captcha, alert (3.1.3.4, 3.3) |
+| DA-010 SSR Vite kustom | Diterima | React Router v7 framework mode, cache HTML, Caddy on-demand TLS (7.8, ADR-015) |
+| DA-011 R0+R1 terlalu besar | Diterima | R1a/R1b; dedicated/self-hosted ke R6 (2.2, 17.1, ADR-021) |
+| DA-012 Analytics tidak ada | Diterima | Bagian 16, FR-136–FR-140, ADR-022 |
+| DA-013 SEO R1 bolong | Diterima | Redirect otomatis R1a, perlakuan stok habis/dihapus, NFR-005, kebijakan crawler AI (15) |
+| DA-014 `DELIVERED` tak pernah diisi | Diterima | `ASSUMED` delivery (3.1.10.3, FR-077) |
+| DA-015 Verifikasi tidak berskala; notifikasi | Diterima | Impor mutasi (3.1.9.5), modul notifikasi (3.1.17) |
+| DA-016 Topologi deployment | Diterima opsi A; development memakai droplet yang ada | Bagian 13, ADR-020, NFR-006–NFR-009 |
+| DA-017 MFA Owner hilang | Diterima | Recovery code, peringatan Owner tunggal, break-glass (3.1.2.5, 12.3) |
+| DA-018 UU PDP tipis | Diterima | 12.4–12.5, FR-032, OD-16 |
+| DA-019 Rekonsiliasi seluruh histori | Diterima | Checkpoint `inventory_period_snapshots` (3.1.12.10, ADR-025, NFR-012) |
+| DA-020 PKP tanpa ekspor faktur | Diterima | Ekspor data faktur R1b sebagai syarat aktivasi PPN (3.1.7.7, A-07) |
+| DA-021 FTS tanpa stemmer Indonesia | Diterima | `simple` + `unaccent` + `pg_trgm` (3.1.3.2, ADR-023) |
+
+### A.3 Keputusan pemilik produk dalam versi ini
+
+| Keputusan | Bagian |
+|---|---|
+| Pajak modular dan dapat diaktifkan/dinonaktifkan per company | 3.1.7, 3.1.1.7 |
+| Kode unik on/off; saat off verifikasi hanya bersumber dari bukti transfer | 3.1.9.2 |
+| Ongkir sebagai beban penerusan (titipan, agen menurut PSAK 115, dahulu PSAK 72) dengan jurnal S-01–S-08 | 3.1.10.5, 3.1.15.4, ADR-018 |
+| Batas guest checkout dapat dikonfigurasi (jumlah dan lama waktu) | 3.1.3.4, 3.3 |
+| Deployment opsi A untuk production; development memakai droplet 1 GB yang ada | 13, ADR-020 |
+| Tarif flat boleh; selisih dengan tagihan kurir ditangani lewat jurnal (opsi b) — disahkan 11 Des 2026 | 3.1.10.4, OD-14 |
+| PO, goods receipt, dan pembayaran supplier untuk utang saldo awal di R1a — disahkan; tagihan kurir ikut R1a agar titipan dapat ditutup | 2.2, 3.1.13, FR-080, FR-101 |
+| Company PKP baru didukung mulai R1b karena modul pajak `tax.vat` rilis di R1b — disahkan | A-07, 3.1.7 |
+| Toleransi kurang bayar default 0 — disahkan | 3.1.9.3, 3.3 |
+| OD-04 dipecah: pengesahan internal untuk R1a, review akuntan sebelum PPN/tenant kedua/laporan tahunan; COA template dibuat sendiri | 3.1.15.11, Lampiran B, Lampiran C |

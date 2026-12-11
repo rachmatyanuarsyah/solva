@@ -1,0 +1,36 @@
+# Dependensi & build
+node_modules/
+dist/
+build/
+.output/
+.react-router/
+coverage/
+*.tsbuildinfo
+.turbo/
+.cache/
+
+# Secret — jangan pernah di-commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+*.p12
+
+# Data lokal
+*.sql.gz
+*.dump
+backups/
+uploads/
+tmp/
+
+# Log & OS/editor
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,32 @@
+# Daftar ADR
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: daftar keputusan arsitektur
+
+Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuensi, dan Rujukan. ADR yang digantikan tidak diedit; ia diberi status "Digantikan oleh ADR-NNN". Keputusan baru selalu ditulis sebagai ADR baru.
+
+| ADR | Judul | Status |
+|---|---|---|
+| ADR-001 | [Modular monolith](0001-modular-monolith.md) | Diterima |
+| ADR-002 | [Book of record internal](0002-book-of-record-internal.md) | Diterima |
+| ADR-003 | [Transfer manual sebagai metode default](0003-transfer-manual-sebagai-metode-default.md) | Diterima |
+| ADR-004 | [Pengiriman lewat adapter berkapabilitas](0004-pengiriman-lewat-adapter-berkapabilitas.md) | Diterima |
+| ADR-005 | [Maksimal satu provider akuntansi eksternal per company](0005-maksimal-satu-provider-akuntansi-eksternal-per.md) | Diterima |
+| ADR-006 | [tRPC internal, REST publik](0006-trpc-internal-rest-publik.md) | Diterima |
+| ADR-007 | [Vite + React + Drizzle + PostgreSQL ≥ 15 + Redis/BullMQ](0007-vite-react-drizzle-postgresql-15-redis-bullmq.md) | Diterima sebagian |
+| ADR-008 | [Tenancy `tenant → company` dengan composite FK dan RLS](0008-tenancy-tenant-company-dengan-composite-fk-dan.md) | Diterima |
+| ADR-009 | [Satu sumber quantity](0009-satu-sumber-quantity.md) | Diterima |
+| ADR-010 | [Pessimistic locking untuk posting](0010-pessimistic-locking-untuk-posting.md) | Diterima |
+| ADR-011 | [Aritmetika desimal](0011-aritmetika-desimal.md) | Diterima |
+| ADR-012 | [Storefront milik satu company, konteks dari domain](0012-storefront-milik-satu-company-konteks-dari.md) | Diterima |
+| ADR-013 | [Pendapatan dan COGS diakui saat handover](0013-pendapatan-dan-cogs-diakui-saat-handover.md) | Diterima |
+| ADR-014 | [Larangan backdating posting inventory](0014-larangan-backdating-posting-inventory.md) | Digantikan oleh ADR-017. |
+| ADR-015 | [Storefront SSR dengan framework mapan dan cache HTML](0015-storefront-ssr-dengan-framework-mapan-dan-cache.md) | Diterima |
+| ADR-016 | [PPN modular dengan tax point saat pembayaran](0016-ppn-modular-dengan-tax-point-saat-pembayaran.md) | Diterima |
+| ADR-017 | [Tanggal posting dengan dua pengecualian sempit](0017-tanggal-posting-dengan-dua-pengecualian-sempit.md) | Diterima |
+| ADR-018 | [Ongkir sebagai titipan pass-through](0018-ongkir-sebagai-titipan-pass-through.md) | Diterima |
+| ADR-019 | [Control account](0019-control-account.md) | Diterima |
+| ADR-020 | [Topologi deployment](0020-topologi-deployment.md) | Diterima |
+| ADR-021 | [Rilis R1a/R1b dan penundaan mode dedicated/self-hosted](0021-rilis-r1a-r1b-dan-penundaan-mode-dedicated-self.md) | Diterima |
+| ADR-022 | [Konversi purchase dikirim server-side saat pembayaran terverifikasi](0022-konversi-purchase-dikirim-server-side-saat.md) | Diterima |
+| ADR-023 | [Pencarian PostgreSQL FTS `simple` + `unaccent` + `pg_trgm`](0023-pencarian-postgresql-fts-simple-unaccent-pg-trgm.md) | Diterima |
+| ADR-024 | [Kode unik sebagai alat bantu pencocokan, bukan tagihan](0024-kode-unik-sebagai-alat-bantu-pencocokan-bukan.md) | Diterima |
+| ADR-025 | [Rekonsiliasi berbasis checkpoint](0025-rekonsiliasi-berbasis-checkpoint.md) | Diterima |
