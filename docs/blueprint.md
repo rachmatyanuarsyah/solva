@@ -109,7 +109,7 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 | OD-03 | Base currency, fiscal year, timezone | IDR, Januari, Asia/Jakarta | Finance | Go-live company |
 | OD-04 | Pengesahan kebijakan posting, COA template (Lampiran B), dan perilaku WAC pada posting cut-off | **Diputuskan v.1.1 (ADR-026):** pengesahan Owner dengan review agen AI dan pemeriksaan Finance untuk tenant pertama, termasuk PPN dan laporan tahunan; review akuntan hanya sebelum tenant kedua (3.1.15.11) | Owner + Finance + agen AI; akuntan sebelum tenant kedua | Pengesahan internal: go-live R1a. Review akuntan: tenant kedua |
 | OD-05 | Dasar alokasi landed cost | **Diputuskan v.1.1:** per jenis biaya (ongkos angkut `WEIGHT`; bea masuk dan asuransi `VALUE`; lainnya `VALUE`), fallback `VALUE` bila berat tidak lengkap, override per dokumen (3.1.14.9) | Finance + Inventory | — |
-| OD-06 | Siapa yang boleh reopen periode | Owner atau Finance dengan izin | Finance | — |
+| OD-06 | Siapa yang boleh reopen periode | **Diputuskan v.1.1:** role Owner dan Finance memegang `accounting.period.reopen` secara default; role lain tidak; alasan dan audit wajib (3.1.15.7) | Pemilik produk | — |
 | OD-07 | Marketplace connector pertama | Belum dipilih | Product Owner | R3 marketplace |
 | OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | Belum dipilih | Integration Owner | R3 terkait |
 | OD-09 | Target beban, jumlah tenant, SLA kontraktual | NFR 3.2 dan A-03 | Product Owner + DevOps | SaaS GA |
