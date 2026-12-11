@@ -1,0 +1,37 @@
+{
+  "name": "@solva/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Koneksi PostgreSQL dan Drizzle ORM untuk Solva (schema menyusul di R0-06)",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@solva/shared": "workspace:*",
+    "drizzle-orm": "^0.45.1",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
+    "drizzle-kit": "^0.30.2",
+    "typescript": "^5.7.3"
+  }
+}

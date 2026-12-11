@@ -8,6 +8,7 @@ coverage/
 *.tsbuildinfo
 .turbo/
 .cache/
+.test-dist/
 
 # Secret — jangan pernah di-commit
 .env

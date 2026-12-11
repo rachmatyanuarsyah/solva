@@ -1,0 +1,15 @@
+{
+  "name": "@solva/config",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Preset tsconfig dan ESLint bersama untuk seluruh workspace Solva",
+  "exports": {
+    "./tsconfig/base.json": "./tsconfig/base.json",
+    "./eslint/base": "./eslint/base.mjs"
+  },
+  "files": [
+    "tsconfig",
+    "eslint"
+  ]
+}
