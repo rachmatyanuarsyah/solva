@@ -4,3 +4,5 @@ dist
 coverage
 pnpm-lock.yaml
 *.tsbuildinfo
+# Artefak generated drizzle-kit: jangan diformat tangan, akan ditimpa.
+packages/db/migrations

@@ -8,6 +8,10 @@ import prettierConfig from 'eslint-config-prettier';
 export const ignores = [
   '**/node_modules/**',
   '**/dist/**',
+  // Output kompilasi tes (`tsc -p tsconfig.test.json`). Tanpa ini, ESLint
+  // memeriksa JavaScript hasil build dan melaporkan `process`/`fetch` sebagai
+  // undefined — kegagalan yang tidak ada hubungannya dengan kode sumber.
+  '**/.test-dist/**',
   '**/.turbo/**',
   '**/coverage/**',
   '**/*.d.ts',

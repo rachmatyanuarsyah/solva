@@ -92,6 +92,15 @@ export function formatMoney(amount: MoneyAmount, currency: 'IDR' | 'USD' = 'IDR'
     rounded += 1n;
   }
 
+  // Pembulatan bisa mendorong nilai ke 10^15 — 16 digit integer, di luar
+  // jangkauan NUMERIC(19,4) dan tidak mungkin tersimpan. Menampilkannya akan
+  // memberi kesan nominal itu ada. Dalam kasus ini pembulatan dibatalkan
+  // (potong, bukan naikkan) supaya yang tampil tetap nilai yang bisa disimpan.
+  const maxWhole = MAX_SCALED_INTEGER / factor;
+  if (rounded > maxWhole) {
+    rounded = maxWhole;
+  }
+
   const digits = rounded.toString().padStart(decimals + 1, '0');
   const splitAt = digits.length - decimals;
   const whole = digits.slice(0, splitAt);

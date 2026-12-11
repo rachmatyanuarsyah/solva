@@ -9,8 +9,10 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings=0",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
+    "dev": "tsc -p tsconfig.json && node --watch --env-file=../../.env dist/index.js",
     "start": "node --env-file=../../.env dist/index.js",
-    "clean": "rm -rf dist .turbo"
+    "clean": "rm -rf dist .test-dist .turbo"
   },
   "dependencies": {
     "@solva/db": "workspace:*",

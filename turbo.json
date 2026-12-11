@@ -20,6 +20,11 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true
+    },
     "clean": {
       "cache": false
     }

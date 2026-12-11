@@ -2,7 +2,7 @@
  * Titik masuk server Solva.
  *
  * R0-03 hanya menyediakan kerangka: satu HTTP server tanpa dependency runtime
- * pihak ketiga, dengan endpoint kesehatan. Router tRPC dan keena jenis
+ * pihak ketiga, dengan endpoint kesehatan. Router tRPC dan enam jenis
  * procedure (`docs/contracts/r0/03-kontrak-trpc.md`) dibangun di R0-09/R0-13.
  *
  * Tidak ada koneksi database yang dibuat saat modul diimpor; `createDb()`
@@ -23,11 +23,19 @@ const DEFAULT_HOST = '127.0.0.1';
 
 export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const rawPort = env['SERVER_PORT'] ?? env['PORT'];
-  const parsedPort = rawPort === undefined ? Number.NaN : Number.parseInt(rawPort, 10);
+  // `Number`, bukan `parseInt`: parseInt('3.5') menghasilkan 3 dan parseInt('3000abc')
+  // menghasilkan 3000 — port yang tidak pernah ditulis siapa pun. Nilai seperti
+  // itu harus jatuh ke default, bukan diam-diam dipakai.
+  const parsedPort = rawPort === undefined || rawPort.trim() === '' ? Number.NaN : Number(rawPort);
 
   return {
     host: env['SERVER_HOST'] ?? DEFAULT_HOST,
-    port: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : DEFAULT_PORT,
+    // 0 sah dan berarti "OS pilih port bebas" — dipakai tes dan CI supaya
+    // tidak pernah bentrok dengan proses lain di mesin yang sama.
+    port:
+      Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+        ? parsedPort
+        : DEFAULT_PORT,
   };
 }
 
@@ -86,7 +94,12 @@ export function createApiServer(config: ApiConfig = loadApiConfig()): Server {
 /** Dipanggil hanya setelah socket benar-benar listening. */
 export function announceListening(server: Server, config: ApiConfig): void {
   server.once('listening', () => {
-    process.stdout.write(`solva api siap di http://${config.host}:${config.port}\n`);
+    // Port dibaca dari socket, bukan dari `config`: dengan SERVER_PORT=0
+    // (OS memilih port bebas) `config.port` tetap 0 dan log akan menunjuk
+    // alamat yang tidak ada.
+    const address = server.address();
+    const port = typeof address === 'object' && address !== null ? address.port : config.port;
+    process.stdout.write(`solva api siap di http://${config.host}:${String(port)}\n`);
   });
 }
 
