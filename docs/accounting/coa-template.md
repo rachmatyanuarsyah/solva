@@ -1,9 +1,9 @@
 # COA Template (Seed Provisioning)
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: daftar akun template dan mapping purpose
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: daftar akun template dan mapping purpose
 
 ## Lampiran B — COA Template (Seed Provisioning)
 
-COA template dibuat sendiri oleh pemilik produk dan dipasang otomatis saat provisioning company (3.1.1.5). Template netral terhadap SAK EMKM maupun SAK EP (OD-18); pilihan standar memengaruhi penyajian laporan, bukan struktur akun dasar.
+COA template disusun oleh agen AI, disahkan Owner (keputusan v.1.1), dan dipasang otomatis saat provisioning company (3.1.1.5). Template netral terhadap SAK EMKM maupun SAK EP (OD-18); pilihan standar memengaruhi penyajian laporan, bukan struktur akun dasar.
 
 ### B.1 Aturan
 
@@ -11,6 +11,7 @@ COA template dibuat sendiri oleh pemilik produk dan dipasang otomatis saat provi
 - Akun **header** (ditandai H) tidak dapat diposting; hanya akun detail yang menerima jurnal.
 - Tenant boleh mengganti nama dan menambah akun detail di bawah header yang sama tipenya. Akun yang sudah memiliki journal line tidak dapat dihapus, hanya dinonaktifkan.
 - Status **control account** (3.1.15.5) melekat otomatis pada akun yang dipetakan ke purpose control; kolom "Control" di bawah hanya informasi.
+- **Yang bebas dan yang baku.** Nama akun bebas, dan agen AI maupun tenant BOLEH mengganti nama atau menambah akun detail. Kerangkanya baku: kelompok kode di atas, pembedaan header/detail, dan **setiap mapping purpose yang dipakai rilis aktif wajib terpetakan ke tepat satu akun detail**. Posting `SYSTEM` bergantung pada mapping ini, sehingga perubahan COA yang meninggalkan purpose tanpa akun ditolak.
 - Satu akun bank per `cash_bank_account`; template membuat satu akun bank contoh yang wajib diganti nama sesuai rekening nyata.
 
 ### B.2 Daftar akun

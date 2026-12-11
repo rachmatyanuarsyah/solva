@@ -2,7 +2,7 @@
 
 | Versi | Tanggal | Status |
 |---|---|---|
-| v.1 | 2026-12-11 | Disetujui pemilik produk; diturunkan ke file terpisah (Tahap 2) |
+| v.1.1 | 2026-12-11 | Disetujui pemilik produk; diturunkan ke file terpisah (Tahap 2); revisi keputusan OD-04, OD-05, OD-11, Lampiran B |
 
 ## Ringkasan
 
@@ -65,9 +65,9 @@ Dokumen saling merujuk dengan nomor bagian blueprint (mis. "3.1.12.4"). Nomor it
 | Growth | [seo.md](seo.md) | URL, metadata, JSON-LD, performa, AI search, checklist QA | Final v.1 |
 | Growth | [analytics.md](analytics.md) | KPI, kamus event per tahap funnel, atribusi, consent | Final v.1; nama event platform dicek saat implementasi |
 | Delivery | [roadmap.md](roadmap.md) | Fase, urutan, kriteria selesai, AT-INV, DoR/DoD, panduan kontraktor, risiko | Final v.1 |
-| Akuntansi | [accounting/coa-template.md](accounting/coa-template.md) | COA template seed provisioning | Final v.1; menunggu review akuntan (OD-04) |
-| Akuntansi | [accounting/posting-signoff-checklist.md](accounting/posting-signoff-checklist.md) | Checklist pengesahan internal, contoh jurnal | Final v.1 |
-| Riwayat | [changelog.md](changelog.md) | Penyelesaian temuan review desain (DA-001–DA-021) dan keputusan pemilik produk | Final v.1 |
+| Akuntansi | [accounting/coa-template.md](accounting/coa-template.md) | COA template seed provisioning | Final v.1.1; disusun agen AI, disahkan Owner |
+| Akuntansi | [accounting/posting-signoff-checklist.md](accounting/posting-signoff-checklist.md) | Checklist pengesahan internal, cakupan review, contoh jurnal | Final v.1.1 |
+| Riwayat | [changelog.md](changelog.md) | Penyelesaian temuan review desain (DA-001–DA-021) dan keputusan pemilik produk | Final v.1.1 |
 
 ## Keputusan kunci
 
@@ -96,6 +96,7 @@ Dokumen saling merujuk dengan nomor bagian blueprint (mis. "3.1.12.4"). Nomor it
 - [ADR-023](adr/0023-pencarian-postgresql-fts-simple-unaccent-pg-trgm.md) — Pencarian PostgreSQL FTS `simple` + `unaccent` + `pg_trgm` (Diterima)
 - [ADR-024](adr/0024-kode-unik-sebagai-alat-bantu-pencocokan-bukan.md) — Kode unik sebagai alat bantu pencocokan, bukan tagihan (Diterima)
 - [ADR-025](adr/0025-rekonsiliasi-berbasis-checkpoint.md) — Rekonsiliasi berbasis checkpoint (Diterima)
+- [ADR-026](adr/0026-pengesahan-kebijakan-posting-dan-pajak-oleh-owner.md) — Pengesahan kebijakan posting dan pajak oleh Owner dengan review agen AI (Diterima)
 
 ## Pertanyaan terbuka
 
@@ -106,21 +107,21 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 | OD-01 | Master data dibagi lintas company? | Tidak; company-scoped | Product Owner + Finance | — (perubahan perlu ADR) |
 | OD-02 | Keunikan SKU | Per company | Product Owner | — |
 | OD-03 | Base currency, fiscal year, timezone | IDR, Januari, Asia/Jakarta | Finance | Go-live company |
-| OD-04 | Pengesahan kebijakan posting, COA template (Lampiran B), dan perilaku WAC pada posting cut-off | **Diputuskan bertahap:** pengesahan internal untuk R1a non-PKP; review akuntan sebelum PPN, tenant kedua, dan laporan tahunan (3.1.15.11) | Owner/Finance; akuntan untuk review | Internal: go-live R1a. Review: aktivasi `tax.vat`, tenant kedua, laporan tahunan |
-| OD-05 | Dasar alokasi landed cost | `VALUE`; rumus 3.1.14.9 | Finance + Inventory | Landed cost (R2) |
+| OD-04 | Pengesahan kebijakan posting, COA template (Lampiran B), dan perilaku WAC pada posting cut-off | **Diputuskan v.1.1 (ADR-026):** pengesahan Owner dengan review agen AI dan pemeriksaan Finance untuk tenant pertama, termasuk PPN dan laporan tahunan; review akuntan hanya sebelum tenant kedua (3.1.15.11) | Owner + Finance + agen AI; akuntan sebelum tenant kedua | Pengesahan internal: go-live R1a. Review akuntan: tenant kedua |
+| OD-05 | Dasar alokasi landed cost | **Diputuskan v.1.1:** per jenis biaya (ongkos angkut `WEIGHT`; bea masuk dan asuransi `VALUE`; lainnya `VALUE`), fallback `VALUE` bila berat tidak lengkap, override per dokumen (3.1.14.9) | Finance + Inventory | — |
 | OD-06 | Siapa yang boleh reopen periode | Owner atau Finance dengan izin | Finance | — |
 | OD-07 | Marketplace connector pertama | Belum dipilih | Product Owner | R3 marketplace |
 | OD-08 | Provider dan plan RajaOngkir, gateway, Accurate/Mekari | Belum dipilih | Integration Owner | R3 terkait |
 | OD-09 | Target beban, jumlah tenant, SLA kontraktual | NFR 3.2 dan A-03 | Product Owner + DevOps | SaaS GA |
 | OD-10 | Isi dan harga paket SaaS | Plan catalog kosong | Business Owner | Peluncuran komersial |
-| OD-11 | Tarif PPN, faktor DPP, perlakuan PPN ongkir titipan dan kode unik, tax point order prabayar | Wajib diisi; struktur 3.1.7 | Finance + konsultan pajak | Aktivasi `tax.vat` |
+| OD-11 | Tarif PPN, faktor DPP, perlakuan PPN ongkir titipan dan kode unik, tax point order prabayar | **Diputuskan v.1.1 (ADR-026):** tanpa konsultan pajak; agen AI menyiapkan dengan rujukan peraturan wajib, Finance memeriksa, Owner mengesahkan (3.1.7.8). Nilai parameter diisi saat aktivasi | Owner + Finance + agen AI | Aktivasi `tax.vat` (sampai profil disahkan) |
 | OD-12 | Masa retensi data transaksi dan akuntansi | Usulan 10 tahun untuk catatan akuntansi; konfirmasi hukum | Legal + Finance | Penghapusan data pertama |
 | OD-13 | Lisensi dan mekanisme update self-hosted | Belum ditentukan | Business Owner | R6 |
-| OD-14 | Perlakuan ongkir bila memakai tarif flat, dan perlakuan surplus titipan | **Diputuskan pemilik produk (11 Des 2026):** tarif flat boleh; selisih lewat S-05/S-06; surplus menjadi pendapatan lain-lain dan tidak dikembalikan. Penilaian agen/prinsipal ikut review akuntan | Pemilik produk | — |
+| OD-14 | Perlakuan ongkir bila memakai tarif flat, dan perlakuan surplus titipan | **Diputuskan pemilik produk (11 Des 2026):** tarif flat boleh; selisih lewat S-05/S-06; surplus menjadi pendapatan lain-lain dan tidak dikembalikan. Penilaian agen/prinsipal ikut review kebijakan posting (3.1.15.11, Lampiran C.2) | Pemilik produk | — |
 | OD-15 | Provider email transaksional | Belum dipilih | Product Owner + DevOps | Go-live R1a |
 | OD-16 | Template DPA, tenggat notifikasi kebocoran, tenggat hak subjek data menurut UU PDP | Belum ditinjau | Legal | SaaS GA (tenant di luar bisnis pemilik) |
 | OD-17 | Saat Tahap 2, apakah 17.4–17.6 (acceptance, DoR/DoD, panduan kontraktor) menjadi file sendiri (`docs/acceptance.md`, `docs/delivery-process.md`) atau tetap di `docs/roadmap.md` | Tetap di `docs/roadmap.md` (diterapkan pada Tahap 2; dapat dipindah kapan saja tanpa mengubah isi) | Product Owner | — |
-| OD-18 | Standar akuntansi yang dipakai company (SAK EMKM atau SAK EP) | Belum dipilih; COA template netral terhadap keduanya | Owner + akuntan | Laporan keuangan tahunan pertama |
+| OD-18 | Standar akuntansi yang dipakai company (SAK EMKM atau SAK EP) | Belum dipilih; COA template netral terhadap keduanya. Bila Accurate/Mekari aktif [R3], laporan berstandar disusun di provider (3.1.15.1) | Owner + agen AI | Laporan keuangan tahunan pertama |
 
 ---
 
@@ -130,3 +131,4 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 |---|---|---|
 | v.1 | 2026-12-11 | Versi pertama |
 | v.1 — Tahap 2 | 2026-12-11 | Blueprint diturunkan menjadi file terpisah; file ini menjadi peta. Isi dan ID tidak berubah |
+| v.1.1 | 2026-12-11 | Keputusan pemilik produk: OD-05 (alokasi landed cost per jenis biaya), OD-04/3.1.15.11 dan OD-11 (pengesahan Owner + agen AI; akuntan hanya sebelum tenant kedua; tanpa konsultan pajak; ADR-026), Lampiran B (COA disusun agen AI). Rincian: [changelog.md](changelog.md) A.4 |

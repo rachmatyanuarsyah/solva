@@ -30,3 +30,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-023 | [Pencarian PostgreSQL FTS `simple` + `unaccent` + `pg_trgm`](0023-pencarian-postgresql-fts-simple-unaccent-pg-trgm.md) | Diterima |
 | ADR-024 | [Kode unik sebagai alat bantu pencocokan, bukan tagihan](0024-kode-unik-sebagai-alat-bantu-pencocokan-bukan.md) | Diterima |
 | ADR-025 | [Rekonsiliasi berbasis checkpoint](0025-rekonsiliasi-berbasis-checkpoint.md) | Diterima |
+| ADR-026 | [Pengesahan kebijakan posting dan pajak oleh Owner dengan review agen AI](0026-pengesahan-kebijakan-posting-dan-pajak-oleh-owner.md) | Diterima |

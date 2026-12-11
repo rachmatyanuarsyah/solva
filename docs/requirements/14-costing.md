@@ -1,5 +1,5 @@
 # Kebutuhan 3.1.14 Costing (Perpetual WAC)
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: FR dan aturan normatif Costing (Perpetual WAC)
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: FR dan aturan normatif Costing (Perpetual WAC)
 
 #### 3.1.14 Costing (Perpetual WAC)
 
@@ -82,14 +82,19 @@ Estimasi cost per line saat `PLACED` (3.1.5.5). Saat handover, `cost_snapshots` 
 - **Aturan umum:** `effective_period_id` = periode dari `posted_at`. Backdating dilarang.
 - **Pengecualian 1 — saldo awal:** dokumen saldo awal diposting ke periode tanggal cut-over (3.1.16).
 - **Pengecualian 2 — cut-off periode:** stock opname `POSTED` dan goods receipt boleh diposting ke periode sebelumnya **hanya jika** periode itu berstatus `CLOSING`, oleh user dengan permission `inventory.post_to_closing_period`, dengan `document_date` di dalam periode tersebut.
-- Average cost selalu dihitung menurut **urutan posting**, bukan urutan tanggal. Akibatnya posting cut-off memakai dan memengaruhi average cost terkini; laporan valuasi per periode memakai `effective_period_id`. Perilaku ini disengaja dan termasuk cakupan review akuntan (3.1.15.11).
+- Average cost selalu dihitung menurut **urutan posting**, bukan urutan tanggal. Akibatnya posting cut-off memakai dan memengaruhi average cost terkini; laporan valuasi per periode memakai `effective_period_id`. Perilaku ini disengaja dan termasuk cakupan review kebijakan posting (3.1.15.11, Lampiran C.2).
 - Jurnal untuk posting cut-off memakai periode yang sama, sehingga R-10 per periode tetap seimbang.
 
 ##### 3.1.14.9 Landed cost [R2]
 
 - Jenis biaya yang dikapitalisasi: `landed_cost.capitalizable_cost_types`. Biaya lain adalah beban periode.
-- Dasar alokasi ke baris receipt: `landed_cost.allocation_basis` (default `VALUE`; OD-05).
+- **Dasar alokasi ditentukan per jenis biaya** (OD-05, diputuskan v.1.1) lewat `landed_cost.allocation_basis_by_cost_type`. Default: ongkos angkut pembelian → `WEIGHT`; bea masuk → `VALUE`; asuransi pengiriman → `VALUE`. Jenis biaya yang tidak terdaftar di peta memakai `landed_cost.allocation_basis` (default `VALUE`).
+- Rumus pembagian ke baris receipt untuk satu baris biaya bernilai `T`: `A_i = ROUND(T × b_i / Σb, 4)`, dengan `b_i` = nilai baris receipt (`VALUE`), `qty_base` (`QUANTITY`), atau `qty_base × berat SKU` (`WEIGHT`). Sisa pembulatan `T − ΣA_i` ditambahkan ke baris dengan `b_i` terbesar (bila seri, baris dengan nomor terkecil), sehingga `ΣA_i = T` tepat.
+- **Fallback `WEIGHT`:** berat SKU opsional sejak R1a (3.1.4). Bila satu atau lebih baris receipt tidak memiliki berat, alokasi baris biaya tersebut memakai `VALUE`. Sistem menampilkan peringatan `LANDED_COST_WEIGHT_MISSING` sebelum posting; posting **tidak** diblokir.
+- **Override per dokumen:** user yang berhak memposting landed cost BOLEH mengganti dasar alokasi per baris biaya selama dokumen landed cost masih draft. Override tercatat di audit log.
+- Dasar yang benar-benar dipakai (setelah fallback/override) disimpan per baris alokasi di `landed_cost_allocations.allocation_basis_used`. Perubahan parameter sesudahnya tidak mengubah alokasi yang sudah diposting; reversal memakai nilai tersimpan.
 - Saat posting, untuk setiap baris receipt dengan bagian biaya `A`: `r = MIN(1, quantity_on_hand pool / qty_base baris receipt)`; bagian persediaan `= ROUND(A × r, 4)` sebagai entri cost ledger value-only; sisanya ke `COGS_LANDED_COST_ADJUSTMENT`. Bila on-hand = 0, seluruhnya ke `COGS_LANDED_COST_ADJUSTMENT`.
+- `quantity_on_hand pool` mencakup stok dari receipt lain di cost pool yang sama. Akibatnya `r` dapat bernilai 1 walaupun unit dari receipt ini sudah terjual, selama stok lain masih ada. Perilaku ini konsisten dengan Perpetual WAC (nilai satu pool dirata-rata) dan disengaja; termasuk cakupan review kebijakan posting (Lampiran C.2).
 
 ##### 3.1.14.10 Laporan
 

@@ -1,5 +1,5 @@
 # Kebutuhan 3.1.7 Pajak
-> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: FR dan aturan normatif Pajak
+> Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: FR dan aturan normatif Pajak
 
 #### 3.1.7 Pajak
 
@@ -22,11 +22,11 @@
 ##### 3.1.7.2 Aktivasi dan deaktivasi `tax.vat`
 
 Syarat aktivasi (semua wajib):
-1. `tax.vat_rate`, `tax.vat_base_ratio`, dan nomor identitas perpajakan company terisi dan disetujui Finance (OD-11).
+1. Profil pajak company lengkap (3.1.7.3): identitas perpajakan (NPWP), KLU, status PKP, `tax.vat_rate`, `tax.vat_base_ratio`, dan perlakuan ongkir titipan/kode unik. Profil disiapkan dengan bantuan agen AI, diperiksa Finance, dan disahkan Owner (OD-11).
 2. Mapping akun `VAT_OUTPUT` dan `VAT_INPUT` ada.
 3. `effective_from` ≥ hari ini dan berada di periode `OPEN`.
 4. Fitur ekspor data faktur (3.1.7.7) tersedia di deployment.
-5. Versi kebijakan posting aktif berstatus `ACCOUNTANT_REVIEWED` (3.1.15.11).
+5. Setiap parameter pajak di profil memiliki **rujukan peraturan** (nomor PMK/PER DJP atau peraturan lain beserta tanggalnya) yang tersimpan di `company_tax_profile_history.regulation_refs`. Profil tanpa rujukan lengkap ditolak `TAX_ACTIVATION_INCOMPLETE`.
 6. Pilihan perlakuan harga sudah dibuat: **pertahankan harga** (jika harga termasuk pajak, porsi PPN diambil dari harga yang sama sehingga pendapatan bersih turun) atau **sesuaikan harga** lewat job konversi price list yang diaudit.
 
 Aturan berlaku:
@@ -46,7 +46,7 @@ Aturan berlaku:
 
 - `effective_vat_rate = vat_rate × vat_base_ratio`.
 - `tax_category` per SKU: `STANDARD` (default) atau `EXEMPT`.
-- **Ongkir titipan (3.1.10.5) dan kode unik (3.1.9.2) tidak masuk dasar pengenaan pajak.** Perlakuan ini dikonfirmasi konsultan pajak lewat OD-11.
+- **Ongkir titipan (3.1.10.5) dan kode unik (3.1.9.2) tidak masuk dasar pengenaan pajak.** Perlakuan ini adalah keputusan interpretasi: dicatat beserta rujukan peraturannya di profil pajak dan disahkan Owner (OD-11).
 - Checkout menyediakan kolom opsional identitas perpajakan pembeli untuk faktur bila `tax.vat` ACTIVE.
 
 ##### 3.1.7.4 Perhitungan per line
@@ -75,4 +75,11 @@ Setelah alokasi diskon:
 - Format file mengikuti spesifikasi impor sistem administrasi pajak DJP yang berlaku saat implementasi. Spesifikasi wajib dicek ke dokumentasi resmi DJP; adapter format dipisahkan supaya dapat diganti tanpa mengubah data.
 - Modul `tax.vat` dan fitur ekspor ini rilis bersama di R1b. Sebelum itu, company PKP tidak didukung untuk transaksi nyata (A-07).
 
-Konfigurasi dan perlakuan pajak wajib dikonfirmasi konsultan pajak sebelum go-live company PKP (OD-11).
+##### 3.1.7.8 Pengesahan profil pajak (OD-11, diputuskan v.1.1)
+
+- Pengesahan dilakukan **tanpa konsultan pajak**: agen AI menyiapkan usulan parameter beserta rujukan peraturan yang berlaku, staf Finance memeriksa, dan Owner mengesahkan. Pemeriksa (Finance) dan pengesah (Owner) dicatat terpisah di `company_tax_profile_history`; bila keduanya orang yang sama, berlaku aturan maker-checker 3.1.2.4.
+- Agen AI WAJIB mengutip peraturan yang berlaku pada tanggal pengesahan. Usulan tanpa rujukan, atau dengan rujukan yang sudah dicabut, tidak boleh disahkan.
+- Pemetaan akun pajak (`VAT_OUTPUT`, `VAT_INPUT`, dan akun pajak lain) mengikuti Lampiran B dan disiapkan bersama profil.
+- Transaksi harian dihitung otomatis oleh mesin pajak (3.1.7.4); tidak ada pengesahan per transaksi.
+- Konsultan pajak **BOLEH** dilibatkan sesuai pertimbangan Owner, misalnya saat menerima surat dari DJP (SP2DK atau pemeriksaan) atau untuk transaksi di luar pola rutin. Sistem tidak mensyaratkannya.
+- Dua hal ditandai di checklist pengesahan sebagai butir yang memerlukan perhatian lebih: (a) perlakuan PPN ongkir titipan dan kode unik; (b) pemantauan kapan company wajib dikukuhkan sebagai PKP, supaya `tax.vat` diaktifkan tepat waktu.

@@ -1,5 +1,5 @@
 # Model Data
-> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1 · Sumber kebenaran untuk: konvensi, ERD, katalog tabel, physical schema, migration governance, retensi
+> Bagian dari [Blueprint Solva v.1](blueprint.md) · Versi v.1.1 · Sumber kebenaran untuk: konvensi, ERD, katalog tabel, physical schema, migration governance, retensi
 
 ## 9. Model Data
 
@@ -270,7 +270,8 @@ company_tax_profiles(
   vat_rate NUMERIC(12,8) NULL, vat_base_ratio NUMERIC(12,8) NULL, prices_include_tax BOOLEAN,
   effective_from DATE NULL, tax_identity_no NULL, version BIGINT
 )
-company_tax_profile_history(… salinan setiap versi profil, actor, alasan, created_at)
+company_tax_profile_history(… salinan setiap versi profil, actor, alasan, regulation_refs JSONB NOT NULL, ai_review_ref NULL,
+  checked_by NULL, approved_by NULL, approved_at NULL, created_at)   -- 3.1.7.8
 
 tax_point_entries(
   id PK, tenant_id, company_id, order_id, payment_receipt_id NULL, credit_note_id NULL, refund_id NULL,
@@ -318,8 +319,11 @@ posting_policy_versions(
   review_status CHECK (review_status IN ('NOT_REVIEWED','ACCOUNTANT_REVIEWED')) DEFAULT 'NOT_REVIEWED',
   accountant_name NULL, accountant_reviewed_at NULL, accountant_report_ref NULL
 )   -- platform-scoped: satu kebijakan berlaku untuk semua tenant
-company_policy_approvals(tenant_id, company_id, policy_version_id, approved_by, approved_at, checklist_ref,
+company_policy_approvals(tenant_id, company_id, policy_version_id, approved_by, approved_at, checklist_ref, ai_review_ref NULL,
   PRIMARY KEY (tenant_id, company_id, policy_version_id))
+landed_cost_allocations(id PK, tenant_id, company_id, landed_cost_line_id, goods_receipt_line_id,
+  allocation_basis_used CHECK (allocation_basis_used IN ('VALUE','QUANTITY','WEIGHT')), basis_value NUMERIC(24,8),
+  allocated_amount NUMERIC(19,4), inventory_amount NUMERIC(19,4), cogs_amount NUMERIC(19,4))   -- [R2] 3.1.14.9
 mfa_recovery_codes(id PK, user_id, code_hash, used_at NULL)
 break_glass_events(id PK, tenant_id, target_user_id, requested_by, approved_by, verification_evidence_ref, action, created_at)
 ```
