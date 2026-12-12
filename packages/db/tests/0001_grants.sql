@@ -1,5 +1,5 @@
 -- ============================================================================
--- 0001_grants.sql — GATE hak akses role aplikasi (B2/B3/B4 + N1/N2)
+-- 0001_grants.sql — GATE hak akses role aplikasi (B2/B3/B4 + N1/N2 + S1/S2)
 --
 -- Jalankan: psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_grants.sql
 --
@@ -19,8 +19,13 @@
 --   G1..G5  app_rw DITOLAK (B3/B4)
 --   G6..G9  app_rw DIIZINKAN (baca platform, baca users, resolver, fail-closed)
 --   G10     app_rw BISA menulis tabel bisnis (companies) — butuh fixture tenant
+--   S1      solva_resolver TIDAK menjadi anggota role mana pun (pg_auth_members)
+--   S2      bentuk role: solva_resolver tepat satu baris NOLOGIN + BYPASSRLS,
+--           app_rw tepat satu baris NOBYPASSRLS
 --   S3      N1/N2: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
 --           `tenants` dan `users`, tetapi tetap memegang SELECT
+--   S4      B3: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
+--           `tenant_entitlements`, tetapi tetap memegang SELECT
 -- ============================================================================
 \pset pager off
 \set ON_ERROR_STOP on
@@ -44,6 +49,75 @@ VALUES ('01900000-0000-7000-8000-0000000000a1', 'grant-test', 'Grant Test Tenant
 ON CONFLICT (id) DO NOTHING;
 
 \echo '=== F0 fixture tenant …00a1 siap (dibuat role privileged) ==='
+
+-- ---------------------------------------------------------------------------
+-- S1/S2 — BENTUK ROLE (ditegakkan di sini, bukan di schema-lint.mjs)
+--
+-- Lint schema ditunda ke R0-07, jadi invariant role ditegakkan di gate SQL ini:
+-- murni query katalog, dijalankan sebagai role privileged di job `db-grants`.
+--
+-- S1: `solva_resolver` TIDAK BOLEH menjadi anggota role mana pun. Ia pemilik
+--     fungsi SECURITY DEFINER dan BYPASSRLS; bila ia mewarisi role lain, hak
+--     role itu ikut terbawa ke dalam fungsi — jalur eskalasi yang tidak
+--     terlihat di definisi fungsi.
+-- S2: bentuk role harus persis: `solva_resolver` TEPAT SATU baris dengan
+--     rolcanlogin = false DAN rolbypassrls = true; `app_rw` TEPAT SATU baris
+--     dengan rolbypassrls = false.
+--
+-- Catatan penting: JANGAN memakai `WHERE rolname IN ('a','b')` lalu menghitung
+-- baris = 2. Role yang HILANG akan membuat hitungan 1 dan gate tetap lulus
+-- bila ambangnya salah, dan pesan errornya tidak menyebut role mana yang
+-- hilang. Setiap role diperiksa sendiri-sendiri: jumlah barisnya harus tepat 1
+-- (0 = role tidak ada, >1 = duplikat), baru flag-nya diperiksa.
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+  n bigint;
+  r record;
+BEGIN
+  -- S1: keanggotaan role. `to_regrole` dipakai agar role yang tidak ada
+  -- menghasilkan pesan gate yang jelas, bukan error cast yang membingungkan.
+  IF to_regrole('solva_resolver') IS NULL THEN
+    RAISE EXCEPTION 'S1 GAGAL: role solva_resolver tidak ada (migration 0001 harus membuatnya)';
+  END IF;
+
+  SELECT count(*) INTO n
+    FROM pg_auth_members
+   WHERE roleid = to_regrole('solva_resolver');
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'S1 GAGAL: solva_resolver menjadi anggota % role (harus 0 — BYPASSRLS tidak boleh diwariskan)', n;
+  END IF;
+  RAISE NOTICE 'OK  S1 solva_resolver bukan anggota role mana pun';
+
+  -- S2a: solva_resolver — tepat satu baris, NOLOGIN, BYPASSRLS.
+  SELECT count(*) INTO n FROM pg_roles WHERE rolname = 'solva_resolver';
+  IF n <> 1 THEN
+    RAISE EXCEPTION 'S2 GAGAL: pg_roles memuat % baris untuk solva_resolver (harus tepat 1)', n;
+  END IF;
+
+  SELECT rolcanlogin, rolbypassrls INTO r
+    FROM pg_roles WHERE rolname = 'solva_resolver';
+  IF r.rolcanlogin THEN
+    RAISE EXCEPTION 'S2 GAGAL: solva_resolver memiliki rolcanlogin = true (harus false — ia properti owner fungsi, bukan jalur koneksi)';
+  END IF;
+  IF NOT r.rolbypassrls THEN
+    RAISE EXCEPTION 'S2 GAGAL: solva_resolver memiliki rolbypassrls = false (harus true — tanpa ini resolver fail-closed dan mengembalikan 0 baris)';
+  END IF;
+  RAISE NOTICE 'OK  S2 solva_resolver: 1 baris, NOLOGIN, BYPASSRLS';
+
+  -- S2b: app_rw — tepat satu baris, NOBYPASSRLS.
+  SELECT count(*) INTO n FROM pg_roles WHERE rolname = 'app_rw';
+  IF n <> 1 THEN
+    RAISE EXCEPTION 'S2 GAGAL: pg_roles memuat % baris untuk app_rw (harus tepat 1)', n;
+  END IF;
+
+  SELECT rolbypassrls INTO r FROM pg_roles WHERE rolname = 'app_rw';
+  IF r.rolbypassrls THEN
+    RAISE EXCEPTION 'S2 GAGAL: app_rw memiliki rolbypassrls = true (harus false — koneksi aplikasi wajib tunduk RLS)';
+  END IF;
+  RAISE NOTICE 'OK  S2 app_rw: 1 baris, NOBYPASSRLS';
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Assertion hak akses katalog (tidak perlu berpindah role)
@@ -90,7 +164,17 @@ BEGIN
     RAISE EXCEPTION 'G10 GAGAL: app_rw kehilangan INSERT pada companies (tabel bisnis harus tetap writable)';
   END IF;
 
-  RAISE NOTICE 'OK  S3/B3/B4 — hak katalog sesuai keputusan N1/N2';
+  -- S4 / B3: `tenant_entitlements` menetapkan batas paket — baca-saja.
+  FOREACH priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF has_table_privilege('app_rw', 'public.tenant_entitlements', priv) THEN
+      RAISE EXCEPTION 'S4 GAGAL: app_rw masih memegang % pada tenant_entitlements (B3: batas paket = keputusan billing/platform)', priv;
+    END IF;
+  END LOOP;
+  IF NOT has_table_privilege('app_rw', 'public.tenant_entitlements', 'SELECT') THEN
+    RAISE EXCEPTION 'S4 GAGAL: app_rw kehilangan SELECT pada tenant_entitlements (aplikasi harus bisa membaca kuota/fitur aktif)';
+  END IF;
+
+  RAISE NOTICE 'OK  S3/B3/B4/S4 — hak katalog sesuai keputusan N1/N2 + B3';
 END;
 $$;
 
@@ -190,6 +274,50 @@ BEGIN
     RAISE EXCEPTION 'N2 GAGAL: app_rw bisa DELETE users';
   EXCEPTION WHEN insufficient_privilege THEN
     RAISE NOTICE 'OK  N2 app_rw ditolak DELETE users';
+  END;
+
+  -- S4 / B3 perilaku: app_rw TIDAK bisa menulis tenant_entitlements, tetapi
+  -- tetap bisa membacanya. Inilah serangan yang dicegah: koneksi trafik tenant
+  -- menaikkan kuotanya sendiri dengan MAX_USERS {"n":999}.
+  BEGIN
+    INSERT INTO tenant_entitlements (id, tenant_id, key, value, source)
+    VALUES ('01900000-0000-7000-8000-0000000000e1',
+            '01900000-0000-7000-8000-0000000000a1',
+            'MAX_USERS', '{"n":999}'::jsonb, 'OVERRIDE');
+    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa INSERT tenant_entitlements (MAX_USERS bisa dinaikkan sendiri)';
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'OK  S4 app_rw ditolak INSERT tenant_entitlements';
+  END;
+
+  BEGIN
+    UPDATE tenant_entitlements SET value = '{"n":999}'::jsonb
+     WHERE tenant_id = '01900000-0000-7000-8000-0000000000a1' AND key = 'MAX_USERS';
+    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa UPDATE tenant_entitlements';
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'OK  S4 app_rw ditolak UPDATE tenant_entitlements';
+  END;
+
+  BEGIN
+    DELETE FROM tenant_entitlements
+     WHERE tenant_id = '01900000-0000-7000-8000-0000000000a1';
+    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa DELETE tenant_entitlements';
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'OK  S4 app_rw ditolak DELETE tenant_entitlements';
+  END;
+
+  -- SELECT harus TETAP boleh: aplikasi membaca kuota/fitur aktif untuk
+  -- menegakkannya. Diuji dengan konteks tenant supaya RLS tidak menyaring
+  -- semuanya dan kita benar-benar menguji hak, bukan policy. Konteks tenant
+  -- WAJIB dikembalikan kosong sesudahnya: G9 di bawah menguji perilaku
+  -- fail-closed TANPA konteks tenant.
+  BEGIN
+    PERFORM set_config('app.tenant_id', '01900000-0000-7000-8000-0000000000a1', true);
+    SELECT count(*) INTO n FROM tenant_entitlements;
+    PERFORM set_config('app.tenant_id', '', true);
+    RAISE NOTICE 'OK  S4 app_rw bisa SELECT tenant_entitlements (% baris)', n;
+  EXCEPTION WHEN insufficient_privilege THEN
+    PERFORM set_config('app.tenant_id', '', true);
+    RAISE EXCEPTION 'S4 GAGAL: app_rw kehilangan SELECT pada tenant_entitlements';
   END;
 
   -- G6: app_rw BISA SELECT platform_roles (baca tetap)
