@@ -1,1 +1,1048 @@
-LS0gMDAwMV90ZW5hbmN5X2NvcmUuc3FsIOKAlCBSMC0wNiBtaWdyYXRpb24gMDAwMSAodGVuYW5jeSBjb3JlKQotLSBHZW5lcmF0ZWQgYnkgZHJpenpsZS1raXQgZnJvbSBwYWNrYWdlcy9kYi9zcmMvc2NoZW1hLCB0aGVuIHJhdyBTUUwgYXBwZW5kZWQuCi0tIEFwcGx5OiBwc3FsIC12IE9OX0VSUk9SX1NUT1A9MSAtZiAwMDAxX3RlbmFuY3lfY29yZS5zcWwKCkNSRUFURSBUQUJMRSAiY29tcGFueV9tZW1iZXJzaGlwcyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInRlbmFudF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJjb21wYW55X2lkIiB1dWlkIE5PVCBOVUxMLAoJInVzZXJfaWQiIHV1aWQgTk9UIE5VTEwsCgkic3RhdHVzIiB0ZXh0IERFRkFVTFQgJ0lOVklURUQnIE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAiY29tcGFueV9tZW1iZXJzaGlwc191cSIgVU5JUVVFKCJ0ZW5hbnRfaWQiLCJjb21wYW55X2lkIiwidXNlcl9pZCIpLAoJQ09OU1RSQUlOVCAiY29tcGFueV9tZW1iZXJzaGlwc19zdGF0dXNfY2siIENIRUNLICgiY29tcGFueV9tZW1iZXJzaGlwcyIuInN0YXR1cyIgSU4gKCdJTlZJVEVEJywnQUNUSVZFJywnU1VTUEVOREVEJywnUkVNT1ZFRCcpKQopOwoKQ1JFQVRFIFRBQkxFICJyb2xlX2Fzc2lnbm1lbnRzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkidGVuYW50X2lkIiB1dWlkIE5PVCBOVUxMLAoJImNvbXBhbnlfaWQiIHV1aWQsCgkidXNlcl9pZCIgdXVpZCBOT1QgTlVMTCwKCSJyb2xlX2lkIiB1dWlkIE5PVCBOVUxMLAoJInNjb3BlX3R5cGUiIHRleHQgTk9UIE5VTEwsCgkiYnJhbmNoX2lkIiB1dWlkLAoJIndhcmVob3VzZV9pZCIgdXVpZCwKCSJncmFudGVkX2J5IiB1dWlkLAoJImdyYW50ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInJldm9rZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgInJvbGVfYXNzaWdubWVudHNfc2NvcGVfdHlwZV9jayIgQ0hFQ0sgKCJyb2xlX2Fzc2lnbm1lbnRzIi4ic2NvcGVfdHlwZSIgSU4gKCdURU5BTlQnLCdDT01QQU5ZJywnQlJBTkNIJywnV0FSRUhPVVNFJykpLAoJQ09OU1RSQUlOVCAicm9sZV9hc3NpZ25tZW50c190ZW5hbnRfc2NvcGVfY2siIENIRUNLICgicm9sZV9hc3NpZ25tZW50cyIuInNjb3BlX3R5cGUiIDw+ICdURU5BTlQnIE9SICJyb2xlX2Fzc2lnbm1lbnRzIi4iY29tcGFueV9pZCIgSVMgTlVMTCksCglDT05TVFJBSU5UICJyb2xlX2Fzc2lnbm1lbnRzX2NvbXBhbnlfcmVxdWlyZWRfY2siIENIRUNLICgicm9sZV9hc3NpZ25tZW50cyIuInNjb3BlX3R5cGUiIElOICgnVEVOQU5UJywnQ09NUEFOWScpIE9SICJyb2xlX2Fzc2lnbm1lbnRzIi4iY29tcGFueV9pZCIgSVMgTk9UIE5VTEwpLAoJQ09OU1RSQUlOVCAicm9sZV9hc3NpZ25tZW50c19icmFuY2hfY2siIENIRUNLICgoInJvbGVfYXNzaWdubWVudHMiLiJzY29wZV90eXBlIiA9ICdCUkFOQ0gnKSA9ICgicm9sZV9hc3NpZ25tZW50cyIuImJyYW5jaF9pZCIgSVMgTk9UIE5VTEwpKSwKCUNPTlNUUkFJTlQgInJvbGVfYXNzaWdubWVudHNfd2FyZWhvdXNlX2NrIiBDSEVDSyAoKCJyb2xlX2Fzc2lnbm1lbnRzIi4ic2NvcGVfdHlwZSIgPSAnV0FSRUhPVVNFJykgPSAoInJvbGVfYXNzaWdubWVudHMiLiJ3YXJlaG91c2VfaWQiIElTIE5PVCBOVUxMKSkKKTsKCkNSRUFURSBUQUJMRSAicm9sZV9wZXJtaXNzaW9ucyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInRlbmFudF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJyb2xlX2lkIiB1dWlkIE5PVCBOVUxMLAoJInBlcm1pc3Npb25fa2V5IiB0ZXh0IE5PVCBOVUxMLAoJInNjb3BlIiB0ZXh0IE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAicm9sZV9wZXJtaXNzaW9uc191cSIgVU5JUVVFKCJyb2xlX2lkIiwicGVybWlzc2lvbl9rZXkiLCJzY29wZSIpLAoJQ09OU1RSQUlOVCAicm9sZV9wZXJtaXNzaW9uc19zY29wZV9jayIgQ0hFQ0sgKCJyb2xlX3Blcm1pc3Npb25zIi4ic2NvcGUiIElOICgnVEVOQU5UJywnQ09NUEFOWScsJ0JSQU5DSCcsJ1dBUkVIT1VTRScsJ09XTl9SRUNPUkQnKSkKKTsKCkNSRUFURSBUQUJMRSAicm9sZXMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkia2V5IiB0ZXh0IE5PVCBOVUxMLAoJIm5hbWUiIHRleHQgTk9UIE5VTEwsCgkiaXNfdGVtcGxhdGUiIGJvb2xlYW4gREVGQVVMVCBmYWxzZSBOT1QgTlVMTCwKCSJpc19zeXN0ZW0iIGJvb2xlYW4gREVGQVVMVCBmYWxzZSBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgInJvbGVzX3RlbmFudF9rZXlfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwia2V5IiksCglDT05TVFJBSU5UICJyb2xlc190ZW5hbnRfaWRfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwiaWQiKQopOwoKQ1JFQVRFIFRBQkxFICJzZXNzaW9ucyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInVzZXJfaWQiIHV1aWQgTk9UIE5VTEwsCgkiYXVkaWVuY2UiIHRleHQgTk9UIE5VTEwsCgkidGVuYW50X2lkIiB1dWlkLAoJImNvbXBhbnlfaWQiIHV1aWQsCgkic3RvcmVmcm9udF9pZCIgdXVpZCwKCSJ0b2tlbl9oYXNoIiB0ZXh0IE5PVCBOVUxMLAoJImNzcmZfc2VjcmV0X2hhc2giIHRleHQgTk9UIE5VTEwsCgkibWZhX3NhdGlzZmllZCIgYm9vbGVhbiBERUZBVUxUIGZhbHNlIE5PVCBOVUxMLAoJImlzc3VlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkibGFzdF9zZWVuX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJleHBpcmVzX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgTk9UIE5VTEwsCgkicmV2b2tlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJInJldm9rZWRfcmVhc29uIiB0ZXh0LAoJImlwX2hhc2giIHRleHQsCgkidXNlcl9hZ2VudF9oYXNoIiB0ZXh0LAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAic2Vzc2lvbnNfdG9rZW5fdXEiIFVOSVFVRSgidG9rZW5faGFzaCIpLAoJQ09OU1RSQUlOVCAic2Vzc2lvbnNfYXVkaWVuY2VfY2siIENIRUNLICgic2Vzc2lvbnMiLiJhdWRpZW5jZSIgSU4gKCdTVEFGRicsJ0NVU1RPTUVSJywnUExBVEZPUk0nKSksCglDT05TVFJBSU5UICJzZXNzaW9uc19wbGF0Zm9ybV9zY29wZV9jayIgQ0hFQ0sgKCJzZXNzaW9ucyIuImF1ZGllbmNlIiA8PiAnUExBVEZPUk0nIE9SICgic2Vzc2lvbnMiLiJ0ZW5hbnRfaWQiIElTIE5VTEwgQU5EICJzZXNzaW9ucyIuImNvbXBhbnlfaWQiIElTIE5VTEwgQU5EICJzZXNzaW9ucyIuInN0b3JlZnJvbnRfaWQiIElTIE5VTEwpKSwKCUNPTlNUUkFJTlQgInNlc3Npb25zX2N1c3RvbWVyX3Njb3BlX2NrIiBDSEVDSyAoInNlc3Npb25zIi4iYXVkaWVuY2UiIDw+ICdDVVNUT01FUicgT1IgKCJzZXNzaW9ucyIuInRlbmFudF9pZCIgSVMgTk9UIE5VTEwgQU5EICJzZXNzaW9ucyIuImNvbXBhbnlfaWQiIElTIE5PVCBOVUxMIEFORCAic2Vzc2lvbnMiLiJzdG9yZWZyb250X2lkIiBJUyBOT1QgTlVMTCkpLAoJQ09OU1RSQUlOVCAic2Vzc2lvbnNfc3RhZmZfc2NvcGVfY2siIENIRUNLICgic2Vzc2lvbnMiLiJhdWRpZW5jZSIgPD4gJ1NUQUZGJyBPUiAic2Vzc2lvbnMiLiJ0ZW5hbnRfaWQiIElTIE5PVCBOVUxMKQopOwoKQ1JFQVRFIFRBQkxFICJ0ZW5hbnRfbWVtYmVyc2hpcHMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkidXNlcl9pZCIgdXVpZCBOT1QgTlVMTCwKCSJzdGF0dXMiIHRleHQgREVGQVVMVCAnSU5WSVRFRCcgTk9UIE5VTEwsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkidXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJ0ZW5hbnRfbWVtYmVyc2hpcHNfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwidXNlcl9pZCIpLAoJQ09OU1RSQUlOVCAidGVuYW50X21lbWJlcnNoaXBzX3N0YXR1c19jayIgQ0hFQ0sgKCJ0ZW5hbnRfbWVtYmVyc2hpcHMiLiJzdGF0dXMiIElOICgnSU5WSVRFRCcsJ0FDVElWRScsJ1NVU1BFTkRFRCcsJ1JFTU9WRUQnKSkKKTsKCkNSRUFURSBUQUJMRSAiY29uZmlnX3BhcmFtZXRlcnMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY29tcGFueV9pZCIgdXVpZCwKCSJzdG9yZWZyb250X2lkIiB1dWlkLAoJInBhcmFtZXRlcl9rZXkiIHRleHQgTk9UIE5VTEwsCgkidmFsdWUiIGpzb25iIE5PVCBOVUxMLAoJInVwZGF0ZWRfYnkiIHV1aWQsCgkidmVyc2lvbiIgYmlnaW50IERFRkFVTFQgMSBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgImNvbmZpZ19wYXJhbWV0ZXJzX3VxIiBVTklRVUUgTlVMTFMgTk9UIERJU1RJTkNUKCJ0ZW5hbnRfaWQiLCJjb21wYW55X2lkIiwic3RvcmVmcm9udF9pZCIsInBhcmFtZXRlcl9rZXkiKQopOwoKQ1JFQVRFIFRBQkxFICJkb2N1bWVudF9zZXF1ZW5jZXMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY29tcGFueV9pZCIgdXVpZCBOT1QgTlVMTCwKCSJkb2NfdHlwZSIgdGV4dCBOT1QgTlVMTCwKCSJwZXJpb2Rfa2V5IiB0ZXh0IE5PVCBOVUxMLAoJInByZWZpeCIgdGV4dCBERUZBVUxUICcnIE5PVCBOVUxMLAoJIm5leHRfdmFsdWUiIGJpZ2ludCBERUZBVUxUIDEgTk9UIE5VTEwsCgkicGFkZGluZyIgc21hbGxpbnQgREVGQVVMVCA2IE5PVCBOVUxMLAoJInZlcnNpb24iIGJpZ2ludCBERUZBVUxUIDAgTk9UIE5VTEwsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkidXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJkb2N1bWVudF9zZXF1ZW5jZXNfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwiY29tcGFueV9pZCIsImRvY190eXBlIiwicGVyaW9kX2tleSIpLAoJQ09OU1RSQUlOVCAiZG9jdW1lbnRfc2VxdWVuY2VzX25leHRfY2siIENIRUNLICgiZG9jdW1lbnRfc2VxdWVuY2VzIi4ibmV4dF92YWx1ZSIgPj0gMSksCglDT05TVFJBSU5UICJkb2N1bWVudF9zZXF1ZW5jZXNfcGFkZGluZ19jayIgQ0hFQ0sgKCJkb2N1bWVudF9zZXF1ZW5jZXMiLiJwYWRkaW5nIiBCRVRXRUVOIDEgQU5EIDEyKQopOwoKQ1JFQVRFIFRBQkxFICJtb2R1bGVfc2V0dGluZ3MiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY29tcGFueV9pZCIgdXVpZCwKCSJtb2R1bGVfa2V5IiB0ZXh0IE5PVCBOVUxMLAoJInN0YXRlIiB0ZXh0IERFRkFVTFQgJ0RJU0FCTEVEJyBOT1QgTlVMTCwKCSJjb25maWciIGpzb25iIERFRkFVTFQgJ3t9Jzo6anNvbmIgTk9UIE5VTEwsCgkidXBkYXRlZF9ieSIgdXVpZCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgIm1vZHVsZV9zZXR0aW5nc191cSIgVU5JUVVFIE5VTExTIE5PVCBESVNUSU5DVCgidGVuYW50X2lkIiwiY29tcGFueV9pZCIsIm1vZHVsZV9rZXkiKSwKCUNPTlNUUkFJTlQgIm1vZHVsZV9zZXR0aW5nc19zdGF0ZV9jayIgQ0hFQ0sgKCJtb2R1bGVfc2V0dGluZ3MiLiJzdGF0ZSIgSU4gKCdBQ1RJVkUnLCdESVNBQkxFRCcpKQopOwoKQ1JFQVRFIFRBQkxFICJtZmFfcmVjb3ZlcnlfY29kZXMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ1c2VyX2lkIiB1dWlkIE5PVCBOVUxMLAoJImNvZGVfaGFzaCIgdGV4dCBOT1QgTlVMTCwKCSJiYXRjaF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJ1c2VkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJtZmFfcmVjb3ZlcnlfY29kZXNfdXEiIFVOSVFVRSgidXNlcl9pZCIsImNvZGVfaGFzaCIpCik7CgpDUkVBVEUgVEFCTEUgInVzZXJfY3JlZGVudGlhbHMiICgKCSJ1c2VyX2lkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInBhc3N3b3JkX2hhc2giIHRleHQgTk9UIE5VTEwsCgkicGFzc3dvcmRfdXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIE5PVCBOVUxMLAoJImZhaWxlZF9hdHRlbXB0X2NvdW50IiBzbWFsbGludCBERUZBVUxUIDAgTk9UIE5VTEwsCgkibG9ja2VkX3VudGlsIiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkidXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJ1c2VyX2NyZWRlbnRpYWxzX2ZhaWxlZF9jayIgQ0hFQ0sgKCJ1c2VyX2NyZWRlbnRpYWxzIi4iZmFpbGVkX2F0dGVtcHRfY291bnQiID49IDApCik7CgpDUkVBVEUgVEFCTEUgInVzZXJzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkiZW1haWxfbm9ybWFsaXplZCIgdGV4dCBOT1QgTlVMTCwKCSJkaXNwbGF5X25hbWUiIHRleHQgTk9UIE5VTEwsCgkic3RhdHVzIiB0ZXh0IERFRkFVTFQgJ0lOVklURUQnIE5PVCBOVUxMLAoJIm1mYV9lbnJvbGxlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJImxhc3RfbG9naW5fYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSwKCSJkaXNhYmxlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAidXNlcnNfZW1haWxfdXEiIFVOSVFVRSgiZW1haWxfbm9ybWFsaXplZCIpLAoJQ09OU1RSQUlOVCAidXNlcnNfc3RhdHVzX2NrIiBDSEVDSyAoInVzZXJzIi4ic3RhdHVzIiBJTiAoJ0lOVklURUQnLCdBQ1RJVkUnLCdESVNBQkxFRCcpKSwKCUNPTlNUUkFJTlQgInVzZXJzX2VtYWlsX2xvd2VyX2NrIiBDSEVDSyAoInVzZXJzIi4iZW1haWxfbm9ybWFsaXplZCIgPSBsb3dlcigidXNlcnMiLiJlbWFpbF9ub3JtYWxpemVkIikpCik7CgpDUkVBVEUgVEFCTEUgImNvbmZpZ19wYXJhbWV0ZXJfZGVmaW5pdGlvbnMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJwYXJhbWV0ZXJfa2V5IiB0ZXh0IE5PVCBOVUxMLAoJInNjb3BlIiB0ZXh0IE5PVCBOVUxMLAoJInZhbHVlX3R5cGUiIHRleHQgTk9UIE5VTEwsCgkiZGVmYXVsdF92YWx1ZSIganNvbmIgTk9UIE5VTEwsCgkidmFsaWRhdGlvbiIganNvbmIgREVGQVVMVCAne30nOjpqc29uYiBOT1QgTlVMTCwKCSJhdmFpbGFibGVfZnJvbSIgdGV4dCBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgImNvbmZpZ19wYXJhbWV0ZXJfZGVmaW5pdGlvbnNfa2V5X3VxIiBVTklRVUUoInBhcmFtZXRlcl9rZXkiKSwKCUNPTlNUUkFJTlQgImNvbmZpZ19wYXJhbWV0ZXJfZGVmaW5pdGlvbnNfc2NvcGVfY2siIENIRUNLICgiY29uZmlnX3BhcmFtZXRlcl9kZWZpbml0aW9ucyIuInNjb3BlIiBJTiAoJ1BMQVRGT1JNJywnVEVOQU5UJywnQ09NUEFOWScsJ1NUT1JFRlJPTlQnKSksCglDT05TVFJBSU5UICJjb25maWdfcGFyYW1ldGVyX2RlZmluaXRpb25zX3ZhbHVlX3R5cGVfY2siIENIRUNLICgiY29uZmlnX3BhcmFtZXRlcl9kZWZpbml0aW9ucyIuInZhbHVlX3R5cGUiIElOICgnQk9PTEVBTicsJ0lOVEVHRVInLCdERUNJTUFMJywnU1RSSU5HJywnRU5VTScsJ0pTT04nKSkKKTsKCkNSRUFURSBUQUJMRSAibW9kdWxlX2RlZmluaXRpb25zIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkibW9kdWxlX2tleSIgdGV4dCBOT1QgTlVMTCwKCSJzY29wZSIgdGV4dCBOT1QgTlVMTCwKCSJkZWZhdWx0X3N0YXRlIiB0ZXh0IE5PVCBOVUxMLAoJImF2YWlsYWJsZV9mcm9tIiB0ZXh0IE5PVCBOVUxMLAoJImlzX2Rpc2FibGVhYmxlIiBib29sZWFuIERFRkFVTFQgdHJ1ZSBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgIm1vZHVsZV9kZWZpbml0aW9uc19rZXlfdXEiIFVOSVFVRSgibW9kdWxlX2tleSIpLAoJQ09OU1RSQUlOVCAibW9kdWxlX2RlZmluaXRpb25zX3Njb3BlX2NrIiBDSEVDSyAoIm1vZHVsZV9kZWZpbml0aW9ucyIuInNjb3BlIiBJTiAoJ1BMQVRGT1JNJywnVEVOQU5UJywnQ09NUEFOWScpKSwKCUNPTlNUUkFJTlQgIm1vZHVsZV9kZWZpbml0aW9uc19kZWZhdWx0X3N0YXRlX2NrIiBDSEVDSyAoIm1vZHVsZV9kZWZpbml0aW9ucyIuImRlZmF1bHRfc3RhdGUiIElOICgnQUNUSVZFJywnRElTQUJMRUQnKSkKKTsKCkNSRUFURSBUQUJMRSAicGVybWlzc2lvbnMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJrZXkiIHRleHQgTk9UIE5VTEwsCgkiY2F0ZWdvcnkiIHRleHQgTk9UIE5VTEwsCgkiZGVzY3JpcHRpb24iIHRleHQgTk9UIE5VTEwsCgkiYXZhaWxhYmxlX2Zyb20iIHRleHQgTk9UIE5VTEwsCgkiaXNfcGxhdGZvcm1fb25seSIgYm9vbGVhbiBERUZBVUxUIGZhbHNlIE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAicGVybWlzc2lvbnNfa2V5X3VxIiBVTklRVUUoImtleSIpCik7CgpDUkVBVEUgVEFCTEUgInBsYW5zIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkiY29kZSIgdGV4dCBOT1QgTlVMTCwKCSJuYW1lIiB0ZXh0IE5PVCBOVUxMLAoJInN0YXR1cyIgdGV4dCBERUZBVUxUICdBQ1RJVkUnIE5PVCBOVUxMLAoJImxpbWl0cyIganNvbmIgREVGQVVMVCAne30nOjpqc29uYiBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgInBsYW5zX2NvZGVfdXEiIFVOSVFVRSgiY29kZSIpLAoJQ09OU1RSQUlOVCAicGxhbnNfc3RhdHVzX2NrIiBDSEVDSyAoInBsYW5zIi4ic3RhdHVzIiBJTiAoJ0FDVElWRScsJ1JFVElSRUQnKSkKKTsKCkNSRUFURSBUQUJMRSAicGxhdGZvcm1fcm9sZV9hc3NpZ25tZW50cyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInVzZXJfaWQiIHV1aWQgTk9UIE5VTEwsCgkicGxhdGZvcm1fcm9sZV9pZCIgdXVpZCBOT1QgTlVMTCwKCSJncmFudGVkX2J5IiB1dWlkLAoJImdyYW50ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInJldm9rZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTAopOwoKQ1JFQVRFIFRBQkxFICJwbGF0Zm9ybV9yb2xlcyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJImtleSIgdGV4dCBOT1QgTlVMTCwKCSJuYW1lIiB0ZXh0IE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAicGxhdGZvcm1fcm9sZXNfa2V5X3VxIiBVTklRVUUoImtleSIpLAoJQ09OU1RSQUlOVCAicGxhdGZvcm1fcm9sZXNfa2V5X2NrIiBDSEVDSyAoInBsYXRmb3JtX3JvbGVzIi4ia2V5IiBJTiAoJ1BMQVRGT1JNX1NVUEVSX0FETUlOJywnUExBVEZPUk1fU1VQUE9SVCcsJ1BMQVRGT1JNX0JJTExJTkcnKSkKKTsKCkNSRUFURSBUQUJMRSAidGVuYW50X2VudGl0bGVtZW50cyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInRlbmFudF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJrZXkiIHRleHQgTk9UIE5VTEwsCgkidmFsdWUiIGpzb25iIE5PVCBOVUxMLAoJInNvdXJjZSIgdGV4dCBERUZBVUxUICdQTEFOJyBOT1QgTlVMTCwKCSJlZmZlY3RpdmVfZnJvbSIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkiZWZmZWN0aXZlX3RvIiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkidXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJ0ZW5hbnRfZW50aXRsZW1lbnRzX3VxIiBVTklRVUUoInRlbmFudF9pZCIsImtleSIsImVmZmVjdGl2ZV9mcm9tIiksCglDT05TVFJBSU5UICJ0ZW5hbnRfZW50aXRsZW1lbnRzX3NvdXJjZV9jayIgQ0hFQ0sgKCJ0ZW5hbnRfZW50aXRsZW1lbnRzIi4ic291cmNlIiBJTiAoJ1BMQU4nLCdPVkVSUklERScpKQopOwoKQ1JFQVRFIFRBQkxFICJ0ZW5hbnRzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkic2x1ZyIgdGV4dCBOT1QgTlVMTCwKCSJuYW1lIiB0ZXh0IE5PVCBOVUxMLAoJInBsYW5faWQiIHV1aWQgTk9UIE5VTEwsCgkic3RhdHVzIiB0ZXh0IERFRkFVTFQgJ1BST1ZJU0lPTklORycgTk9UIE5VTEwsCgkiZGVwbG95bWVudF9tb2RlIiB0ZXh0IERFRkFVTFQgJ1NBQVNfU0hBUkVEJyBOT1QgTlVMTCwKCSJwcm92aXNpb25lZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAidGVuYW50c19zbHVnX3VxIiBVTklRVUUoInNsdWciKSwKCUNPTlNUUkFJTlQgInRlbmFudHNfc3RhdHVzX2NrIiBDSEVDSyAoInRlbmFudHMiLiJzdGF0dXMiIElOICgnUFJPVklTSU9OSU5HJywnQUNUSVZFJywnU1VTUEVOREVEJywnT0ZGQk9BUkRJTkcnLCdDTE9TRUQnKSksCglDT05TVFJBSU5UICJ0ZW5hbnRzX2RlcGxveW1lbnRfbW9kZV9jayIgQ0hFQ0sgKCJ0ZW5hbnRzIi4iZGVwbG95bWVudF9tb2RlIiBJTiAoJ1NBQVNfU0hBUkVEJywnU0FBU19ERURJQ0FURUQnLCdTRUxGX0hPU1RFRCcpKSwKCUNPTlNUUkFJTlQgInRlbmFudHNfc2x1Z19mb3JtYXRfY2siIENIRUNLICgidGVuYW50cyIuInNsdWciIH4gJ15bYS16MC05XShbYS16MC05LV17MSwzOH1bYS16MC05XSkkJykKKTsKCkNSRUFURSBUQUJMRSAiYnJhbmNoZXMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY29tcGFueV9pZCIgdXVpZCBOT1QgTlVMTCwKCSJjb2RlIiB0ZXh0IE5PVCBOVUxMLAoJIm5hbWUiIHRleHQgTk9UIE5VTEwsCgkic3RhdHVzIiB0ZXh0IERFRkFVTFQgJ0FDVElWRScgTk9UIE5VTEwsCgkiY3JlYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCgkidXBkYXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lIERFRkFVTFQgbm93KCkgTk9UIE5VTEwsCglDT05TVFJBSU5UICJicmFuY2hlc190ZW5hbnRfY29tcGFueV9pZF91cSIgVU5JUVVFKCJ0ZW5hbnRfaWQiLCJjb21wYW55X2lkIiwiaWQiKSwKCUNPTlNUUkFJTlQgImJyYW5jaGVzX2NvZGVfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwiY29tcGFueV9pZCIsImNvZGUiKSwKCUNPTlNUUkFJTlQgImJyYW5jaGVzX3N0YXR1c19jayIgQ0hFQ0sgKCJicmFuY2hlcyIuInN0YXR1cyIgSU4gKCdBQ1RJVkUnLCdJTkFDVElWRScpKQopOwoKQ1JFQVRFIFRBQkxFICJjaGFubmVscyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInRlbmFudF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJjb21wYW55X2lkIiB1dWlkIE5PVCBOVUxMLAoJImNvZGUiIHRleHQgTk9UIE5VTEwsCgkibmFtZSIgdGV4dCBOT1QgTlVMTCwKCSJzdGF0dXMiIHRleHQgREVGQVVMVCAnQUNUSVZFJyBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgImNoYW5uZWxzX3RlbmFudF9jb21wYW55X2lkX3VxIiBVTklRVUUoInRlbmFudF9pZCIsImNvbXBhbnlfaWQiLCJpZCIpLAoJQ09OU1RSQUlOVCAiY2hhbm5lbHNfY29kZV91cSIgVU5JUVVFKCJ0ZW5hbnRfaWQiLCJjb21wYW55X2lkIiwiY29kZSIpLAoJQ09OU1RSQUlOVCAiY2hhbm5lbHNfY29kZV9jayIgQ0hFQ0sgKCJjaGFubmVscyIuImNvZGUiIElOICgnV0VCU0lURScsJ01BUktFVFBMQUNFJywnTUFOVUFMJyksCglDT05TVFJBSU5UICJjaGFubmVsc19zdGF0dXNfY2siIENIRUNLICgiY2hhbm5lbHMiLiJzdGF0dXMiIElOICgnQUNUSVZFJywnSU5BQ1RJVkUnKSkKKTsKCkNSRUFURSBUQUJMRSAiY29tcGFuaWVzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkidGVuYW50X2lkIiB1dWlkIE5PVCBOVUxMLAoJImxlZ2FsX25hbWUiIHRleHQgTk9UIE5VTEwsCgkiZGlzcGxheV9uYW1lIiB0ZXh0IE5PVCBOVUxMLAoJInJlZ2lzdHJhdGlvbl9ubyIgdGV4dCwKCSJ0YXhfaWQiIHRleHQsCgkiYmFzZV9jdXJyZW5jeSIgY2hhcigzKSBERUZBVUxUICdJRFInIE5PVCBOVUxMLAoJInRpbWV6b25lIiB0ZXh0IERFRkFVTFQgJ0FzaWEvSmFrYXJ0YScgTk9UIE5VTEwsCgkiZmlzY2FsX3llYXJfc3RhcnRfbW9udGgiIHNtYWxsaW50IERFRkFVTFQgMSBOT1QgTlVMTCwKCSJmaXNjYWxfeWVhcl9sb2NrZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSwKCSJjdXRfb3Zlcl9kYXRlIiBkYXRlLAoJInN0YXR1cyIgdGV4dCBERUZBVUxUICdQUk9WSVNJT05JTkcnIE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAiY29tcGFuaWVzX3RlbmFudF9pZF91cSIgVU5JUVVFKCJ0ZW5hbnRfaWQiLCJpZCIpLAoJQ09OU1RSQUlOVCAiY29tcGFuaWVzX2xlZ2FsX25hbWVfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwibGVnYWxfbmFtZSIpLAoJQ09OU1RSQUlOVCAiY29tcGFuaWVzX3N0YXR1c19jayIgQ0hFQ0sgKCJjb21wYW5pZXMiLiJzdGF0dXMiIElOICgnUFJPVklTSU9OSU5HJywnQUNUSVZFJywnU1VTUEVOREVEJywnQ0xPU0VEJykpLAoJQ09OU1RSQUlOVCAiY29tcGFuaWVzX2Zpc2NhbF9tb250aF9jayIgQ0hFQ0sgKCJjb21wYW5pZXMiLiJmaXNjYWxfeWVhcl9zdGFydF9tb250aCIgQkVUV0VFTiAxIEFORCAxMiksCglDT05TVFJBSU5UICJjb21wYW5pZXNfY3VycmVuY3lfY2siIENIRUNLICgiY29tcGFuaWVzIi4iYmFzZV9jdXJyZW5jeSIgPSAnSUQnKQopOwoKQ1JFQVRFIFRBQkxFICJzdG9yZWZyb250X2RvbWFpbnMiICgKCSJpZCIgdXVpZCBQUklNQVJZIEtFWSBOT1QgTlVMTCwKCSJ0ZW5hbnRfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY29tcGFueV9pZCIgdXVpZCBOT1QgTlVMTCwKCSJzdG9yZWZyb250X2lkIiB1dWlkIE5PVCBOVUxMLAoJImRvbWFpbiIgdGV4dCBOT1QgTlVMTCwKCSJkb21haW5fdHlwZSIgdGV4dCBOT1QgTlVMTCwKCSJzdGF0dXMiIHRleHQgREVGQVVMVCAnUEVORElOR19WRVJJRklDQVRJT04nIE5PVCBOVUxMLAoJImlzX3ByaW1hcnkiIGJvb2xlYW4gREVGQVVMVCBmYWxzZSBOT1QgTlVMTCwKCSJ2ZXJpZmllZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJImFjdGl2YXRlZF9hdCIgdGltZXN0YW1wIHdpdGggdGltZSB6b25lLAoJImxhc3RfdmVyaWZpZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSwKCSJjb25zZWN1dGl2ZV92ZXJpZmljYXRpb25fZmFpbHVyZXMiIHNtYWxsaW50IERFRkFVTFQgMCBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCSJ1cGRhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgInN0b3JlZnJvbnRfZG9tYWluc19kb21haW5fdXEiIFVOSVFVRSgiZG9tYWluIiksCglDT05TVFJBSU5UICJzdG9yZWZyb250X2RvbWFpbnNfdHlwZV9jayIgQ0hFQ0sgKCJzdG9yZWZyb250X2RvbWFpbnMiLiJkb21haW5fdHlwZSIgSU4gKCdQTEFURk9STV9TVUJET01BSU4nLCdDVVNUT00nKSksCglDT05TVFJBSU5UICJzdG9yZWZyb250X2RvbWFpbnNfc3RhdHVzX2NrIiBDSEVDSyAoInN0b3JlZnJvbnRfZG9tYWlucyIuInN0YXR1cyIgSU4gKCdQRU5ESU5HX1ZFUklGSUNBVElPTicsJ1ZFUklGSUVEJywnQUNUSVZFJywnRkFJTEVEJywnRElTQUJMRUQnKSksCglDT05TVFJBSU5UICJzdG9yZWZyb250X2RvbWFpbnNfbG93ZXJfY2siIENIRUNLICgic3RvcmVmcm9udF9kb21haW5zIi4iZG9tYWluIiA9IGxvd2VyKCJzdG9yZWZyb250X2RvbWFpbnMiLiJkb21haW4iKSksCglDT05TVFJBSU5UICJzdG9yZWZyb250X2RvbWFpbnNfYWN0aXZlX2NrIiBDSEVDSyAoInN0b3JlZnJvbnRfZG9tYWlucyIuInN0YXR1cyIgPD4gJ0FDVElWRScgT1IgInN0b3JlZnJvbnRfZG9tYWlucyIuImFjdGl2YXRlZF9hdCIgSVMgTk9UIE5VTEwpLAoJQ09OU1RSQUlOVCAic3RvcmVmcm9udF9kb21haW5zX3ZlcmlmaWVkX2NrIiBDSEVDSyAoInN0b3JlZnJvbnRfZG9tYWlucyIuInN0YXR1cyIgPD4gJ1ZFUklGSUVEJyBPUiAic3RvcmVmcm9udF9kb21haW5zIi4idmVyaWZpZWRfYXQiIElTIE5PVCBOVUxMKSwKCUNPTlNUUkFJTlQgInN0b3JlZnJvbnRfZG9tYWluc19mYWlsdXJlc19jayIgQ0hFQ0sgKCJzdG9yZWZyb250X2RvbWFpbnMiLiJjb25zZWN1dGl2ZV92ZXJpZmljYXRpb25fZmFpbHVyZXMiID49IDApCik7CgpDUkVBVEUgVEFCTEUgInN0b3JlZnJvbnRzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkidGVuYW50X2lkIiB1dWlkIE5PVCBOVUxMLAoJImNvbXBhbnlfaWQiIHV1aWQgTk9UIE5VTEwsCgkiY2hhbm5lbF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJuYW1lIiB0ZXh0IE5PVCBOVUxMLAoJInN0YXR1cyIgdGV4dCBERUZBVUxUICdBQ1RJVkUnIE5PVCBOVUxMLAoJImNyZWF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJInVwZGF0ZWRfYXQiIHRpbWVzdGFtcCB3aXRoIHRpbWUgem9uZSBERUZBVUxUIG5vdygpIE5PVCBOVUxMLAoJQ09OU1RSQUlOVCAic3RvcmVmcm9udHNfdGVuYW50X2NvbXBhbnlfaWRfdXEiIFVOSVFVRSgidGVuYW50X2lkIiwiY29tcGFueV9pZCIsImlkIiksCglDT05TVFJBSU5UICJzdG9yZWZyb250c19zdGF0dXNfY2siIENIRUNLICgic3RvcmVmcm9udHMiLiJzdGF0dXMiIElOICgnQUNUSVZFJywnRElTQUJMRUQnKSkKKTsKCkNSRUFURSBUQUJMRSAiYXVkaXRfbG9ncyIgKAoJImlkIiB1dWlkIFBSSU1BUlkgS0VZIE5PVCBOVUxMLAoJInRlbmFudF9pZCIgdXVpZCBOT1QgTlVMTCwKCSJjb21wYW55X2lkIiB1dWlkLAoJImFjdG9yX3R5cGUiIHRleHQgTk9UIE5VTEwsCgkiYWN0b3JfaWQiIHV1aWQsCgkiYWN0aW9uIiB0ZXh0IE5PVCBOVUxMLAoJInJlc291cmNlX3R5cGUiIHRleHQgTk9UIE5VTEwsCgki cmVzb3VyY2VfaWQiIHV1aWQsCgkiYmVmb3JlX3NuYXBzaG90IiBqc29uYiwKCSJhZnRlcl9zbmFwc2hvdCIganNvbmIsCgkiZmxhZ3MiIHRleHRbXSBERUZBVUxUICd7fSc6OnRleHRbXSBOT1QgTlVMTCwKCSJpcF9oYXNoIiB0ZXh0LAoJInVzZXJfYWdlbnRfaGFzaCIgdGV4dCwKCSJjb3JyZWxhdGlvbl9pZCIgdXVpZCBOT1QgTlVMTCwKCSJjcmVhdGVkX2F0IiB0aW1lc3RhbXAgd2l0aCB0aW1lIHpvbmUgREVGQVVMVCBub3coKSBOT1QgTlVMTCwKCUNPTlNUUkFJTlQgImF1ZGl0X2xvZ3NfYWN0b3JfdHlwZV9jayIgQ0hFQ0sgKCJhdWRpdF9sb2dzIi4iYWN0b3JfdHlwZSIgSU4gKCdVU0VSJywnU1lTVEVNJywnUExBVEZPUk1fT1BFUkFUT1InLCdDVVNUT01FUicpKQopOwoKQ1JFQVRFIFRBQkxFICJpZGVtcG90ZW5jeV9yZWNvcmRzIiAoCgkiaWQiIHV1aWQgUFJJTUFSWSBLRVkgTk9UIE5VTEwsCgkidGVuYW50X2lkIiB1dWlkIE5PVCBOVUxMLAoJImNvbXBhbnlfaWQiIHV1aWQsCgki b3BlcmF0aW9uIiB0ZXh0IE5PVCBOVUxMLAoJ"
+-- 0001_tenancy_core.sql — R0-06 migration 0001 (tenancy core)
+-- Generated by drizzle-kit from packages/db/src/schema, then raw SQL appended.
+-- Apply: psql -v ON_ERROR_STOP=1 -f 0001_tenancy_core.sql
+
+CREATE TABLE "company_memberships" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"user_id" uuid NOT NULL,
+	"status" text DEFAULT 'INVITED' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "company_memberships_uq" UNIQUE("tenant_id","company_id","user_id"),
+	CONSTRAINT "company_memberships_status_ck" CHECK ("company_memberships"."status" IN ('INVITED','ACTIVE','SUSPENDED','REMOVED'))
+);
+
+CREATE TABLE "role_assignments" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"user_id" uuid NOT NULL,
+	"role_id" uuid NOT NULL,
+	"scope_type" text NOT NULL,
+	"branch_id" uuid,
+	"warehouse_id" uuid,
+	"granted_by" uuid,
+	"granted_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "role_assignments_scope_type_ck" CHECK ("role_assignments"."scope_type" IN ('TENANT','COMPANY','BRANCH','WAREHOUSE')),
+	CONSTRAINT "role_assignments_tenant_scope_ck" CHECK ("role_assignments"."scope_type" <> 'TENANT' OR "role_assignments"."company_id" IS NULL),
+	CONSTRAINT "role_assignments_company_required_ck" CHECK ("role_assignments"."scope_type" IN ('TENANT','COMPANY') OR "role_assignments"."company_id" IS NOT NULL),
+	CONSTRAINT "role_assignments_branch_ck" CHECK (("role_assignments"."scope_type" = 'BRANCH') = ("role_assignments"."branch_id" IS NOT NULL)),
+	CONSTRAINT "role_assignments_warehouse_ck" CHECK (("role_assignments"."scope_type" = 'WAREHOUSE') = ("role_assignments"."warehouse_id" IS NOT NULL))
+);
+
+CREATE TABLE "role_permissions" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"role_id" uuid NOT NULL,
+	"permission_key" text NOT NULL,
+	"scope" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "role_permissions_uq" UNIQUE("role_id","permission_key","scope"),
+	CONSTRAINT "role_permissions_scope_ck" CHECK ("role_permissions"."scope" IN ('TENANT','COMPANY','BRANCH','WAREHOUSE','OWN_RECORD'))
+);
+
+CREATE TABLE "roles" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"key" text NOT NULL,
+	"name" text NOT NULL,
+	"is_template" boolean DEFAULT false NOT NULL,
+	"is_system" boolean DEFAULT false NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "roles_tenant_key_uq" UNIQUE("tenant_id","key"),
+	CONSTRAINT "roles_tenant_id_uq" UNIQUE("tenant_id","id")
+);
+
+CREATE TABLE "sessions" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"user_id" uuid NOT NULL,
+	"audience" text NOT NULL,
+	"tenant_id" uuid,
+	"company_id" uuid,
+	"storefront_id" uuid,
+	"token_hash" text NOT NULL,
+	"csrf_secret_hash" text NOT NULL,
+	"mfa_satisfied" boolean DEFAULT false NOT NULL,
+	"issued_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"revoked_at" timestamp with time zone,
+	"revoked_reason" text,
+	"ip_hash" text,
+	"user_agent_hash" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "sessions_token_uq" UNIQUE("token_hash"),
+	CONSTRAINT "sessions_audience_ck" CHECK ("sessions"."audience" IN ('STAFF','CUSTOMER','PLATFORM')),
+	CONSTRAINT "sessions_platform_scope_ck" CHECK ("sessions"."audience" <> 'PLATFORM' OR ("sessions"."tenant_id" IS NULL AND "sessions"."company_id" IS NULL AND "sessions"."storefront_id" IS NULL)),
+	CONSTRAINT "sessions_customer_scope_ck" CHECK ("sessions"."audience" <> 'CUSTOMER' OR ("sessions"."tenant_id" IS NOT NULL AND "sessions"."company_id" IS NOT NULL AND "sessions"."storefront_id" IS NOT NULL)),
+	CONSTRAINT "sessions_staff_scope_ck" CHECK ("sessions"."audience" <> 'STAFF' OR "sessions"."tenant_id" IS NOT NULL)
+);
+
+CREATE TABLE "tenant_memberships" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"user_id" uuid NOT NULL,
+	"status" text DEFAULT 'INVITED' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "tenant_memberships_uq" UNIQUE("tenant_id","user_id"),
+	CONSTRAINT "tenant_memberships_status_ck" CHECK ("tenant_memberships"."status" IN ('INVITED','ACTIVE','SUSPENDED','REMOVED'))
+);
+
+CREATE TABLE "config_parameters" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"storefront_id" uuid,
+	"parameter_key" text NOT NULL,
+	"value" jsonb NOT NULL,
+	"updated_by" uuid,
+	"version" bigint DEFAULT 1 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "config_parameters_uq" UNIQUE NULLS NOT DISTINCT("tenant_id","company_id","storefront_id","parameter_key")
+);
+
+CREATE TABLE "document_sequences" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"doc_type" text NOT NULL,
+	"period_key" text NOT NULL,
+	"prefix" text DEFAULT '' NOT NULL,
+	"next_value" bigint DEFAULT 1 NOT NULL,
+	"padding" smallint DEFAULT 6 NOT NULL,
+	"version" bigint DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "document_sequences_uq" UNIQUE("tenant_id","company_id","doc_type","period_key"),
+	CONSTRAINT "document_sequences_next_ck" CHECK ("document_sequences"."next_value" >= 1),
+	CONSTRAINT "document_sequences_padding_ck" CHECK ("document_sequences"."padding" BETWEEN 1 AND 12)
+);
+
+CREATE TABLE "module_settings" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"module_key" text NOT NULL,
+	"state" text DEFAULT 'DISABLED' NOT NULL,
+	"config" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"updated_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "module_settings_uq" UNIQUE NULLS NOT DISTINCT("tenant_id","company_id","module_key"),
+	CONSTRAINT "module_settings_state_ck" CHECK ("module_settings"."state" IN ('ACTIVE','DISABLED'))
+);
+
+CREATE TABLE "mfa_recovery_codes" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"user_id" uuid NOT NULL,
+	"code_hash" text NOT NULL,
+	"batch_id" uuid NOT NULL,
+	"used_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "mfa_recovery_codes_uq" UNIQUE("user_id","code_hash")
+);
+
+CREATE TABLE "user_credentials" (
+	"user_id" uuid PRIMARY KEY NOT NULL,
+	"password_hash" text NOT NULL,
+	"password_updated_at" timestamp with time zone NOT NULL,
+	"failed_attempt_count" smallint DEFAULT 0 NOT NULL,
+	"locked_until" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "user_credentials_failed_ck" CHECK ("user_credentials"."failed_attempt_count" >= 0)
+);
+
+CREATE TABLE "users" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"email_normalized" text NOT NULL,
+	"display_name" text NOT NULL,
+	"status" text DEFAULT 'INVITED' NOT NULL,
+	"mfa_enrolled_at" timestamp with time zone,
+	"last_login_at" timestamp with time zone,
+	"disabled_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "users_email_uq" UNIQUE("email_normalized"),
+	CONSTRAINT "users_status_ck" CHECK ("users"."status" IN ('INVITED','ACTIVE','DISABLED')),
+	CONSTRAINT "users_email_lower_ck" CHECK ("users"."email_normalized" = lower("users"."email_normalized"))
+);
+
+CREATE TABLE "config_parameter_definitions" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"parameter_key" text NOT NULL,
+	"scope" text NOT NULL,
+	"value_type" text NOT NULL,
+	"default_value" jsonb NOT NULL,
+	"validation" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"available_from" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "config_parameter_definitions_key_uq" UNIQUE("parameter_key"),
+	CONSTRAINT "config_parameter_definitions_scope_ck" CHECK ("config_parameter_definitions"."scope" IN ('PLATFORM','TENANT','COMPANY','STOREFRONT')),
+	CONSTRAINT "config_parameter_definitions_value_type_ck" CHECK ("config_parameter_definitions"."value_type" IN ('BOOLEAN','INTEGER','DECIMAL','STRING','ENUM','JSON'))
+);
+
+CREATE TABLE "module_definitions" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"module_key" text NOT NULL,
+	"scope" text NOT NULL,
+	"default_state" text NOT NULL,
+	"available_from" text NOT NULL,
+	"is_disableable" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "module_definitions_key_uq" UNIQUE("module_key"),
+	CONSTRAINT "module_definitions_scope_ck" CHECK ("module_definitions"."scope" IN ('PLATFORM','TENANT','COMPANY')),
+	CONSTRAINT "module_definitions_default_state_ck" CHECK ("module_definitions"."default_state" IN ('ACTIVE','DISABLED'))
+);
+
+CREATE TABLE "permissions" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"key" text NOT NULL,
+	"category" text NOT NULL,
+	"description" text NOT NULL,
+	"available_from" text NOT NULL,
+	"is_platform_only" boolean DEFAULT false NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "permissions_key_uq" UNIQUE("key")
+);
+
+CREATE TABLE "plans" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"code" text NOT NULL,
+	"name" text NOT NULL,
+	"status" text DEFAULT 'ACTIVE' NOT NULL,
+	"limits" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "plans_code_uq" UNIQUE("code"),
+	CONSTRAINT "plans_status_ck" CHECK ("plans"."status" IN ('ACTIVE','RETIRED'))
+);
+
+CREATE TABLE "platform_role_assignments" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"user_id" uuid NOT NULL,
+	"platform_role_id" uuid NOT NULL,
+	"granted_by" uuid,
+	"granted_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "platform_roles" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"key" text NOT NULL,
+	"name" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "platform_roles_key_uq" UNIQUE("key"),
+	CONSTRAINT "platform_roles_key_ck" CHECK ("platform_roles"."key" IN ('PLATFORM_SUPER_ADMIN','PLATFORM_SUPPORT','PLATFORM_BILLING'))
+);
+
+CREATE TABLE "tenant_entitlements" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"key" text NOT NULL,
+	"value" jsonb NOT NULL,
+	"source" text DEFAULT 'PLAN' NOT NULL,
+	"effective_from" timestamp with time zone DEFAULT now() NOT NULL,
+	"effective_to" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "tenant_entitlements_uq" UNIQUE("tenant_id","key","effective_from"),
+	CONSTRAINT "tenant_entitlements_source_ck" CHECK ("tenant_entitlements"."source" IN ('PLAN','OVERRIDE'))
+);
+
+CREATE TABLE "tenants" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"slug" text NOT NULL,
+	"name" text NOT NULL,
+	"plan_id" uuid NOT NULL,
+	"status" text DEFAULT 'PROVISIONING' NOT NULL,
+	"deployment_mode" text DEFAULT 'SAAS_SHARED' NOT NULL,
+	"provisioned_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "tenants_slug_uq" UNIQUE("slug"),
+	CONSTRAINT "tenants_status_ck" CHECK ("tenants"."status" IN ('PROVISIONING','ACTIVE','SUSPENDED','OFFBOARDING','CLOSED')),
+	CONSTRAINT "tenants_deployment_mode_ck" CHECK ("tenants"."deployment_mode" IN ('SAAS_SHARED','SAAS_DEDICATED','SELF_HOSTED')),
+	CONSTRAINT "tenants_slug_format_ck" CHECK ("tenants"."slug" ~ '^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])$')
+);
+
+CREATE TABLE "branches" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"code" text NOT NULL,
+	"name" text NOT NULL,
+	"status" text DEFAULT 'ACTIVE' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "branches_tenant_company_id_uq" UNIQUE("tenant_id","company_id","id"),
+	CONSTRAINT "branches_code_uq" UNIQUE("tenant_id","company_id","code"),
+	CONSTRAINT "branches_status_ck" CHECK ("branches"."status" IN ('ACTIVE','INACTIVE'))
+);
+
+CREATE TABLE "channels" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"code" text NOT NULL,
+	"name" text NOT NULL,
+	"status" text DEFAULT 'ACTIVE' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "channels_tenant_company_id_uq" UNIQUE("tenant_id","company_id","id"),
+	CONSTRAINT "channels_code_uq" UNIQUE("tenant_id","company_id","code"),
+	CONSTRAINT "channels_code_ck" CHECK ("channels"."code" IN ('WEBSITE','MARKETPLACE','MANUAL')),
+	CONSTRAINT "channels_status_ck" CHECK ("channels"."status" IN ('ACTIVE','INACTIVE'))
+);
+
+CREATE TABLE "companies" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"legal_name" text NOT NULL,
+	"display_name" text NOT NULL,
+	"registration_no" text,
+	"tax_id" text,
+	"base_currency" char(3) DEFAULT 'IDR' NOT NULL,
+	"timezone" text DEFAULT 'Asia/Jakarta' NOT NULL,
+	"fiscal_year_start_month" smallint DEFAULT 1 NOT NULL,
+	"fiscal_year_locked_at" timestamp with time zone,
+	"cut_over_date" date,
+	"status" text DEFAULT 'PROVISIONING' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "companies_tenant_id_uq" UNIQUE("tenant_id","id"),
+	CONSTRAINT "companies_legal_name_uq" UNIQUE("tenant_id","legal_name"),
+	CONSTRAINT "companies_status_ck" CHECK ("companies"."status" IN ('PROVISIONING','ACTIVE','SUSPENDED','CLOSED')),
+	CONSTRAINT "companies_fiscal_month_ck" CHECK ("companies"."fiscal_year_start_month" BETWEEN 1 AND 12),
+	CONSTRAINT "companies_currency_ck" CHECK ("companies"."base_currency" = 'IDR')
+);
+
+CREATE TABLE "storefront_domains" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"storefront_id" uuid NOT NULL,
+	"domain" text NOT NULL,
+	"domain_type" text NOT NULL,
+	"status" text DEFAULT 'PENDING_VERIFICATION' NOT NULL,
+	"is_primary" boolean DEFAULT false NOT NULL,
+	"verified_at" timestamp with time zone,
+	"activated_at" timestamp with time zone,
+	"last_verified_at" timestamp with time zone,
+	"consecutive_verification_failures" smallint DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "storefront_domains_domain_uq" UNIQUE("domain"),
+	CONSTRAINT "storefront_domains_type_ck" CHECK ("storefront_domains"."domain_type" IN ('PLATFORM_SUBDOMAIN','CUSTOM')),
+	CONSTRAINT "storefront_domains_status_ck" CHECK ("storefront_domains"."status" IN ('PENDING_VERIFICATION','VERIFIED','ACTIVE','FAILED','DISABLED')),
+	CONSTRAINT "storefront_domains_lower_ck" CHECK ("storefront_domains"."domain" = lower("storefront_domains"."domain")),
+	CONSTRAINT "storefront_domains_active_ck" CHECK ("storefront_domains"."status" <> 'ACTIVE' OR "storefront_domains"."activated_at" IS NOT NULL),
+	CONSTRAINT "storefront_domains_verified_ck" CHECK ("storefront_domains"."status" <> 'VERIFIED' OR "storefront_domains"."verified_at" IS NOT NULL),
+	CONSTRAINT "storefront_domains_failures_ck" CHECK ("storefront_domains"."consecutive_verification_failures" >= 0)
+);
+
+CREATE TABLE "storefronts" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid NOT NULL,
+	"channel_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"status" text DEFAULT 'ACTIVE' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "storefronts_tenant_company_id_uq" UNIQUE("tenant_id","company_id","id"),
+	CONSTRAINT "storefronts_status_ck" CHECK ("storefronts"."status" IN ('ACTIVE','DISABLED'))
+);
+
+CREATE TABLE "audit_logs" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"actor_type" text NOT NULL,
+	"actor_id" uuid,
+	"action" text NOT NULL,
+	"resource_type" text NOT NULL,
+	"resource_id" uuid,
+	"before_snapshot" jsonb,
+	"after_snapshot" jsonb,
+	"flags" text[] DEFAULT '{}'::text[] NOT NULL,
+	"ip_hash" text,
+	"user_agent_hash" text,
+	"correlation_id" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "audit_logs_actor_type_ck" CHECK ("audit_logs"."actor_type" IN ('USER','SYSTEM','PLATFORM_OPERATOR','CUSTOMER'))
+);
+
+CREATE TABLE "idempotency_records" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"operation" text NOT NULL,
+	"idempotency_key" uuid NOT NULL,
+	"request_hash" text NOT NULL,
+	"status" text DEFAULT 'IN_PROGRESS' NOT NULL,
+	"response_status" smallint,
+	"response_body" jsonb,
+	"resource_type" text,
+	"resource_id" uuid,
+	"locked_until" timestamp with time zone,
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "idempotency_records_uq" UNIQUE("tenant_id","operation","idempotency_key"),
+	CONSTRAINT "idempotency_records_status_ck" CHECK ("idempotency_records"."status" IN ('IN_PROGRESS','COMPLETED','FAILED'))
+);
+
+CREATE TABLE "inbox_processed_events" (
+	"consumer" text NOT NULL,
+	"event_id" uuid NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"processed_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "inbox_processed_events_pk" PRIMARY KEY("consumer","event_id")
+);
+
+CREATE TABLE "job_runs" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid,
+	"company_id" uuid,
+	"job_name" text NOT NULL,
+	"job_key" text NOT NULL,
+	"status" text DEFAULT 'RUNNING' NOT NULL,
+	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"finished_at" timestamp with time zone,
+	"attempt" smallint DEFAULT 1 NOT NULL,
+	"detail" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "job_runs_uq" UNIQUE NULLS NOT DISTINCT("tenant_id","job_name","job_key"),
+	CONSTRAINT "job_runs_status_ck" CHECK ("job_runs"."status" IN ('RUNNING','SUCCEEDED','FAILED','SKIPPED'))
+);
+
+CREATE TABLE "outbox_events" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"company_id" uuid,
+	"event_type" text NOT NULL,
+	"event_version" smallint DEFAULT 1 NOT NULL,
+	"aggregate_type" text NOT NULL,
+	"aggregate_id" uuid NOT NULL,
+	"payload" jsonb NOT NULL,
+	"headers" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"occurred_at" timestamp with time zone NOT NULL,
+	"recorded_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"published_at" timestamp with time zone,
+	"attempt_count" smallint DEFAULT 0 NOT NULL,
+	"next_attempt_at" timestamp with time zone,
+	"status" text DEFAULT 'PENDING' NOT NULL,
+	"last_error" text,
+	CONSTRAINT "outbox_events_version_ck" CHECK ("outbox_events"."event_version" >= 1),
+	CONSTRAINT "outbox_events_attempt_ck" CHECK ("outbox_events"."attempt_count" >= 0),
+	CONSTRAINT "outbox_events_status_ck" CHECK ("outbox_events"."status" IN ('PENDING','PUBLISHED','FAILED','DEAD_LETTER'))
+);
+
+ALTER TABLE "company_memberships" ADD CONSTRAINT "company_memberships_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "company_memberships" ADD CONSTRAINT "company_memberships_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "role_assignments" ADD CONSTRAINT "role_assignments_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "role_assignments" ADD CONSTRAINT "role_assignments_granted_by_users_id_fk" FOREIGN KEY ("granted_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "role_assignments" ADD CONSTRAINT "role_assignments_role_fk" FOREIGN KEY ("tenant_id","role_id") REFERENCES "public"."roles"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "role_assignments" ADD CONSTRAINT "role_assignments_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "role_assignments" ADD CONSTRAINT "role_assignments_branch_fk" FOREIGN KEY ("tenant_id","company_id","branch_id") REFERENCES "public"."branches"("tenant_id","company_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "role_permissions" ADD CONSTRAINT "role_permissions_permission_key_permissions_key_fk" FOREIGN KEY ("permission_key") REFERENCES "public"."permissions"("key") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "role_permissions" ADD CONSTRAINT "role_permissions_role_fk" FOREIGN KEY ("tenant_id","role_id") REFERENCES "public"."roles"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "roles" ADD CONSTRAINT "roles_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "sessions" ADD CONSTRAINT "sessions_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "sessions" ADD CONSTRAINT "sessions_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "sessions" ADD CONSTRAINT "sessions_storefront_fk" FOREIGN KEY ("tenant_id","company_id","storefront_id") REFERENCES "public"."storefronts"("tenant_id","company_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "tenant_memberships" ADD CONSTRAINT "tenant_memberships_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "tenant_memberships" ADD CONSTRAINT "tenant_memberships_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "config_parameters" ADD CONSTRAINT "config_parameters_parameter_key_config_parameter_definitions_parameter_key_fk" FOREIGN KEY ("parameter_key") REFERENCES "public"."config_parameter_definitions"("parameter_key") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "config_parameters" ADD CONSTRAINT "config_parameters_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "config_parameters" ADD CONSTRAINT "config_parameters_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "config_parameters" ADD CONSTRAINT "config_parameters_storefront_fk" FOREIGN KEY ("tenant_id","company_id","storefront_id") REFERENCES "public"."storefronts"("tenant_id","company_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "document_sequences" ADD CONSTRAINT "document_sequences_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "module_settings" ADD CONSTRAINT "module_settings_module_key_module_definitions_module_key_fk" FOREIGN KEY ("module_key") REFERENCES "public"."module_definitions"("module_key") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "module_settings" ADD CONSTRAINT "module_settings_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "module_settings" ADD CONSTRAINT "module_settings_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "mfa_recovery_codes" ADD CONSTRAINT "mfa_recovery_codes_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "user_credentials" ADD CONSTRAINT "user_credentials_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "platform_role_assignments" ADD CONSTRAINT "platform_role_assignments_platform_role_id_platform_roles_id_fk" FOREIGN KEY ("platform_role_id") REFERENCES "public"."platform_roles"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "tenant_entitlements" ADD CONSTRAINT "tenant_entitlements_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "tenants" ADD CONSTRAINT "tenants_plan_id_plans_id_fk" FOREIGN KEY ("plan_id") REFERENCES "public"."plans"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "branches" ADD CONSTRAINT "branches_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "channels" ADD CONSTRAINT "channels_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "companies" ADD CONSTRAINT "companies_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "storefront_domains" ADD CONSTRAINT "storefront_domains_storefront_fk" FOREIGN KEY ("tenant_id","company_id","storefront_id") REFERENCES "public"."storefronts"("tenant_id","company_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "storefronts" ADD CONSTRAINT "storefronts_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "storefronts" ADD CONSTRAINT "storefronts_channel_fk" FOREIGN KEY ("tenant_id","company_id","channel_id") REFERENCES "public"."channels"("tenant_id","company_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "idempotency_records" ADD CONSTRAINT "idempotency_records_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "inbox_processed_events" ADD CONSTRAINT "inbox_processed_events_tenant_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "job_runs" ADD CONSTRAINT "job_runs_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "job_runs" ADD CONSTRAINT "job_runs_tenant_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "outbox_events" ADD CONSTRAINT "outbox_events_company_fk" FOREIGN KEY ("tenant_id","company_id") REFERENCES "public"."companies"("tenant_id","id") ON DELETE no action ON UPDATE no action;
+CREATE INDEX "company_memberships_user_idx" ON "company_memberships" USING btree ("user_id","tenant_id") WHERE "company_memberships"."status" = 'ACTIVE';
+CREATE INDEX "role_assignments_user_idx" ON "role_assignments" USING btree ("user_id","tenant_id") WHERE "role_assignments"."revoked_at" IS NULL;
+CREATE INDEX "sessions_user_audience_idx" ON "sessions" USING btree ("user_id","audience") WHERE "sessions"."revoked_at" IS NULL;
+CREATE INDEX "sessions_expiry_idx" ON "sessions" USING btree ("expires_at") WHERE "sessions"."revoked_at" IS NULL;
+CREATE INDEX "tenant_memberships_user_active_idx" ON "tenant_memberships" USING btree ("user_id") WHERE "tenant_memberships"."status" = 'ACTIVE';
+CREATE INDEX "config_parameters_lookup_idx" ON "config_parameters" USING btree ("tenant_id","parameter_key");
+CREATE INDEX "mfa_recovery_codes_batch_idx" ON "mfa_recovery_codes" USING btree ("user_id","batch_id");
+CREATE UNIQUE INDEX "platform_role_assignments_active_uq" ON "platform_role_assignments" USING btree ("user_id","platform_role_id") WHERE "platform_role_assignments"."revoked_at" IS NULL;
+CREATE UNIQUE INDEX "storefront_domains_primary_uq" ON "storefront_domains" USING btree ("storefront_id") WHERE "storefront_domains"."is_primary" = true;
+CREATE INDEX "storefront_domains_status_idx" ON "storefront_domains" USING btree ("status");
+CREATE INDEX "audit_logs_tenant_time_idx" ON "audit_logs" USING btree ("tenant_id","created_at");
+CREATE INDEX "idempotency_records_expiry_idx" ON "idempotency_records" USING btree ("expires_at");
+CREATE INDEX "outbox_events_relay_idx" ON "outbox_events" USING btree ("status","next_attempt_at") WHERE "outbox_events"."status" IN ('PENDING','FAILED');
+CREATE INDEX "outbox_events_tenant_idx" ON "outbox_events" USING btree ("tenant_id","company_id","occurred_at");
+CREATE INDEX "outbox_events_aggregate_idx" ON "outbox_events" USING btree ("aggregate_type","aggregate_id");
+
+-- ============================================================================
+-- 0001 — Tenancy core: SQL mentah yang tidak bisa dimodelkan Drizzle
+-- ============================================================================
+-- Sumber: docs/contracts/r0/09-sql-mentah-migration-0001.md dan
+--         docs/contracts/r0/01-erd-fisik-r0.md §6 (trigger) dan §7 (RLS).
+-- Semua pernyataan idempotent (IF NOT EXISTS / CREATE OR REPLACE / DROP ... IF EXISTS)
+-- supaya migration bisa dijalankan ulang pada database bersih tanpa noise.
+-- ============================================================================
+
+-- ---------------------------------------------------------------------------
+-- 0. FK yang tertunda karena urutan deklarasi modul
+-- ---------------------------------------------------------------------------
+-- `platform_role_assignments.user_id` dideklarasikan sebelum `users` ada.
+ALTER TABLE "platform_role_assignments"
+  DROP CONSTRAINT IF EXISTS "platform_role_assignments_user_id_users_id_fk";
+ALTER TABLE "platform_role_assignments"
+  ADD CONSTRAINT "platform_role_assignments_user_id_users_id_fk"
+  FOREIGN KEY ("user_id") REFERENCES "public"."users"("id")
+  ON DELETE restrict ON UPDATE no action;
+
+-- ---------------------------------------------------------------------------
+-- 1. B1 — role_assignments_active_uq
+-- ---------------------------------------------------------------------------
+-- Satu pemberian role aktif per (tenant, company, user, role, scope_type, branch, warehouse).
+-- NULLS NOT DISTINCT wajib: untuk scope TENANT, company_id/branch_id/warehouse_id
+-- semuanya NULL, dan PostgreSQL menganggap NULL distinct — tanpa ini, dua
+-- assignment TENANT identik bisa masuk.
+DROP INDEX IF EXISTS "role_assignments_active_uq";
+CREATE UNIQUE INDEX "role_assignments_active_uq"
+  ON "role_assignments" ("tenant_id", "company_id", "user_id", "role_id", "scope_type", "branch_id", "warehouse_id")
+  NULLS NOT DISTINCT
+  WHERE "revoked_at" IS NULL;
+
+-- ---------------------------------------------------------------------------
+-- 2. Trigger append-only
+-- ---------------------------------------------------------------------------
+
+-- 2a. audit_logs — tolak UPDATE/DELETE pada SEMUA kolom.
+CREATE OR REPLACE FUNCTION audit_logs_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_logs bersifat append-only: % ditolak', TG_OP
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS audit_logs_append_only ON "audit_logs";
+CREATE TRIGGER audit_logs_append_only
+  BEFORE UPDATE OR DELETE ON "audit_logs"
+  FOR EACH ROW EXECUTE FUNCTION audit_logs_append_only();
+
+-- 2b. mfa_recovery_codes — tolak UPDATE/DELETE kecuali penandaan `used_at`.
+CREATE OR REPLACE FUNCTION mfa_recovery_codes_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'mfa_recovery_codes bersifat append-only: DELETE ditolak'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- UPDATE hanya sah bila satu-satunya kolom yang berubah adalah used_at.
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.user_id IS DISTINCT FROM OLD.user_id
+     OR NEW.code_hash IS DISTINCT FROM OLD.code_hash
+     OR NEW.batch_id IS DISTINCT FROM OLD.batch_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'mfa_recovery_codes: hanya kolom used_at yang boleh berubah'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS mfa_recovery_codes_append_only ON "mfa_recovery_codes";
+CREATE TRIGGER mfa_recovery_codes_append_only
+  BEFORE UPDATE OR DELETE ON "mfa_recovery_codes"
+  FOR EACH ROW EXECUTE FUNCTION mfa_recovery_codes_append_only();
+
+-- 2c. outbox_events — kolom domain dilindungi; kolom pengiriman boleh berubah.
+-- Enumerasi eksplisit (m4): id, tenant_id, company_id, event_type, event_version,
+-- aggregate_type, aggregate_id, payload, headers, occurred_at, recorded_at.
+CREATE OR REPLACE FUNCTION outbox_events_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'outbox_events bersifat append-only: DELETE ditolak'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.company_id IS DISTINCT FROM OLD.company_id
+     OR NEW.event_type IS DISTINCT FROM OLD.event_type
+     OR NEW.event_version IS DISTINCT FROM OLD.event_version
+     OR NEW.aggregate_type IS DISTINCT FROM OLD.aggregate_type
+     OR NEW.aggregate_id IS DISTINCT FROM OLD.aggregate_id
+     OR NEW.payload IS DISTINCT FROM OLD.payload
+     OR NEW.headers IS DISTINCT FROM OLD.headers
+     OR NEW.occurred_at IS DISTINCT FROM OLD.occurred_at
+     OR NEW.recorded_at IS DISTINCT FROM OLD.recorded_at THEN
+    RAISE EXCEPTION 'outbox_events: kolom domain bersifat append-only'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS outbox_events_append_only ON "outbox_events";
+CREATE TRIGGER outbox_events_append_only
+  BEFORE UPDATE OR DELETE ON "outbox_events"
+  FOR EACH ROW EXECUTE FUNCTION outbox_events_append_only();
+
+-- ---------------------------------------------------------------------------
+-- 3. M2 — role_permissions_platform_guard
+-- ---------------------------------------------------------------------------
+-- FR-020 ditegakkan data, bukan konvensi: permission `is_platform_only = true`
+-- tidak bisa masuk ke role tenant, apa pun jalur insert-nya.
+CREATE OR REPLACE FUNCTION role_permissions_platform_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM permissions p
+     WHERE p.key = NEW.permission_key
+       AND p.is_platform_only = true
+  ) THEN
+    RAISE EXCEPTION 'permission % bersifat platform-only dan tidak sah di role tenant', NEW.permission_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS role_permissions_platform_guard ON "role_permissions";
+CREATE TRIGGER role_permissions_platform_guard
+  BEFORE INSERT OR UPDATE OF permission_key ON "role_permissions"
+  FOR EACH ROW EXECUTE FUNCTION role_permissions_platform_guard();
+
+-- ---------------------------------------------------------------------------
+-- 4. Scope guard — module_settings & config_parameters
+-- ---------------------------------------------------------------------------
+-- `company_id IS NULL` hanya sah bila module_definitions.scope IN ('PLATFORM','TENANT').
+CREATE OR REPLACE FUNCTION module_settings_scope_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_scope text;
+BEGIN
+  SELECT scope INTO v_scope FROM module_definitions WHERE module_key = NEW.module_key;
+  IF v_scope IS NULL THEN
+    RAISE EXCEPTION 'module_key % tidak terdaftar di module_definitions', NEW.module_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS NULL AND v_scope = 'COMPANY' THEN
+    RAISE EXCEPTION 'module % berscope COMPANY: company_id wajib diisi', NEW.module_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS NOT NULL AND v_scope IN ('PLATFORM','TENANT') THEN
+    RAISE EXCEPTION 'module % berscope %: company_id harus NULL', NEW.module_key, v_scope
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS module_settings_scope_guard ON "module_settings";
+CREATE TRIGGER module_settings_scope_guard
+  BEFORE INSERT OR UPDATE ON "module_settings"
+  FOR EACH ROW EXECUTE FUNCTION module_settings_scope_guard();
+
+-- Nullability company_id/storefront_id harus cocok dengan scope parameter.
+CREATE OR REPLACE FUNCTION config_parameters_scope_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_scope text;
+BEGIN
+  SELECT scope INTO v_scope FROM config_parameter_definitions WHERE parameter_key = NEW.parameter_key;
+  IF v_scope IS NULL THEN
+    RAISE EXCEPTION 'parameter_key % tidak terdaftar di config_parameter_definitions', NEW.parameter_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_scope = 'PLATFORM' AND (NEW.company_id IS NOT NULL OR NEW.storefront_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'parameter % berscope PLATFORM: company_id dan storefront_id harus NULL', NEW.parameter_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_scope = 'TENANT' AND (NEW.company_id IS NOT NULL OR NEW.storefront_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'parameter % berscope TENANT: company_id dan storefront_id harus NULL', NEW.parameter_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_scope = 'COMPANY' AND (NEW.company_id IS NULL OR NEW.storefront_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'parameter % berscope COMPANY: company_id wajib, storefront_id harus NULL', NEW.parameter_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_scope = 'STOREFRONT' AND (NEW.company_id IS NULL OR NEW.storefront_id IS NULL) THEN
+    RAISE EXCEPTION 'parameter % berscope STOREFRONT: company_id dan storefront_id wajib', NEW.parameter_key
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS config_parameters_scope_guard ON "config_parameters";
+CREATE TRIGGER config_parameters_scope_guard
+  BEFORE INSERT OR UPDATE ON "config_parameters"
+  FOR EACH ROW EXECUTE FUNCTION config_parameters_scope_guard();
+
+-- ---------------------------------------------------------------------------
+-- 5. companies_fiscal_year_lock
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION companies_fiscal_year_lock() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.fiscal_year_locked_at IS NOT NULL
+     AND NEW.fiscal_year_start_month IS DISTINCT FROM OLD.fiscal_year_start_month THEN
+    RAISE EXCEPTION 'fiscal_year_start_month terkunci sejak %', OLD.fiscal_year_locked_at
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS companies_fiscal_year_lock ON "companies";
+CREATE TRIGGER companies_fiscal_year_lock
+  BEFORE UPDATE ON "companies"
+  FOR EACH ROW EXECUTE FUNCTION companies_fiscal_year_lock();
+
+-- ---------------------------------------------------------------------------
+-- 6. storefront_domains_primary_guard — pesan error yang jelas
+-- ---------------------------------------------------------------------------
+-- Partial unique index sudah menjaga invariant; trigger hanya memperjelas pesan.
+CREATE OR REPLACE FUNCTION storefront_domains_primary_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.is_primary = true AND EXISTS (
+    SELECT 1 FROM storefront_domains d
+     WHERE d.storefront_id = NEW.storefront_id
+       AND d.is_primary = true
+       AND d.id <> NEW.id
+  ) THEN
+    RAISE EXCEPTION 'storefront % sudah punya domain primary', NEW.storefront_id
+      USING ERRCODE = 'unique_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS storefront_domains_primary_guard ON "storefront_domains";
+CREATE TRIGGER storefront_domains_primary_guard
+  BEFORE INSERT OR UPDATE OF is_primary ON "storefront_domains"
+  FOR EACH ROW EXECUTE FUNCTION storefront_domains_primary_guard();
+
+-- ---------------------------------------------------------------------------
+-- 7. RLS — semua tabel yang punya tenant_id
+-- ---------------------------------------------------------------------------
+-- Bentuk WAJIB: nullif(current_setting('app.<var>', true), '')::uuid
+-- Tanpa nullif, setelah SET LOCAL berakhir PostgreSQL mengembalikan string
+-- kosong dan cast ''::uuid melempar error 500 (bukan fail-closed).
+--
+-- `app.company_id` NULL berarti "semua company dalam tenant" (DEF-03, ADR R0-02).
+-- Procedure company-scoped WAJIB men-set app.company_id.
+
+DO $$
+DECLARE
+  t text;
+  tenant_tables text[] := ARRAY[
+    'tenant_entitlements',
+    'companies',
+    'tenant_memberships',
+    'company_memberships',
+    'roles',
+    'role_permissions',
+    'role_assignments',
+    'sessions',
+    'branches',
+    'channels',
+    'storefronts',
+    'storefront_domains',
+    'module_settings',
+    'config_parameters',
+    'document_sequences',
+    'outbox_events',
+    'inbox_processed_events',
+    'idempotency_records',
+    'audit_logs',
+    'job_runs'
+  ];
+BEGIN
+  FOREACH t IN ARRAY tenant_tables LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
+    EXECUTE format(
+      'CREATE POLICY %I ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)',
+      t || '_tenant_isolation', t
+    );
+  END LOOP;
+END;
+$$;
+
+-- Tabel company-scoped: filter company hanya bila konteks company di-set.
+DO $$
+DECLARE
+  t text;
+  company_tables text[] := ARRAY[
+    'company_memberships',
+    'branches',
+    'channels',
+    'storefronts',
+    'storefront_domains',
+    'module_settings',
+    'config_parameters',
+    'document_sequences',
+    'outbox_events',
+    'idempotency_records',
+    'audit_logs',
+    'job_runs'
+  ];
+BEGIN
+  FOREACH t IN ARRAY company_tables LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
+    EXECUTE format(
+      'CREATE POLICY %I ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND (coalesce(nullif(current_setting(''app.company_id'', true), ''''), '''') = '''' OR company_id = nullif(current_setting(''app.company_id'', true), '''')::uuid)) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)',
+      t || '_tenant_isolation', t
+    );
+  END LOOP;
+END;
+$$;
+
+-- `sessions` punya company_id nullable dan storefront_id: pakai pola company-scoped.
+DROP POLICY IF EXISTS sessions_tenant_isolation ON "sessions";
+CREATE POLICY sessions_tenant_isolation ON "sessions"
+  USING (
+    tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+    AND (
+      coalesce(nullif(current_setting('app.company_id', true), ''), '') = ''
+      OR company_id = nullif(current_setting('app.company_id', true), '')::uuid
+    )
+  )
+  WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+
+-- `role_permissions` dan `role_assignments` tidak punya company_id langsung
+-- (role_assignments punya, nullable) — role_assignments sudah ditangani di atas
+-- sebagai tenant-scoped; tambahkan filter company untuk role_assignments.
+DROP POLICY IF EXISTS role_assignments_tenant_isolation ON "role_assignments";
+CREATE POLICY role_assignments_tenant_isolation ON "role_assignments"
+  USING (
+    tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+    AND (
+      coalesce(nullif(current_setting('app.company_id', true), ''), '') = ''
+      OR company_id = nullif(current_setting('app.company_id', true), '')::uuid
+    )
+  )
+  WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+
+-- ---------------------------------------------------------------------------
+-- 8. B3 — resolver domain pra-autentikasi (SECURITY DEFINER)
+-- ---------------------------------------------------------------------------
+-- Resolver berjalan SEBELUM konteks tenant ada; dengan RLS fail-closed ia tidak
+-- akan menemukan apa pun. Fungsi ini membuka TEPAT satu query:
+--  - hanya mengembalikan empat kolom, tidak pernah SELECT *;
+--  - hanya baris ACTIVE di keempat tabel;
+--  - SET search_path wajib untuk SECURITY DEFINER;
+--  - EXECUTE hanya untuk role aplikasi, PUBLIC dicabut;
+--  - tidak menerima parameter selain host.
+CREATE OR REPLACE FUNCTION resolve_storefront_by_host(p_host text)
+RETURNS TABLE (tenant_id uuid, company_id uuid, storefront_id uuid, status text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT d.tenant_id, d.company_id, d.storefront_id, d.status
+    FROM storefront_domains d
+    JOIN storefronts s ON s.tenant_id = d.tenant_id
+                      AND s.company_id = d.company_id
+                      AND s.id = d.storefront_id
+    JOIN companies c   ON c.tenant_id = d.tenant_id AND c.id = d.company_id
+    JOIN tenants t     ON t.id = d.tenant_id
+   WHERE d.domain = lower(p_host)
+     AND d.status = 'ACTIVE'
+     AND s.status = 'ACTIVE'
+     AND c.status = 'ACTIVE'
+     AND t.status = 'ACTIVE';
+$$;
+
+-- PENTING: SECURITY DEFINER TIDAK melewati RLS. Bila fungsi dimiliki role
+-- yang tunduk RLS (mis. app_rw), resolver tetap fail-closed dan mengembalikan
+-- 0 baris — persis jalan buntu yang ingin dipecahkan. Karena itu fungsi
+-- dimiliki role khusus NOLOGIN BYPASSRLS: tidak ada yang bisa login sebagai
+-- role ini, jadi ia bukan "jalur koneksi yang bisa lupa diaudit" (alasan ADR-0034
+-- menolak role BYPASSRLS untuk koneksi aplikasi), melainkan properti owner fungsi.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'solva_resolver') THEN
+    CREATE ROLE solva_resolver NOLOGIN BYPASSRLS;
+  END IF;
+END;
+$$;
+
+-- Owner fungsi butuh SELECT pada empat tabel yang dibacanya; tanpa ini
+-- resolver gagal dengan "permission denied" (bukan 0 baris).
+GRANT USAGE ON SCHEMA public TO solva_resolver;
+GRANT SELECT ON storefront_domains, storefronts, companies, tenants TO solva_resolver;
+
+ALTER FUNCTION resolve_storefront_by_host(text) OWNER TO solva_resolver;
+
+REVOKE ALL ON FUNCTION resolve_storefront_by_host(text) FROM PUBLIC;
+
+-- B2: grant EXECUTE dibungkus guard yang sama dengan blok grant role aplikasi
+-- di §9. Tanpa guard ini migration gagal pada database bersih yang belum
+-- menjalankan bootstrap role (packages/db/scripts/bootstrap-roles.sql), karena
+-- `GRANT ... TO app_rw` melempar "role app_rw does not exist".
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+    GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
+  END IF;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 9. Hak akses role aplikasi
+-- ---------------------------------------------------------------------------
+-- Migration dijalankan role migrasi privileged (pemilik tabel). Role aplikasi
+-- `app_rw` TIDAK memiliki tabel dan TIDAK memiliki BYPASSRLS: ia hanya bisa
+-- melihat baris yang lolos policy. Ini bentuk produksi yang dituju.
+--
+-- B3 — tabel platform TIDAK punya RLS. Memberi app_rw INSERT/UPDATE/DELETE di
+-- sana adalah jalur eskalasi privilege: koneksi aplikasi bisa menulis
+-- `platform_role_assignments` dan memberi dirinya platform role. Karena itu
+-- tabel platform hanya mendapat SELECT, tidak pernah tulis.
+--
+-- B4 — `user_credentials` (password_hash) dan `mfa_recovery_codes` (code_hash)
+-- tidak punya tenant_id dan tidak punya RLS. Satu SELECT tanpa WHERE membocorkan
+-- hash password dan recovery code SELURUH tenant, jadi app_rw tidak diberi akses
+-- sama sekali ke keduanya. Verifikasi kredensial harus lewat jalur terpisah
+-- (role auth khusus atau fungsi SECURITY DEFINER) — lihat catatan di bawah.
+--
+-- `users` bersifat GLOBAL BY DESIGN: satu identitas per `email_normalized`
+-- lintas tenant, tanpa tenant_id, tanpa RLS. app_rw memang dapat membaca baris
+-- user milik tenant lain (email_normalized, display_name, status). Ini
+-- konsekuensi yang DITERIMA secara sadar: identitas adalah entitas platform,
+-- bukan milik tenant, dan pemisahan data bisnis tetap ditegakkan RLS pada tabel
+-- yang punya tenant_id. Kode aplikasi wajib tidak mengekspos kolom `users`
+-- lintas tenant ke pengguna; kontrolnya ada di lapisan aplikasi, bukan RLS.
+--
+-- N1/N2 (ADR-0034, amandemen 2026-12-12) — `tenants` dan `users` TIDAK diberi
+-- RLS (keduanya tidak punya tenant_id, jadi tidak ada predikat policy yang bisa
+-- ditulis), tetapi `app_rw` juga TIDAK boleh menulis ke keduanya:
+--   * `tenants` menentukan provisioning/penangguhan tenant;
+--   * `users` menentukan pembuatan identitas.
+-- Keduanya operasi platform-admin. Koneksi trafik pengguna akhir tidak punya
+-- kebutuhan sah untuk INSERT/UPDATE/DELETE di sana, dan loop generik "semua
+-- tabel non-platform" di bawah akan memberikannya bila kedua tabel ini tidak
+-- dikecualikan. Karena itu keduanya masuk `write_denied_tables`: dilewati loop
+-- tulis, lalu dicabut eksplisit SETELAH loop (urutan menentukan — REVOKE harus
+-- datang belakangan agar tidak bisa dihidupkan lagi oleh grant generik).
+-- SELECT tetap diberikan: resolver dan join identitas membutuhkannya.
+-- Jalur tulis yang sah: fungsi SECURITY DEFINER milik role provisioning, atau
+-- `app_auth` (R1) untuk pembuatan identitas. Bukan `app_rw`.
+--
+-- B3 (amandemen 2026-12-12) — `tenant_entitlements` juga masuk
+-- `write_denied_tables`. Tabel ini menetapkan BATAS PAKET (kuota MAX_USERS,
+-- fitur yang aktif) dan punya RLS tenant-scoped, jadi tanpa pengecualian ini
+-- loop tulis generik akan memberi app_rw INSERT/UPDATE/DELETE di dalam
+-- tenant-nya sendiri — artinya tenant bisa menaikkan kuotanya sendiri. Itu
+-- keputusan billing/platform, bukan trafik tenant. Pola penanganannya sama
+-- persis dengan `tenants`/`users`: dilewati loop tulis, lalu
+-- REVOKE INSERT/UPDATE/DELETE + GRANT SELECT setelah loop. SELECT tetap ada
+-- karena aplikasi perlu membaca kuota/fitur aktif untuk menegakkannya.
+DO $$
+DECLARE
+  platform_tables text[] := ARRAY[
+    'platform_roles',
+    'platform_role_assignments',
+    'permissions',
+    'plans',
+    'module_definitions',
+    'config_parameter_definitions'
+  ];
+  sensitive_tables text[] := ARRAY[
+    'user_credentials',
+    'mfa_recovery_codes'
+  ];
+  -- N1/N2 + B3: baca-saja untuk app_rw.
+  --   * `tenants`/`users` non-RLS, tetapi provisioning/identitas = platform-admin.
+  --   * `tenant_entitlements` menetapkan BATAS PAKET (kuota, fitur). Itu
+  --     keputusan billing/platform, bukan trafik tenant: koneksi pengguna akhir
+  --     yang bisa menulis di sini dapat menaikkan kuotanya sendiri.
+  write_denied_tables text[] := ARRAY[
+    'tenants',
+    'users',
+    'tenant_entitlements'
+  ];
+  t text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+    GRANT USAGE ON SCHEMA public TO app_rw;
+
+    -- Baca: semua tabel. RLS tetap menyaring baris pada tabel tenant-scoped.
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_rw;
+
+    -- B4: cabut total akses ke tabel berisi hash kredensial.
+    FOREACH t IN ARRAY sensitive_tables LOOP
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM app_rw', t);
+    END LOOP;
+
+    -- B3: tulis hanya pada tabel non-platform, non-sensitif, dan non-write-denied.
+    FOR t IN
+      SELECT c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relkind = 'r'
+         AND c.relname <> ALL (platform_tables)
+         AND c.relname <> ALL (sensitive_tables)
+         AND c.relname <> ALL (write_denied_tables)
+    LOOP
+      EXECUTE format('GRANT INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
+    -- N1/N2: dicabut SETELAH loop, bukan hanya dilewati di dalamnya. Ini yang
+    -- membuat keputusan tahan terhadap perubahan daftar tabel di masa depan.
+    FOREACH t IN ARRAY write_denied_tables LOOP
+      EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON TABLE public.%I FROM app_rw', t);
+      EXECUTE format('GRANT SELECT ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw;
+  END IF;
+END;
+$$;
+
+-- Catatan tindak lanjut (R1): karena app_rw tidak lagi bisa membaca
+-- `user_credentials.password_hash` maupun `mfa_recovery_codes.code_hash`,
+-- verifikasi login/MFA wajib dipindah ke jalur privileged tersendiri —
+-- role `app_auth` (LOGIN, hanya SELECT pada dua tabel itu) atau fungsi
+-- SECURITY DEFINER milik `solva_resolver`. Jangan mengembalikan grant SELECT
+-- penuh ke app_rw untuk "membetulkan" login.
