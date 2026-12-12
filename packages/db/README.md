@@ -8,10 +8,11 @@ Schema, migration, RLS, dan fixture sintetis untuk Solva.
 |---|---|
 | `src/schema/*.ts` | 30 tabel Drizzle, dipecah per domain |
 | `src/client.ts`, `src/env.ts`, `src/index.ts` | Koneksi PostgreSQL + pembacaan env |
+| `src/tenant-context.ts` | Helper konteks tenant (`withTenantContext`, `withoutTenantContext`, `currentTenantContext`) — R0-08 |
 | `migrations/0001_tenancy_core.sql` | Migration 0001 — DDL + trigger + RLS + resolver |
 | `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
 | `scripts/schema-lint.mjs` | Schema lint L-1…L-9 + S1…S4 (R0-07) |
-| `tests/` | Uji negatif DB, uji RLS, fixture pelanggaran lint |
+| `tests/` | Uji negatif DB, uji RLS, uji konteks tenant, fixture pelanggaran lint |
 
 ## Menjalankan
 
@@ -31,10 +32,42 @@ DATABASE_URL=postgres://... node scripts/schema-lint.mjs --json   # untuk CI
 psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_grants.sql
 psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_negative.sql
 psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_rls.sql
+
+# 4. Uji konteks tenant (R0-08) — butuh role NON-superuser
+DATABASE_URL=postgres://app_rw:...@127.0.0.1:5432/solva_test node --test tests/tenant-context.test.mjs
 ```
 
 Script `package.json` yang tersedia: `build`, `typecheck`, `lint`, `db:generate`,
 `db:check`, `db:migrate`, `clean`.
+
+## Konteks tenant (R0-08)
+
+RLS di migration 0001 membaca dua variabel sesi: `app.tenant_id` (wajib untuk
+query tenant-scoped) dan `app.company_id` (opsional; kosong = semua company
+dalam tenant). `src/tenant-context.ts` menegakkan kontraknya:
+
+```ts
+import { withTenantContext } from '@solva/db/tenant-context';
+
+const rows = await withTenantContext(pool, { tenantId, companyId }, (tx) =>
+  tx.query('SELECT id, display_name FROM companies'),
+);
+```
+
+- Konteks **hanya** di-set di dalam transaksi dengan `set_config(..., true)`
+  (`SET LOCAL`). Di luar transaksi nilainya bocor ke koneksi berikutnya dari
+  pool — kebocoran lintas tenant yang paling mudah terjadi.
+- Konteks **selalu** di-reset saat transaksi selesai, termasuk saat callback
+  melempar error.
+- Tanpa konteks, RLS **fail-closed**: 0 baris, bukan error.
+- `companyId` **tidak** divalidasi milik tenant di sini — RLS-lah yang menolak.
+  Menambah pemeriksaan aplikasi akan menciptakan jalur kedua yang bisa berbeda
+  dari policy.
+
+`withoutTenantContext` ada untuk jalur platform (provisioning, resolver domain,
+job lintas tenant). Ia **tidak** melewati RLS — query ke tabel tenant-scoped
+tetap 0 baris. Fungsinya membuat niat "tanpa konteks" eksplisit dan bisa dicari
+di code review.
 
 ## Tiga role database
 
