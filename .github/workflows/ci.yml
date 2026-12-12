@@ -9,7 +9,14 @@ name: CI
 #   - Node 20 (`engines.node >= 20.11.0`), tanpa secret, tanpa background process
 #   - lockfile terkunci: `pnpm install --frozen-lockfile` + cache berbasis hash lockfile
 #   - nama job menjadi status check yang bisa dijadikan required check:
-#       ci / lint, ci / typecheck, ci / build, ci / test, ci / lockfile, ci / e2e-health
+#       ci / lint, ci / typecheck, ci / build, ci / test, ci / lockfile,
+#       ci / e2e-health, ci / db-grants, ci / schema-lint, ci / db-integration
+#
+# N07 (R0-07 §9.8 + roadmap §17.3): `schema-lint` menjalankan aturan L-1..L-9
+# dan S1..S4 terhadap katalog PostgreSQL sungguhan, dan `db-integration`
+# menjalankan uji RLS/konteks tenant terhadap PostgreSQL sungguhan (bukan mock).
+# Tanpa kedua job ini, §9.8 hanya konvensi dan uji isolasi tenant tidak pernah
+# dijalankan di CI.
 
 on:
   pull_request:
@@ -416,6 +423,197 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
 
   # ---------------------------------------------------------------------------
+  # Schema lint (R0-07 §9.8) — aturan L-1..L-9 + S1..S4 terhadap katalog
+  # PostgreSQL SUNGGUHAN, bukan file migration. Tanpa job ini §9.8 hanya
+  # konvensi: aturan yang dilanggar tidak akan pernah menggagalkan build.
+  #
+  # Dua langkah, keduanya wajib:
+  #   1. schema bersih  -> schema-lint HARUS exit 0
+  #   2. fixture negatif -> schema-lint HARUS exit 1 (kalau exit 0, job gagal)
+  # Langkah 2 adalah yang membuktikan lint benar-benar menangkap pelanggaran;
+  # lint yang selalu hijau sama saja dengan tidak ada lint.
+  # ---------------------------------------------------------------------------
+  schema-lint:
+    name: schema-lint
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: Siapkan role database
+        run: psql -v ON_ERROR_STOP=1 -q -f packages/db/scripts/bootstrap-roles.sql
+
+      - name: Schema bersih harus LOLOS lint (exit 0)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_lint'
+          psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_lint'
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0001_tenancy_core.sql
+          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
+            node packages/db/scripts/schema-lint.mjs
+
+      - name: Fixture negatif harus GAGAL lint (exit 1)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_lint_neg'
+          psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_lint_neg'
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/tests/lint_violations.sql
+
+          set +e
+          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint_neg" \
+            node packages/db/scripts/schema-lint.mjs
+          rc=$?
+          set -e
+
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::schema-lint LOLOS pada fixture yang sengaja melanggar L-1..L-9. Lint tidak menangkap pelanggaran."
+            exit 1
+          fi
+          if [ "$rc" -ne 1 ]; then
+            echo "::error::schema-lint keluar dengan kode $rc (harus 1 = ada pelanggaran, 2 = error operasional)."
+            exit 1
+          fi
+          echo "schema-lint menolak fixture negatif dengan exit 1 — gate bekerja."
+
+  # ---------------------------------------------------------------------------
+  # Integration test terhadap PostgreSQL NYATA (roadmap §17.3).
+  #
+  # `packages/db` sengaja TIDAK punya script `test` biasa: `ci / test` berjalan
+  # tanpa PostgreSQL, jadi uji ini tidak boleh ikut di sana. Ia dijalankan di
+  # sini, terhadap database sungguhan, sebagai role NON-SUPERUSER NOBYPASSRLS —
+  # superuser melewati RLS, jadi uji dengan superuser tidak membuktikan apa pun.
+  #
+  # Role `app_test` dipakai (bukan `app_rw`) karena fixture uji men-seed tabel
+  # platform (`plans`, `tenants`) yang memang DICABUT hak tulisnya dari `app_rw`
+  # oleh N1/N2. `app_test` tetap NOSUPERUSER + NOBYPASSRLS, jadi RLS berlaku
+  # penuh dan isolasi tenant tetap benar-benar diuji.
+  # ---------------------------------------------------------------------------
+  db-integration:
+    name: db-integration
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: Siapkan database + role uji
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -q -f packages/db/scripts/bootstrap-roles.sql
+          psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_it'
+          psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_it'
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_test') THEN
+              CREATE ROLE app_test LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            END IF;
+          END $$;
+          ALTER ROLE app_test WITH PASSWORD 'app_test_pw';
+          GRANT USAGE ON SCHEMA public TO app_test;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_test;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_test;
+          GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_test;
+          SQL
+
+      - name: Uji RLS & konteks tenant terhadap PostgreSQL nyata
+        env:
+          DATABASE_URL: postgres://app_test:app_test_pw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/db test:integration
+
+  # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
   # required status check di GitHub Settings -> Branches. Ia hijau hanya bila
   # SEMUA job di atas hijau; 'skipped' atau 'cancelled' dianggap gagal.
@@ -423,7 +621,18 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lockfile, lint, typecheck, test, build, e2e-health, db-grants]
+    needs:
+      [
+        lockfile,
+        lint,
+        typecheck,
+        test,
+        build,
+        e2e-health,
+        db-grants,
+        schema-lint,
+        db-integration,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -435,6 +644,9 @@ jobs:
           echo "test       : ${{ needs.test.result }}"
           echo "build      : ${{ needs.build.result }}"
           echo "e2e-health : ${{ needs.e2e-health.result }}"
+          echo "db-grants  : ${{ needs.db-grants.result }}"
+          echo "schema-lint: ${{ needs.schema-lint.result }}"
+          echo "db-integration: ${{ needs.db-integration.result }}"
 
           if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] \
             || [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ] \
