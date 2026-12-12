@@ -43,5 +43,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-036 | [`permission(...)` adalah modifier, bukan builder konteks](0036-permission-sebagai-modifier-bukan-builder.md) | Diterima |
 | ADR-037 | [`tenant.provisioned` dan `company.provisioned` diterbitkan dalam satu transaksi](0037-provisioning-satu-transaksi-dua-event.md) | Diterima |
 | ADR-038 | [Permission replay event bernama `platform.event.replay`](0038-permission-replay-event.md) | Diterima |
-| ADR-039 | [Direktori server bernama `apps/server`, bukan `apps/api`](0039-direktori-server-apps-server.md) | Diterima |
 | ADR-040 | [Penomoran lint kanonik dan amandemen kontrak pasca-N15](0040-penomoran-lint-kanonik-dan-amandemen-kontrak-pasca-n15.md) | Diterima |
