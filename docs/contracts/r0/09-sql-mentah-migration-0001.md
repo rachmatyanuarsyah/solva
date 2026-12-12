@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: review Backend Architect 2026-12-11 (B1, M2, M3), 9.8 (schema lint), 7.6 (RLS).
-> Status: **DRAFT KONTRAK**. Materialisasi: R0-06 (Data Engineer).
+> Status: **FINAL** (2026-12-13, N01). Materialisasi: R0-06 (Data Engineer) — sudah selesai, PR #31. Lima batas `SECURITY DEFINER` dikunci di ADR-0034; `NULLS NOT DISTINCT` di ADR-0029. Register status: `10-status-kontrak.md`.
 
 ## 1. Mengapa berkas ini ada
 
