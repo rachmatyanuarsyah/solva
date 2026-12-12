@@ -24,22 +24,41 @@ Menulis ulang 157 KB isi kontrak hanya untuk mengubah satu baris header akan men
 | 8 | `08-verifikasi.md` | **tidak diubah** | Bukti uji 2026-12-11 (PostgreSQL 15.20). Tetap sah sebagai bukti; tidak perlu status. |
 | 9 | `09-sql-mentah-migration-0001.md` | **FINAL** | SQL wajib di migration `0001`: `role_assignments_active_uq` (B1), `role_permissions_platform_guard` (M2), 7 trigger, `resolve_storefront_by_host` (ADR-0034). |
 
-## 3. Yang berubah pada 2026-12-13
+## 3. Penyelarasan header — status jujur
+
+| Berkas | Header di berkas | Sudah diselaraskan? |
+|---|---|---|
+| `01-erd-fisik-r0.md` | masih `DRAFT KONTRAK` | **belum** — menunggu commit mekanis |
+| `02-drizzle-schema-draft.ts` | masih `DRAFT KONTRAK` | **belum** — menunggu commit mekanis |
+| `03-kontrak-trpc.md` | masih `DRAFT KONTRAK` | **belum** — menunggu commit mekanis |
+| `04-kontrak-event.md` | `FINAL` | ya |
+| `05-matriks-permission.md` | masih `DRAFT KONTRAK` | **belum** — menunggu commit mekanis |
+| `06-checklist-dor.md` | `FINAL kecuali §4.3` | ya |
+| `09-sql-mentah-migration-0001.md` | `FINAL` | ya |
+| `README.md` | `FINAL` | ya |
+
+Empat berkas (01, 02, 03, 05) **isinya sudah final**; hanya label header-nya yang tertinggal. Ini disengaja: menulis ulang 120 KB teks untuk satu baris akan menghasilkan diff yang menyembunyikan perubahan nyata. **Untuk keempat berkas itu, tabel §2 yang berlaku, bukan header.** Penyelarasan header adalah pekerjaan mekanis terpisah dan tidak mengubah isi.
+
+## 4. Yang berubah pada 2026-12-13
 
 | Berkas | Perubahan | Alasan |
 |---|---|---|
 | `04-kontrak-event.md` | Status → FINAL; DEF-11 dan DEF-13 ditandai **TERTUTUP** dengan nomor ADR | ADR-0037, ADR-0038 disahkan di PR #40 |
+| `06-checklist-dor.md` | Status → FINAL kecuali §4.3; §4.3 diberi peringatan DRAFT; §11.1 memetakan 7 DEF ke ADR | ADR-0028…0038 disahkan di PR #40 |
 | `09-sql-mentah-migration-0001.md` | Status → FINAL; rujukan ADR-0034 dan ADR-0029 ditambahkan | Migration `0001` sudah di-merge (PR #31) |
-| `README.md` | Menunjuk ke register ini | Satu sumber status |
+| `README.md` | Status → FINAL; 30 tabel / 30 kode; tautan ke register dan checklist N17 | Satu sumber status |
+| `10-status-kontrak.md` | **baru** | Register normatif |
+| `11-kontrak-tidak-boleh-dilanggar.md` | **baru** | Checklist 20 butir untuk N17 |
 
-**Tidak ada isi kontrak yang diubah untuk menyesuaikan kode.** Perubahan di atas hanya status dan rujukan ADR. Bila kode menyimpang dari kontrak, kode yang diperbaiki — bukan kontrak.
+**Tidak ada isi kontrak yang diubah untuk menyesuaikan kode.** Perubahan di atas hanya status, rujukan ADR, dan penandaan DEF yang sudah dikunci. Bila kode menyimpang dari kontrak, kode yang diperbaiki — bukan kontrak.
 
-## 4. Temuan yang harus dibaca SPM (bukan blocker, tapi jangan disembunyikan)
+## 5. Temuan yang harus dibaca SPM (bukan blocker, tapi jangan disembunyikan)
 
 1. **Jumlah tabel: 30, bukan 29.** `01-erd-fisik-r0.md` §1 menyebut "30 tabel" dan mendaftar 30 nama. Ringkasan tugas menyebut 29. Kontrak yang benar adalah 30; angka 29 di ringkasan tugas adalah kekeliruan penulisan, bukan kekurangan tabel. Tidak ada tabel yang ditambahkan atau dihapus.
 2. **Kode error: 30, bukan 28.** 28 kode asli + `INTERNAL_ERROR` + `RATE_LIMITED` (ADR-0033). Ringkasan tugas menyebut 28 karena mengikuti 10.3 sebelum ADR-0033.
 3. **`06-checklist-dor.md` §4.3 belum final.** Lihat §2 baris 6. Ini bukan pekerjaan N01.
+4. **Empat header belum diselaraskan.** Lihat §3. Isi final, label tertinggal.
 
-## 5. Rujukan
+## 6. Rujukan
 
-`docs/adr/README.md` (registry ADR) · `docs/contracts/r0/07-doc-defects.md` (klasifikasi DEF) · PR #40 (ADR-028…033, 035…039)
+`docs/adr/README.md` (registry ADR) · `docs/contracts/r0/07-doc-defects.md` (klasifikasi DEF) · `11-kontrak-tidak-boleh-dilanggar.md` (checklist N17) · PR #40 (ADR-0028…033, 035…039) · PR #42 (berkas ini)
