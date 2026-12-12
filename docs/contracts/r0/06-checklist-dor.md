@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: 17.5 (DoR/DoD), 17.3 (kriteria [K] R0), 9.8 (schema lint), 3.1.1–3.1.2, 3.1.7.1.
-> Status: **TERISI**. Setiap baris punya bukti (dokumen/berkas) atau alasan eksplisit mengapa belum.
+> Status: **FINAL kecuali §4.3** (2026-12-13, N01). Setiap baris punya bukti (dokumen/berkas) atau alasan eksplisit mengapa belum. **§4.3 (kontrak `TaxCalculator`, FR-051) tetap DRAFT** — bentuk finalnya belum disetujui Akuntan; persetujuan itu milik N03, bukan N01. Register status: `10-status-kontrak.md`.
 
 ## 0. Cara membaca
 
@@ -132,6 +132,8 @@ ISSUED → ACTIVE → REVOKED
 
 ### 4.3 Kontrak M8 — `TaxCalculator` (FR-051)
 
+> **Status bagian ini: DRAFT — menunggu persetujuan Akuntan di N03.** Bentuk di bawah adalah usulan Principal Architect yang sudah dipakai R0 sebagai bentuk minimum; ia belum disahkan sebagai kontrak final. Jangan menutup gate M8 atas dasar bagian ini.
+
 ```ts
 // packages/domain/tax/calculator.ts — kontrak
 export interface TaxLineInput {
@@ -258,17 +260,19 @@ Sisanya (`checkout.*`, `payments.*`, `inventory.*`, `tax.*`) didefinisikan di R0
 
 17 temuan, dikelompokkan:
 
-### 11.1 Sudah diputuskan di kontrak ini (akan dikunci di ADR R0-02)
+### 11.1 Sudah diputuskan di kontrak ini — **terkunci di ADR** (PR #40, 2026-12-13)
 
-| ID | Keputusan |
-|---|---|
-| DEF-02 | Satu tabel `sessions` + kolom `audience`, bukan tiga tabel |
-| DEF-03 | `app.company_id` NULL = semua company dalam tenant |
-| DEF-05 | Nomor dokumen boleh berlubang |
-| DEF-07 | `permission(...)` adalah modifier, bukan builder |
-| DEF-08 | Idempotency TTL 24 jam; 30 hari untuk provisioning |
-| DEF-11 | `tenant.provisioned` + `company.provisioned` dalam satu transaksi, ber-`causation_id` |
-| DEF-13 | Permission replay = `platform.event.replay` |
+| ID | Keputusan | ADR |
+|---|---|---|
+| DEF-02 | Satu tabel `sessions` + kolom `audience`, bukan tiga tabel | **ADR-0028** |
+| DEF-03 | `app.company_id` NULL = semua company dalam tenant | **ADR-0029** |
+| DEF-05 | Nomor dokumen boleh berlubang | **ADR-0035** |
+| DEF-07 | `permission(...)` adalah modifier, bukan builder | **ADR-0036** |
+| DEF-08 | Idempotency TTL 24 jam; 30 hari untuk provisioning | **ADR-0030** |
+| DEF-11 | `tenant.provisioned` + `company.provisioned` dalam satu transaksi, ber-`causation_id` | **ADR-0037** |
+| DEF-13 | Permission replay = `platform.event.replay` | **ADR-0038** |
+
+Ketujuh DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat klasifikasi aslinya (milik SPM); ADR adalah tempat keputusannya dikunci.
 
 ### 11.2 Butuh keputusan PM/Owner (blocker R0-15/R0-17)
 
@@ -309,9 +313,9 @@ Untuk setiap modul, DoD 17.5 berarti:
 
 Jujur soal batas:
 
-1. **Tidak ada migration.** Ini kontrak, bukan implementasi. R0-06 yang menulis `0001`.
-2. **Tidak ada kode yang berjalan.** Draft Drizzle sudah lolos `tsc --strict` dan bisa digenerate menjadi SQL 29 tabel yang diterapkan ke PostgreSQL 15.20 — tetapi belum ada satu pun procedure yang berjalan.
+1. **Berkas ini bukan migration.** Ini kontrak. Migration `0001` ditulis R0-06 dan sudah di-merge (PR #31); `09-sql-mentah-migration-0001.md` adalah daftar SQL wajibnya.
+2. **Berkas ini bukan kode yang berjalan.** Draft Drizzle lolos `tsc --strict` dan bisa digenerate menjadi SQL 30 tabel yang diterapkan ke PostgreSQL 15.20. Implementasi procedure ada di R0-09…R0-14.
 3. **Tidak ada test otomatis.** Test yang dirujuk adalah spesifikasi. Uji manual di `08-verifikasi.md` membuktikan constraint database, bukan perilaku aplikasi.
-4. **Bentuk `TaxCalculator` belum disetujui Akuntan.** Signature-nya kontrak teknis; isi perhitungannya R1b.
-5. **17 temuan DEF belum semuanya diputuskan.** Delapan diputuskan di sini, sembilan menunggu PM/Owner.
-6. **Trigger belum ada.** Append-only dan fiscal-year lock masih bisa dilanggar (dibuktikan di `08-verifikasi.md` §5). R0-06 wajib menutupnya, R0-17 wajib mengujinya.
+4. **Bentuk `TaxCalculator` belum disetujui Akuntan.** Signature-nya kontrak teknis; isi perhitungannya R1b. Persetujuan bentuk final = **N03**.
+5. **17 temuan DEF belum semuanya diputuskan.** Tujuh diputuskan dan dikunci di ADR (PR #40), delapan menunggu PM/Owner, dua diselesaikan di task masing-masing.
+6. **Trigger: status per 2026-12-11 vs sekarang.** Saat verifikasi 2026-12-11, append-only dan fiscal-year lock belum ada (dibuktikan di `08-verifikasi.md` §5). Ketujuhnya kini ada di migration `0001` (PR #31); R0-17 tetap wajib mengujinya (S-08, S-09).
