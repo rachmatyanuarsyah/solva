@@ -26,6 +26,8 @@
  *
  * Exit code 0 = lolos, 1 = ada pelanggaran, 2 = error operasional.
  */
+import process from 'node:process';
+import console from 'node:console';
 import pg from 'pg';
 
 const { Client } = pg;
@@ -302,7 +304,11 @@ function runLint(cat) {
   for (const t of tableNames) {
     if (NO_TENANT_ID_ALLOWED.has(t)) continue;
     if (!has(t, 'tenant_id')) {
-      add('L-1', t, 'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist platform/global)');
+      add(
+        'L-1',
+        t,
+        'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist platform/global)',
+      );
     }
   }
 
@@ -310,7 +316,22 @@ function runLint(cat) {
   for (const t of tableNames) {
     if (NO_TENANT_ID_ALLOWED.has(t) || TENANT_ONLY_TABLES.has(t)) continue;
     if (!has(t, 'company_id')) {
-      add('L-2', t, 'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)');
+      add(
+        'L-2',
+        t,
+        'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)',
+      );
+    }
+  }
+
+  // L-2 (kontrak daftar) — TRANSACTION_TABLES adalah pernyataan eksplisit
+  // tentang tabel mana yang WAJIB company-scoped. Daftar yang tidak lagi cocok
+  // dengan schema adalah temuan, bukan dokumentasi basi: entri yang hilang
+  // berarti tabelnya di-rename/dihapus tanpa memperbarui lint.
+  for (const t of TRANSACTION_TABLES) {
+    if (!tableNames.includes(t)) continue;
+    if (!has(t, 'company_id')) {
+      add('L-2', t, 'terdaftar sebagai tabel transaksi tetapi tanpa kolom company_id');
     }
   }
 
@@ -322,8 +343,7 @@ function runLint(cat) {
     if (!companyScoped.has(fk.target_table)) continue;
     if (!companyScoped.has(fk.table_name)) continue; // sumber platform-scoped: bukan urusan L-3
     const cols = fk.columns;
-    const composite =
-      cols.includes('tenant_id') && cols.includes('company_id') && cols.length >= 3;
+    const composite = cols.includes('tenant_id') && cols.includes('company_id') && cols.length >= 3;
     if (!composite) {
       add(
         'L-3',
@@ -337,19 +357,31 @@ function runLint(cat) {
   if (colsByTable.has('inventory_cost_balances')) {
     for (const c of colsByTable.get('inventory_cost_balances')) {
       if (/^quantity/i.test(c.column_name)) {
-        add('L-4', 'inventory_cost_balances', `kolom ${c.column_name} dilarang (TIDAK ADA kolom quantity)`);
+        add(
+          'L-4',
+          'inventory_cost_balances',
+          `kolom ${c.column_name} dilarang (TIDAK ADA kolom quantity)`,
+        );
       }
     }
   }
 
   // L-5 — float/double untuk uang atau quantity
   for (const c of cat.columns) {
-    const isFloat = ['double precision', 'real'].includes(c.data_type) || ['float4', 'float8'].includes(c.udt_name);
+    const isFloat =
+      ['double precision', 'real'].includes(c.data_type) ||
+      ['float4', 'float8'].includes(c.udt_name);
     if (!isFloat) continue;
-    const looksMoney = MONEY_COLUMNS.has(c.column_name) || /(amount|price|cost|value|total|subtotal|balance)/i.test(c.column_name);
+    const looksMoney =
+      MONEY_COLUMNS.has(c.column_name) ||
+      /(amount|price|cost|value|total|subtotal|balance)/i.test(c.column_name);
     const looksQty = /(quantity|qty)/i.test(c.column_name);
     if (looksMoney || looksQty) {
-      add('L-5', c.table_name, `kolom ${c.column_name} bertipe ${c.data_type} — uang/quantity wajib NUMERIC`);
+      add(
+        'L-5',
+        c.table_name,
+        `kolom ${c.column_name} bertipe ${c.data_type} — uang/quantity wajib NUMERIC`,
+      );
     }
   }
 
@@ -388,9 +420,7 @@ function runLint(cat) {
     // `CHECK ((status = ANY (ARRAY['A'::text, 'B'::text])))`, jadi yang dicari
     // adalah pembandingan terhadap daftar literal, bukan kata "IN".
     const guarded = checks.some(
-      (k) =>
-        /status/i.test(k.def) &&
-        (/= ANY \(ARRAY\[/i.test(k.def) || /IN \(/i.test(k.def)),
+      (k) => /status/i.test(k.def) && (/= ANY \(ARRAY\[/i.test(k.def) || /IN \(/i.test(k.def)),
     );
     if (!guarded) {
       add('L-8', c.table_name, 'kolom status tanpa CHECK (status IN (...))');
@@ -403,11 +433,18 @@ function runLint(cat) {
   const COMPOSITE_PK_ALLOWED = new Set(['inbox_processed_events']);
   for (const pk of cat.pks) {
     if (BIGINT_PK_ALLOWED.has(pk.table_name)) continue;
-    const cols = (colsByTable.get(pk.table_name) ?? []).filter((c) => pk.columns.includes(c.column_name));
-    if (COMPOSITE_PK_ALLOWED.has(pk.table_name) && cols.some((c) => c.udt_name === 'uuid')) continue;
+    const cols = (colsByTable.get(pk.table_name) ?? []).filter((c) =>
+      pk.columns.includes(c.column_name),
+    );
+    if (COMPOSITE_PK_ALLOWED.has(pk.table_name) && cols.some((c) => c.udt_name === 'uuid'))
+      continue;
     for (const c of cols) {
       if (c.udt_name !== 'uuid') {
-        add('L-9', pk.table_name, `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`);
+        add(
+          'L-9',
+          pk.table_name,
+          `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`,
+        );
       }
     }
   }
@@ -443,7 +480,11 @@ function runLint(cat) {
   const resolver = roles.get(RESOLVER_ROLE);
   if (resolver) {
     if (resolver.rolcanlogin) {
-      add('S2', RESOLVER_ROLE, 'rolcanlogin = true — resolver bukan jalur koneksi, tidak boleh bisa login');
+      add(
+        'S2',
+        RESOLVER_ROLE,
+        'rolcanlogin = true — resolver bukan jalur koneksi, tidak boleh bisa login',
+      );
     }
     if (!resolver.rolbypassrls) {
       add(
@@ -462,8 +503,16 @@ function runLint(cat) {
   // di sini ditambahkan sekali lagi supaya tidak ada jalur "tidak bisa diperiksa
   // lalu dianggap lolos".
   if (!appRw) {
-    add('S3', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis pada ${[...GLOBAL_READONLY_TABLES].join('/')} tidak bisa diverifikasi`);
-    add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi (S4 universal)`);
+    add(
+      'S3',
+      APP_ROLE,
+      `role ${APP_ROLE} tidak ada — hak tulis pada ${[...GLOBAL_READONLY_TABLES].join('/')} tidak bisa diverifikasi`,
+    );
+    add(
+      'S4',
+      APP_ROLE,
+      `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi (S4 universal)`,
+    );
   } else {
     const tableMeta = new Map(cat.tables.map((t) => [t.table_name, t]));
     for (const p of cat.tablePrivs ?? []) {
@@ -471,7 +520,11 @@ function runLint(cat) {
       if (GLOBAL_READONLY_TABLES.has(p.table_name)) {
         for (const [priv, flag] of WRITE_PRIVS) {
           if (p[flag]) {
-            add('S3', p.table_name, `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — N1/N2: hak tulis wajib dicabut`);
+            add(
+              'S3',
+              p.table_name,
+              `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — N1/N2: hak tulis wajib dicabut`,
+            );
           }
         }
       }
@@ -497,13 +550,25 @@ function runLint(cat) {
         continue;
       }
       if (!rlsOn) {
-        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`);
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`,
+        );
       }
       if (!rlsForced) {
-        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE (owner tabel melewati policy)`);
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE (owner tabel melewati policy)`,
+        );
       }
       if (!hasPolicy) {
-        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang tidak punya policy RLS`);
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tenant-scoped yang tidak punya policy RLS`,
+        );
       }
     }
   }
@@ -539,7 +604,10 @@ try {
     Array.isArray(v)
       ? v
       : typeof v === 'string'
-        ? v.replace(/^\{|\}$/g, '').split(',').filter(Boolean)
+        ? v
+            .replace(/^\{|\}$/g, '')
+            .split(',')
+            .filter(Boolean)
         : [];
   for (const fk of cat.fks) {
     fk.columns = toArray(fk.columns);
@@ -552,7 +620,9 @@ try {
   if (asJson) {
     console.log(JSON.stringify({ tables: cat.tables.length, violations }, null, 2));
   } else {
-    console.log(`schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`);
+    console.log(
+      `schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`,
+    );
     for (const v of violations) {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
