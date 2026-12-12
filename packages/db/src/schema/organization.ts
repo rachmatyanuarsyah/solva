@@ -21,8 +21,8 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
-import { tenants } from './platform';
+import { createdAt, updatedAt } from './_columns.js';
+import { tenants } from './platform.js';
 
 export const companies = pgTable(
   'companies',
@@ -48,7 +48,10 @@ export const companies = pgTable(
     // KUNCI semua FK komposit: (tenant_id, id) harus unik.
     unique('companies_tenant_id_uq').on(t.tenantId, t.id),
     unique('companies_legal_name_uq').on(t.tenantId, t.legalName),
-    check('companies_status_ck', sql`${t.status} IN ('PROVISIONING','ACTIVE','SUSPENDED','CLOSED')`),
+    check(
+      'companies_status_ck',
+      sql`${t.status} IN ('PROVISIONING','ACTIVE','SUSPENDED','CLOSED')`,
+    ),
     check('companies_fiscal_month_ck', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     check('companies_currency_ck', sql`${t.baseCurrency} = 'IDR'`),
   ],
@@ -172,8 +175,14 @@ export const storefrontDomains = pgTable(
       sql`${t.status} IN ('PENDING_VERIFICATION','VERIFIED','ACTIVE','FAILED','DISABLED')`,
     ),
     check('storefront_domains_lower_ck', sql`${t.domain} = lower(${t.domain})`),
-    check('storefront_domains_active_ck', sql`${t.status} <> 'ACTIVE' OR ${t.activatedAt} IS NOT NULL`),
-    check('storefront_domains_verified_ck', sql`${t.status} <> 'VERIFIED' OR ${t.verifiedAt} IS NOT NULL`),
+    check(
+      'storefront_domains_active_ck',
+      sql`${t.status} <> 'ACTIVE' OR ${t.activatedAt} IS NOT NULL`,
+    ),
+    check(
+      'storefront_domains_verified_ck',
+      sql`${t.status} <> 'VERIFIED' OR ${t.verifiedAt} IS NOT NULL`,
+    ),
     check('storefront_domains_failures_ck', sql`${t.consecutiveVerificationFailures} >= 0`),
   ],
 );

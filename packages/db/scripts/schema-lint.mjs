@@ -9,6 +9,16 @@
  * Aturan L-1..L-5 berasal dari docs/data-model.md §9.8 (daftar wajib gagal).
  * Aturan L-6..L-9 berasal dari invariant ERD §6 (trigger) dan §7 (RLS) yang
  * tidak bisa ditegakkan CHECK dan karenanya harus dijaga lint.
+ * Aturan S1..S3 menegakkan ADR-0034 (amandemen 2026-12-12): resolver bukan
+ * jalur koneksi, `app_rw` tidak melewati RLS, dan hak tulis dicabut dari
+ * `tenants`/`users`.
+ *
+ * S4 adalah assertion UNIVERSAL (bukan lagi "tabel platform saja"): setiap
+ * tabel yang WRITABLE oleh `app_rw` wajib punya `tenant_id` + RLS aktif +
+ * FORCE + policy, ATAU terdaftar eksplisit di WRITABLE_WITHOUT_TENANT_ALLOWED
+ * beserta alasannya. Ini menutup kelas risiko yang dulu hanya ditutup per
+ * instance: tabel baru yang lupa diberi `tenant_id`/RLS tidak lagi otomatis
+ * mewarisi hak tulis `app_rw` tanpa terdeteksi.
  *
  * Pemakaian:
  *   DATABASE_URL=postgres://... node scripts/schema-lint.mjs
@@ -24,19 +34,54 @@ const { Client } = pg;
 // Allowlist — SATU tempat, eksplisit, beralasan.
 // ---------------------------------------------------------------------------
 
-/** Tabel platform: sah tidak punya tenant_id. */
+/**
+ * Tabel platform: milik platform, sah tidak punya tenant_id, dan `app_rw`
+ * TIDAK boleh memegang hak tulis apa pun di sini (S4).
+ *
+ * `tenants` dan `users` SENGAJA TIDAK ada di sini. Keduanya juga global dan
+ * juga baca-saja untuk `app_rw`, tetapi menyatukannya dengan tabel platform
+ * membuat satu allowlist menanggung dua keputusan berbeda: "boleh tidak punya
+ * tenant_id" dan "tidak boleh ditulis". Keduanya punya aturan sendiri (S3),
+ * jadi dipisah — lihat GLOBAL_READONLY_TABLES.
+ */
 const PLATFORM_TABLES = new Set([
   'plans',
-  'tenants',
   'platform_roles',
   'platform_role_assignments',
   'module_definitions',
   'config_parameter_definitions',
   'permissions',
-  'users',
   'user_credentials',
   'mfa_recovery_codes',
 ]);
+
+/**
+ * Tabel global tanpa `tenant_id` yang BUKAN tabel platform, tetapi juga
+ * baca-saja untuk `app_rw` (N1/N2, ADR-0034 amandemen 2026-12-12).
+ *
+ * `tenants` adalah akar hierarki — tidak ada `tenant_id` yang bisa dipakai
+ * me-scope barisnya sebelum tenant itu ditemukan. `users` global by design:
+ * satu identitas per `email_normalized` lintas tenant. Keduanya tidak bisa
+ * diberi RLS, jadi kontrolnya adalah pencabutan hak tulis (S3).
+ */
+const GLOBAL_READONLY_TABLES = new Set(['tenants', 'users']);
+
+/**
+ * S4 — allowlist untuk tabel yang WRITABLE oleh `app_rw` tetapi SAH tidak
+ * punya `tenant_id` + RLS. Setiap entri WAJIB disertai alasan; daftar kosong
+ * berarti "tidak ada pengecualian" — dan itu memang keadaan sekarang: setiap
+ * tabel yang boleh ditulis `app_rw` adalah tabel tenant-scoped ber-RLS.
+ *
+ * JANGAN menambah entri di sini untuk membungkam lint. Menambah tabel ke sini
+ * sama dengan menyatakan "tabel ini boleh ditulis lintas tenant tanpa RLS" —
+ * keputusan isolasi tenant, bukan keputusan kosmetik.
+ */
+const WRITABLE_WITHOUT_TENANT_ALLOWED = new Map([
+  // (kosong) — tidak ada tabel writable yang sah tanpa tenant_id + RLS.
+]);
+
+/** Tabel yang sah tidak punya `tenant_id` (L-1). */
+const NO_TENANT_ID_ALLOWED = new Set([...PLATFORM_TABLES, ...GLOBAL_READONLY_TABLES]);
 
 /** Tabel tenant-scoped yang sah tidak punya company_id (bukan tabel transaksi). */
 const TENANT_ONLY_TABLES = new Set([
@@ -106,6 +151,17 @@ const MONEY_COLUMNS = new Set([
   'balance_value_after',
   'value_delta',
 ]);
+
+/** Role yang wajib ada dan diperiksa S1/S2. */
+const RESOLVER_ROLE = 'solva_resolver';
+const APP_ROLE = 'app_rw';
+
+/** Hak tulis yang tidak boleh dipegang `app_rw` pada tabel baca-saja. */
+const WRITE_PRIVS = [
+  ['INSERT', 'can_insert'],
+  ['UPDATE', 'can_update'],
+  ['DELETE', 'can_delete'],
+];
 
 // ---------------------------------------------------------------------------
 // Query katalog
@@ -195,6 +251,36 @@ const Q = {
       JOIN pg_class c ON c.oid = con.conrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE con.contype = 'p' AND n.nspname = 'public'`,
+
+  // S1/S2 — atribut role. `pg_roles` TIDAK mencatat keanggotaan role, jadi
+  // S1 butuh pg_auth_members di bawah.
+  roles: `
+    SELECT rolname, rolcanlogin, rolbypassrls, rolsuper
+      FROM pg_roles
+     WHERE rolname IN ('solva_resolver', 'app_rw')`,
+
+  // S1 — `roleid` adalah role yang DIBERIKAN, `member` yang menerima. Yang
+  // dilarang adalah roleid = solva_resolver. Subquery dipakai alih-alih
+  // `'solva_resolver'::regrole` supaya query tidak melempar error saat role
+  // belum ada (S2 yang melaporkan role hilang, bukan crash).
+  roleMemberships: `
+    SELECT m.roleid::regrole::text AS granted_role,
+           m.member::regrole::text AS member_role,
+           m.admin_option
+      FROM pg_auth_members m
+     WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'solva_resolver')`,
+
+  // S3/S4 — hak efektif `app_rw` per tabel. has_table_privilege menghitung
+  // hak yang diwarisi lewat keanggotaan role, bukan hanya grant langsung.
+  // Query ini HANYA dijalankan bila role app_rw ada (lihat main()).
+  tablePrivs: `
+    SELECT c.relname AS table_name,
+           has_table_privilege('app_rw', c.oid, 'INSERT') AS can_insert,
+           has_table_privilege('app_rw', c.oid, 'UPDATE') AS can_update,
+           has_table_privilege('app_rw', c.oid, 'DELETE') AS can_delete
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind = 'r'`,
 };
 
 // ---------------------------------------------------------------------------
@@ -214,15 +300,15 @@ function runLint(cat) {
 
   // L-1 — tabel bisnis tanpa tenant_id
   for (const t of tableNames) {
-    if (PLATFORM_TABLES.has(t)) continue;
+    if (NO_TENANT_ID_ALLOWED.has(t)) continue;
     if (!has(t, 'tenant_id')) {
-      add('L-1', t, 'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist platform)');
+      add('L-1', t, 'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist platform/global)');
     }
   }
 
   // L-2 — tabel transaksi tanpa company_id
   for (const t of tableNames) {
-    if (PLATFORM_TABLES.has(t) || TENANT_ONLY_TABLES.has(t)) continue;
+    if (NO_TENANT_ID_ALLOWED.has(t) || TENANT_ONLY_TABLES.has(t)) continue;
     if (!has(t, 'company_id')) {
       add('L-2', t, 'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)');
     }
@@ -326,6 +412,102 @@ function runLint(cat) {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // S1..S4 — ADR-0034 (amandemen 2026-12-12). Semua gagal-tertutup.
+  // -------------------------------------------------------------------------
+  const roles = new Map((cat.roles ?? []).map((r) => [r.rolname, r]));
+
+  // S1 — tidak ada role lain yang boleh SET ROLE menjadi solva_resolver.
+  // `GRANT role TO role` tidak mengubah atribut apa pun di pg_roles; satu-satunya
+  // jejaknya adalah baris keanggotaan. Karena itu S1 membaca pg_auth_members.
+  for (const m of cat.roleMemberships ?? []) {
+    add(
+      'S1',
+      'pg_auth_members',
+      `role ${RESOLVER_ROLE} diberikan kepada ${m.member_role}${m.admin_option ? ' (WITH ADMIN OPTION)' : ''} — tidak ada role lain yang boleh SET ROLE menjadi resolver`,
+    );
+  }
+
+  // S2 — resolver NOLOGIN + BYPASSRLS; app_rw TIDAK BYPASSRLS.
+  // Jumlah baris dibandingkan dengan 2: role yang HILANG bukan role yang patuh,
+  // jadi `WHERE rolname IN (...)` tanpa pembandingan jumlah akan lolos palsu.
+  const expectedRoles = [RESOLVER_ROLE, APP_ROLE];
+  const missingRoles = expectedRoles.filter((n) => !roles.has(n));
+  if (missingRoles.length) {
+    add(
+      'S2',
+      'pg_roles',
+      `role wajib tidak ada: ${missingRoles.join(', ')} — role yang hilang bukan role yang patuh`,
+    );
+  }
+  const resolver = roles.get(RESOLVER_ROLE);
+  if (resolver) {
+    if (resolver.rolcanlogin) {
+      add('S2', RESOLVER_ROLE, 'rolcanlogin = true — resolver bukan jalur koneksi, tidak boleh bisa login');
+    }
+    if (!resolver.rolbypassrls) {
+      add(
+        'S2',
+        RESOLVER_ROLE,
+        'rolbypassrls = false — fungsi SECURITY DEFINER miliknya akan tetap fail-closed dan mengembalikan 0 baris',
+      );
+    }
+  }
+  const appRw = roles.get(APP_ROLE);
+  if (appRw && appRw.rolbypassrls) {
+    add('S2', APP_ROLE, 'rolbypassrls = true — koneksi aplikasi tidak boleh melewati RLS');
+  }
+
+  // S3/S4 memakai hak efektif per tabel. Bila app_rw tidak ada, S2 sudah gagal;
+  // di sini ditambahkan sekali lagi supaya tidak ada jalur "tidak bisa diperiksa
+  // lalu dianggap lolos".
+  if (!appRw) {
+    add('S3', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis pada ${[...GLOBAL_READONLY_TABLES].join('/')} tidak bisa diverifikasi`);
+    add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi (S4 universal)`);
+  } else {
+    const tableMeta = new Map(cat.tables.map((t) => [t.table_name, t]));
+    for (const p of cat.tablePrivs ?? []) {
+      // S3 — tenants/users baca-saja (N1/N2).
+      if (GLOBAL_READONLY_TABLES.has(p.table_name)) {
+        for (const [priv, flag] of WRITE_PRIVS) {
+          if (p[flag]) {
+            add('S3', p.table_name, `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — N1/N2: hak tulis wajib dicabut`);
+          }
+        }
+      }
+
+      // S4 (universal) — setiap tabel yang WRITABLE oleh app_rw wajib
+      // tenant-scoped + RLS, atau ada di allowlist beralasan.
+      const writable = WRITE_PRIVS.some(([, flag]) => p[flag]);
+      if (!writable) continue;
+      if (WRITABLE_WITHOUT_TENANT_ALLOWED.has(p.table_name)) continue;
+
+      const meta = tableMeta.get(p.table_name);
+      const hasTenantId = has(p.table_name, 'tenant_id');
+      const rlsOn = Boolean(meta?.rls_enabled);
+      const rlsForced = Boolean(meta?.rls_forced);
+      const hasPolicy = (policiesByTable.get(p.table_name) ?? []).length > 0;
+
+      if (!hasTenantId) {
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tanpa tenant_id — wajib tenant-scoped + RLS, atau didaftarkan di WRITABLE_WITHOUT_TENANT_ALLOWED beserta alasan`,
+        );
+        continue;
+      }
+      if (!rlsOn) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`);
+      }
+      if (!rlsForced) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE (owner tabel melewati policy)`);
+      }
+      if (!hasPolicy) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang tidak punya policy RLS`);
+      }
+    }
+  }
+
   return violations;
 }
 
@@ -343,8 +525,14 @@ try {
   await client.connect();
   const cat = {};
   for (const [k, sql] of Object.entries(Q)) {
+    // tablePrivs memanggil has_table_privilege('app_rw', ...) yang melempar
+    // error bila role belum ada. Dijalankan setelah `roles` diketahui.
+    if (k === 'tablePrivs') continue;
     cat[k] = (await client.query(sql)).rows;
   }
+  const roleNames = new Set(cat.roles.map((r) => r.rolname));
+  cat.tablePrivs = roleNames.has(APP_ROLE) ? (await client.query(Q.tablePrivs)).rows : [];
+
   // `pg` mengembalikan kolom array Postgres sebagai string literal
   // ("{a,b}"), bukan array JS. Normalisasi sekali di sini.
   const toArray = (v) =>
@@ -368,7 +556,7 @@ try {
     for (const v of violations) {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
-    if (!violations.length) console.log('  ✓ semua aturan L-1..L-9 lolos');
+    if (!violations.length) console.log('  ✓ semua aturan L-1..L-9 dan S1..S4 (universal) lolos');
   }
   process.exit(violations.length ? 1 : 0);
 } catch (err) {

@@ -16,7 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
+import { createdAt, updatedAt } from './_columns.js';
 
 export const plans = pgTable(
   'plans',
@@ -25,7 +25,9 @@ export const plans = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     status: text('status').notNull().default('ACTIVE'),
-    limits: jsonb('limits').notNull().default(sql`'{}'::jsonb`),
+    limits: jsonb('limits')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -158,7 +160,9 @@ export const configParameterDefinitions = pgTable(
     scope: text('scope').notNull(),
     valueType: text('value_type').notNull(),
     defaultValue: jsonb('default_value').notNull(),
-    validation: jsonb('validation').notNull().default(sql`'{}'::jsonb`),
+    validation: jsonb('validation')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     availableFrom: text('available_from').notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

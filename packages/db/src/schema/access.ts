@@ -17,10 +17,10 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
-import { users } from './identity';
-import { permissions, tenants } from './platform';
-import { branches, companies, storefronts } from './organization';
+import { createdAt, updatedAt } from './_columns.js';
+import { users } from './identity.js';
+import { permissions, tenants } from './platform.js';
+import { branches, companies, storefronts } from './organization.js';
 
 export const tenantMemberships = pgTable(
   'tenant_memberships',
@@ -41,7 +41,10 @@ export const tenantMemberships = pgTable(
     index('tenant_memberships_user_active_idx')
       .on(t.userId)
       .where(sql`${t.status} = 'ACTIVE'`),
-    check('tenant_memberships_status_ck', sql`${t.status} IN ('INVITED','ACTIVE','SUSPENDED','REMOVED')`),
+    check(
+      'tenant_memberships_status_ck',
+      sql`${t.status} IN ('INVITED','ACTIVE','SUSPENDED','REMOVED')`,
+    ),
   ],
 );
 
@@ -68,7 +71,10 @@ export const companyMemberships = pgTable(
     index('company_memberships_user_idx')
       .on(t.userId, t.tenantId)
       .where(sql`${t.status} = 'ACTIVE'`),
-    check('company_memberships_status_ck', sql`${t.status} IN ('INVITED','ACTIVE','SUSPENDED','REMOVED')`),
+    check(
+      'company_memberships_status_ck',
+      sql`${t.status} IN ('INVITED','ACTIVE','SUSPENDED','REMOVED')`,
+    ),
   ],
 );
 
@@ -168,12 +174,18 @@ export const roleAssignments = pgTable(
       'role_assignments_scope_type_ck',
       sql`${t.scopeType} IN ('TENANT','COMPANY','BRANCH','WAREHOUSE')`,
     ),
-    check('role_assignments_tenant_scope_ck', sql`${t.scopeType} <> 'TENANT' OR ${t.companyId} IS NULL`),
+    check(
+      'role_assignments_tenant_scope_ck',
+      sql`${t.scopeType} <> 'TENANT' OR ${t.companyId} IS NULL`,
+    ),
     check(
       'role_assignments_company_required_ck',
       sql`${t.scopeType} IN ('TENANT','COMPANY') OR ${t.companyId} IS NOT NULL`,
     ),
-    check('role_assignments_branch_ck', sql`(${t.scopeType} = 'BRANCH') = (${t.branchId} IS NOT NULL)`),
+    check(
+      'role_assignments_branch_ck',
+      sql`(${t.scopeType} = 'BRANCH') = (${t.branchId} IS NOT NULL)`,
+    ),
     check(
       'role_assignments_warehouse_ck',
       sql`(${t.scopeType} = 'WAREHOUSE') = (${t.warehouseId} IS NOT NULL)`,

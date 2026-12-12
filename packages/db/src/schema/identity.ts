@@ -15,7 +15,7 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
+import { createdAt, updatedAt } from './_columns.js';
 
 export const users = pgTable(
   'users',
