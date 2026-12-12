@@ -1,0 +1,104 @@
+# Server Solva untuk development (blueprint §13.3).
+#
+# Nama folder aplikasi server TIDAK ditulis di dalam file ini. Ia datang dari
+# build arg SERVER_DIR yang defaultnya dibaca dari satu sumber:
+# packages/config/workspace-roots.mjs -> dievaluasi oleh Makefile/compose.
+# Jadi memutuskan `apps/api` vs `apps/server` cukup mengubah satu berkas.
+#
+# Catatan build di droplet 1 GB (blueprint §13.3): "build image dilakukan di
+# CI, bukan di droplet". Dockerfile ini disediakan untuk kasus Anda perlu
+# membangun lokal; jangan menjadikannya rutinitas di droplet 1 GB.
+# syntax=docker/dockerfile:1
+
+ARG NODE_VERSION=20
+
+# ---------------------------------------------------------------------------
+# deps: install seluruh workspace dengan lockfile yang terkunci.
+# ---------------------------------------------------------------------------
+FROM node:${NODE_VERSION}-bookworm-slim AS deps
+WORKDIR /repo
+
+# Dideklarasikan ulang di stage ini karena ARG sebelum FROM tidak otomatis
+# tersedia di dalam stage. Dipakai untuk COPY manifest di bawah.
+ARG SERVER_DIR=api
+
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    CI=true
+
+RUN corepack enable
+
+# Manifest dulu, sumber belakangan: layer install tetap ter-cache selama
+# package.json dan pnpm-lock.yaml tidak berubah.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/${SERVER_DIR}/package.json apps/${SERVER_DIR}/
+COPY apps/web/package.json apps/web/
+COPY packages/config/package.json packages/config/
+COPY packages/db/package.json packages/db/
+COPY packages/shared/package.json packages/shared/
+
+# --frozen-lockfile: build gagal bila lockfile tidak sinkron, bukan diam-diam
+# meng-upgrade dependency di dalam image.
+RUN pnpm install --frozen-lockfile
+
+# ---------------------------------------------------------------------------
+# build: kompilasi seluruh workspace.
+# ---------------------------------------------------------------------------
+FROM deps AS build
+WORKDIR /repo
+
+ARG SERVER_DIR=api
+ENV SERVER_DIR=${SERVER_DIR}
+
+COPY . .
+
+# Server mengimpor paket workspace (@solva/shared, @solva/db) yang harus sudah
+# ter-build, jadi build lewat turbo (urut dependensi).
+RUN pnpm build
+
+# Gerbang build-time: pastikan artefak yang akan dijalankan CMD benar-benar ada.
+# Tanpa ini, SERVER_DIR yang salah (atau kosong) baru ketahuan saat container
+# start dengan pesan "Cannot find module" yang tidak menyebut penyebabnya.
+# Gagal di sini = build merah, bukan container yang diam-diam crash-loop.
+RUN test -f "apps/${SERVER_DIR}/dist/index.js" \
+ || { echo "GAGAL: apps/${SERVER_DIR}/dist/index.js tidak ada setelah build." >&2; \
+      echo "SERVER_DIR='${SERVER_DIR}'. Cek build arg / packages/config/workspace-roots.mjs." >&2; \
+      exit 1; }
+
+# ---------------------------------------------------------------------------
+# runtime: hanya artefak yang dibutuhkan, tanpa toolchain build.
+# ---------------------------------------------------------------------------
+FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+WORKDIR /app
+
+ARG SERVER_DIR=api
+# ARG hanya hidup saat build; CMD dieksekusi saat runtime, di mana ARG sudah
+# tidak ada. Tanpa ENV ini, `${SERVER_DIR}` di CMD diekspansi jadi string
+# kosong -> `apps//dist/index.js` -> "Cannot find module". Stage `build` sudah
+# punya baris ini; stage `runtime` sebelumnya terlewat.
+ENV NODE_ENV=development \
+    SERVER_HOST=0.0.0.0 \
+    SERVER_PORT=3000 \
+    SERVER_DIR=${SERVER_DIR}
+
+# Jalan sebagai non-root.
+RUN groupadd --system --gid 1001 solva \
+ && useradd --system --uid 1001 --gid solva --home /app solva
+
+# node_modules dipakai ulang apa adanya: paket workspace di dalamnya adalah
+# symlink ke folder paket, dan folder paket ikut disalin di bawah.
+COPY --from=build --chown=solva:solva /repo/node_modules ./node_modules
+COPY --from=build --chown=solva:solva /repo/package.json ./package.json
+COPY --from=build --chown=solva:solva /repo/pnpm-workspace.yaml ./pnpm-workspace.yaml
+COPY --from=build --chown=solva:solva /repo/apps ./apps
+COPY --from=build --chown=solva:solva /repo/packages ./packages
+
+USER solva
+
+# Tanpa healthcheck di Dockerfile ini: compose yang mendefinisikannya, supaya
+# hanya ada satu sumber kebenaran port dan path.
+EXPOSE 3000
+
+# SERVER_DIR sekarang tersedia saat runtime lewat ENV di atas, jadi perintah
+# start tidak bergantung pada env yang bisa lupa di-set saat `docker run`.
+# `exec` supaya node menjadi PID 1 dan menerima SIGTERM langsung.
+CMD ["sh", "-c", "exec node apps/${SERVER_DIR}/dist/index.js"]

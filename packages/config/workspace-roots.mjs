@@ -10,6 +10,7 @@
 //   - Makefile                   (lewat `node --input-type=module -e`)
 //   - docker-compose.yml         (default SOLVA_SERVER_DIR)
 //   - deploy/Dockerfile.server   (build arg SERVER_DIR)
+//   - scripts/check-workspace-roots.mjs (memastikan semuanya setuju)
 export const server = 'api';
 export const web = 'web';
 
