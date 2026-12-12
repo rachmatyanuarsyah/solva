@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: Bagian 7.6 (isolasi), 9.1–9.5 (konvensi, katalog tabel, unique key), 9.8 (schema lint), 3.1.1 (tenancy), 3.1.2 (identity), 3.1.7.1 (mesin pajak nol).
-> Status: **DRAFT KONTRAK** — belum ada migration. Materialisasi menjadi migration `0001` adalah milik R0-06 (Data Engineer).
+> Status: **FINAL** (2026-12-13, N01). Materialisasi menjadi migration `0001` adalah milik R0-06 (Data Engineer). Amandemen INV-15 dikunci di ADR-0040 §3; DDL di `09-sql-mentah-migration-0001.md` §7.1. Register status: `10-status-kontrak.md`.
 
 ## 1. Ruang lingkup
 
@@ -271,7 +271,7 @@ sessions(
 )
 ```
 
-`audience` adalah kolom, bukan tiga tabel. Alasannya: rotasi, pencabutan, dan audit session punya satu jalur kode; pemisahan cookie/audiens ditegakkan di lapisan transport (nama cookie + `aud` claim) dan oleh tiga `CHECK` di atas. Keputusan ini **wajib dikunci di ADR R0-02** (lihat DEF-02).
+`audience` adalah kolom, bukan tiga tabel. Alasannya: rotasi, pencabutan, dan audit session punya satu jalur kode; pemisahan cookie/audiens ditegakkan di lapisan transport (nama cookie + `aud` claim) dan oleh tiga `CHECK` di atas. Keputusan ini **dikunci di ADR-028**.
 
 ```text
 tenant_memberships(
@@ -463,7 +463,7 @@ document_sequences(
 )
 ```
 
-**Bentuk nomor dokumen:** `prefix || lpad(next_value::text, padding, '0')`, dialokasikan dengan `UPDATE document_sequences SET next_value = next_value + 1, version = version + 1 WHERE … RETURNING next_value - 1` di dalam transaksi pembuat dokumen. Nomor yang terpakai boleh berlubang bila transaksi rollback — **tidak ada jaminan tanpa lubang**, dan itu disengaja: mengejar tanpa-lubang memaksa lock lintas transaksi dan membuat satu kegagalan memblokir seluruh penomoran. Nomor faktur pajak resmi berasal dari DJP, bukan dari tabel ini.
+**Bentuk nomor dokumen:** `prefix || lpad(next_value::text, padding, '0')`, dialokasikan dengan `UPDATE document_sequences SET next_value = next_value + 1, version = version + 1 WHERE … RETURNING next_value - 1` di dalam transaksi pembuat dokumen. Nomor yang terpakai boleh berlubang bila transaksi rollback — **tidak ada jaminan tanpa lubang**, dan itu disengaja: mengejar tanpa-lubang memaksa lock lintas transaksi dan membuat satu kegagalan memblokir seluruh penomoran. Nomor faktur pajak resmi berasal dari DJP, bukan dari tabel ini. Dikunci di ADR-035.
 
 ### 4.5 Infrastruktur
 
@@ -485,7 +485,8 @@ outbox_events(
   next_attempt_at timestamptz NULL,
   status text NOT NULL CK (status IN ('PENDING','PUBLISHED','FAILED','DEAD_LETTER')) DEFAULT 'PENDING',
   last_error text NULL,
-  FK (tenant_id, company_id) → companies(tenant_id, id)
+  FK (tenant_id, company_id) → companies(tenant_id, id),
+  CK (recorded_at >= occurred_at)        -- E-07, ADR-0040 §4
 )
 -- Append-only untuk kolom domain; hanya kolom pengiriman yang boleh berubah.
 -- Index: (status, next_attempt_at) WHERE status IN ('PENDING','FAILED');
@@ -592,11 +593,11 @@ Ini daftar yang **wajib** lulus schema lint (9.8). Setiap baris adalah satu asse
 | `job_runs` | `tenant_id` | `tenants` | `(id)` |
 | `inbox_processed_events` | `tenant_id` | `tenants` | `(id)` |
 
-**Celah yang harus ditutup lint, bukan diabaikan:** FK komposit dengan `company_id` nullable memakai semantik `MATCH SIMPLE` — bila `company_id IS NULL`, PostgreSQL **tidak memeriksa FK sama sekali**. Artinya baris `module_settings`/`config_parameters`/`sessions`/`outbox_events`/`audit_logs` dengan `tenant_id` terisi dan `company_id` NULL lolos tanpa validasi tenant. Mitigasi berlapis:
+**Celah yang ditutup (ADR-0040 §3), bukan diabaikan:** FK komposit dengan `company_id` nullable memakai semantik `MATCH SIMPLE` — bila `company_id IS NULL`, PostgreSQL **tidak memeriksa FK sama sekali**. Artinya baris `module_settings`/`config_parameters`/`sessions`/`outbox_events`/`audit_logs` dengan `tenant_id` terisi dan `company_id` NULL lolos tanpa validasi tenant. Mitigasi berlapis:
 
 1. `tenant_id` tetap `NOT NULL` dan RLS tetap memfilter per tenant — isolasi tenant tidak bergantung pada FK ini.
-2. Trigger `*_tenant_guard` memastikan `tenant_id` cocok dengan baris induk bila `company_id` terisi (sudah dijamin FK) dan bahwa `tenant_id` merujuk tenant yang ada (FK terpisah ke `tenants`).
-3. Schema lint menambahkan aturan **L-4**: setiap tabel dengan `company_id` nullable wajib punya FK terpisah `tenant_id → tenants(id)`.
+2. **FK terpisah `tenant_id → tenants(id)` wajib** pada kelima tabel itu (ADR-0040 §3; DDL di `09-sql-mentah-migration-0001.md` §7.1). Ini yang benar-benar menutup celah, bukan sekadar mitigasi.
+3. Schema lint aturan **L-4** memverifikasi FK terpisah itu ada — dan gagal bila tidak.
 
 ## 6. Trigger wajib R0
 
@@ -660,7 +661,7 @@ Pola naif `current_setting('app.tenant_id', true)::uuid` **gagal** dalam dua kea
 
 Kegagalan pertama penting: setelah `SET LOCAL` berakhir, PostgreSQL mengembalikan **string kosong**, bukan NULL. Tanpa `nullif`, setiap query yang lupa membungkus transaksi akan melempar error 500 — bukan kebocoran, tetapi juga bukan perilaku yang diinginkan, dan lebih buruk: developer akan "memperbaikinya" dengan menghapus policy.
 
-**Kesimpulan kontrak:** `nullif(current_setting('app.<var>', true), '')` adalah bentuk wajib. Pola tanpa `nullif` ditolak di review R0-08.
+**Kesimpulan kontrak:** `nullif(current_setting('app.<var>', true), '')` adalah bentuk wajib. Pola tanpa `nullif` ditolak di review R0-08. Dikunci di ADR-029.
 
 ### 7.2 Hasil uji RLS (dijalankan, bukan dirancang)
 
@@ -675,7 +676,7 @@ Diuji pada PostgreSQL 15.20 dengan role non-superuser `app_rw` (superuser melewa
 | Tenant A + `company_id` PT A membaca `storefronts` | 1 baris | ✅ 1 baris |
 | Tanpa `SET LOCAL` membaca `companies` | 0 baris, tanpa error | ✅ 0 baris (setelah `nullif`) |
 
-Keputusan yang harus dikunci di ADR R0-02: **apakah `app.company_id` NULL berarti "semua company dalam tenant" atau "tidak ada company"**. Kontrak ini memilih **"semua company dalam tenant"** untuk konteks tenant-level (dashboard agregasi 3.1.1.3), dan mewajibkan procedure company-scoped selalu men-set `app.company_id`. Alternatif "NULL = tolak semua" lebih aman tetapi mematikan agregasi tenant; lihat DEF-03.
+Keputusan yang dikunci di ADR-029: **`app.company_id` NULL berarti "semua company dalam tenant"**, bukan "tidak ada company". Kontrak ini memilih **"semua company dalam tenant"** untuk konteks tenant-level (dashboard agregasi 3.1.1.3), dan mewajibkan procedure company-scoped selalu men-set `app.company_id`. Alternatif "NULL = tolak semua" lebih aman tetapi mematikan agregasi tenant; lihat DEF-03.
 
 **Batas RLS yang harus jujur disebut:** RLS memfilter baris, bukan kolom, dan tidak tahu tentang membership. Isolasi company (kriteria **[K]** kedua) **tidak** bisa diserahkan ke RLS saja — user dengan `app.tenant_id` benar tetapi tanpa `company_memberships` akan lolos policy. Karena itu pemeriksaan membership wajib di `companyProcedure` (lihat `03-kontrak-trpc.md` §3), dan R0-17 harus menguji keduanya secara terpisah.
 
@@ -683,7 +684,7 @@ Keputusan yang harus dikunci di ADR R0-02: **apakah `app.company_id` NULL berart
 
 `storefront_domains` punya `tenant_id`, jadi RLS aktif di atasnya. Tetapi resolver domain (host → tenant/company/storefront) berjalan **sebelum** konteks tenant ada — ia justru yang menentukan tenant. Dengan RLS fail-closed, resolver tidak akan menemukan baris apa pun: jalan buntu.
 
-**Keputusan (dikunci di ADR-0034):** resolver memakai fungsi `SECURITY DEFINER` khusus, `resolve_storefront_by_host(host text)`, yang:
+**Keputusan (dikunci di ADR-034):** resolver memakai fungsi `SECURITY DEFINER` khusus, `resolve_storefront_by_host(host text)`, yang:
 
 1. hanya mengembalikan `(tenant_id, company_id, storefront_id, status)` — tidak pernah `SELECT *`;
 2. hanya mengembalikan baris dengan `status = 'ACTIVE'` dan storefront/company/tenant yang juga `ACTIVE`;
@@ -728,14 +729,15 @@ RLS pada `storefront_domains` **tetap aktif** untuk semua jalur lain (console ad
 | INV-12 | `role_assignments.branch_id` tidak bisa menunjuk cabang company lain | Insert langsung via SQL → gagal FK komposit (M3) |
 | INV-13 | `role_permissions.permission_key` yang tidak terdaftar ditolak | Insert `'ghost.permission'` → gagal FK ke `permissions` (M2) |
 | INV-14 | Permission `is_platform_only` tidak bisa masuk role tenant | Insert `platform.tenant.provision` ke `role_permissions` → gagal trigger (M2) |
+| INV-15 | Tabel ber-`company_id` nullable menolak `tenant_id` yang tidak ada, walaupun `company_id` NULL | Insert `module_settings` / `config_parameters` / `sessions` / `outbox_events` / `audit_logs` dengan `tenant_id` acak + `company_id` NULL → **gagal FK `<t>_tenant_fk` (23503)**, bukan diterima. Ditegakkan per ADR-0040 §3; DDL di `09-sql-mentah-migration-0001.md` §7.1 |
 
 ## 10. Ambiguitas yang ditemukan (bukan ditebak)
 
 | ID | Temuan | Dampak | Usulan |
 |---|---|---|---|
 | DEF-01 | 17.3 menuntut provisioning idempotent membentuk COA, periode, mapping, warehouse `IN_TRANSIT`, storefront — tetapi tabel COA/periode/mapping/warehouse baru ada di R1a | Kriteria selesai R0-15 tidak bisa dibuktikan penuh di R0 | Pecah kriteria: R0 membuktikan idempotensi pada artefak yang tabelnya ada; sisanya menjadi kriteria R1a. Perlu keputusan PM |
-| DEF-02 | 3.1.2.1 menyebut "cookie dan audiens berbeda" tetapi tidak menetapkan apakah itu tiga tabel session atau satu tabel ber-`audience` | Menentukan bentuk `sessions` dan middleware auth | Kontrak ini memilih satu tabel + `audience`; dikunci di ADR R0-02 |
-| DEF-03 | 7.6 mewajibkan `SET LOCAL` tetapi tidak menetapkan arti `app.company_id` NULL | Menentukan apakah agregasi tenant mungkin | Kontrak memilih "NULL = semua company dalam tenant"; dikunci di ADR R0-02 |
+| DEF-02 | 3.1.2.1 menyebut "cookie dan audiens berbeda" tetapi tidak menetapkan apakah itu tiga tabel session atau satu tabel ber-`audience` | Menentukan bentuk `sessions` dan middleware auth | Kontrak memilih satu tabel + `audience`; **dikunci di ADR-028** |
+| DEF-03 | 7.6 mewajibkan `SET LOCAL` tetapi tidak menetapkan arti `app.company_id` NULL | Menentukan apakah agregasi tenant mungkin | Kontrak memilih "NULL = semua company dalam tenant"; **dikunci di ADR-029** |
 | DEF-04 | 9.4 menulis `module_settings.company_id NULL` tanpa aturan modul mana yang boleh tenant-level | Bisa menghasilkan modul company aktif di level tenant | Kontrak menambah `module_definitions.scope` + trigger; perlu konfirmasi bahwa daftar scope di 3.1.1.7 memang seluruhnya company |
-| DEF-05 | Tidak ada definisi apakah nomor dokumen harus tanpa lubang | Menentukan strategi alokasi sequence | Kontrak memilih "boleh berlubang"; perlu konfirmasi Akuntan untuk dokumen yang dipakai audit |
+| DEF-05 | Tidak ada definisi apakah nomor dokumen harus tanpa lubang | Menentukan strategi alokasi sequence | Kontrak memilih "boleh berlubang"; **dikunci di ADR-035** |
 | DEF-06 | 9.1 mewajibkan `created_by` pada tabel transaksi, tetapi `outbox_events`/`audit_logs` memakai `actor_id`/`headers` | Konsistensi lint | Kontrak memakai `actor_id` untuk audit dan `headers.source_id` untuk outbox; lint harus punya allowlist |
