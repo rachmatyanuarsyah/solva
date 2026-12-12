@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: 17.5 (DoR/DoD), 17.3 (kriteria [K] R0), 9.8 (schema lint), 3.1.1–3.1.2, 3.1.7.1.
-> Status: **FINAL kecuali §4.3** (2026-12-13, N01). Setiap baris punya bukti (dokumen/berkas) atau alasan eksplisit mengapa belum. **§4.3 (kontrak `TaxCalculator`, FR-051) tetap DRAFT** — bentuk finalnya belum disetujui Akuntan; persetujuan itu milik N03, bukan N01. Register status: `10-status-kontrak.md`.
+> Status: **FINAL kecuali §4.3** (2026-12-13, N01). Setiap baris punya bukti (dokumen/berkas) atau alasan eksplisit mengapa belum. **§4.3 (kontrak `TaxCalculator`, FR-051) tetap DRAFT** — bentuk finalnya belum disetujui Akuntan; persetujuan itu milik N03, bukan N01. Register status: `10-status-kontrak.md`. Amandemen: `12-amandemen-pasca-n15.md`.
 
 ## 0. Cara membaca
 
@@ -42,7 +42,7 @@ Modul R0 (dari 17.2 dan matriks delegasi):
 
 - **Butir 3 & 4 untuk M8 (mesin pajak nol)** — `TaxCalculator` adalah interface tanpa tabel. Kontraknya ada di §4 di bawah, tetapi bentuk finalnya bergantung pada ADR-016 yang sudah diterima; yang belum adalah signature TypeScript-nya. Ini bisa diselesaikan R0-16 tanpa memblokir modul lain.
 - **Butir 9 (layar)** — SCR-001/002/003 ada di R0-12, bukan di R0-01. Untuk M1/M5/M6 layar belum ditulis karena R0-12 belum mulai. Ini **bukan** blocker R0-01; ia blocker R0-12.
-- **Butir 11 (keputusan terbuka)** — 17 temuan DEF-01…DEF-17 di §6. Sebagian sudah diputuskan di kontrak ini (dan akan dikunci di ADR R0-02); sebagian butuh keputusan PM/Owner.
+- **Butir 11 (keputusan terbuka)** — 17 temuan DEF-01…DEF-17 di §11. Sebagian sudah diputuskan di kontrak ini (dan dikunci di ADR R0-02); sebagian butuh keputusan PM/Owner.
 
 ## 2. Butir 1 — Problem statement & pemilik
 
@@ -128,7 +128,7 @@ ISSUED → ACTIVE → REVOKED
 | M6 | `config_parameters.parameter_key` harus ada di `config_parameter_definitions`. Nilai lolos `validation` |
 | M7 | Outbox ditulis dalam transaksi domain. `(tenant_id, operation, idempotency_key)` unik. `request_hash` kanonis |
 | M8 | Tanpa modul pajak `ACTIVE`, `TaxCalculator` mengembalikan `{ dpp: gross, tax: 0 }` dan bentuk dokumen tidak berubah |
-| M9 | Sembilan aturan lint di §5 di bawah, masing-masing dengan test negatif |
+| M9 | Sepuluh aturan lint di §5 di bawah, masing-masing dengan test negatif |
 
 ### 4.3 Kontrak M8 — `TaxCalculator` (FR-051)
 
@@ -181,7 +181,7 @@ export interface TaxCalculator {
 
 Schema: `01-erd-fisik-r0.md` §4, draft Drizzle: `02-drizzle-schema-draft.ts`.
 
-**Sembilan aturan lint (9.8 + tambahan kontrak):**
+**Sepuluh aturan lint (9.8 + tambahan kontrak):**
 
 | ID | Aturan | Gagal bila |
 |---|---|---|
@@ -194,8 +194,16 @@ Schema: `01-erd-fisik-r0.md` §4, draft Drizzle: `02-drizzle-schema-draft.ts`.
 | L-7 | Setiap tabel company-scoped punya `UNIQUE (tenant_id, company_id, id)` | Tidak ada unique yang membuat FK komposit mungkin |
 | L-8 | Tabel platform murni ada di allowlist eksplisit | Tabel tanpa `tenant_id` tidak ada di allowlist |
 | L-9 | Setiap tabel ber-`tenant_id` punya RLS aktif | `relrowsecurity = false` |
+| L-10 | Tabel bisnis yang mencatat peristiwa buatan manusia wajib `created_by uuid NOT NULL` | Tidak ada `created_by` pada tabel di daftar tertutup `01-erd-fisik-r0.md` §2 butir 2 |
 
 **Allowlist tabel platform murni (L-8):** `plans`, `tenants`, `platform_roles`, `module_definitions`, `config_parameter_definitions`, `users`. Daftar ini harus eksplisit di kode lint, bukan pola nama — supaya tabel baru tidak lolos diam-diam.
+
+**Dua aturan yang paling sering salah diimplementasikan — baca persis, jangan diringkas:**
+
+- **L-4** = setiap tabel dengan `company_id` **nullable** wajib punya **FK terpisah** `tenant_id → tenants(id)`. Ia **bukan** aturan tentang kolom `quantity*` (itu L-5) dan **bukan** aturan tentang RLS (itu L-9). Tujuannya menutup celah `MATCH SIMPLE`: bila `company_id IS NULL`, PostgreSQL tidak memeriksa FK komposit sama sekali, sehingga `tenant_id` palsu lolos. FK terpisah ke `tenants` membuat `tenant_id` tetap tervalidasi.
+- **L-7** = setiap tabel company-scoped wajib punya `UNIQUE (tenant_id, company_id, id)`. Ia **bukan** aturan "RLS aktif + FORCE + policy" (itu L-9). Tanpa unique ini, FK komposit `(tenant_id, company_id, x_id) → tabel(tenant_id, company_id, id)` tidak mungkin dibuat — PostgreSQL menolak FK ke kolom yang bukan unique.
+
+Keduanya diverifikasi terhadap **katalog PostgreSQL sungguhan** (`pg_constraint`, `pg_index`), bukan terhadap teks migration. Lint yang membaca file migration bisa hijau sementara database-nya tidak punya constraint itu.
 
 ## 6. Butir 6 — Permission & audit
 
@@ -218,18 +226,18 @@ Matriks: `05-matriks-permission.md`. Audit: setiap aksi di §5 matriks itu menul
 
 ## 8. Butir 8 — Acceptance test
 
-Rujuk `03-kontrak-trpc.md` §7 (T-01…T-15), `04-kontrak-event.md` §7 (E-01…E-07), `05-matriks-permission.md` §6 (P-01…P-08), `01-erd-fisik-r0.md` §9 (INV-01…INV-10).
+Rujuk `03-kontrak-trpc.md` §7 (T-01…T-15), `04-kontrak-event.md` §7 (E-01…E-07), `05-matriks-permission.md` §6 (P-01…P-11), `01-erd-fisik-r0.md` §9 (INV-01…INV-16).
 
 Pemetaan ke enam kriteria **[K]** 17.3:
 
 | Kriteria [K] | Test |
 |---|---|
-| Isolasi tenant | INV-01, T-01, T-15 |
+| Isolasi tenant | INV-01, INV-15, T-01, T-15 |
 | Isolasi company | T-02, T-03, T-14, P-03 |
 | Konteks server | T-01, T-04, T-05, E-05 |
 | Provisioning idempotent | T-06, T-07, T-08 |
 | Recovery code | T-09, T-10 |
-| Schema lint | L-1…L-9, INV-02, INV-05, INV-06 |
+| Schema lint | L-1…L-10, INV-02, INV-05, INV-06, INV-16 |
 
 ## 9. Butir 9 — Layar
 
@@ -271,9 +279,8 @@ Sisanya (`checkout.*`, `payments.*`, `inventory.*`, `tax.*`) didefinisikan di R0
 | DEF-08 | Idempotency TTL 24 jam; 30 hari untuk provisioning | **ADR-0030** |
 | DEF-11 | `tenant.provisioned` + `company.provisioned` dalam satu transaksi, ber-`causation_id` | **ADR-0037** |
 | DEF-13 | Permission replay = `platform.event.replay` | **ADR-0038** |
-| DEF-14 | Role kustom tidak boleh melebihi role pembuatnya | **ADR-0032** |
 
-Kedelapan DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat klasifikasi aslinya (milik SPM); ADR adalah tempat keputusannya dikunci.
+Ketujuh DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat klasifikasi aslinya (milik SPM); ADR adalah tempat keputusannya dikunci.
 
 ### 11.2 Butuh keputusan PM/Owner (blocker R0-15/R0-17)
 
@@ -283,6 +290,7 @@ Kedelapan DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat k
 | DEF-04 | Apakah semua modul di 3.1.1.7 memang company-scoped? | `module_settings` bisa salah bentuk |
 | DEF-09 | Kode error untuk "MFA wajib belum terdaftar" | Perilaku login tidak konsisten |
 | DEF-12 | Retensi `outbox_events`/`inbox_processed_events` | Tabel tumbuh tanpa batas |
+| DEF-14 | Apakah role kustom boleh melebihi role pembuatnya? | Risiko eskalasi privilege |
 | DEF-15 | Apakah katalog permission §2 disahkan sebagai bagian blueprint? | R0-10 membangun di atas daftar yang belum resmi |
 | DEF-16 | `Production Manager` di R0 padahal R5 | Template role dengan permission mati |
 | DEF-17 | Cakupan `audit.read` untuk Finance | Kebocoran audit lintas company |
@@ -293,6 +301,7 @@ Kedelapan DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat k
 |---|---|
 | DEF-06 | R0-07 (allowlist lint) |
 | DEF-10 | R1a (customer login) |
+| DEF-18 (`created_by` backfill) | N05/N06 — lihat `12-amandemen-pasca-n15.md` A-1 |
 
 ## 12. Definition of Done — apa yang harus dibuktikan R0
 
@@ -300,8 +309,8 @@ Untuk setiap modul, DoD 17.5 berarti:
 
 - [ ] Domain rule dan validasi ada di application service, bukan router
 - [ ] Procedure tRPC sesuai `03-kontrak-trpc.md`
-- [ ] Schema + migration teruji, lolos L-1…L-9
-- [ ] RBAC, scope, isolasi teruji (P-01…P-08, T-01…T-15)
+- [ ] Schema + migration teruji, lolos L-1…L-10
+- [ ] RBAC, scope, isolasi teruji (P-01…P-11, T-01…T-15)
 - [ ] Unit + integration test lulus terhadap PostgreSQL nyata
 - [ ] Audit + observability untuk operasi sensitif
 - [ ] Idempotency + konkurensi teruji (T-06…T-08, E-01…E-04)
@@ -317,5 +326,6 @@ Jujur soal batas:
 2. **Berkas ini bukan kode yang berjalan.** Draft Drizzle lolos `tsc --strict` dan bisa digenerate menjadi SQL 30 tabel yang diterapkan ke PostgreSQL 15.20. Implementasi procedure ada di R0-09…R0-14.
 3. **Tidak ada test otomatis.** Test yang dirujuk adalah spesifikasi. Uji manual di `08-verifikasi.md` membuktikan constraint database, bukan perilaku aplikasi.
 4. **Bentuk `TaxCalculator` belum disetujui Akuntan.** Signature-nya kontrak teknis; isi perhitungannya R1b. Persetujuan bentuk final = **N03**.
-5. **17 temuan DEF belum semuanya diputuskan.** Delapan diputuskan dan dikunci di ADR (PR #40), tujuh menunggu PM/Owner, dua diselesaikan di task masing-masing.
+5. **17 temuan DEF belum semuanya diputuskan.** Tujuh diputuskan dan dikunci di ADR (PR #40), delapan menunggu PM/Owner, dua diselesaikan di task masing-masing, satu (`created_by` backfill) milik N05/N06.
 6. **Trigger: status per 2026-12-11 vs sekarang.** Saat verifikasi 2026-12-11, append-only dan fiscal-year lock belum ada (dibuktikan di `08-verifikasi.md` §5). Ketujuhnya kini ada di migration `0001` (PR #31); R0-17 tetap wajib mengujinya (S-08, S-09).
+7. **L-4, L-7, L-10 belum punya penegak di `schema-lint.mjs`.** Kontrak sudah benar; perbaikan kode ada di rute N13→N15→N17. Sampai itu terjadi, CI lint tidak boleh dinyatakan lulus untuk ketiganya.
