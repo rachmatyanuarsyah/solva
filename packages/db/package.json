@@ -14,14 +14,6 @@
     "./schema": {
       "types": "./dist/schema/index.d.ts",
       "import": "./dist/schema/index.js"
-    },
-    "./tenant-context": {
-      "types": "./dist/tenant-context.d.ts",
-      "import": "./dist/tenant-context.js"
-    },
-    "./seed": {
-      "types": "./dist/seed.d.ts",
-      "import": "./dist/seed.js"
     }
   },
   "files": [
@@ -35,9 +27,6 @@
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
     "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql",
-    "db:lint": "node scripts/schema-lint.mjs",
-    "db:seed": "tsx src/seed-cli.ts",
-    "test:rls": "tsx --test tests/tenant-context.test.mjs",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {

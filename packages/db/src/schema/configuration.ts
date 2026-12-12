@@ -18,10 +18,10 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
-import { users } from './identity';
-import { configParameterDefinitions, moduleDefinitions } from './platform';
-import { companies, storefronts } from './organization';
+import { createdAt, updatedAt } from './_columns.js';
+import { users } from './identity.js';
+import { configParameterDefinitions, moduleDefinitions } from './platform.js';
+import { companies, storefronts } from './organization.js';
 
 export const moduleSettings = pgTable(
   'module_settings',
@@ -33,7 +33,9 @@ export const moduleSettings = pgTable(
       .notNull()
       .references(() => moduleDefinitions.moduleKey, { onDelete: 'restrict' }),
     state: text('state').notNull().default('DISABLED'),
-    config: jsonb('config').notNull().default(sql`'{}'::jsonb`),
+    config: jsonb('config')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     updatedBy: uuid('updated_by').references(() => users.id),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -45,9 +47,7 @@ export const moduleSettings = pgTable(
       foreignColumns: [companies.tenantId, companies.id],
     }),
     // NULLS NOT DISTINCT: satu baris per (tenant, company, module) termasuk saat company NULL.
-    unique('module_settings_uq')
-      .on(t.tenantId, t.companyId, t.moduleKey)
-      .nullsNotDistinct(),
+    unique('module_settings_uq').on(t.tenantId, t.companyId, t.moduleKey).nullsNotDistinct(),
     check('module_settings_state_ck', sql`${t.state} IN ('ACTIVE','DISABLED')`),
     // Aturan "company_id NULL hanya untuk modul PLATFORM/TENANT" ditegakkan
     // trigger `module_settings_scope_guard` — CHECK tidak boleh berisi subquery.

@@ -511,6 +511,7 @@ CREATE INDEX "idempotency_records_expiry_idx" ON "idempotency_records" USING btr
 CREATE INDEX "outbox_events_relay_idx" ON "outbox_events" USING btree ("status","next_attempt_at") WHERE "outbox_events"."status" IN ('PENDING','FAILED');
 CREATE INDEX "outbox_events_tenant_idx" ON "outbox_events" USING btree ("tenant_id","company_id","occurred_at");
 CREATE INDEX "outbox_events_aggregate_idx" ON "outbox_events" USING btree ("aggregate_type","aggregate_id");
+
 -- ============================================================================
 -- 0001 — Tenancy core: SQL mentah yang tidak bisa dimodelkan Drizzle
 -- ============================================================================
@@ -913,7 +914,18 @@ GRANT SELECT ON storefront_domains, storefronts, companies, tenants TO solva_res
 ALTER FUNCTION resolve_storefront_by_host(text) OWNER TO solva_resolver;
 
 REVOKE ALL ON FUNCTION resolve_storefront_by_host(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
+
+-- B2: grant EXECUTE dibungkus guard yang sama dengan blok grant role aplikasi
+-- di §9. Tanpa guard ini migration gagal pada database bersih yang belum
+-- menjalankan bootstrap role (packages/db/scripts/bootstrap-roles.sql), karena
+-- `GRANT ... TO app_rw` melempar "role app_rw does not exist".
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+    GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
+  END IF;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 9. Hak akses role aplikasi
@@ -921,12 +933,116 @@ GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
 -- Migration dijalankan role migrasi privileged (pemilik tabel). Role aplikasi
 -- `app_rw` TIDAK memiliki tabel dan TIDAK memiliki BYPASSRLS: ia hanya bisa
 -- melihat baris yang lolos policy. Ini bentuk produksi yang dituju.
+--
+-- B3 — tabel platform TIDAK punya RLS. Memberi app_rw INSERT/UPDATE/DELETE di
+-- sana adalah jalur eskalasi privilege: koneksi aplikasi bisa menulis
+-- `platform_role_assignments` dan memberi dirinya platform role. Karena itu
+-- tabel platform hanya mendapat SELECT, tidak pernah tulis.
+--
+-- B4 — `user_credentials` (password_hash) dan `mfa_recovery_codes` (code_hash)
+-- tidak punya tenant_id dan tidak punya RLS. Satu SELECT tanpa WHERE membocorkan
+-- hash password dan recovery code SELURUH tenant, jadi app_rw tidak diberi akses
+-- sama sekali ke keduanya. Verifikasi kredensial harus lewat jalur terpisah
+-- (role auth khusus atau fungsi SECURITY DEFINER) — lihat catatan di bawah.
+--
+-- `users` bersifat GLOBAL BY DESIGN: satu identitas per `email_normalized`
+-- lintas tenant, tanpa tenant_id, tanpa RLS. app_rw memang dapat membaca baris
+-- user milik tenant lain (email_normalized, display_name, status). Ini
+-- konsekuensi yang DITERIMA secara sadar: identitas adalah entitas platform,
+-- bukan milik tenant, dan pemisahan data bisnis tetap ditegakkan RLS pada tabel
+-- yang punya tenant_id. Kode aplikasi wajib tidak mengekspos kolom `users`
+-- lintas tenant ke pengguna; kontrolnya ada di lapisan aplikasi, bukan RLS.
+--
+-- N1/N2 (ADR-0034, amandemen 2026-12-12) — `tenants` dan `users` TIDAK diberi
+-- RLS (keduanya tidak punya tenant_id, jadi tidak ada predikat policy yang bisa
+-- ditulis), tetapi `app_rw` juga TIDAK boleh menulis ke keduanya:
+--   * `tenants` menentukan provisioning/penangguhan tenant;
+--   * `users` menentukan pembuatan identitas.
+-- Keduanya operasi platform-admin. Koneksi trafik pengguna akhir tidak punya
+-- kebutuhan sah untuk INSERT/UPDATE/DELETE di sana, dan loop generik "semua
+-- tabel non-platform" di bawah akan memberikannya bila kedua tabel ini tidak
+-- dikecualikan. Karena itu keduanya masuk `write_denied_tables`: dilewati loop
+-- tulis, lalu dicabut eksplisit SETELAH loop (urutan menentukan — REVOKE harus
+-- datang belakangan agar tidak bisa dihidupkan lagi oleh grant generik).
+-- SELECT tetap diberikan: resolver dan join identitas membutuhkannya.
+-- Jalur tulis yang sah: fungsi SECURITY DEFINER milik role provisioning, atau
+-- `app_auth` (R1) untuk pembuatan identitas. Bukan `app_rw`.
+--
+-- B3 (amandemen 2026-12-12) — `tenant_entitlements` juga masuk
+-- `write_denied_tables`. Tabel ini menetapkan BATAS PAKET (kuota MAX_USERS,
+-- fitur yang aktif) dan punya RLS tenant-scoped, jadi tanpa pengecualian ini
+-- loop tulis generik akan memberi app_rw INSERT/UPDATE/DELETE di dalam
+-- tenant-nya sendiri — artinya tenant bisa menaikkan kuotanya sendiri. Itu
+-- keputusan billing/platform, bukan trafik tenant. Pola penanganannya sama
+-- persis dengan `tenants`/`users`: dilewati loop tulis, lalu
+-- REVOKE INSERT/UPDATE/DELETE + GRANT SELECT setelah loop. SELECT tetap ada
+-- karena aplikasi perlu membaca kuota/fitur aktif untuk menegakkannya.
 DO $$
+DECLARE
+  platform_tables text[] := ARRAY[
+    'platform_roles',
+    'platform_role_assignments',
+    'permissions',
+    'plans',
+    'module_definitions',
+    'config_parameter_definitions'
+  ];
+  sensitive_tables text[] := ARRAY[
+    'user_credentials',
+    'mfa_recovery_codes'
+  ];
+  -- N1/N2 + B3: baca-saja untuk app_rw.
+  --   * `tenants`/`users` non-RLS, tetapi provisioning/identitas = platform-admin.
+  --   * `tenant_entitlements` menetapkan BATAS PAKET (kuota, fitur). Itu
+  --     keputusan billing/platform, bukan trafik tenant: koneksi pengguna akhir
+  --     yang bisa menulis di sini dapat menaikkan kuotanya sendiri.
+  write_denied_tables text[] := ARRAY[
+    'tenants',
+    'users',
+    'tenant_entitlements'
+  ];
+  t text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
     GRANT USAGE ON SCHEMA public TO app_rw;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_rw;
+
+    -- Baca: semua tabel. RLS tetap menyaring baris pada tabel tenant-scoped.
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_rw;
+
+    -- B4: cabut total akses ke tabel berisi hash kredensial.
+    FOREACH t IN ARRAY sensitive_tables LOOP
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM app_rw', t);
+    END LOOP;
+
+    -- B3: tulis hanya pada tabel non-platform, non-sensitif, dan non-write-denied.
+    FOR t IN
+      SELECT c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relkind = 'r'
+         AND c.relname <> ALL (platform_tables)
+         AND c.relname <> ALL (sensitive_tables)
+         AND c.relname <> ALL (write_denied_tables)
+    LOOP
+      EXECUTE format('GRANT INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
+    -- N1/N2: dicabut SETELAH loop, bukan hanya dilewati di dalamnya. Ini yang
+    -- membuat keputusan tahan terhadap perubahan daftar tabel di masa depan.
+    FOREACH t IN ARRAY write_denied_tables LOOP
+      EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON TABLE public.%I FROM app_rw', t);
+      EXECUTE format('GRANT SELECT ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw;
   END IF;
 END;
 $$;
+
+-- Catatan tindak lanjut (R1): karena app_rw tidak lagi bisa membaca
+-- `user_credentials.password_hash` maupun `mfa_recovery_codes.code_hash`,
+-- verifikasi login/MFA wajib dipindah ke jalur privileged tersendiri —
+-- role `app_auth` (LOGIN, hanya SELECT pada dua tabel itu) atau fungsi
+-- SECURITY DEFINER milik `solva_resolver`. Jangan mengembalikan grant SELECT
+-- penuh ke app_rw untuk "membetulkan" login.

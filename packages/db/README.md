@@ -11,11 +11,16 @@ Schema, migration, RLS, dan fixture sintetis untuk Solva.
 | `src/tenant-context.ts` | `withTenantContext` / `withoutTenantContext` |
 | `src/seed.ts` | Fixture sintetis idempotent (R0-22) |
 | `scripts/schema-lint.mjs` | Schema lint L-1…L-9 (R0-07) |
+| `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
 | `tests/` | Uji negatif DB, uji RLS, fixture pelanggaran lint |
 
 ## Menjalankan
 
 ```bash
+# 0. Bootstrap role database — WAJIB sekali per database, sebelum migration.
+#    Migration 0001 hanya MERUJUK app_rw; ia tidak membuatnya.
+psql -v ON_ERROR_STOP=1 -f scripts/bootstrap-roles.sql
+
 # 1. Terapkan migration (role migrasi privileged, bukan role aplikasi)
 psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql
 
@@ -29,13 +34,47 @@ DATABASE_URL=postgres://... pnpm db:seed
 DATABASE_URL=postgres://app_rw:... pnpm test:rls
 ```
 
-## Dua role database
+## Tiga role database
 
 | Role | Sifat | Dipakai untuk |
 |---|---|---|
 | role migrasi | pemilik tabel, privileged | migration, seed |
 | `app_rw` | **tanpa** BYPASSRLS, bukan pemilik tabel | seluruh koneksi aplikasi |
 | `solva_resolver` | `NOLOGIN BYPASSRLS`, hanya pemilik fungsi | `resolve_storefront_by_host` |
+| `app_auth` | LOGIN, tanpa BYPASSRLS | verifikasi kredensial (R1) |
+
+Role-role ini **tidak dibuat oleh migration**. Jalankan
+`scripts/bootstrap-roles.sql` sekali per database sebelum migration 0001.
+Migration hanya memberi grant bila role sudah ada (`IF EXISTS (SELECT 1 FROM
+pg_roles ...)`), jadi database bersih tanpa bootstrap tetap bisa menerapkan
+migration — hanya tanpa role aplikasi.
+
+Password tidak ada di repo. Set lewat secret manager / CI:
+
+```sql
+ALTER ROLE app_rw WITH PASSWORD :'app_rw_password';
+```
+
+### Hak akses `app_rw`
+
+| Objek | Hak |
+|---|---|
+| semua tabel | `SELECT` (RLS menyaring baris pada tabel tenant-scoped) |
+| tabel non-platform, non-sensitif | `INSERT, UPDATE, DELETE` |
+| `platform_roles`, `platform_role_assignments`, `permissions`, `plans`, `module_definitions`, `config_parameter_definitions` | **`SELECT` saja** — tabel platform tanpa RLS; tulis = eskalasi privilege |
+| `user_credentials`, `mfa_recovery_codes` | **tidak ada akses** — berisi `password_hash` / `code_hash`, tanpa RLS |
+| `users` | `SELECT` penuh — **global by design**, lihat di bawah |
+
+`users` sengaja global: satu identitas per `email_normalized` lintas tenant,
+tanpa `tenant_id`, tanpa RLS. `app_rw` karena itu bisa membaca baris user milik
+tenant lain. Ini konsekuensi yang diterima secara sadar — identitas adalah
+entitas platform, bukan milik tenant. Kode aplikasi wajib tidak mengekspos kolom
+`users` lintas tenant ke pengguna; kontrolnya di lapisan aplikasi, bukan RLS.
+
+Karena `app_rw` tidak bisa membaca `user_credentials` / `mfa_recovery_codes`,
+verifikasi login dan MFA harus lewat `app_auth` atau fungsi `SECURITY DEFINER`
+milik `solva_resolver`. Jangan mengembalikan grant SELECT penuh ke `app_rw`
+untuk "membetulkan" login.
 
 `SECURITY DEFINER` **tidak** melewati RLS. Karena itu resolver domain dimiliki
 role `NOLOGIN BYPASSRLS` — tidak ada yang bisa login sebagai role itu, jadi ia
