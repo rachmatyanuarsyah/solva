@@ -131,6 +131,12 @@ jobs:
       - name: Nama folder server konsisten (workspace-roots vs compose)
         run: node scripts/check-workspace-roots.mjs
 
+      # N17-B: `packages/db` punya file test tetapi tidak punya script `test`,
+      # sehingga `turbo run test` melewatinya dan CI hijau tanpa menjalankan
+      # uji isolasi tenant. Guard ini menolak keadaan itu terulang.
+      - name: Tidak ada file test yang dilewati diam-diam
+        run: node scripts/check-test-coverage.mjs
+
       # Sengaja hanya kode, bukan `prettier --check .`: 110 berkas docs/ di
       # `main` belum pernah diformat. Menjadikannya gate akan membuat CI merah
       # karena utang lama, bukan karena PR ini — dan gate yang selalu merah
@@ -427,10 +433,11 @@ jobs:
   # PostgreSQL SUNGGUHAN, bukan file migration. Tanpa job ini §9.8 hanya
   # konvensi: aturan yang dilanggar tidak akan pernah menggagalkan build.
   #
-  # Dua langkah, keduanya wajib:
-  #   1. schema bersih  -> schema-lint HARUS exit 0
-  #   2. fixture negatif -> schema-lint HARUS exit 1 (kalau exit 0, job gagal)
-  # Langkah 2 adalah yang membuktikan lint benar-benar menangkap pelanggaran;
+  # Tiga langkah, semuanya wajib:
+  #   1. schema bersih   -> schema-lint HARUS exit 0
+  #   2. `pnpm db:lint`  -> script yang didokumentasikan HARUS benar-benar ada
+  #   3. fixture negatif -> schema-lint HARUS exit 1 (kalau exit 0, job gagal)
+  # Langkah 3 adalah yang membuktikan lint benar-benar menangkap pelanggaran;
   # lint yang selalu hijau sama saja dengan tidak ada lint.
   # ---------------------------------------------------------------------------
   schema-lint:
@@ -497,6 +504,16 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0001_tenancy_core.sql
           DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
             node packages/db/scripts/schema-lint.mjs
+
+      # N17-C: `pnpm db:lint` dulu hanya nama di dokumentasi (PR #32) — script-nya
+      # tidak ada, jadi perintah itu gagal "Command db:lint not found". Sekarang
+      # script-nya ada dan dipanggil lewat jalur yang sama dengan yang dipakai
+      # developer, supaya §9.8 tidak tinggal konvensi.
+      - name: Script db:lint benar-benar ada dan lolos
+        run: |
+          set -eu
+          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
+            pnpm --filter @solva/db db:lint
 
       - name: Fixture negatif harus GAGAL lint (exit 1)
         run: |
@@ -610,7 +627,13 @@ jobs:
 
       - name: Uji RLS & konteks tenant terhadap PostgreSQL nyata
         env:
+          # Role uji: NOSUPERUSER + NOBYPASSRLS, jadi RLS benar-benar berlaku.
           DATABASE_URL: postgres://app_test:app_test_pw@127.0.0.1:5432/solva_it
+          # Hanya untuk menulis fixture `plans`/`tenants`. Hak tulis kedua tabel
+          # itu DICABUT dari role uji oleh gate S3/B3 (`0001_grants.sql`), jadi
+          # fixture harus lewat koneksi privileged. Ini kredensial database
+          # LOKAL service container CI — bukan secret, dan bukan production (§12.7).
+          DATABASE_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/db test:integration
 
   # ---------------------------------------------------------------------------
