@@ -26,6 +26,8 @@
  *
  * Exit code 0 = lolos, 1 = ada pelanggaran, 2 = error operasional.
  */
+import process from 'node:process';
+import console from 'node:console';
 import pg from 'pg';
 
 const { Client } = pg;
@@ -319,6 +321,17 @@ function runLint(cat) {
         t,
         'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)',
       );
+    }
+  }
+
+  // L-2 (kontrak daftar) — TRANSACTION_TABLES adalah pernyataan eksplisit
+  // tentang tabel mana yang WAJIB company-scoped. Daftar yang tidak lagi cocok
+  // dengan schema adalah temuan, bukan dokumentasi basi: entri yang hilang
+  // berarti tabelnya di-rename/dihapus tanpa memperbarui lint.
+  for (const t of TRANSACTION_TABLES) {
+    if (!tableNames.includes(t)) continue;
+    if (!has(t, 'company_id')) {
+      add('L-2', t, 'terdaftar sebagai tabel transaksi tetapi tanpa kolom company_id');
     }
   }
 
