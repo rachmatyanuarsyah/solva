@@ -9,9 +9,16 @@
  * Aturan L-1..L-5 berasal dari docs/data-model.md §9.8 (daftar wajib gagal).
  * Aturan L-6..L-9 berasal dari invariant ERD §6 (trigger) dan §7 (RLS) yang
  * tidak bisa ditegakkan CHECK dan karenanya harus dijaga lint.
- * Aturan S1..S4 menegakkan ADR-0034 (amandemen 2026-12-12): resolver bukan
+ * Aturan S1..S3 menegakkan ADR-0034 (amandemen 2026-12-12): resolver bukan
  * jalur koneksi, `app_rw` tidak melewati RLS, dan hak tulis dicabut dari
- * `tenants`/`users` serta seluruh tabel platform.
+ * `tenants`/`users`.
+ *
+ * S4 adalah assertion UNIVERSAL (bukan lagi "tabel platform saja"): setiap
+ * tabel yang WRITABLE oleh `app_rw` wajib punya `tenant_id` + RLS aktif +
+ * FORCE + policy, ATAU terdaftar eksplisit di WRITABLE_WITHOUT_TENANT_ALLOWED
+ * beserta alasannya. Ini menutup kelas risiko yang dulu hanya ditutup per
+ * instance: tabel baru yang lupa diberi `tenant_id`/RLS tidak lagi otomatis
+ * mewarisi hak tulis `app_rw` tanpa terdeteksi.
  *
  * Pemakaian:
  *   DATABASE_URL=postgres://... node scripts/schema-lint.mjs
@@ -58,6 +65,20 @@ const PLATFORM_TABLES = new Set([
  * diberi RLS, jadi kontrolnya adalah pencabutan hak tulis (S3).
  */
 const GLOBAL_READONLY_TABLES = new Set(['tenants', 'users']);
+
+/**
+ * S4 — allowlist untuk tabel yang WRITABLE oleh `app_rw` tetapi SAH tidak
+ * punya `tenant_id` + RLS. Setiap entri WAJIB disertai alasan; daftar kosong
+ * berarti "tidak ada pengecualian" — dan itu memang keadaan sekarang: setiap
+ * tabel yang boleh ditulis `app_rw` adalah tabel tenant-scoped ber-RLS.
+ *
+ * JANGAN menambah entri di sini untuk membungkam lint. Menambah tabel ke sini
+ * sama dengan menyatakan "tabel ini boleh ditulis lintas tenant tanpa RLS" —
+ * keputusan isolasi tenant, bukan keputusan kosmetik.
+ */
+const WRITABLE_WITHOUT_TENANT_ALLOWED = new Map([
+  // (kosong) — tidak ada tabel writable yang sah tanpa tenant_id + RLS.
+]);
 
 /** Tabel yang sah tidak punya `tenant_id` (L-1). */
 const NO_TENANT_ID_ALLOWED = new Set([...PLATFORM_TABLES, ...GLOBAL_READONLY_TABLES]);
@@ -442,8 +463,9 @@ function runLint(cat) {
   // lalu dianggap lolos".
   if (!appRw) {
     add('S3', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis pada ${[...GLOBAL_READONLY_TABLES].join('/')} tidak bisa diverifikasi`);
-    add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis pada tabel platform tidak bisa diverifikasi`);
+    add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi (S4 universal)`);
   } else {
+    const tableMeta = new Map(cat.tables.map((t) => [t.table_name, t]));
     for (const p of cat.tablePrivs ?? []) {
       // S3 — tenants/users baca-saja (N1/N2).
       if (GLOBAL_READONLY_TABLES.has(p.table_name)) {
@@ -453,13 +475,35 @@ function runLint(cat) {
           }
         }
       }
-      // S4 — tabel platform tidak boleh punya grant tulis untuk app_rw.
-      if (PLATFORM_TABLES.has(p.table_name)) {
-        for (const [priv, flag] of WRITE_PRIVS) {
-          if (p[flag]) {
-            add('S4', p.table_name, `${APP_ROLE} memegang ${priv} pada tabel platform ${p.table_name} — jalur eskalasi privilege`);
-          }
-        }
+
+      // S4 (universal) — setiap tabel yang WRITABLE oleh app_rw wajib
+      // tenant-scoped + RLS, atau ada di allowlist beralasan.
+      const writable = WRITE_PRIVS.some(([, flag]) => p[flag]);
+      if (!writable) continue;
+      if (WRITABLE_WITHOUT_TENANT_ALLOWED.has(p.table_name)) continue;
+
+      const meta = tableMeta.get(p.table_name);
+      const hasTenantId = has(p.table_name, 'tenant_id');
+      const rlsOn = Boolean(meta?.rls_enabled);
+      const rlsForced = Boolean(meta?.rls_forced);
+      const hasPolicy = (policiesByTable.get(p.table_name) ?? []).length > 0;
+
+      if (!hasTenantId) {
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tanpa tenant_id — wajib tenant-scoped + RLS, atau didaftarkan di WRITABLE_WITHOUT_TENANT_ALLOWED beserta alasan`,
+        );
+        continue;
+      }
+      if (!rlsOn) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`);
+      }
+      if (!rlsForced) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE (owner tabel melewati policy)`);
+      }
+      if (!hasPolicy) {
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang tidak punya policy RLS`);
       }
     }
   }
@@ -512,7 +556,7 @@ try {
     for (const v of violations) {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
-    if (!violations.length) console.log('  ✓ semua aturan L-1..L-9 dan S1..S4 lolos');
+    if (!violations.length) console.log('  ✓ semua aturan L-1..L-9 dan S1..S4 (universal) lolos');
   }
   process.exit(violations.length ? 1 : 0);
 } catch (err) {
