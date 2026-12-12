@@ -25,8 +25,14 @@
 --           app_rw tepat satu baris NOBYPASSRLS
 --   S3      N1/N2: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
 --           `tenants` dan `users`, tetapi tetap memegang SELECT
---   S4      B3: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
+--   B3-grant  B3: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
 --           `tenant_entitlements`, tetapi tetap memegang SELECT
+--
+-- Catatan label: assertion ini dulu berlabel "S4", yang bentrok dengan S4
+-- UNIVERSAL di schema-lint.mjs (setiap tabel writable app_rw wajib tenant_id +
+-- RLS atau allowlist beralasan). Di sini maksudnya sempit: grant B3 pada
+-- `tenant_entitlements`. Karena itu labelnya diganti B3-grant agar tidak
+-- bermakna ganda.
 -- ============================================================================
 \pset pager off
 \set ON_ERROR_STOP on
@@ -169,17 +175,17 @@ BEGIN
     RAISE EXCEPTION 'G10 GAGAL: app_rw kehilangan INSERT pada companies (tabel bisnis harus tetap writable)';
   END IF;
 
-  -- S4 / B3: `tenant_entitlements` menetapkan batas paket — baca-saja.
+  -- B3-grant / B3: `tenant_entitlements` menetapkan batas paket — baca-saja.
   FOREACH priv IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE'] LOOP
     IF has_table_privilege('app_rw', 'public.tenant_entitlements', priv) THEN
-      RAISE EXCEPTION 'S4 GAGAL: app_rw masih memegang % pada tenant_entitlements (B3: batas paket = keputusan billing/platform)', priv;
+      RAISE EXCEPTION 'B3-grant GAGAL: app_rw masih memegang % pada tenant_entitlements (B3: batas paket = keputusan billing/platform)', priv;
     END IF;
   END LOOP;
   IF NOT has_table_privilege('app_rw', 'public.tenant_entitlements', 'SELECT') THEN
-    RAISE EXCEPTION 'S4 GAGAL: app_rw kehilangan SELECT pada tenant_entitlements (aplikasi harus bisa membaca kuota/fitur aktif)';
+    RAISE EXCEPTION 'B3-grant GAGAL: app_rw kehilangan SELECT pada tenant_entitlements (aplikasi harus bisa membaca kuota/fitur aktif)';
   END IF;
 
-  RAISE NOTICE 'OK  S3/B3/B4/S4 — hak katalog sesuai keputusan N1/N2 + B3';
+  RAISE NOTICE 'OK  S3/B3/B4 — hak katalog sesuai keputusan N1/N2 + B3';
 END;
 $$;
 
@@ -281,7 +287,7 @@ BEGIN
     RAISE NOTICE 'OK  N2 app_rw ditolak DELETE users';
   END;
 
-  -- S4 / B3 perilaku: app_rw TIDAK bisa menulis tenant_entitlements, tetapi
+  -- B3-grant / B3 perilaku: app_rw TIDAK bisa menulis tenant_entitlements, tetapi
   -- tetap bisa membacanya. Inilah serangan yang dicegah: koneksi trafik tenant
   -- menaikkan kuotanya sendiri dengan MAX_USERS {"n":999}.
   BEGIN
@@ -289,25 +295,25 @@ BEGIN
     VALUES ('01900000-0000-7000-8000-0000000000e1',
             '01900000-0000-7000-8000-0000000000a1',
             'MAX_USERS', '{"n":999}'::jsonb, 'OVERRIDE');
-    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa INSERT tenant_entitlements (MAX_USERS bisa dinaikkan sendiri)';
+    RAISE EXCEPTION 'B3-grant GAGAL: app_rw bisa INSERT tenant_entitlements (MAX_USERS bisa dinaikkan sendiri)';
   EXCEPTION WHEN insufficient_privilege THEN
-    RAISE NOTICE 'OK  S4 app_rw ditolak INSERT tenant_entitlements';
+    RAISE NOTICE 'OK  B3-grant app_rw ditolak INSERT tenant_entitlements';
   END;
 
   BEGIN
     UPDATE tenant_entitlements SET value = '{"n":999}'::jsonb
      WHERE tenant_id = '01900000-0000-7000-8000-0000000000a1' AND key = 'MAX_USERS';
-    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa UPDATE tenant_entitlements';
+    RAISE EXCEPTION 'B3-grant GAGAL: app_rw bisa UPDATE tenant_entitlements';
   EXCEPTION WHEN insufficient_privilege THEN
-    RAISE NOTICE 'OK  S4 app_rw ditolak UPDATE tenant_entitlements';
+    RAISE NOTICE 'OK  B3-grant app_rw ditolak UPDATE tenant_entitlements';
   END;
 
   BEGIN
     DELETE FROM tenant_entitlements
      WHERE tenant_id = '01900000-0000-7000-8000-0000000000a1';
-    RAISE EXCEPTION 'S4 GAGAL: app_rw bisa DELETE tenant_entitlements';
+    RAISE EXCEPTION 'B3-grant GAGAL: app_rw bisa DELETE tenant_entitlements';
   EXCEPTION WHEN insufficient_privilege THEN
-    RAISE NOTICE 'OK  S4 app_rw ditolak DELETE tenant_entitlements';
+    RAISE NOTICE 'OK  B3-grant app_rw ditolak DELETE tenant_entitlements';
   END;
 
   -- SELECT harus TETAP boleh: aplikasi membaca kuota/fitur aktif untuk
@@ -319,10 +325,10 @@ BEGIN
     PERFORM set_config('app.tenant_id', '01900000-0000-7000-8000-0000000000a1', true);
     SELECT count(*) INTO n FROM tenant_entitlements;
     PERFORM set_config('app.tenant_id', '', true);
-    RAISE NOTICE 'OK  S4 app_rw bisa SELECT tenant_entitlements (% baris)', n;
+    RAISE NOTICE 'OK  B3-grant app_rw bisa SELECT tenant_entitlements (% baris)', n;
   EXCEPTION WHEN insufficient_privilege THEN
     PERFORM set_config('app.tenant_id', '', true);
-    RAISE EXCEPTION 'S4 GAGAL: app_rw kehilangan SELECT pada tenant_entitlements';
+    RAISE EXCEPTION 'B3-grant GAGAL: app_rw kehilangan SELECT pada tenant_entitlements';
   END;
 
   -- G6: app_rw BISA SELECT platform_roles (baca tetap)
