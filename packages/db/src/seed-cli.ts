@@ -27,7 +27,7 @@ try {
   console.log('seed selesai:', JSON.stringify(summary));
 } catch (err) {
   await client.query('ROLLBACK').catch(() => {});
-  console.error('seed gagal:', err.message);
+  console.error('seed gagal:', err instanceof Error ? err.message : String(err));
   process.exitCode = 1;
 } finally {
   client.release();
