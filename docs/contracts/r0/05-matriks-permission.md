@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: 3.1.2.3 (role & scope), 3.1.2.4 (aksi sensitif), 10.5 (procedure per peran), 12.2 (audit).
-> Status: **DRAFT KONTRAK**. Implementasi: R0-10.
+> Status: **FINAL** (2026-12-13, N01). Implementasi: R0-10. DEF-14 dikunci di ADR-0032; P-09…P-11 masuk §6 per ADR-0040 §5. Register status: `10-status-kontrak.md`.
 
 ## 1. Model
 
@@ -26,7 +26,7 @@ allow = ∃ assignment aktif
           AND (requested_scope ≠ OWN_RECORD OR resource.owner = actor)
 ```
 
-`⊇` berarti urutan kekuatan: `TENANT ⊃ COMPANY ⊃ BRANCH ⊃ WAREHOUSE`, dan `OWN_RECORD` adalah pembatas ortogonal yang bisa dipasang di atas `COMPANY`/`BRANCH`/`WAREHOUSE`.
+`⊇` berarti urutan kekuatan: `TENANT ⊇ COMPANY ⊇ BRANCH ⊇ WAREHOUSE`, dan `OWN_RECORD` adalah pembatas ortogonal yang bisa dipasang di atas `COMPANY`/`BRANCH`/`WAREHOUSE`.
 
 ## 2. Katalog permission
 
@@ -238,7 +238,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `platform.breakGlass.resetMfa` | — | — | — | — | — | — | — | — | — | — |
 | `platform.event.replay` | — | — | — | — | — | — | — | — | — | — |
 | `platform.billing.read` | — | — | — | — | — | — | — | — | — | — |
-| **Tenant & org** | | | | | | | | | | |
+| **Tenant & org** | | | | | | | | | |
 | `tenant.read` | T | T | C | C | — | C | C | C | C | T |
 | `tenant.manage` | T | T | — | — | — | — | — | — | — | — |
 | `company.read` | T | T | C | C | W | C | C | C | C | T |
@@ -256,7 +256,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `config.manage` | T | T | — | — | — | — | — | — | — | — |
 | `audit.read` | T | T | C | — | — | — | — | — | — | T |
 | `export.create` | T | T | C | C | — | C | — | — | — | — |
-| **Katalog & pricing** | | | | | | | | | | |
+| **Katalog & pricing** | | | | | | | | | |
 | `catalog.read` | T | T | C | C | W | C | C | C | C | T |
 | `catalog.manage` | T | T | — | C | — | C | — | C | — | — |
 | `catalog.media.manage` | T | T | — | C | — | — | — | C | — | — |
@@ -265,7 +265,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `pricing.approve` | T | — | C | — | — | — | — | — | — | — |
 | `promotion.read` | T | T | C | C | — | — | — | C | C | T |
 | `promotion.manage` | T | T | — | — | — | — | — | C | — | — |
-| **Storefront, CMS, customer** | | | | | | | | | | |
+| **Storefront, CMS, customer** | | | | | | | | | |
 | `storefront.read` | T | T | C | C | — | — | — | C | C | T |
 | `storefront.manage` | T | T | — | — | — | — | — | C | — | — |
 | `storefront.domain.manage` | T | T | — | — | — | — | — | — | — | — |
@@ -275,7 +275,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `customer.read` | T | T | C | C | — | — | — | C | C | T |
 | `customer.manage` | T | T | — | — | — | — | — | — | C | — |
 | `customer.dataRequest.manage` | T | T | — | — | — | — | — | — | C | — |
-| **Order & pembayaran** | | | | | | | | | | |
+| **Order & pembayaran** | | | | | | | | | |
 | `order.read` | T | T | C | C | W | C | — | C | C | T |
 | `order.manage` | T | T | — | — | — | — | — | — | C | — |
 | `order.cancel` | T | T | C | — | — | — | — | — | C | — |
@@ -298,7 +298,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `returns.approve` | T | T | C | — | — | — | — | — | C | — |
 | `returns.receive` | T | T | — | C | W | — | — | — | — | — |
 | `returns.inspect` | T | T | — | C | W | — | — | — | — | — |
-| **Inventory & costing** | | | | | | | | | | |
+| **Inventory & costing** | | | | | | | | | |
 | `inventory.read` | T | T | C | C | W | C | C | C | C | T |
 | `inventory.cost.read` | T | — | C | C | — | — | — | — | — | T |
 | `inventory.adjustment.create` | T | — | — | C | — | — | — | — | — | — |
@@ -317,7 +317,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `inventory.reconciliation.run` | T | — | C | C | — | — | — | — | — | — |
 | `inventory.reconciliation.read` | T | T | C | C | — | — | — | — | — | T |
 | `inventory.projection.rebuild` | T | — | — | — | — | — | — | — | — | — |
-| **Purchasing** | | | | | | | | | | |
+| **Purchasing** | | | | | | | | | |
 | `purchasing.read` | T | T | C | C | — | C | C | — | — | T |
 | `purchasing.po.manage` | T | — | — | C | — | C | — | — | — | — |
 | `purchasing.po.approve` | T | — | C | C | — | — | — | — | — | — |
@@ -325,7 +325,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `purchasing.bill.manage` | T | — | C | — | — | C | — | — | — | — |
 | `purchasing.bill.approveVariance` | T | — | C | — | — | — | — | — | — | — |
 | `purchasing.payment.record` | T | — | C | — | — | — | — | — | — | — |
-| **Akuntansi & pajak** | | | | | | | | | | |
+| **Akuntansi & pajak** | | | | | | | | | |
 | `accounting.read` | T | T | C | — | — | — | — | — | — | T |
 | `accounting.journal.createManual` | T | — | C | — | — | — | — | — | — | — |
 | `accounting.journal.approve` | T | — | C | — | — | — | — | — | — | — |
@@ -344,7 +344,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | `tax.vat.deactivate` | T | — | C | — | — | — | — | — | — | — |
 | `tax.export.create` | T | — | C | — | — | — | — | — | — | — |
 | `postingPolicy.approve` | T | — | — | — | — | — | — | — | — | — |
-| **Notifikasi, analytics, produksi** | | | | | | | | | | |
+| **Notifikasi, analytics, produksi** | | | | | | | | | |
 | `notifications.template.read` | T | T | C | C | — | — | — | C | C | T |
 | `notifications.template.manage` | T | T | — | — | — | — | — | C | — | — |
 | `analytics.read` | T | T | C | — | — | — | — | C | — | T |
@@ -416,24 +416,27 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | P-06 | Auditor tidak bisa memanggil satu pun mutation |
 | P-07 | Tenant Administrator tidak bisa memanggil `payment.recordReceipt` |
 | P-08 | `accounting.period.reopen` ditolak untuk Finance |
+| P-09 | Tenant Admin tidak bisa membuat role berisi `payment.recordReceipt` — batas 1a DEF-14 (ADR-0032) |
+| P-10 | Tenant Admin tidak bisa menetapkan role yang melebihi dirinya — batas 1b DEF-14 (ADR-0032) |
+| P-11 | Pencabutan permission pembuat tidak mengubah role yang sudah ada — batas 4 DEF-14 (ADR-0032) |
 
 ## 7. Penegakan DEF-14 — role kustom tidak boleh melebihi pembuatnya
 
 Dikonfirmasi Backend Architect 2026-12-11. Lima batas yang mengikat (dikunci di ADR-0032):
 
 1. **Dua titik penegakan.** (a) Saat membuat/mengubah role: himpunan permission yang dimasukkan ⊆ himpunan permission pembuat. (b) Saat menetapkan role: pembuat tidak bisa menetapkan role yang melebihi dirinya.
-2. **Dibandingkan pada scope yang sama, bukan hanya key.** `payment.recordReceipt` pada scope `COMPANY` ≠ pada scope `TENANT`. Perbandingan memakai pasangan `(permission_key, scope)`.
+2. **Dibandingkan pada scope yang sama, bukan hanya key.** `payment.recordReceipt` pada scope `COMPANY` ≠ ada scope `TENANT`. Perbandingan memakai pasangan `(permission_key, scope)`.
 3. **`OWNER` dikecualikan hanya untuk tenant-nya sendiri**, tidak pernah untuk platform.
 4. **Tidak ada kaskade surut.** Pencabutan permission pembuat **tidak** mencabut permission role yang sudah dibuat. Ini dinyatakan eksplisit supaya tidak menjadi bug.
 5. **Role `is_system`/`is_template` tidak bisa diubah permission-nya oleh non-`OWNER`.**
 
-Uji: P-09 (Tenant Admin tidak bisa membuat role berisi `payment.recordReceipt`), P-10 (Tenant Admin tidak bisa menetapkan role yang melebihi dirinya), P-11 (pencabutan permission pembuat tidak mengubah role yang sudah ada).
+Uji: P-09, P-10, P-11.
 
 ## 8. Ambiguitas
 
 | ID | Temuan | Usulan |
 |---|---|---|
 | DEF-14 | 3.1.2.3 menyebut "role kustom boleh dibuat dari permission yang tersedia" tetapi tidak menetapkan apakah role kustom boleh melebihi role pembuatnya | **DIPUTUSKAN: tidak boleh.** Dikonfirmasi Backend Architect 2026-12-11; dikunci di ADR-0032. Penegakan di dua titik + lima batas — lihat §7 |
-| DEF-15 | Tidak ada daftar resmi permission di dokumen; 10.5 hanya menyebut peran per procedure | **DISAHKAN sebagai baseline R0** oleh Backend Architect 2026-12-11, bersyarat setelah B2 + M2 selesai (keduanya selesai di revisi ini). Katalog §2 menjadi sumber kebenaran tunggal; key baru wajib lewat registry + ADR |
+| DEF-15 | Tidak ada daftar resmi permission di dokumen; 10.5 hanya menyebut peran per procedure | **DISAHKAN sebagai baseline R0** oleh Backend Architect 2026-12-11, bersyarat setelah B2 + M2 selesai. Katalog §2 menjadi sumber kebenaran tunggal; key baru wajib lewat registry + ADR |
 | DEF-16 | `Production Manager` [R5] dimasukkan ke 10 template tetapi rilisnya R5 | Kontrak: template dibuat di R0 dengan permission `manufacturing.*` yang belum aktif; modul `manufacturing` `DISABLED` |
 | DEF-17 | Tidak jelas apakah `audit.read` untuk Finance mencakup audit tenant-level atau hanya company | Kontrak: Finance `C` (company saja); Auditor `T` |
