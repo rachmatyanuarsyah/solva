@@ -45,6 +45,11 @@ function assertUuid(value: string, field: string): void {
   }
 }
 
+/** `!= null` dilarang oleh eqeqeq; helper ini menyatakan niatnya eksplisit. */
+function isSet(value: string | null | undefined): value is string {
+  return value !== null && value !== undefined;
+}
+
 /**
  * Jalankan `fn` di dalam satu transaksi dengan konteks tenant terpasang.
  *
@@ -60,20 +65,20 @@ export async function withTenantContext<T>(
 ): Promise<T> {
   if (!ctx?.tenantId) throw new TenantContextError('tenantId wajib diisi');
   assertUuid(ctx.tenantId, 'tenantId');
-  if (ctx.companyId != null) assertUuid(ctx.companyId, 'companyId');
+  if (isSet(ctx.companyId)) assertUuid(ctx.companyId, 'companyId');
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     // set_config(..., true) = SET LOCAL: berlaku sampai COMMIT/ROLLBACK.
     await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', ctx.tenantId]);
-    if (ctx.companyId != null) {
+    if (isSet(ctx.companyId)) {
       await client.query('SELECT set_config($1, $2, true)', ['app.company_id', ctx.companyId]);
     }
-    if (ctx.userId != null) {
+    if (isSet(ctx.userId)) {
       await client.query('SELECT set_config($1, $2, true)', ['app.user_id', ctx.userId]);
     }
-    if (ctx.correlationId != null) {
+    if (isSet(ctx.correlationId)) {
       await client.query('SELECT set_config($1, $2, true)', [
         'app.correlation_id',
         ctx.correlationId,
