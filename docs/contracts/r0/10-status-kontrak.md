@@ -6,7 +6,7 @@
 
 ## 1. Mengapa register ini ada
 
-Sembilan berkas kontrak R0 ditulis bertahap antara 2026-12-11 dan 2026-12-12. Header masing-masing masih membawa label lama (`DRAFT KONTRAK`, `TERISI`). Label itu tidak lagi mencerminkan keadaan: migration `0001` sudah di-merge (PR #31), `tenant-context.ts` sudah di-merge (PR #33), dan tujuh ADR yang menjadi dasar kontrak sudah disahkan (PR #40).
+Sembilan berkas kontrak R0 ditulis bertahap antara 2026-12-11 dan 2026-12-12. Header masing-masing masih membawa label lama (`DRAFT KONTRAK`, `TERISI`). Label itu tidak lagi mencerminkan keadaan: migration `0001` sudah di-merge (PR #31), `tenant-context.ts` sudah di-merge (PR #33), dan ADR yang menjadi dasar kontrak sudah disahkan (PR #40).
 
 Menulis ulang 157 KB isi kontrak hanya untuk mengubah satu baris header akan menghasilkan diff yang tidak bisa direview. Karena itu status ditetapkan **di satu tempat** — berkas ini — dan header diselaraskan lewat commit mekanis terpisah.
 
@@ -44,7 +44,7 @@ Empat berkas (01, 02, 03, 05) **isinya sudah final**; hanya label header-nya yan
 | Berkas | Perubahan | Alasan |
 |---|---|---|
 | `04-kontrak-event.md` | Status → FINAL; DEF-11 dan DEF-13 ditandai **TERTUTUP** dengan nomor ADR | ADR-0037, ADR-0038 disahkan di PR #40 |
-| `06-checklist-dor.md` | Status → FINAL kecuali §4.3; §4.3 diberi peringatan DRAFT; §11.1 memetakan 7 DEF ke ADR | ADR-0028…0038 disahkan di PR #40 |
+| `06-checklist-dor.md` | Status → FINAL kecuali §4.3; §4.3 diberi peringatan DRAFT; §11.1 memetakan 8 DEF ke ADR | ADR-0028…0038 disahkan di PR #40 |
 | `09-sql-mentah-migration-0001.md` | Status → FINAL; rujukan ADR-0034 dan ADR-0029 ditambahkan | Migration `0001` sudah di-merge (PR #31) |
 | `README.md` | Status → FINAL; 30 tabel / 30 kode; tautan ke register dan checklist N17 | Satu sumber status |
 | `10-status-kontrak.md` | **baru** | Register normatif |
@@ -61,4 +61,4 @@ Empat berkas (01, 02, 03, 05) **isinya sudah final**; hanya label header-nya yan
 
 ## 6. Rujukan
 
-`docs/adr/README.md` (registry ADR) · `docs/contracts/r0/07-doc-defects.md` (klasifikasi DEF) · `11-kontrak-tidak-boleh-dilanggar.md` (checklist N17) · PR #40 (ADR-0028…033, 035…039) · PR #42 (berkas ini)
+`docs/adr/README.md` (registry ADR) · `docs/contracts/r0/07-doc-defects.md` (klasifikasi DEF) · `11-kontrak-tidak-boleh-dilanggar.md` (checklist N17) · PR #40 (ADR-0028…033, 035…038, 040) · PR #42 (berkas ini)
