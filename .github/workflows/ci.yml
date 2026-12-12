@@ -1,0 +1,359 @@
+name: CI
+
+# Penegak otomatis satu-satunya di repo ini: branch protection tidak bisa
+# diaktifkan pada repo privat akun Free (GitHub menolak "Upgrade to GitHub Pro"),
+# jadi workflow ini harus BENAR-BENAR gagal saat seharusnya gagal.
+#
+# Kontrak R0-04:
+#   - berjalan pada `pull_request` dan `push` ke `main`
+#   - Node 20 (`engines.node >= 20.11.0`), tanpa secret, tanpa background process
+#   - lockfile terkunci: `pnpm install --frozen-lockfile` + cache berbasis hash lockfile
+#   - nama job menjadi status check yang bisa dijadikan required check:
+#       ci / lint, ci / typecheck, ci / build, ci / test, ci / lockfile, ci / e2e-health
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# PR dari fork tidak butuh izin tulis; GITHUB_TOKEN hanya untuk checkout.
+permissions:
+  contents: read
+
+# Satu run per ref: push baru membatalkan run lama pada ref yang sama.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Repo memakai Corepack + `packageManager` di package.json. Tanpa ini Corepack
+  # menanyakan konfirmasi unduh secara interaktif dan job menggantung.
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+  # Turbo tidak boleh memakai cache jarak jauh (tidak ada secret di workflow ini).
+  TURBO_TELEMETRY_DISABLED: '1'
+  DO_NOT_TRACK: '1'
+  HUSKY: '0'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Gerbang lockfile: kegagalan di sini berarti `pnpm-lock.yaml` tidak sinkron
+  # dengan package.json. Ini yang mencegah "install berhasil di laptop saya".
+  # ---------------------------------------------------------------------------
+  lockfile:
+    name: lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+          pnpm --version
+          node --version
+
+      - name: Lockfile harus ada dan tidak diabaikan git
+        run: |
+          set -eu
+          if [ ! -f pnpm-lock.yaml ]; then
+            echo "::error file=pnpm-lock.yaml::pnpm-lock.yaml tidak ada. Jalankan 'pnpm install' lalu commit lockfile-nya."
+            exit 1
+          fi
+          if git check-ignore -q pnpm-lock.yaml; then
+            echo "::error file=.gitignore::pnpm-lock.yaml diabaikan .gitignore; versi dependensi tidak akan terkunci."
+            exit 1
+          fi
+          echo "lockfile ada dan tidak diabaikan git."
+
+      - name: Install dengan --frozen-lockfile
+        run: pnpm install --frozen-lockfile
+
+  # ---------------------------------------------------------------------------
+  # Lint
+  # ---------------------------------------------------------------------------
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+          pnpm --version
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      # Cache berbasis hash lockfile: lockfile berubah -> cache baru.
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: .env.example harus cocok dengan variabel yang dibaca kode
+        run: node scripts/check-env-example.mjs
+
+      # Skrip mandiri, bukan `make check`: Makefile baru ada di PR R0-05, dan
+      # job ini tidak boleh gagal karena berkas yang belum ada. `make check`
+      # memanggil skrip yang sama, jadi tetap satu definisi.
+      - name: Nama folder server konsisten (workspace-roots vs compose)
+        run: node scripts/check-workspace-roots.mjs
+
+      # Sengaja hanya kode, bukan `prettier --check .`: 110 berkas docs/ di
+      # `main` belum pernah diformat. Menjadikannya gate akan membuat CI merah
+      # karena utang lama, bukan karena PR ini — dan gate yang selalu merah
+      # akan dimatikan orang. Utang docs dicatat di issue #10 sebagai tindak
+      # lanjut terpisah.
+      - name: Prettier --check (kode)
+        run: pnpm format:check:code
+
+      - name: ESLint
+        run: pnpm lint
+
+  # ---------------------------------------------------------------------------
+  # Typecheck
+  # ---------------------------------------------------------------------------
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: tsc --noEmit di semua paket
+        run: pnpm typecheck
+
+  # ---------------------------------------------------------------------------
+  # Unit test
+  # ---------------------------------------------------------------------------
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: node --test
+        run: pnpm test
+
+  # ---------------------------------------------------------------------------
+  # Build: dua langkah, dan langkah kedua sengaja memeriksa artefak.
+  # `tsc` bisa "sukses" tanpa menghasilkan apa pun bila `include` kosong;
+  # build yang hijau tanpa artefak adalah hijau kosmetik.
+  # ---------------------------------------------------------------------------
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    needs: lockfile
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build semua paket & aplikasi
+        run: pnpm build
+
+      - name: Artefak build harus benar-benar ada
+        run: |
+          set -eu
+          # Nama folder server dibaca dari satu sumber, bukan ditulis di sini.
+          SERVER_DIR="$(node --input-type=module -e "import('./packages/config/workspace-roots.mjs').then((m)=>process.stdout.write(m.server))")"
+          missing=0
+          for artifact in \
+            "packages/shared/dist/index.js" \
+            "packages/db/dist/index.js" \
+            "apps/web/dist/index.html" \
+            "apps/${SERVER_DIR}/dist/index.js"
+          do
+            if [ -f "$artifact" ]; then
+              echo "ok    $artifact"
+            else
+              echo "::error file=$artifact::Artefak build tidak ada: $artifact"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  # ---------------------------------------------------------------------------
+  # Bukti R0-04 + R0-05: server hasil build benar-benar melayani GET /health 200.
+  # Ini yang membuktikan build menghasilkan sesuatu yang bisa dijalankan, bukan
+  # sekadar tsc yang keluar dengan kode 0.
+  # ---------------------------------------------------------------------------
+  e2e-health:
+    name: e2e-health
+    runs-on: ubuntu-latest
+    needs: [build]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      # Tanpa '&' dan tanpa background job: server dijalankan di dalam skrip
+      # Node yang sama dengan pemanggil HTTP, lalu ditutup. Bila server gagal
+      # start, skrip keluar non-zero.
+      - name: GET /health harus 200
+        run: |
+          set -eu
+          SERVER_DIR="$(node --input-type=module -e "import('./packages/config/workspace-roots.mjs').then((m)=>process.stdout.write(m.server))")"
+          SOLVA_SERVER_ENTRY="apps/${SERVER_DIR}/dist/index.js" node scripts/check-health.mjs
+
+  # ---------------------------------------------------------------------------
+  # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
+  # required status check di GitHub Settings -> Branches. Ia hijau hanya bila
+  # SEMUA job di atas hijau; 'skipped' atau 'cancelled' dianggap gagal.
+  # ---------------------------------------------------------------------------
+  ci:
+    name: ci
+    if: always()
+    needs: [lockfile, lint, typecheck, test, build, e2e-health]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ringkas hasil semua job
+        run: |
+          echo "lockfile   : ${{ needs.lockfile.result }}"
+          echo "lint       : ${{ needs.lint.result }}"
+          echo "typecheck  : ${{ needs.typecheck.result }}"
+          echo "test       : ${{ needs.test.result }}"
+          echo "build      : ${{ needs.build.result }}"
+          echo "e2e-health : ${{ needs.e2e-health.result }}"
+
+          if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] \
+            || [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ] \
+            || [ "${{ contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "::error::CI gagal: ada job yang failure/cancelled/skipped."
+            exit 1
+          fi
+          echo "Semua job hijau."

@@ -1,0 +1,15 @@
+{
+  // Typecheck paket ini memeriksa `drizzle.config.ts` juga, bukan hanya `src/`.
+  // Itu tidak bisa dilakukan di tsconfig.json: `drizzle.config.ts` berada di
+  // luar `rootDir: "src"`, dan menaikkan `rootDir` ke "." akan memindahkan
+  // output build ke `dist/src/index.js` sehingga `main: ./dist/index.js` di
+  // package.json patah dan `@solva/api` gagal mengimpor paket ini.
+  //
+  // Jadi: build (tsconfig.json) tetap sempit & stabil, typecheck lebih luas.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src", "drizzle.config.ts"]
+}

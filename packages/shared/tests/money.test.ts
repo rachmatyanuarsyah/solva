@@ -76,6 +76,20 @@ describe('formatMoney', () => {
     assert.equal(formatMoney('-0.4000'), 'Rp 0');
     assert.equal(formatMoney('-0.5000'), '-Rp 1');
   });
+
+  it('tidak pernah menampilkan 16 digit integer (di luar NUMERIC(19,4))', () => {
+    // Nilai maksimum yang bisa disimpan. Pembulatan ke 0 desimal akan
+    // menghasilkan 10^15 = 16 digit, yang tidak mungkin ada di database.
+    const shown = formatMoney('999999999999999.9999');
+    const digits = shown.replace(/\D/g, '');
+    assert.equal(digits.length, 15, `dapat ${shown}`);
+    assert.equal(shown, 'Rp 999.999.999.999.999');
+
+    // USD (2 desimal) juga tidak boleh melewati batas.
+    const usd = formatMoney('999999999999999.9999', 'USD');
+    assert.equal(usd.replace(/\D/g, '').length, 17, `dapat ${usd}`);
+    assert.equal(usd, 'USD 999.999.999.999.999,99');
+  });
 });
 
 describe('batas penyimpanan', () => {

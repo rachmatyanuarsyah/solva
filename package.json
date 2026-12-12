@@ -10,11 +10,13 @@
   },
   "scripts": {
     "build": "turbo run build",
+    "dev": "turbo run dev",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "turbo run lint",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "format:check:code": "prettier --check \"apps/**/*.{ts,tsx,json}\" \"packages/**/*.{ts,mjs,json}\" \"scripts/**/*.mjs\" \"*.{json,mjs}\" \".github/**/*.yml\"",
     "clean": "turbo run clean"
   },
   "devDependencies": {
