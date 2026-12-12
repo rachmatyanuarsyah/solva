@@ -10,6 +10,7 @@
  * Prasyarat: migration 0001 sudah diterapkan.
  *   DATABASE_URL=postgres://app_rw:...@127.0.0.1:5432/solva_test node --test
  */
+import process from 'node:process';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
