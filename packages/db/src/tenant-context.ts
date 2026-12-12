@@ -89,7 +89,9 @@ export async function withTenantContext<T>(
   } finally {
     // Sabuk kedua: bila ROLLBACK gagal, pastikan variabel tidak tertinggal.
     await client
-      .query("SELECT set_config('app.tenant_id', '', false), set_config('app.company_id', '', false)")
+      .query(
+        "SELECT set_config('app.tenant_id', '', false), set_config('app.company_id', '', false)",
+      )
       .catch(() => {});
     client.release();
   }
