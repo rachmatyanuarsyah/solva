@@ -622,17 +622,7 @@ jobs:
     name: ci
     if: always()
     needs:
-      [
-        lockfile,
-        lint,
-        typecheck,
-        test,
-        build,
-        e2e-health,
-        db-grants,
-        schema-lint,
-        db-integration,
-      ]
+      [lockfile, lint, typecheck, test, build, e2e-health, db-grants, schema-lint, db-integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
