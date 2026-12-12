@@ -26,7 +26,7 @@
     "lint": "eslint . --max-warnings=0",
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
-    "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql",
+    "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql && psql -v ON_ERROR_STOP=1 -f migrations/0002_r0_gate_isolation.sql",
     "db:lint": "node scripts/schema-lint.mjs",
     "test:integration": "node --import tsx --test tests/tenant-context.test.mjs",
     "clean": "rm -rf dist .turbo"
