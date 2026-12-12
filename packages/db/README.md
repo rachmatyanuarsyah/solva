@@ -9,6 +9,8 @@ Schema, migration, RLS, dan fixture sintetis untuk Solva.
 | `src/schema/*.ts` | 30 tabel Drizzle, dipecah per domain |
 | `src/client.ts`, `src/env.ts`, `src/index.ts` | Koneksi PostgreSQL + pembacaan env |
 | `src/tenant-context.ts` | Helper konteks tenant (`withTenantContext`, `withoutTenantContext`, `currentTenantContext`) — R0-08 |
+| `src/seed.ts`, `src/seed-cli.ts` | Seeder data sintetis + CLI-nya — R0-22 |
+| `src/uuid.ts` | `uuidv7` dan `stableUuid` untuk id fixture deterministik — R0-22 |
 | `migrations/0001_tenancy_core.sql` | Migration 0001 — DDL + trigger + RLS + resolver |
 | `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
 | `scripts/schema-lint.mjs` | Schema lint L-1…L-9 + S1…S4 (R0-07) |
@@ -35,10 +37,29 @@ psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_rls.sql
 
 # 4. Uji konteks tenant (R0-08) — butuh role NON-superuser
 DATABASE_URL=postgres://app_rw:...@127.0.0.1:5432/solva_test node --test tests/tenant-context.test.mjs
+
+# 5. Seed data sintetis (R0-22) — WAJIB role migrasi/owner, bukan app_rw
+DATABASE_URL=postgres://... node --import tsx src/seed-cli.ts
 ```
 
 Script `package.json` yang tersedia: `build`, `typecheck`, `lint`, `db:generate`,
 `db:check`, `db:migrate`, `clean`.
+
+## Seed data sintetis (R0-22)
+
+`src/seed.ts` mengekspor `seedFixtures(tx)` dan `FIXTURES`; `src/seed-cli.ts`
+adalah pembungkus CLI-nya. Semua id deterministik (`stableUuid`) dan setiap
+insert memakai `ON CONFLICT (id) DO NOTHING`, jadi seeder **idempotent**:
+menjalankan dua kali tidak menambah baris dan tidak menimpa data yang sudah ada.
+
+`DO NOTHING` dan bukan `DO UPDATE` disengaja: fixture adalah baseline. Bila
+seseorang mengubah data lewat aplikasi, seeder tidak boleh menimpanya
+diam-diam — itu akan menyembunyikan bug.
+
+Seeder **wajib** dijalankan sebagai role migrasi/owner. `app_rw` akan ditolak
+RLS FORCE saat menyisipkan baris lintas tenant — itu perilaku yang benar, bukan
+bug. Seeder tetap menyetel `app.tenant_id` per kelompok baris, sehingga ia
+sekaligus membuktikan policy migration 0001 bisa dipakai jalur tulis normal.
 
 ## Konteks tenant (R0-08)
 
