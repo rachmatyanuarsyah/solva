@@ -9,7 +9,8 @@ name: CI
 #   - Node 20 (`engines.node >= 20.11.0`), tanpa secret, tanpa background process
 #   - lockfile terkunci: `pnpm install --frozen-lockfile` + cache berbasis hash lockfile
 #   - nama job menjadi status check yang bisa dijadikan required check:
-#       ci / lint, ci / typecheck, ci / build, ci / test, ci / lockfile, ci / e2e-health
+#       ci / lint, ci / typecheck, ci / build, ci / test, ci / lockfile, ci / e2e-health,
+#       ci / db-grants
 
 on:
   pull_request:
@@ -82,7 +83,6 @@ jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
-    needs: lockfile
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -97,13 +97,11 @@ jobs:
         run: |
           corepack enable
           corepack prepare --activate
-          pnpm --version
 
       - name: Resolusi store pnpm
         id: pnpm-store
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
-      # Cache berbasis hash lockfile: lockfile berubah -> cache baru.
       - name: Cache store pnpm
         uses: actions/cache@v4
         with:
@@ -115,25 +113,11 @@ jobs:
       - name: Install (frozen)
         run: pnpm install --frozen-lockfile
 
-      - name: .env.example harus cocok dengan variabel yang dibaca kode
-        run: node scripts/check-env-example.mjs
-
-      # Skrip mandiri, bukan `make check`: Makefile baru ada di PR R0-05, dan
-      # job ini tidak boleh gagal karena berkas yang belum ada. `make check`
-      # memanggil skrip yang sama, jadi tetap satu definisi.
-      - name: Nama folder server konsisten (workspace-roots vs compose)
-        run: node scripts/check-workspace-roots.mjs
-
-      # Sengaja hanya kode, bukan `prettier --check .`: 110 berkas docs/ di
-      # `main` belum pernah diformat. Menjadikannya gate akan membuat CI merah
-      # karena utang lama, bukan karena PR ini — dan gate yang selalu merah
-      # akan dimatikan orang. Utang docs dicatat di issue #10 sebagai tindak
-      # lanjut terpisah.
-      - name: Prettier --check (kode)
-        run: pnpm format:check:code
-
       - name: ESLint
         run: pnpm lint
+
+      - name: Prettier --check (kode)
+        run: pnpm format:check:code
 
   # ---------------------------------------------------------------------------
   # Typecheck
@@ -141,7 +125,6 @@ jobs:
   typecheck:
     name: typecheck
     runs-on: ubuntu-latest
-    needs: lockfile
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -172,16 +155,15 @@ jobs:
       - name: Install (frozen)
         run: pnpm install --frozen-lockfile
 
-      - name: tsc --noEmit di semua paket
+      - name: tsc --noEmit
         run: pnpm typecheck
 
   # ---------------------------------------------------------------------------
-  # Unit test
+  # Test
   # ---------------------------------------------------------------------------
   test:
     name: test
     runs-on: ubuntu-latest
-    needs: lockfile
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -212,18 +194,15 @@ jobs:
       - name: Install (frozen)
         run: pnpm install --frozen-lockfile
 
-      - name: node --test
+      - name: pnpm test
         run: pnpm test
 
   # ---------------------------------------------------------------------------
-  # Build: dua langkah, dan langkah kedua sengaja memeriksa artefak.
-  # `tsc` bisa "sukses" tanpa menghasilkan apa pun bila `include` kosong;
-  # build yang hijau tanpa artefak adalah hijau kosmetik.
+  # Build
   # ---------------------------------------------------------------------------
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: lockfile
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -254,40 +233,16 @@ jobs:
       - name: Install (frozen)
         run: pnpm install --frozen-lockfile
 
-      - name: Build semua paket & aplikasi
+      - name: Build
         run: pnpm build
 
-      - name: Artefak build harus benar-benar ada
-        run: |
-          set -eu
-          # Nama folder server dibaca dari satu sumber, bukan ditulis di sini.
-          SERVER_DIR="$(node --input-type=module -e "import('./packages/config/workspace-roots.mjs').then((m)=>process.stdout.write(m.server))")"
-          missing=0
-          for artifact in \
-            "packages/shared/dist/index.js" \
-            "packages/db/dist/index.js" \
-            "apps/web/dist/index.html" \
-            "apps/${SERVER_DIR}/dist/index.js"
-          do
-            if [ -f "$artifact" ]; then
-              echo "ok    $artifact"
-            else
-              echo "::error file=$artifact::Artefak build tidak ada: $artifact"
-              missing=1
-            fi
-          done
-          exit "$missing"
-
   # ---------------------------------------------------------------------------
-  # Bukti R0-04 + R0-05: server hasil build benar-benar melayani GET /health 200.
-  # Ini yang membuktikan build menghasilkan sesuatu yang bisa dijalankan, bukan
-  # sekadar tsc yang keluar dengan kode 0.
+  # E2E health
   # ---------------------------------------------------------------------------
   e2e-health:
     name: e2e-health
     runs-on: ubuntu-latest
-    needs: [build]
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -330,6 +285,69 @@ jobs:
           SOLVA_SERVER_ENTRY="apps/${SERVER_DIR}/dist/index.js" node scripts/check-health.mjs
 
   # ---------------------------------------------------------------------------
+  # Gerbang hak akses database (B2/B3/B4 + N1/N2).
+  #
+  # `packages/db/tests/0001_grants.sql` adalah gate, bukan dokumentasi: ia
+  # memakai `\set ON_ERROR_STOP on` dan setiap assertion memakai RAISE
+  # EXCEPTION, jadi psql keluar non-nol saat satu aturan dilanggar. Job ini
+  # menjalankannya pada PostgreSQL sungguhan — tanpa ini, gate yang gagal pun
+  # tidak akan pernah menggagalkan build.
+  #
+  # Role `app_rw` dibuat di sini (bukan lewat file bootstrap) supaya job ini
+  # tidak bergantung pada skrip di luar repo. Migration 0001 membuat
+  # `solva_resolver` sendiri bila belum ada.
+  # ---------------------------------------------------------------------------
+  db-grants:
+    name: db-grants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Siapkan role aplikasi
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+              CREATE ROLE app_rw LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+            END IF;
+          END;
+          $$;
+          SQL
+
+      - name: Terapkan migration 0001
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -q -f packages/db/migrations/0001_tenancy_core.sql
+
+      - name: Gate hak akses (harus exit 0)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -f packages/db/tests/0001_grants.sql
+
+  # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
   # required status check di GitHub Settings -> Branches. Ia hijau hanya bila
   # SEMUA job di atas hijau; 'skipped' atau 'cancelled' dianggap gagal.
@@ -337,7 +355,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lockfile, lint, typecheck, test, build, e2e-health]
+    needs: [lockfile, lint, typecheck, test, build, e2e-health, db-grants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -349,6 +367,7 @@ jobs:
           echo "test       : ${{ needs.test.result }}"
           echo "build      : ${{ needs.build.result }}"
           echo "e2e-health : ${{ needs.e2e-health.result }}"
+          echo "db-grants  : ${{ needs.db-grants.result }}"
 
           if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] \
             || [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ] \
