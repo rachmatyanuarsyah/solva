@@ -52,8 +52,8 @@ ADR-0030 · Verifikasi: baca implementasi; test konkurensi (dua request paralel)
 **14. Semua nominal uang dan quantity adalah `string`/`NUMERIC`, tidak pernah `number`/`float`/`double`/`real`.**
 ADR-011 · Verifikasi: `grep -rn "float\|double\|real" packages/db/src/schema/` kosong untuk kolom bisnis; `pnpm lint:schema` L-6 hijau; `grep -rn ": number" apps/api/src/` pada field nominal = tolak.
 
-**15. Outbox ditulis di dalam transaksi domain yang sama; tidak ada event yang ditulis setelah commit.**
-ADR-0030, `04-kontrak-event.md` §2 · Verifikasi: `grep -rn "outbox" apps/api/src/` — setiap insert outbox harus berada di dalam `db.transaction(...)` yang sama dengan perubahan domain; test E-01 lulus (rollback → tidak ada baris outbox).
+**15. Outbox ditulis di dalam transaksi domain yang sama; tidak ada event yang ditulis setelah commit; `recorded_at >= occurred_at` ditegakkan `CHECK`.**
+ADR-0030, `04-kontrak-event.md` §2, `01-erd-fisik-r0.md` §4.6 (E-07) · Verifikasi: `grep -rn "outbox" apps/api/src/` — setiap insert outbox harus berada di dalam `db.transaction(...)` yang sama dengan perubahan domain; test E-01 lulus (rollback → tidak ada baris outbox); `grep -n "recorded_after_occurred" packages/db/migrations/` harus ada (di `0002`, bukan `0001`).
 
 ## D. Event
 
@@ -68,8 +68,8 @@ ADR-0030, `04-kontrak-event.md` §2 · Verifikasi: `grep -rn "outbox" apps/api/s
 
 ## E. Schema & proses
 
-**19. Sembilan aturan lint L-1…L-9 wajib hijau; allowlist tabel platform murni harus eksplisit di kode, bukan pola nama.**
-`06-checklist-dor.md` §5 · Verifikasi: `pnpm lint:schema` hijau di CI; baca allowlist di `scripts/` — harus array literal, bukan regex.
+**19. Sepuluh aturan lint L-1…L-10 wajib hijau, dan tiga di antaranya harus bermakna persis seperti kontrak: L-4 = FK terpisah `tenant_id → tenants(id)` untuk `company_id` nullable; L-7 = `UNIQUE (tenant_id, company_id, id)`; L-10 = `created_by` pada daftar tertutup. Allowlist tabel platform murni harus literal di kode, bukan pola nama.**
+`06-checklist-dor.md` §5 · Verifikasi: `pnpm lint:schema` hijau di CI **dan** fixture negatif `packages/db/tests/lint_violations.sql` membuat lint exit 1. Baca implementasi lint: bila L-4 memeriksa kolom `quantity*` atau L-7 memeriksa RLS, itu **salah aturan** — tolak, walaupun CI hijau. Lint harus membaca `pg_constraint`/`pg_index`, bukan teks migration.
 
 **20. Kontrak tidak boleh diubah untuk menyesuaikan kode. Perubahan kontrak = PR terpisah dengan alasan dan dampak consumer; ambiguitas = `doc-defect`, bukan tafsir sendiri.**
 `solva-contract-r0` Aturan 0 · Verifikasi: diff PR — bila menyentuh `docs/contracts/r0/` **dan** kode yang bergantung padanya dalam satu PR, tolak. Bila menyentuh kontrak saja, harus ada alasan tertulis dan tidak boleh ada perubahan isi normatif yang terselubung di antara perubahan status.
@@ -79,3 +79,5 @@ ADR-0030, `04-kontrak-event.md` §2 · Verifikasi: `grep -rn "outbox" apps/api/s
 - **Bentuk final `TaxCalculator`** — belum disetujui Akuntan (N03). Jangan menilai PR atas dasar §4.3 `06-checklist-dor.md`.
 - **Retensi `outbox_events`/`inbox_processed_events`** (DEF-12) — masih terbuka, menunggu PM/Owner.
 - **Keputusan DEF-01, DEF-04, DEF-09, DEF-14, DEF-15, DEF-16, DEF-17** — masih terbuka; jangan menolak PR karena tidak memenuhinya, tetapi jangan pula menganggapnya selesai.
+- **`created_by` pada tabel yang sudah berisi data** — bentuk akhirnya (backfill vs tetap `NULL`-able) diputuskan N05/N06. Jangan menolak PR karena kolom itu belum `NOT NULL`; **tetapi** jangan menyatakan L-10 lulus bila kolomnya tidak ada sama sekali.
+- **Redis/BullMQ** — ADR-007 hanya "Diterima sebagian"; rendering storefront digantikan ADR-015. Jangan menolak PR karena belum ada `bullmq` di `package.json`.
