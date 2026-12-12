@@ -82,10 +82,13 @@ const rows = await withTenantContext(pool, { tenantId, companyId }, (tx) =>
   melempar error.
 - Tanpa konteks, RLS **fail-closed**: 0 baris, bukan error.
 - `companyId` **tidak** divalidasi milik tenant di sini — RLS-lah yang menolak.
+  Menambah pemeriksaan aplikasi akan menciptakan jalur kedua yang bisa berbeda
+  dari policy.
 
 `withoutTenantContext` ada untuk jalur platform (provisioning, resolver domain,
 job lintas tenant). Ia **tidak** melewati RLS — query ke tabel tenant-scoped
-tetap 0 baris.
+tetap 0 baris. Fungsinya membuat niat "tanpa konteks" eksplisit dan bisa dicari
+di code review.
 
 ## Tiga role database
 

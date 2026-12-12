@@ -51,9 +51,27 @@ export const FIXTURES = {
   ],
 
   companies: [
-    { key: 'a1', id: id('company:a1'), tenant: 'a', legalName: 'PT Demo Alpha Satu', displayName: 'Alpha Satu' },
-    { key: 'a2', id: id('company:a2'), tenant: 'a', legalName: 'PT Demo Alpha Dua', displayName: 'Alpha Dua' },
-    { key: 'b1', id: id('company:b1'), tenant: 'b', legalName: 'PT Demo Beta Satu', displayName: 'Beta Satu' },
+    {
+      key: 'a1',
+      id: id('company:a1'),
+      tenant: 'a',
+      legalName: 'PT Demo Alpha Satu',
+      displayName: 'Alpha Satu',
+    },
+    {
+      key: 'a2',
+      id: id('company:a2'),
+      tenant: 'a',
+      legalName: 'PT Demo Alpha Dua',
+      displayName: 'Alpha Dua',
+    },
+    {
+      key: 'b1',
+      id: id('company:b1'),
+      tenant: 'b',
+      legalName: 'PT Demo Beta Satu',
+      displayName: 'Beta Satu',
+    },
   ],
 
   channels: [
@@ -63,9 +81,27 @@ export const FIXTURES = {
   ],
 
   storefronts: [
-    { key: 'a1-main', id: id('storefront:a1:main'), company: 'a1', channel: 'a1-web', name: 'Alpha Satu Store' },
-    { key: 'a2-main', id: id('storefront:a2:main'), company: 'a2', channel: 'a2-web', name: 'Alpha Dua Store' },
-    { key: 'b1-main', id: id('storefront:b1:main'), company: 'b1', channel: 'b1-web', name: 'Beta Satu Store' },
+    {
+      key: 'a1-main',
+      id: id('storefront:a1:main'),
+      company: 'a1',
+      channel: 'a1-web',
+      name: 'Alpha Satu Store',
+    },
+    {
+      key: 'a2-main',
+      id: id('storefront:a2:main'),
+      company: 'a2',
+      channel: 'a2-web',
+      name: 'Alpha Dua Store',
+    },
+    {
+      key: 'b1-main',
+      id: id('storefront:b1:main'),
+      company: 'b1',
+      channel: 'b1-web',
+      name: 'Beta Satu Store',
+    },
   ],
 
   domains: [
@@ -75,9 +111,24 @@ export const FIXTURES = {
   ],
 
   users: [
-    { key: 'owner-a', id: id('user:owner-a'), email: 'owner.alpha@example.test', name: 'Demo Owner Alpha' },
-    { key: 'staff-a', id: id('user:staff-a'), email: 'staff.alpha@example.test', name: 'Demo Staff Alpha' },
-    { key: 'owner-b', id: id('user:owner-b'), email: 'owner.beta@example.test', name: 'Demo Owner Beta' },
+    {
+      key: 'owner-a',
+      id: id('user:owner-a'),
+      email: 'owner.alpha@example.test',
+      name: 'Demo Owner Alpha',
+    },
+    {
+      key: 'staff-a',
+      id: id('user:staff-a'),
+      email: 'staff.alpha@example.test',
+      name: 'Demo Staff Alpha',
+    },
+    {
+      key: 'owner-b',
+      id: id('user:owner-b'),
+      email: 'owner.beta@example.test',
+      name: 'Demo Owner Beta',
+    },
   ],
 
   roles: [
@@ -87,9 +138,24 @@ export const FIXTURES = {
   ],
 
   permissions: [
-    { key: 'tenant.company.read', category: 'tenancy', description: 'Baca data company', platformOnly: false },
-    { key: 'tenant.company.manage', category: 'tenancy', description: 'Kelola data company', platformOnly: false },
-    { key: 'platform.tenant.provision', category: 'platform', description: 'Provision tenant baru', platformOnly: true },
+    {
+      key: 'tenant.company.read',
+      category: 'tenancy',
+      description: 'Baca data company',
+      platformOnly: false,
+    },
+    {
+      key: 'tenant.company.manage',
+      category: 'tenancy',
+      description: 'Kelola data company',
+      platformOnly: false,
+    },
+    {
+      key: 'platform.tenant.provision',
+      category: 'platform',
+      description: 'Provision tenant baru',
+      platformOnly: true,
+    },
   ],
 
   modules: [
@@ -99,7 +165,12 @@ export const FIXTURES = {
 
   parameters: [
     { key: 'tax.default_rate', scope: 'COMPANY', valueType: 'DECIMAL', defaultValue: { v: 0.11 } },
-    { key: 'checkout.guest_allowed', scope: 'TENANT', valueType: 'BOOLEAN', defaultValue: { v: true } },
+    {
+      key: 'checkout.guest_allowed',
+      scope: 'TENANT',
+      valueType: 'BOOLEAN',
+      defaultValue: { v: true },
+    },
   ],
 } as const;
 
@@ -239,7 +310,12 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
       `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
        VALUES ($1,$2,$3,$4,'ACTIVE')
        ON CONFLICT (id) DO NOTHING`,
-      [id(`company-membership:${m.company}:${m.user}`), tenantId(co.tenant), co.id, user(m.user).id],
+      [
+        id(`company-membership:${m.company}:${m.user}`),
+        tenantId(co.tenant),
+        co.id,
+        user(m.user).id,
+      ],
     );
     summary.memberships += r.rowCount ?? 0;
   }
@@ -280,7 +356,13 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
       `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
        VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`role-permission:${rp.role}:${rp.permission}`), tenantId(ro.tenant), ro.id, rp.permission, rp.scope],
+      [
+        id(`role-permission:${rp.role}:${rp.permission}`),
+        tenantId(ro.tenant),
+        ro.id,
+        rp.permission,
+        rp.scope,
+      ],
     );
   }
 
@@ -363,7 +445,13 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
       `INSERT INTO config_parameters (id, tenant_id, company_id, parameter_key, value)
        VALUES ($1,$2,$3,$4,$5::jsonb)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`parameter-value:${pv.key}`), tId, co?.id ?? null, pv.parameter, JSON.stringify(pv.value)],
+      [
+        id(`parameter-value:${pv.key}`),
+        tId,
+        co?.id ?? null,
+        pv.parameter,
+        JSON.stringify(pv.value),
+      ],
     );
     summary.parameters += r.rowCount ?? 0;
   }
