@@ -285,13 +285,22 @@ jobs:
           SOLVA_SERVER_ENTRY="apps/${SERVER_DIR}/dist/index.js" node scripts/check-health.mjs
 
   # ---------------------------------------------------------------------------
-  # Gerbang hak akses database (B2/B3/B4 + N1/N2).
+  # Gerbang database (B2/B3/B4 + N1/N2 + constraint/trigger + RLS).
   #
-  # `packages/db/tests/0001_grants.sql` adalah gate, bukan dokumentasi: ia
-  # memakai `\set ON_ERROR_STOP on` dan setiap assertion memakai RAISE
-  # EXCEPTION, jadi psql keluar non-nol saat satu aturan dilanggar. Job ini
-  # menjalankannya pada PostgreSQL sungguhan — tanpa ini, gate yang gagal pun
-  # tidak akan pernah menggagalkan build.
+  # Tiga file di `packages/db/tests/` adalah GATE, bukan dokumentasi: masing-masing
+  # memakai `\set ON_ERROR_STOP on` dan setiap assertion memakai RAISE EXCEPTION,
+  # jadi psql keluar non-nol saat satu aturan dilanggar. Job ini menjalankannya
+  # pada PostgreSQL sungguhan — tanpa ini, gate yang gagal pun tidak akan pernah
+  # menggagalkan build.
+  #
+  #   0001_grants.sql    hak akses role aplikasi (B2/B3/B4 + N1/N2)
+  #   0001_negative.sql  constraint, trigger append-only, FK komposit, resolver
+  #   0001_rls.sql       isolasi tenant/company sebagai app_rw (FORCE RLS)
+  #
+  # Setiap gate dijalankan pada DATABASE SENDIRI yang baru dibuat. Ketiganya
+  # men-seed fixture dengan id yang sama, jadi menjalankannya berurutan pada satu
+  # database akan saling menabrak; database terpisah membuat tiap gate
+  # deterministik dan independen.
   #
   # Role `app_rw` dibuat di sini (bukan lewat file bootstrap) supaya job ini
   # tidak bergantung pada skrip di luar repo. Migration 0001 membuat
@@ -300,7 +309,7 @@ jobs:
   db-grants:
     name: db-grants
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:15
@@ -337,15 +346,29 @@ jobs:
           $$;
           SQL
 
-      - name: Terapkan migration 0001
+      - name: Gate hak akses (0001_grants.sql)
         run: |
           set -eu
-          psql -v ON_ERROR_STOP=1 -q -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_grants'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_grants'
+          psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_grants -f packages/db/tests/0001_grants.sql
 
-      - name: Gate hak akses (harus exit 0)
+      - name: Gate uji negatif (0001_negative.sql)
         run: |
           set -eu
-          psql -v ON_ERROR_STOP=1 -f packages/db/tests/0001_grants.sql
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_negative'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_negative'
+          psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_negative -f packages/db/tests/0001_negative.sql
+
+      - name: Gate isolasi RLS (0001_rls.sql)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_rls'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_rls'
+          psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
 
   # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
