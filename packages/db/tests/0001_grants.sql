@@ -19,7 +19,8 @@
 --   G1..G5  app_rw DITOLAK (B3/B4)
 --   G6..G9  app_rw DIIZINKAN (baca platform, baca users, resolver, fail-closed)
 --   G10     app_rw BISA menulis tabel bisnis (companies) — butuh fixture tenant
---   S1      solva_resolver TIDAK menjadi anggota role mana pun (pg_auth_members)
+--   S1      TIDAK ADA role yang menjadi anggota solva_resolver (pg_auth_members
+--           roleid = solva_resolver) — tidak ada yang boleh SET ROLE jadi resolver
 --   S2      bentuk role: solva_resolver tepat satu baris NOLOGIN + BYPASSRLS,
 --           app_rw tepat satu baris NOBYPASSRLS
 --   S3      N1/N2: app_rw TIDAK memegang INSERT/UPDATE/DELETE pada
@@ -56,10 +57,13 @@ ON CONFLICT (id) DO NOTHING;
 -- Lint schema ditunda ke R0-07, jadi invariant role ditegakkan di gate SQL ini:
 -- murni query katalog, dijalankan sebagai role privileged di job `db-grants`.
 --
--- S1: `solva_resolver` TIDAK BOLEH menjadi anggota role mana pun. Ia pemilik
---     fungsi SECURITY DEFINER dan BYPASSRLS; bila ia mewarisi role lain, hak
---     role itu ikut terbawa ke dalam fungsi — jalur eskalasi yang tidak
---     terlihat di definisi fungsi.
+-- S1: TIDAK BOLEH ADA role yang menjadi anggota `solva_resolver`
+--     (`pg_auth_members.roleid = solva_resolver`). `solva_resolver` pemilik
+--     fungsi SECURITY DEFINER dan memegang BYPASSRLS; bila role lain menjadi
+--     anggotanya, role itu bisa `SET ROLE solva_resolver` dan mewarisi
+--     BYPASSRLS — jalur eskalasi yang tidak terlihat di definisi fungsi.
+--     Perhatikan arahnya: `roleid` = role yang DIBERIKAN, `member` = penerima.
+--     Yang dilarang adalah roleid = solva_resolver, bukan member = solva_resolver.
 -- S2: bentuk role harus persis: `solva_resolver` TEPAT SATU baris dengan
 --     rolcanlogin = false DAN rolbypassrls = true; `app_rw` TEPAT SATU baris
 --     dengan rolbypassrls = false.
@@ -77,6 +81,7 @@ DECLARE
 BEGIN
   -- S1: keanggotaan role. `to_regrole` dipakai agar role yang tidak ada
   -- menghasilkan pesan gate yang jelas, bukan error cast yang membingungkan.
+  -- Arah yang diperiksa: roleid (role yang diberikan) = solva_resolver.
   IF to_regrole('solva_resolver') IS NULL THEN
     RAISE EXCEPTION 'S1 GAGAL: role solva_resolver tidak ada (migration 0001 harus membuatnya)';
   END IF;
@@ -85,9 +90,9 @@ BEGIN
     FROM pg_auth_members
    WHERE roleid = to_regrole('solva_resolver');
   IF n <> 0 THEN
-    RAISE EXCEPTION 'S1 GAGAL: solva_resolver menjadi anggota % role (harus 0 — BYPASSRLS tidak boleh diwariskan)', n;
+    RAISE EXCEPTION 'S1 GAGAL: ada % role yang menjadi anggota solva_resolver (harus 0 — BYPASSRLS tidak boleh diwariskan lewat SET ROLE)', n;
   END IF;
-  RAISE NOTICE 'OK  S1 solva_resolver bukan anggota role mana pun';
+  RAISE NOTICE 'OK  S1 tidak ada role yang menjadi anggota solva_resolver';
 
   -- S2a: solva_resolver — tepat satu baris, NOLOGIN, BYPASSRLS.
   SELECT count(*) INTO n FROM pg_roles WHERE rolname = 'solva_resolver';
