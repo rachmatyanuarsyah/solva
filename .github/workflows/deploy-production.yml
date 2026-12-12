@@ -1,0 +1,73 @@
+name: Deploy Production
+
+# Deploy production — N07 (R0-04 lanjutan).
+#
+# Kontrak:
+#   - HANYA `workflow_dispatch`: tidak ada jalur otomatis dari push/CI.
+#   - Memakai `environment: production`. Required reviewer pada environment itu
+#     adalah gerbang approval manusia; tanpa approval, job tidak berjalan.
+#   - TIDAK memegang secret. Langkah deploy adalah PLACEHOLDER yang gagal-
+#     tertutup dan hanya melaporkan prasyarat.
+#
+# Guardrail §12.7: agen AI DILARANG men-deploy production, menjalankan migrasi
+# destruktif, atau memegang kredensial production. Workflow ini disiapkan agar
+# manusia punya jalur yang aman — bukan agar agen bisa memicunya.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Tag image yang akan di-deploy (mis. sha commit yang sudah lolos CI)'
+        required: true
+        type: string
+      confirm:
+        description: 'Ketik DEPLOY-PRODUCTION untuk mengonfirmasi'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-production:
+    name: deploy-production
+    # Gerbang kedua di samping required reviewer: konfirmasi eksplisit.
+    if: github.event.inputs.confirm == 'DEPLOY-PRODUCTION'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ringkas permintaan
+        run: |
+          echo "image_tag : ${{ github.event.inputs.image_tag }}"
+          echo "actor     : ${{ github.actor }}"
+          echo "ref       : ${{ github.ref }}"
+
+      - name: Deploy production (PLACEHOLDER — butuh manusia)
+        run: |
+          cat <<'MSG'
+          ::warning::Deploy production BELUM diotomasi. Langkah ini sengaja tidak
+          melakukan apa pun selain melaporkan prasyarat yang belum ada.
+
+          Yang dibutuhkan sebelum deploy production bisa dijalankan:
+            1. Environment `production` dibuat dengan required reviewer (minimal
+               satu manusia yang bukan pemilik commit).
+            2. Kredensial production disimpan sebagai GitHub Environment secret
+               pada environment `production` — oleh manusia, bukan agen.
+            3. Langkah deploy nyata: tarik image, migrasi forward-only
+               (expand/contract), restart layanan, health check, dan rollback
+               ke image sebelumnya bila health check gagal.
+            4. Checklist rilis + approval manusia (docs/deployment.md §13.4).
+
+          Guardrail §12.7: agen AI tidak men-deploy production dan tidak
+          memegang kredensial production.
+          MSG
+          echo "Tidak ada deploy yang dijalankan oleh workflow ini."
