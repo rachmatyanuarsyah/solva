@@ -913,7 +913,18 @@ GRANT SELECT ON storefront_domains, storefronts, companies, tenants TO solva_res
 ALTER FUNCTION resolve_storefront_by_host(text) OWNER TO solva_resolver;
 
 REVOKE ALL ON FUNCTION resolve_storefront_by_host(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
+
+-- B2: grant EXECUTE dibungkus guard yang sama dengan blok grant role aplikasi
+-- di §9. Tanpa guard ini migration gagal pada database bersih yang belum
+-- menjalankan bootstrap role (packages/db/scripts/bootstrap-roles.sql), karena
+-- `GRANT ... TO app_rw` melempar "role app_rw does not exist".
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+    GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
+  END IF;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 9. Hak akses role aplikasi
@@ -921,12 +932,73 @@ GRANT EXECUTE ON FUNCTION resolve_storefront_by_host(text) TO app_rw;
 -- Migration dijalankan role migrasi privileged (pemilik tabel). Role aplikasi
 -- `app_rw` TIDAK memiliki tabel dan TIDAK memiliki BYPASSRLS: ia hanya bisa
 -- melihat baris yang lolos policy. Ini bentuk produksi yang dituju.
+--
+-- B3 — tabel platform TIDAK punya RLS. Memberi app_rw INSERT/UPDATE/DELETE di
+-- sana adalah jalur eskalasi privilege: koneksi aplikasi bisa menulis
+-- `platform_role_assignments` dan memberi dirinya platform role. Karena itu
+-- tabel platform hanya mendapat SELECT, tidak pernah tulis.
+--
+-- B4 — `user_credentials` (password_hash) dan `mfa_recovery_codes` (code_hash)
+-- tidak punya tenant_id dan tidak punya RLS. Satu SELECT tanpa WHERE membocorkan
+-- hash password dan recovery code SELURUH tenant, jadi app_rw tidak diberi akses
+-- sama sekali ke keduanya. Verifikasi kredensial harus lewat jalur terpisah
+-- (role auth khusus atau fungsi SECURITY DEFINER) — lihat catatan di bawah.
+--
+-- `users` bersifat GLOBAL BY DESIGN: satu identitas per `email_normalized`
+-- lintas tenant, tanpa tenant_id, tanpa RLS. app_rw memang dapat membaca baris
+-- user milik tenant lain (email_normalized, display_name, status). Ini
+-- konsekuensi yang DITERIMA secara sadar: identitas adalah entitas platform,
+-- bukan milik tenant, dan pemisahan data bisnis tetap ditegakkan RLS pada tabel
+-- yang punya tenant_id. Kode aplikasi wajib tidak mengekspos kolom `users`
+-- lintas tenant ke pengguna; kontrolnya ada di lapisan aplikasi, bukan RLS.
 DO $$
+DECLARE
+  platform_tables text[] := ARRAY[
+    'platform_roles',
+    'platform_role_assignments',
+    'permissions',
+    'plans',
+    'module_definitions',
+    'config_parameter_definitions'
+  ];
+  sensitive_tables text[] := ARRAY[
+    'user_credentials',
+    'mfa_recovery_codes'
+  ];
+  t text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
     GRANT USAGE ON SCHEMA public TO app_rw;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_rw;
+
+    -- Baca: semua tabel. RLS tetap menyaring baris pada tabel tenant-scoped.
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_rw;
+
+    -- B4: cabut total akses ke tabel berisi hash kredensial.
+    FOREACH t IN ARRAY sensitive_tables LOOP
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM app_rw', t);
+    END LOOP;
+
+    -- B3: tulis hanya pada tabel non-platform dan non-sensitif.
+    FOR t IN
+      SELECT c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relkind = 'r'
+         AND c.relname <> ALL (platform_tables)
+         AND c.relname <> ALL (sensitive_tables)
+    LOOP
+      EXECUTE format('GRANT INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw;
   END IF;
 END;
 $$;
+
+-- Catatan tindak lanjut (R1): karena app_rw tidak lagi bisa membaca
+-- `user_credentials.password_hash` maupun `mfa_recovery_codes.code_hash`,
+-- verifikasi login/MFA wajib dipindah ke jalur privileged tersendiri —
+-- role `app_auth` (LOGIN, hanya SELECT pada dua tabel itu) atau fungsi
+-- SECURITY DEFINER milik `solva_resolver`. Jangan mengembalikan grant SELECT
+-- penuh ke app_rw untuk "membetulkan" login.
