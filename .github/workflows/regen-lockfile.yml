@@ -2,9 +2,18 @@ name: regen-lockfile (temporary)
 
 # Workflow sementara untuk regenerasi pnpm-lock.yaml pada runner asli.
 # Dihapus setelah lockfile ter-commit. Tidak untuk di-merge.
+#
+# Pemicu `push` (bukan workflow_dispatch) karena workflow_dispatch hanya
+# tersedia bila workflow sudah ada di branch default. Push yang menambahkan
+# file ini sendiri akan menjalankannya.
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [r0-06-migration-0001]
+    paths:
+      - 'pnpm-lock.yaml'
+      - '**/package.json'
+      - '.github/workflows/regen-lockfile.yml'
 
 permissions:
   contents: write
@@ -55,5 +64,5 @@ jobs:
           git config user.name "solva-ci-bot"
           git config user.email "ci-bot@users.noreply.github.com"
           git add pnpm-lock.yaml
-          git commit -m "fix(db): sinkronkan pnpm-lock.yaml dengan packages/db (tsx ^4.19.2)"
+          git commit -m "fix(db): sinkronkan pnpm-lock.yaml dengan packages/db (tsx ^4.19.2) [skip regen]"
           git push origin HEAD:r0-06-migration-0001
