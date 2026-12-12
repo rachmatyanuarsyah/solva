@@ -8,7 +8,6 @@
  */
 import { sql } from 'drizzle-orm';
 import {
-  bigint,
   check,
   foreignKey,
   index,
@@ -21,9 +20,9 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { createdAt, updatedAt } from './_columns';
-import { tenants } from './platform';
-import { companies } from './organization';
+import { createdAt, updatedAt } from './_columns.js';
+import { tenants } from './platform.js';
+import { companies } from './organization.js';
 
 export const outboxEvents = pgTable(
   'outbox_events',
@@ -36,7 +35,9 @@ export const outboxEvents = pgTable(
     aggregateType: text('aggregate_type').notNull(),
     aggregateId: uuid('aggregate_id').notNull(),
     payload: jsonb('payload').notNull(),
-    headers: jsonb('headers').notNull().default(sql`'{}'::jsonb`),
+    headers: jsonb('headers')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
     publishedAt: timestamp('published_at', { withTimezone: true }),
@@ -58,7 +59,10 @@ export const outboxEvents = pgTable(
     index('outbox_events_aggregate_idx').on(t.aggregateType, t.aggregateId),
     check('outbox_events_version_ck', sql`${t.eventVersion} >= 1`),
     check('outbox_events_attempt_ck', sql`${t.attemptCount} >= 0`),
-    check('outbox_events_status_ck', sql`${t.status} IN ('PENDING','PUBLISHED','FAILED','DEAD_LETTER')`),
+    check(
+      'outbox_events_status_ck',
+      sql`${t.status} IN ('PENDING','PUBLISHED','FAILED','DEAD_LETTER')`,
+    ),
   ],
 );
 
@@ -108,7 +112,10 @@ export const idempotencyRecords = pgTable(
     }),
     unique('idempotency_records_uq').on(t.tenantId, t.operation, t.idempotencyKey),
     index('idempotency_records_expiry_idx').on(t.expiresAt),
-    check('idempotency_records_status_ck', sql`${t.status} IN ('IN_PROGRESS','COMPLETED','FAILED')`),
+    check(
+      'idempotency_records_status_ck',
+      sql`${t.status} IN ('IN_PROGRESS','COMPLETED','FAILED')`,
+    ),
   ],
 );
 
@@ -126,7 +133,10 @@ export const auditLogs = pgTable(
     resourceId: uuid('resource_id'),
     beforeSnapshot: jsonb('before_snapshot'),
     afterSnapshot: jsonb('after_snapshot'),
-    flags: text('flags').array().notNull().default(sql`'{}'::text[]`),
+    flags: text('flags')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     ipHash: text('ip_hash'),
     userAgentHash: text('user_agent_hash'),
     correlationId: uuid('correlation_id').notNull(),
@@ -139,7 +149,10 @@ export const auditLogs = pgTable(
       foreignColumns: [companies.tenantId, companies.id],
     }),
     index('audit_logs_tenant_time_idx').on(t.tenantId, t.createdAt),
-    check('audit_logs_actor_type_ck', sql`${t.actorType} IN ('USER','SYSTEM','PLATFORM_OPERATOR','CUSTOMER')`),
+    check(
+      'audit_logs_actor_type_ck',
+      sql`${t.actorType} IN ('USER','SYSTEM','PLATFORM_OPERATOR','CUSTOMER')`,
+    ),
   ],
 );
 
@@ -155,7 +168,9 @@ export const jobRuns = pgTable(
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     attempt: smallint('attempt').notNull().default(1),
-    detail: jsonb('detail').notNull().default(sql`'{}'::jsonb`),
+    detail: jsonb('detail')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
