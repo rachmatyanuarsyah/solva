@@ -134,19 +134,15 @@ test('isolasi tenant: tenant B hanya melihat company miliknya', async () => {
 });
 
 test('isolasi company: company_id tenant lain menghasilkan 0 baris', async () => {
-  const rows = await withTenantContext(
-    pool,
-    { tenantId: TENANT_A, companyId: COMPANY_B1 },
-    (tx) => tx.query('SELECT id FROM storefronts'),
+  const rows = await withTenantContext(pool, { tenantId: TENANT_A, companyId: COMPANY_B1 }, (tx) =>
+    tx.query('SELECT id FROM storefronts'),
   );
   assert.equal(rows.rowCount, 0);
 });
 
 test('isolasi company: company_id sendiri menghasilkan baris', async () => {
-  const rows = await withTenantContext(
-    pool,
-    { tenantId: TENANT_A, companyId: COMPANY_A1 },
-    (tx) => tx.query('SELECT id FROM storefronts'),
+  const rows = await withTenantContext(pool, { tenantId: TENANT_A, companyId: COMPANY_A1 }, (tx) =>
+    tx.query('SELECT id FROM storefronts'),
   );
   assert.equal(rows.rowCount, 1);
   assert.equal(rows.rows[0].id, STOREFRONT_A1);
@@ -197,10 +193,8 @@ test('konteks di-reset walau callback melempar error', async () => {
 });
 
 test('currentTenantContext membaca konteks aktif', async () => {
-  const ctx = await withTenantContext(
-    pool,
-    { tenantId: TENANT_A, companyId: COMPANY_A1 },
-    (tx) => currentTenantContext(tx),
+  const ctx = await withTenantContext(pool, { tenantId: TENANT_A, companyId: COMPANY_A1 }, (tx) =>
+    currentTenantContext(tx),
   );
   assert.deepEqual(ctx, { tenantId: TENANT_A, companyId: COMPANY_A1 });
 });
