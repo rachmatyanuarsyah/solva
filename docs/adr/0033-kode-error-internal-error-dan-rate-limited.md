@@ -3,7 +3,7 @@
 > Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: keputusan ADR-0033
 
 ## Status
-Diusulkan (2026-12-11). Menunggu persetujuan Backend Architect.
+**Diterima (2026-12-13).** Disahkan Principal Architect pada N01 (R0-02). `INTERNAL_ERROR` (500) dan `RATE_LIMITED` (429) resmi masuk daftar kode error kontrak `03-kontrak-trpc.md` §5.
 
 ## Konteks
 
