@@ -10,7 +10,7 @@ Schema, migration, RLS, dan fixture sintetis untuk Solva.
 | `migrations/0001_tenancy_core.sql` | Migration 0001 — DDL + trigger + RLS + resolver |
 | `src/tenant-context.ts` | `withTenantContext` / `withoutTenantContext` |
 | `src/seed.ts` | Fixture sintetis idempotent (R0-22) |
-| `scripts/schema-lint.mjs` | Schema lint L-1…L-9 (R0-07) |
+| `scripts/schema-lint.mjs` | Schema lint L-1…L-9 + S1/S2 (R0-07) |
 | `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
 | `tests/` | Uji negatif DB, uji RLS, fixture pelanggaran lint |
 
@@ -80,6 +80,25 @@ untuk "membetulkan" login.
 role `NOLOGIN BYPASSRLS` — tidak ada yang bisa login sebagai role itu, jadi ia
 bukan jalur koneksi yang bisa lupa diaudit, melainkan properti owner fungsi.
 
+### `solva_resolver` — batas yang mengikat
+
+ADR-0034 (Diterima 2026-12-12) membedakan tegas **role koneksi `BYPASSRLS`
+(ditolak)** dari **role owner fungsi `NOLOGIN BYPASSRLS` (diterima)**. Penerimaan
+itu bergantung pada tiga syarat:
+
+1. `solva_resolver` memiliki **tepat satu** fungsi: `resolve_storefront_by_host(text)`.
+2. Setiap `SECURITY DEFINER` tambahan **wajib lewat ADR baru**.
+3. **Dilarang `GRANT solva_resolver TO <role apa pun>`.** `GRANT` role membuat
+   penerimanya bisa `SET ROLE solva_resolver`, dan itu mengubah role owner fungsi
+   menjadi jalur koneksi — persis yang ditolak ADR-0034.
+
+Syarat 1–3 ditegakkan schema lint (R0-07), bukan hanya review:
+
+| Aturan | Gagal bila |
+|---|---|
+| **S1** | ada baris `pg_auth_members` dengan `roleid = 'solva_resolver'::regrole` — ada role lain yang bisa `SET ROLE` menjadi resolver |
+| **S2** | `solva_resolver` tidak `rolcanlogin = false` atau tidak `rolbypassrls = true`; atau `app_rw` `rolbypassrls = true` |
+
 ## Konteks tenant
 
 ```ts
@@ -110,8 +129,11 @@ const rows = await withTenantContext(pool, { tenantId, companyId }, (tx) =>
 | L-7 | tabel tenant-scoped tanpa RLS aktif + FORCE + policy |
 | L-8 | kolom `status` tanpa `CHECK (status IN (...))` |
 | L-9 | PK bukan `uuid` (kecuali ledger berurutan) |
+| S1 | ada `GRANT solva_resolver TO <role>` (baris `pg_auth_members` dengan `roleid = solva_resolver`) |
+| S2 | `solva_resolver` bukan `NOLOGIN BYPASSRLS`, atau `app_rw` ber-`BYPASSRLS` |
 
-L-1…L-5 berasal dari `docs/data-model.md` §9.8; L-6…L-9 dari invariant ERD §6–§7.
+L-1…L-5 berasal dari `docs/data-model.md` §9.8; L-6…L-9 dari invariant ERD §6–§7;
+S1/S2 dari ADR-0034 §"Assertion lint".
 
 ## Guardrail 12.7
 
