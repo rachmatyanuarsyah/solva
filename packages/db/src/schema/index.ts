@@ -11,10 +11,10 @@
  *  - trigger append-only, scope guard, fiscal-year lock
  *  - RLS policy + fungsi resolver `resolve_storefront_by_host`
  */
-export * from './_columns';
-export * from './platform';
-export * from './identity';
-export * from './organization';
-export * from './access';
-export * from './configuration';
-export * from './infrastructure';
+export * from './_columns.js';
+export * from './platform.js';
+export * from './identity.js';
+export * from './organization.js';
+export * from './access.js';
+export * from './configuration.js';
+export * from './infrastructure.js';
