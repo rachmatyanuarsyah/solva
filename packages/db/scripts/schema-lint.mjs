@@ -6,19 +6,30 @@
  * adalah schema yang BENAR-BENAR terpasang. Dipakai di CI setelah migration
  * diterapkan ke database sementara.
  *
- * Aturan L-1..L-5 berasal dari docs/data-model.md §9.8 (daftar wajib gagal).
- * Aturan L-6..L-9 berasal dari invariant ERD §6 (trigger) dan §7 (RLS) yang
- * tidak bisa ditegakkan CHECK dan karenanya harus dijaga lint.
- * Aturan S1..S3 menegakkan ADR-0034 (amandemen 2026-12-12): resolver bukan
- * jalur koneksi, `app_rw` tidak melewati RLS, dan hak tulis dicabut dari
- * `tenants`/`users`.
+ * PENOMORAN KANONIK L-1..L-9
+ * --------------------------
+ * Sumber tunggal: docs/contracts/r0/06-checklist-dor.md §5. Sebelum revisi ini
+ * kode memakai penomoran lain (L-4 = kolom quantity, L-7 = RLS, L-8 = status
+ * CHECK, L-9 = PK uuid). Akibatnya "0 pelanggaran" TIDAK membuktikan aturan
+ * kontrak: dua aturan terpenting (L-4 FK tenant, L-7 unique komposit) tidak
+ * pernah diperiksa. Kode sekarang mengikuti kontrak, bukan sebaliknya.
  *
- * S4 adalah assertion UNIVERSAL (bukan lagi "tabel platform saja"): setiap
- * tabel yang WRITABLE oleh `app_rw` wajib punya `tenant_id` + RLS aktif +
- * FORCE + policy, ATAU terdaftar eksplisit di WRITABLE_WITHOUT_TENANT_ALLOWED
- * beserta alasannya. Ini menutup kelas risiko yang dulu hanya ditutup per
- * instance: tabel baru yang lupa diberi `tenant_id`/RLS tidak lagi otomatis
- * mewarisi hak tulis `app_rw` tanpa terdeteksi.
+ *   L-1  Tabel bisnis wajib tenant_id
+ *   L-2  Tabel transaksi wajib company_id
+ *   L-3  FK ke tabel company-scoped wajib komposit
+ *   L-4  Tabel dengan company_id nullable wajib FK terpisah tenant_id → tenants(id)
+ *   L-5  inventory_cost_balances tanpa kolom quantity*
+ *   L-6  Tidak ada float/double/real untuk uang/qty
+ *   L-7  Setiap tabel company-scoped punya UNIQUE (tenant_id, company_id, id)
+ *   L-8  Tabel tanpa tenant_id wajib ada di allowlist EKSPLISIT
+ *   L-9  Setiap tabel ber-tenant_id punya RLS aktif
+ *
+ * Aturan tambahan (bukan L-1..L-9, tidak boleh dipakai untuk mengklaim kontrak):
+ *   A-1  Tabel append-only wajib punya trigger penjaga
+ *   A-2  Tabel ber-RLS wajib FORCE (owner tabel tidak boleh melewati policy)
+ *   C-1  Kolom status wajib punya CHECK berisi daftar nilai
+ *   P-1  PK wajib uuid (kecuali ledger berurutan)
+ *   S1..S4  ADR-0034 (resolver, app_rw, hak tulis)
  *
  * Pemakaian:
  *   DATABASE_URL=postgres://... node scripts/schema-lint.mjs
@@ -37,58 +48,37 @@ const { Client } = pg;
 // ---------------------------------------------------------------------------
 
 /**
- * Tabel platform: milik platform, sah tidak punya tenant_id, dan `app_rw`
- * TIDAK boleh memegang hak tulis apa pun di sini (S4).
+ * L-8 — tabel yang SAH tidak punya `tenant_id`.
  *
- * `tenants` dan `users` SENGAJA TIDAK ada di sini. Keduanya juga global dan
- * juga baca-saja untuk `app_rw`, tetapi menyatukannya dengan tabel platform
- * membuat satu allowlist menanggung dua keputusan berbeda: "boleh tidak punya
- * tenant_id" dan "tidak boleh ditulis". Keduanya punya aturan sendiri (S3),
- * jadi dipisah — lihat GLOBAL_READONLY_TABLES.
+ * Enam entri pertama adalah daftar yang DITETAPKAN kontrak
+ * (06-checklist-dor.md §5). Empat entri berikutnya adalah tabel global yang
+ * memang ada di schema 0001 tetapi TIDAK disebut kontrak; masing-masing diberi
+ * alasan eksplisit di sini dan dilaporkan sebagai doc-defect (lihat laporan
+ * N05), bukan ditambahkan diam-diam.
+ *
+ * Aturan: tabel baru TIDAK boleh lolos hanya karena namanya mirip pola
+ * (`platform_*`, `*_definitions`). Ia harus ditambahkan ke Set ini secara
+ * sadar, beserta alasannya.
  */
-const PLATFORM_TABLES = new Set([
-  'plans',
-  'platform_roles',
-  'platform_role_assignments',
-  'module_definitions',
-  'config_parameter_definitions',
-  'permissions',
-  'user_credentials',
-  'mfa_recovery_codes',
+const NO_TENANT_ID_ALLOWED = new Map([
+  // --- 6 entri kontrak 06-checklist-dor.md §5 ---
+  ['plans', 'katalog paket platform; tidak dimiliki tenant mana pun'],
+  ['tenants', 'akar hierarki; tidak ada tenant_id yang bisa me-scope barisnya'],
+  ['platform_roles', 'katalog role platform; dipakai lintas tenant'],
+  ['module_definitions', 'registry modul; definisi, bukan konfigurasi tenant'],
+  ['config_parameter_definitions', 'registry parameter; definisi, bukan nilai tenant'],
+  ['users', 'identitas global by design: satu baris per email_normalized lintas tenant'],
+
+  // --- 4 entri tambahan: ada di schema, tidak disebut kontrak (doc-defect) ---
+  ['permissions', 'katalog permission global; dirujuk role_permissions lintas tenant'],
+  ['platform_role_assignments', 'pemberian role platform; subjeknya user global, bukan tenant'],
+  ['user_credentials', 'hash kredensial per user global; tidak boleh tenant-scoped'],
+  ['mfa_recovery_codes', 'kode pemulihan per user global; tidak boleh tenant-scoped'],
 ]);
-
-/**
- * Tabel global tanpa `tenant_id` yang BUKAN tabel platform, tetapi juga
- * baca-saja untuk `app_rw` (N1/N2, ADR-0034 amandemen 2026-12-12).
- *
- * `tenants` adalah akar hierarki — tidak ada `tenant_id` yang bisa dipakai
- * me-scope barisnya sebelum tenant itu ditemukan. `users` global by design:
- * satu identitas per `email_normalized` lintas tenant. Keduanya tidak bisa
- * diberi RLS, jadi kontrolnya adalah pencabutan hak tulis (S3).
- */
-const GLOBAL_READONLY_TABLES = new Set(['tenants', 'users']);
-
-/**
- * S4 — allowlist untuk tabel yang WRITABLE oleh `app_rw` tetapi SAH tidak
- * punya `tenant_id` + RLS. Setiap entri WAJIB disertai alasan; daftar kosong
- * berarti "tidak ada pengecualian" — dan itu memang keadaan sekarang: setiap
- * tabel yang boleh ditulis `app_rw` adalah tabel tenant-scoped ber-RLS.
- *
- * JANGAN menambah entri di sini untuk membungkam lint. Menambah tabel ke sini
- * sama dengan menyatakan "tabel ini boleh ditulis lintas tenant tanpa RLS" —
- * keputusan isolasi tenant, bukan keputusan kosmetik.
- */
-const WRITABLE_WITHOUT_TENANT_ALLOWED = new Map([
-  // (kosong) — tidak ada tabel writable yang sah tanpa tenant_id + RLS.
-]);
-
-/** Tabel yang sah tidak punya `tenant_id` (L-1). */
-const NO_TENANT_ID_ALLOWED = new Set([...PLATFORM_TABLES, ...GLOBAL_READONLY_TABLES]);
 
 /** Tabel tenant-scoped yang sah tidak punya company_id (bukan tabel transaksi). */
 const TENANT_ONLY_TABLES = new Set([
-  // `companies` ADALAH tabel company: ia tenant-scoped dan tidak punya company_id.
-  'companies',
+  'companies', // companies ADALAH tabel company
   'tenant_entitlements',
   'tenant_memberships',
   'roles',
@@ -98,7 +88,7 @@ const TENANT_ONLY_TABLES = new Set([
   'inbox_processed_events',
 ]);
 
-/** Tabel transaksi: WAJIB punya company_id. */
+/** L-2 — tabel transaksi: WAJIB punya company_id. */
 const TRANSACTION_TABLES = new Set([
   'company_memberships',
   'branches',
@@ -114,34 +104,10 @@ const TRANSACTION_TABLES = new Set([
   'job_runs',
 ]);
 
-/** Tabel yang WAJIB punya trigger append-only (ERD §6). */
+/** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
 const APPEND_ONLY_TABLES = new Set(['audit_logs', 'outbox_events', 'mfa_recovery_codes']);
 
-/** Tabel yang WAJIB RLS aktif + FORCE (ERD §7). */
-const RLS_REQUIRED_TABLES = new Set([
-  'tenant_entitlements',
-  'companies',
-  'tenant_memberships',
-  'company_memberships',
-  'roles',
-  'role_permissions',
-  'role_assignments',
-  'sessions',
-  'branches',
-  'channels',
-  'storefronts',
-  'storefront_domains',
-  'module_settings',
-  'config_parameters',
-  'document_sequences',
-  'outbox_events',
-  'inbox_processed_events',
-  'idempotency_records',
-  'audit_logs',
-  'job_runs',
-]);
-
-/** Kolom uang: presisi wajib NUMERIC(19,4). */
+/** Kolom uang: presisi wajib NUMERIC. */
 const MONEY_COLUMNS = new Set([
   'total_amount',
   'subtotal',
@@ -179,19 +145,13 @@ const Q = {
      ORDER BY c.relname`,
 
   // pg_attribute, BUKAN information_schema.columns: information_schema hanya
-  // menampilkan kolom tabel yang boleh diakses role yang terhubung. Lint harus
-  // melihat schema apa adanya, termasuk tabel yang baru dibuat role lain.
+  // menampilkan kolom tabel yang boleh diakses role yang terhubung.
   columns: `
     SELECT c.relname AS table_name,
            a.attname AS column_name,
            format_type(a.atttypid, a.atttypmod) AS data_type,
            t.typname AS udt_name,
-           CASE WHEN t.typname = 'numeric' THEN
-             (a.atttypmod - 4) / 65536
-           END AS numeric_precision,
-           CASE WHEN t.typname = 'numeric' THEN
-             (a.atttypmod - 4) % 65536
-           END AS numeric_scale
+           a.attnotnull AS not_null
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -222,6 +182,24 @@ const Q = {
       JOIN pg_class tgt ON tgt.oid = con.confrelid
       JOIN pg_namespace n ON n.oid = src.relnamespace
      WHERE con.contype = 'f' AND n.nspname = 'public'`,
+
+  // L-7 — unique index (termasuk yang lahir dari UNIQUE constraint).
+  uniqueIndexes: `
+    SELECT c.relname AS table_name,
+           i.relname AS index_name,
+           ARRAY(
+             SELECT a.attname
+               FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+               JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+              ORDER BY k.ord
+           ) AS columns
+      FROM pg_index ix
+      JOIN pg_class i ON i.oid = ix.indexrelid
+      JOIN pg_class c ON c.oid = ix.indrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relkind = 'r'
+       AND ix.indisunique`,
 
   triggers: `
     SELECT c.relname AS table_name, t.tgname
@@ -254,17 +232,11 @@ const Q = {
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE con.contype = 'p' AND n.nspname = 'public'`,
 
-  // S1/S2 — atribut role. `pg_roles` TIDAK mencatat keanggotaan role, jadi
-  // S1 butuh pg_auth_members di bawah.
   roles: `
     SELECT rolname, rolcanlogin, rolbypassrls, rolsuper
       FROM pg_roles
      WHERE rolname IN ('solva_resolver', 'app_rw')`,
 
-  // S1 — `roleid` adalah role yang DIBERIKAN, `member` yang menerima. Yang
-  // dilarang adalah roleid = solva_resolver. Subquery dipakai alih-alih
-  // `'solva_resolver'::regrole` supaya query tidak melempar error saat role
-  // belum ada (S2 yang melaporkan role hilang, bukan crash).
   roleMemberships: `
     SELECT m.roleid::regrole::text AS granted_role,
            m.member::regrole::text AS member_role,
@@ -272,9 +244,6 @@ const Q = {
       FROM pg_auth_members m
      WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'solva_resolver')`,
 
-  // S3/S4 — hak efektif `app_rw` per tabel. has_table_privilege menghitung
-  // hak yang diwarisi lewat keanggotaan role, bukan hanya grant langsung.
-  // Query ini HANYA dijalankan bila role app_rw ada (lihat main()).
   tablePrivs: `
     SELECT c.relname AS table_name,
            has_table_privilege('app_rw', c.oid, 'INSERT') AS can_insert,
@@ -298,36 +267,43 @@ function runLint(cat) {
     colsByTable.get(c.table_name).push(c);
   }
   const has = (t, col) => (colsByTable.get(t) ?? []).some((c) => c.column_name === col);
+  const colMeta = (t, col) => (colsByTable.get(t) ?? []).find((c) => c.column_name === col);
   const tableNames = cat.tables.map((t) => t.table_name);
+  const tableMeta = new Map(cat.tables.map((t) => [t.table_name, t]));
 
+  const policiesByTable = new Map();
+  for (const p of cat.policies) {
+    if (!policiesByTable.has(p.table_name)) policiesByTable.set(p.table_name, []);
+    policiesByTable.get(p.table_name).push(p.policyname);
+  }
+
+  const triggersByTable = new Map();
+  for (const t of cat.triggers) {
+    if (!triggersByTable.has(t.table_name)) triggersByTable.set(t.table_name, []);
+    triggersByTable.get(t.table_name).push(t.tgname);
+  }
+
+  // -------------------------------------------------------------------------
   // L-1 — tabel bisnis tanpa tenant_id
+  // -------------------------------------------------------------------------
   for (const t of tableNames) {
     if (NO_TENANT_ID_ALLOWED.has(t)) continue;
     if (!has(t, 'tenant_id')) {
-      add(
-        'L-1',
-        t,
-        'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist platform/global)',
-      );
+      add('L-1', t, 'tabel bisnis tanpa kolom tenant_id (dan tidak ada di allowlist L-8)');
     }
   }
 
+  // -------------------------------------------------------------------------
   // L-2 — tabel transaksi tanpa company_id
+  // -------------------------------------------------------------------------
   for (const t of tableNames) {
     if (NO_TENANT_ID_ALLOWED.has(t) || TENANT_ONLY_TABLES.has(t)) continue;
     if (!has(t, 'company_id')) {
-      add(
-        'L-2',
-        t,
-        'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)',
-      );
+      add('L-2', t, 'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)');
     }
   }
-
-  // L-2 (kontrak daftar) — TRANSACTION_TABLES adalah pernyataan eksplisit
-  // tentang tabel mana yang WAJIB company-scoped. Daftar yang tidak lagi cocok
-  // dengan schema adalah temuan, bukan dokumentasi basi: entri yang hilang
-  // berarti tabelnya di-rename/dihapus tanpa memperbarui lint.
+  // Daftar eksplisit: entri yang hilang dari schema adalah temuan (rename/drop
+  // tanpa memperbarui lint), bukan dokumentasi basi.
   for (const t of TRANSACTION_TABLES) {
     if (!tableNames.includes(t)) continue;
     if (!has(t, 'company_id')) {
@@ -335,7 +311,9 @@ function runLint(cat) {
     }
   }
 
-  // L-3 — FK ke tabel company-scoped wajib komposit (tenant_id, company_id, ...)
+  // -------------------------------------------------------------------------
+  // L-3 — FK ke tabel company-scoped wajib komposit
+  // -------------------------------------------------------------------------
   const companyScoped = new Set(
     tableNames.filter((t) => has(t, 'tenant_id') && has(t, 'company_id')),
   );
@@ -353,20 +331,50 @@ function runLint(cat) {
     }
   }
 
-  // L-4 — kolom quantity* di inventory_cost_balances
+  // -------------------------------------------------------------------------
+  // L-4 — company_id nullable wajib FK terpisah tenant_id → tenants(id)
+  // -------------------------------------------------------------------------
+  // Alasan: FK komposit (tenant_id, company_id) memakai MATCH SIMPLE. Bila
+  // company_id IS NULL, PostgreSQL tidak memeriksa FK sama sekali — termasuk
+  // tidak memeriksa tenant_id. Tanpa FK satu kolom ini, baris dengan tenant_id
+  // palsu dan company_id NULL lolos (INV-15).
+  for (const t of tableNames) {
+    const cid = colMeta(t, 'company_id');
+    if (!cid || cid.not_null) continue; // hanya tabel company_id NULLABLE
+    const hasTenantFk = cat.fks.some(
+      (fk) =>
+        fk.table_name === t &&
+        fk.target_table === 'tenants' &&
+        fk.columns.length === 1 &&
+        fk.columns[0] === 'tenant_id',
+    );
+    if (!hasTenantFk) {
+      add(
+        'L-4',
+        t,
+        'company_id nullable tanpa FK terpisah tenant_id → tenants(id) — celah MATCH SIMPLE: baris dengan tenant_id palsu + company_id NULL lolos',
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // L-5 — inventory_cost_balances tanpa kolom quantity*
+  // -------------------------------------------------------------------------
   if (colsByTable.has('inventory_cost_balances')) {
     for (const c of colsByTable.get('inventory_cost_balances')) {
       if (/^quantity/i.test(c.column_name)) {
         add(
-          'L-4',
+          'L-5',
           'inventory_cost_balances',
-          `kolom ${c.column_name} dilarang (TIDAK ADA kolom quantity)`,
+          `kolom ${c.column_name} dilarang (satu sumber quantity; ADR-009)`,
         );
       }
     }
   }
 
-  // L-5 — float/double untuk uang atau quantity
+  // -------------------------------------------------------------------------
+  // L-6 — tidak ada float/double/real untuk uang/qty
+  // -------------------------------------------------------------------------
   for (const c of cat.columns) {
     const isFloat =
       ['double precision', 'real'].includes(c.data_type) ||
@@ -378,58 +386,109 @@ function runLint(cat) {
     const looksQty = /(quantity|qty)/i.test(c.column_name);
     if (looksMoney || looksQty) {
       add(
-        'L-5',
+        'L-6',
         c.table_name,
-        `kolom ${c.column_name} bertipe ${c.data_type} — uang/quantity wajib NUMERIC`,
+        `kolom ${c.column_name} bertipe ${c.data_type} — uang/quantity wajib NUMERIC (ADR-011)`,
       );
     }
   }
 
-  // L-6 — tabel append-only wajib punya trigger
-  const triggersByTable = new Map();
-  for (const t of cat.triggers) {
-    if (!triggersByTable.has(t.table_name)) triggersByTable.set(t.table_name, []);
-    triggersByTable.get(t.table_name).push(t.tgname);
+  // -------------------------------------------------------------------------
+  // L-7 — setiap tabel company-scoped punya UNIQUE (tenant_id, company_id, id)
+  // -------------------------------------------------------------------------
+  // Unique ini adalah TARGET FK komposit. Tanpa ia, tabel anak tidak bisa
+  // membentuk FK (tenant_id, company_id, id) dan isolasi company turun menjadi
+  // janji di kode.
+  const uniqueColsByTable = new Map();
+  for (const u of cat.uniqueIndexes) {
+    if (!uniqueColsByTable.has(u.table_name)) uniqueColsByTable.set(u.table_name, []);
+    uniqueColsByTable.get(u.table_name).push(u.columns);
   }
-  for (const t of APPEND_ONLY_TABLES) {
-    if (!tableNames.includes(t)) continue;
-    if (!(triggersByTable.get(t) ?? []).length) {
-      add('L-6', t, 'tabel append-only tanpa trigger penjaga UPDATE/DELETE');
+  for (const t of companyScoped) {
+    const ok = (uniqueColsByTable.get(t) ?? []).some(
+      (cols) =>
+        cols.length === 3 &&
+        cols[0] === 'tenant_id' &&
+        cols[1] === 'company_id' &&
+        cols[2] === 'id',
+    );
+    if (!ok) {
+      add(
+        'L-7',
+        t,
+        'tabel company-scoped tanpa UNIQUE (tenant_id, company_id, id) — FK komposit tidak bisa dibentuk',
+      );
     }
   }
 
-  // L-7 — RLS aktif + FORCE + minimal satu policy
-  const policiesByTable = new Map();
-  for (const p of cat.policies) {
-    if (!policiesByTable.has(p.table_name)) policiesByTable.set(p.table_name, []);
-    policiesByTable.get(p.table_name).push(p.policyname);
-  }
-  for (const t of RLS_REQUIRED_TABLES) {
-    const meta = cat.tables.find((x) => x.table_name === t);
-    if (!meta) continue;
-    if (!meta.rls_enabled) add('L-7', t, 'RLS tidak aktif');
-    if (!meta.rls_forced) add('L-7', t, 'RLS tidak FORCE (owner tabel akan melewati policy)');
-    if (!(policiesByTable.get(t) ?? []).length) add('L-7', t, 'RLS aktif tetapi tidak ada policy');
+  // -------------------------------------------------------------------------
+  // L-8 — tabel tanpa tenant_id wajib ada di allowlist EKSPLISIT
+  // -------------------------------------------------------------------------
+  // Bukan pola nama: `platform_*` atau `*_definitions` TIDAK otomatis lolos.
+  for (const t of tableNames) {
+    if (has(t, 'tenant_id')) continue;
+    if (!NO_TENANT_ID_ALLOWED.has(t)) {
+      add(
+        'L-8',
+        t,
+        'tabel tanpa tenant_id tidak ada di allowlist eksplisit — tabel baru tidak boleh lolos diam-diam',
+      );
+    }
   }
 
-  // L-8 — kolom status wajib punya CHECK yang menyebut daftar nilai
+  // -------------------------------------------------------------------------
+  // L-9 — setiap tabel ber-tenant_id punya RLS aktif
+  // -------------------------------------------------------------------------
+  for (const t of tableNames) {
+    if (!has(t, 'tenant_id')) continue;
+    const meta = tableMeta.get(t);
+    if (!meta?.rls_enabled) {
+      add('L-9', t, 'tabel ber-tenant_id tanpa RLS aktif (relrowsecurity = false)');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // A-1 — tabel append-only wajib punya trigger
+  // -------------------------------------------------------------------------
+  for (const t of APPEND_ONLY_TABLES) {
+    if (!tableNames.includes(t)) continue;
+    if (!(triggersByTable.get(t) ?? []).length) {
+      add('A-1', t, 'tabel append-only tanpa trigger penjaga UPDATE/DELETE');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // A-2 — tabel ber-RLS wajib FORCE
+  // -------------------------------------------------------------------------
+  for (const t of tableNames) {
+    if (!has(t, 'tenant_id')) continue;
+    const meta = tableMeta.get(t);
+    if (meta?.rls_enabled && !meta.rls_forced) {
+      add('A-2', t, 'RLS aktif tetapi tidak FORCE (owner tabel melewati policy)');
+    }
+    if (meta?.rls_enabled && !(policiesByTable.get(t) ?? []).length) {
+      add('A-2', t, 'RLS aktif tetapi tidak ada policy');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // C-1 — kolom status wajib punya CHECK berisi daftar nilai
+  // -------------------------------------------------------------------------
   for (const c of cat.columns) {
     if (c.column_name !== 'status') continue;
     const checks = (cat.checks ?? []).filter((k) => k.table_name === c.table_name);
-    // pg_get_constraintdef menormalkan `status IN ('A','B')` menjadi
-    // `CHECK ((status = ANY (ARRAY['A'::text, 'B'::text])))`, jadi yang dicari
-    // adalah pembandingan terhadap daftar literal, bukan kata "IN".
     const guarded = checks.some(
       (k) => /status/i.test(k.def) && (/= ANY \(ARRAY\[/i.test(k.def) || /IN \(/i.test(k.def)),
     );
     if (!guarded) {
-      add('L-8', c.table_name, 'kolom status tanpa CHECK (status IN (...))');
+      add('C-1', c.table_name, 'kolom status tanpa CHECK (status IN (...))');
     }
   }
 
-  // L-9 — PK wajib uuid (kecuali tabel ledger berurutan yang memakai bigint identity)
+  // -------------------------------------------------------------------------
+  // P-1 — PK wajib uuid
+  // -------------------------------------------------------------------------
   const BIGINT_PK_ALLOWED = new Set(['inventory_cost_ledger']);
-  // PK komposit sah bila salah satu kolomnya uuid (tabel dedupe/join).
   const COMPOSITE_PK_ALLOWED = new Set(['inbox_processed_events']);
   for (const pk of cat.pks) {
     if (BIGINT_PK_ALLOWED.has(pk.table_name)) continue;
@@ -440,23 +499,16 @@ function runLint(cat) {
       continue;
     for (const c of cols) {
       if (c.udt_name !== 'uuid') {
-        add(
-          'L-9',
-          pk.table_name,
-          `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`,
-        );
+        add('P-1', pk.table_name, `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`);
       }
     }
   }
 
   // -------------------------------------------------------------------------
-  // S1..S4 — ADR-0034 (amandemen 2026-12-12). Semua gagal-tertutup.
+  // S1..S4 — ADR-0034. Semua gagal-tertutup.
   // -------------------------------------------------------------------------
   const roles = new Map((cat.roles ?? []).map((r) => [r.rolname, r]));
 
-  // S1 — tidak ada role lain yang boleh SET ROLE menjadi solva_resolver.
-  // `GRANT role TO role` tidak mengubah atribut apa pun di pg_roles; satu-satunya
-  // jejaknya adalah baris keanggotaan. Karena itu S1 membaca pg_auth_members.
   for (const m of cat.roleMemberships ?? []) {
     add(
       'S1',
@@ -465,9 +517,6 @@ function runLint(cat) {
     );
   }
 
-  // S2 — resolver NOLOGIN + BYPASSRLS; app_rw TIDAK BYPASSRLS.
-  // Jumlah baris dibandingkan dengan 2: role yang HILANG bukan role yang patuh,
-  // jadi `WHERE rolname IN (...)` tanpa pembandingan jumlah akan lolos palsu.
   const expectedRoles = [RESOLVER_ROLE, APP_ROLE];
   const missingRoles = expectedRoles.filter((n) => !roles.has(n));
   if (missingRoles.length) {
@@ -480,18 +529,10 @@ function runLint(cat) {
   const resolver = roles.get(RESOLVER_ROLE);
   if (resolver) {
     if (resolver.rolcanlogin) {
-      add(
-        'S2',
-        RESOLVER_ROLE,
-        'rolcanlogin = true — resolver bukan jalur koneksi, tidak boleh bisa login',
-      );
+      add('S2', RESOLVER_ROLE, 'rolcanlogin = true — resolver bukan jalur koneksi');
     }
     if (!resolver.rolbypassrls) {
-      add(
-        'S2',
-        RESOLVER_ROLE,
-        'rolbypassrls = false — fungsi SECURITY DEFINER miliknya akan tetap fail-closed dan mengembalikan 0 baris',
-      );
+      add('S2', RESOLVER_ROLE, 'rolbypassrls = false — fungsi SECURITY DEFINER miliknya akan fail-closed');
     }
   }
   const appRw = roles.get(APP_ROLE);
@@ -499,77 +540,32 @@ function runLint(cat) {
     add('S2', APP_ROLE, 'rolbypassrls = true — koneksi aplikasi tidak boleh melewati RLS');
   }
 
-  // S3/S4 memakai hak efektif per tabel. Bila app_rw tidak ada, S2 sudah gagal;
-  // di sini ditambahkan sekali lagi supaya tidak ada jalur "tidak bisa diperiksa
-  // lalu dianggap lolos".
   if (!appRw) {
-    add(
-      'S3',
-      APP_ROLE,
-      `role ${APP_ROLE} tidak ada — hak tulis pada ${[...GLOBAL_READONLY_TABLES].join('/')} tidak bisa diverifikasi`,
-    );
-    add(
-      'S4',
-      APP_ROLE,
-      `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi (S4 universal)`,
-    );
+    add('S3', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis tidak bisa diverifikasi`);
+    add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi`);
   } else {
-    const tableMeta = new Map(cat.tables.map((t) => [t.table_name, t]));
     for (const p of cat.tablePrivs ?? []) {
-      // S3 — tenants/users baca-saja (N1/N2).
-      if (GLOBAL_READONLY_TABLES.has(p.table_name)) {
+      // S3 — tenants/users/tenant_entitlements baca-saja.
+      if (['tenants', 'users', 'tenant_entitlements'].includes(p.table_name)) {
         for (const [priv, flag] of WRITE_PRIVS) {
           if (p[flag]) {
-            add(
-              'S3',
-              p.table_name,
-              `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — N1/N2: hak tulis wajib dicabut`,
-            );
+            add('S3', p.table_name, `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — hak tulis wajib dicabut`);
           }
         }
       }
 
-      // S4 (universal) — setiap tabel yang WRITABLE oleh app_rw wajib
-      // tenant-scoped + RLS, atau ada di allowlist beralasan.
+      // S4 — setiap tabel yang WRITABLE oleh app_rw wajib tenant-scoped + RLS.
       const writable = WRITE_PRIVS.some(([, flag]) => p[flag]);
       if (!writable) continue;
-      if (WRITABLE_WITHOUT_TENANT_ALLOWED.has(p.table_name)) continue;
-
       const meta = tableMeta.get(p.table_name);
       const hasTenantId = has(p.table_name, 'tenant_id');
-      const rlsOn = Boolean(meta?.rls_enabled);
-      const rlsForced = Boolean(meta?.rls_forced);
-      const hasPolicy = (policiesByTable.get(p.table_name) ?? []).length > 0;
-
       if (!hasTenantId) {
-        add(
-          'S4',
-          p.table_name,
-          `${APP_ROLE} bisa menulis tabel tanpa tenant_id — wajib tenant-scoped + RLS, atau didaftarkan di WRITABLE_WITHOUT_TENANT_ALLOWED beserta alasan`,
-        );
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tanpa tenant_id`);
         continue;
       }
-      if (!rlsOn) {
-        add(
-          'S4',
-          p.table_name,
-          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`,
-        );
-      }
-      if (!rlsForced) {
-        add(
-          'S4',
-          p.table_name,
-          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE (owner tabel melewati policy)`,
-        );
-      }
-      if (!hasPolicy) {
-        add(
-          'S4',
-          p.table_name,
-          `${APP_ROLE} bisa menulis tabel tenant-scoped yang tidak punya policy RLS`,
-        );
-      }
+      if (!meta?.rls_enabled) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`);
+      if (!meta?.rls_forced) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE`);
+      if (!(policiesByTable.get(p.table_name) ?? []).length) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped tanpa policy RLS`);
     }
   }
 
@@ -590,43 +586,39 @@ try {
   await client.connect();
   const cat = {};
   for (const [k, sql] of Object.entries(Q)) {
-    // tablePrivs memanggil has_table_privilege('app_rw', ...) yang melempar
-    // error bila role belum ada. Dijalankan setelah `roles` diketahui.
     if (k === 'tablePrivs') continue;
     cat[k] = (await client.query(sql)).rows;
   }
   const roleNames = new Set(cat.roles.map((r) => r.rolname));
   cat.tablePrivs = roleNames.has(APP_ROLE) ? (await client.query(Q.tablePrivs)).rows : [];
 
-  // `pg` mengembalikan kolom array Postgres sebagai string literal
-  // ("{a,b}"), bukan array JS. Normalisasi sekali di sini.
+  // `pg` mengembalikan kolom array Postgres sebagai string literal ("{a,b}").
   const toArray = (v) =>
     Array.isArray(v)
       ? v
       : typeof v === 'string'
-        ? v
-            .replace(/^\{|\}$/g, '')
-            .split(',')
-            .filter(Boolean)
+        ? v.replace(/^\{|\}$/g, '').split(',').filter(Boolean)
         : [];
   for (const fk of cat.fks) {
     fk.columns = toArray(fk.columns);
     fk.target_columns = toArray(fk.target_columns);
   }
   for (const pk of cat.pks) pk.columns = toArray(pk.columns);
+  for (const u of cat.uniqueIndexes) u.columns = toArray(u.columns);
+
   const violations = runLint(cat);
   const asJson = process.argv.includes('--json');
 
   if (asJson) {
     console.log(JSON.stringify({ tables: cat.tables.length, violations }, null, 2));
   } else {
-    console.log(
-      `schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`,
-    );
+    console.log(`schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`);
     for (const v of violations) {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
-    if (!violations.length) console.log('  ✓ semua aturan L-1..L-9 dan S1..S4 (universal) lolos');
+    if (!violations.length) {
+      console.log('  ✓ L-1..L-9 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos');
+    }
   }
   process.exit(violations.length ? 1 : 0);
 } catch (err) {
