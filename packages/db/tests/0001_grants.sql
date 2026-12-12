@@ -229,11 +229,14 @@ VALUES ('01900000-0000-7000-8000-0000000000c1',
 DO $$
 DECLARE n bigint;
 BEGIN
-  SELECT count(*) INTO n FROM companies;
+  -- Hitung baris yang BARU SAJA di-INSERT, bukan total tabel: gate harus tetap
+  -- benar pada database yang sudah berisi data (mis. setelah seed).
+  SELECT count(*) INTO n FROM companies
+   WHERE id = '01900000-0000-7000-8000-0000000000c1';
   IF n <> 1 THEN
-    RAISE EXCEPTION 'G10 GAGAL: setelah INSERT, companies mengembalikan % baris (harus 1)', n;
+    RAISE EXCEPTION 'G10 GAGAL: baris companies yang di-INSERT tidak terlihat (% baris, harus 1)', n;
   END IF;
-  RAISE NOTICE 'OK  G10 app_rw bisa INSERT companies (% baris terlihat)', n;
+  RAISE NOTICE 'OK  G10 app_rw bisa INSERT companies dan melihat barisnya';
 END;
 $$;
 ROLLBACK;
