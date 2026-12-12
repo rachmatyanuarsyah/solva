@@ -3,7 +3,7 @@
 > Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: keputusan ADR-0029
 
 ## Status
-Diusulkan (2026-12-11). Menunggu persetujuan Backend Architect + Owner (area isolasi tenant).
+**Diterima (2026-12-13).** Disahkan Principal Architect pada N01 (R0-02). Pola `nullif(current_setting(...), '')` dan `SET LOCAL` per transaksi sudah diimplementasikan `packages/db/src/tenant-context.ts` (R0-08, PR #33) dan diverifikasi 11 tes isolasi.
 
 ## Konteks
 
@@ -110,7 +110,7 @@ konteks antar-request pada connection pool yang dipakai ulang.
 - **Fail-closed:** konteks kosong → 0 baris, bukan error. Terverifikasi 6/6 uji
   sebagai role non-superuser.
 - **Uji RLS wajib memakai role non-superuser.** Superuser melewati RLS; uji
-dengan superuser tidak membuktikan apa pun. R0-17 wajib memakai `app_rw`.
+  dengan superuser tidak membuktikan apa pun. R0-17 wajib memakai `app_rw`.
 - **`FORCE ROW LEVEL SECURITY` wajib** agar pemilik tabel juga tunduk pada policy.
 - **Dua lapisan wajib diuji terpisah:** RLS (baris) dan membership (hak).
   Menguji keduanya sekaligus menyembunyikan mana yang gagal.
