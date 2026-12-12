@@ -4,9 +4,10 @@ name: DB Schema Gate
 #
 # Kenapa workflow terpisah, bukan job di ci.yml:
 #   ci.yml memakai pnpm workspace. packages/db punya dependency "workspace:*"
-#   yang TIDAK bisa dipasang npm. Job ini hanya butuh driver `pg`, jadi
-#   dependensinya dipasang di direktori terpisah dan diakses lewat NODE_PATH.
-#   Dengan begitu gate ini tidak bergantung pada resolusi workspace.
+#   yang TIDAK bisa dipasang npm (EUNSUPPORTEDPROTOCOL). Job ini hanya butuh
+#   driver `pg`, jadi pg dipasang di direktori sementara lalu node_modules-nya
+#   DISALIN ke packages/db/node_modules. NODE_PATH tidak dipakai karena
+#   schema-lint.mjs adalah ESM dan ESM mengabaikan NODE_PATH.
 
 on:
   pull_request:
@@ -56,16 +57,20 @@ jobs:
         with:
           node-version: 20
 
-      # `pg` dipasang di direktori sendiri — BUKAN di packages/db, karena
-      # packages/db memakai "workspace:*" yang ditolak npm (EUNSUPPORTEDPROTOCOL).
-      - name: Pasang driver pg (di luar workspace)
+      # pg dipasang di direktori sendiri (bukan di packages/db, karena
+      # "workspace:*" ditolak npm), lalu node_modules-nya disalin ke
+      # packages/db/node_modules supaya resolusi ESM menemukannya.
+      - name: Pasang driver pg
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/dbdeps"
           cd "$RUNNER_TEMP/dbdeps"
           npm init -y >/dev/null
           npm install --no-audit --no-fund pg@8
-          echo "NODE_PATH=$RUNNER_TEMP/dbdeps/node_modules" >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/packages/db/node_modules"
+          cp -R "$RUNNER_TEMP/dbdeps/node_modules/." "$GITHUB_WORKSPACE/packages/db/node_modules/"
+          node -e "import('pg').then(()=>console.log('pg OK'))" --input-type=module \
+            || (cd "$GITHUB_WORKSPACE/packages/db" && node -e "import('pg').then(()=>console.log('pg OK'))")
 
       - name: Siapkan role aplikasi
         run: psql -v ON_ERROR_STOP=1 -f packages/db/scripts/bootstrap-roles.sql
