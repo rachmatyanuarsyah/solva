@@ -330,6 +330,92 @@ jobs:
           SOLVA_SERVER_ENTRY="apps/${SERVER_DIR}/dist/index.js" node scripts/check-health.mjs
 
   # ---------------------------------------------------------------------------
+  # Gerbang database (B2/B3/B4 + N1/N2 + constraint/trigger + RLS).
+  #
+  # Tiga file di `packages/db/tests/` adalah GATE, bukan dokumentasi: masing-masing
+  # memakai `\set ON_ERROR_STOP on` dan setiap assertion memakai RAISE EXCEPTION,
+  # jadi psql keluar non-nol saat satu aturan dilanggar. Job ini menjalankannya
+  # pada PostgreSQL sungguhan — tanpa ini, gate yang gagal pun tidak akan pernah
+  # menggagalkan build.
+  #
+  #   0001_grants.sql    hak akses role aplikasi (B2/B3/B4 + N1/N2)
+  #   0001_negative.sql  constraint, trigger append-only, FK komposit, resolver
+  #   0001_rls.sql       isolasi tenant/company sebagai app_rw (FORCE RLS)
+  #
+  # Setiap gate dijalankan pada DATABASE SENDIRI yang baru dibuat. Ketiganya
+  # men-seed fixture dengan id yang sama, jadi menjalankannya berurutan pada satu
+  # database akan saling menabrak; database terpisah membuat tiap gate
+  # deterministik dan independen.
+  #
+  # Role `app_rw` dibuat di sini (bukan lewat file bootstrap) supaya job ini
+  # tidak bergantung pada skrip di luar repo. Migration 0001 membuat
+  # `solva_resolver` sendiri bila belum ada.
+  # ---------------------------------------------------------------------------
+  db-grants:
+    name: db-grants
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Siapkan role aplikasi
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+              CREATE ROLE app_rw LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+            END IF;
+          END;
+          $$;
+          SQL
+
+      - name: Gate hak akses (0001_grants.sql)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_grants'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_grants'
+          psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_grants -f packages/db/tests/0001_grants.sql
+
+      - name: Gate uji negatif (0001_negative.sql)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_negative'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_negative'
+          psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_negative -f packages/db/tests/0001_negative.sql
+
+      - name: Gate isolasi RLS (0001_rls.sql)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_rls'
+          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_rls'
+          psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
+
+  # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
   # required status check di GitHub Settings -> Branches. Ia hijau hanya bila
   # SEMUA job di atas hijau; 'skipped' atau 'cancelled' dianggap gagal.
@@ -337,7 +423,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lockfile, lint, typecheck, test, build, e2e-health]
+    needs: [lockfile, lint, typecheck, test, build, e2e-health, db-grants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

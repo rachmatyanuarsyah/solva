@@ -3,17 +3,22 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Koneksi PostgreSQL dan Drizzle ORM untuk Solva (schema menyusul di R0-06)",
+  "description": "Koneksi PostgreSQL, schema Drizzle, migration, RLS, dan fixture sintetis untuk Solva",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./schema": {
+      "types": "./dist/schema/index.d.ts",
+      "import": "./dist/schema/index.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "migrations"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -21,6 +26,7 @@
     "lint": "eslint . --max-warnings=0",
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
+    "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
@@ -32,6 +38,7 @@
     "@types/node": "^22.10.5",
     "@types/pg": "^8.11.10",
     "drizzle-kit": "^0.30.2",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.3"
   }
 }
