@@ -34,7 +34,7 @@ make health                   # GET /health -> 200
 ```
 
 `make help` menampilkan semua target. Runbook lengkap (swap 2 GB, batas memori,
-Caddy, rename `apps/api` ↔ `apps/server`) ada di
+Caddy, nama folder server `apps/server`) ada di
 [`docs/deployment.md`](docs/deployment.md) §13.3.
 
 ### Tanpa `make`
@@ -47,7 +47,7 @@ pnpm build
 pnpm dev
 ```
 
-`.env` **wajib ada** sebelum menjalankan server. `pnpm --filter @solva/api start`
+`.env` **wajib ada** sebelum menjalankan server. `pnpm --filter @solva/server start`
 memuatnya lewat `node --env-file=../../.env`, dan Node berhenti dengan
 `node: ../../.env: not found` bila berkas itu belum disalin. Ini disengaja:
 lebih baik gagal lantang daripada diam-diam memakai port/database default.
@@ -55,7 +55,7 @@ lebih baik gagal lantang daripada diam-diam memakai port/database default.
 ### Server API
 
 ```bash
-pnpm --filter @solva/api start
+pnpm --filter @solva/server start
 # → solva api siap di http://127.0.0.1:3000
 curl http://127.0.0.1:3000/health
 # → {"status":"ok","release":"R0",...}
@@ -134,7 +134,7 @@ hash `pnpm-lock.yaml`, jadi lockfile berubah berarti cache baru.
 ## Struktur
 
 ```
-apps/api          Server Solva — HTTP + tRPC (padanan apps/server di blueprint §7.3)
+apps/server       Server Solva — HTTP + tRPC (blueprint §7.3)
 apps/web          Admin SPA + platform console (Vite + React)
 packages/config   Preset tsconfig strict + ESLint flat config
 packages/db       Koneksi PostgreSQL + Drizzle (schema menyusul R0-06)
