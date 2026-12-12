@@ -1,0 +1,45 @@
+# Status Kontrak R0 — register normatif
+
+> Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
+> Ditetapkan: **2026-12-13** pada node **N01** (R0-01 finalisasi kontrak).
+> **Berkas ini normatif.** Bila baris `Status:` di header sebuah berkas berbeda dengan tabel di bawah, **tabel ini yang berlaku** sampai header diselaraskan.
+
+## 1. Mengapa register ini ada
+
+Sembilan berkas kontrak R0 ditulis bertahap antara 2026-12-11 dan 2026-12-12. Header masing-masing masih membawa label lama (`DRAFT KONTRAK`, `TERISI`). Label itu tidak lagi mencerminkan keadaan: migration `0001` sudah di-merge (PR #31), `tenant-context.ts` sudah di-merge (PR #33), dan tujuh ADR yang menjadi dasar kontrak sudah disahkan (PR #40).
+
+Menulis ulang 157 KB isi kontrak hanya untuk mengubah satu baris header akan menghasilkan diff yang tidak bisa direview. Karena itu status ditetapkan **di satu tempat** — berkas ini — dan header diselaraskan lewat commit mekanis terpisah.
+
+## 2. Status per berkas
+
+| # | Berkas | Status | Dasar |
+|---|---|---|---|
+| 1 | `01-erd-fisik-r0.md` | **FINAL** | 30 tabel; FK komposit; RLS; 7 trigger; invariant. Dikunci ADR-0028 (sessions), ADR-0029 (RLS), ADR-0030 (idempotency), ADR-0031 (registry parameter), ADR-0035 (nomor dokumen). |
+| 2 | `02-drizzle-schema-draft.ts` | **FINAL** | Bentuk schema yang sama dengan `01`. Bukan kode produksi (tidak di-import build); materialisasinya `packages/db/src/schema`. |
+| 3 | `03-kontrak-trpc.md` | **FINAL** | 6 jenis procedure; 7 langkah pemeriksaan konteks; 30 kode error (28 + `INTERNAL_ERROR` + `RATE_LIMITED`, ADR-0033); `permission(...)` sebagai modifier (ADR-0036); idempotency (ADR-0030). |
+| 4 | `04-kontrak-event.md` | **FINAL** | Envelope §7.7.1; at-least-once; katalog event R0 tertutup; DEF-11 → ADR-0037; DEF-13 → ADR-0038. |
+| 5 | `05-matriks-permission.md` | **FINAL** | 10 role tenant × 3 role platform; batas role kustom (ADR-0032); `platform.event.replay` (ADR-0038). |
+| 6 | `06-checklist-dor.md` | **FINAL kecuali §4.3** | §1–§4.2, §5–§7 final. **§4.3 (`TaxCalculator`, FR-051) tetap DRAFT** — bentuk final belum disetujui Akuntan; persetujuan itu milik **N03**. |
+| 7 | `07-doc-defects.md` | **tidak diubah** | Catatan temuan, bukan kontrak. Klasifikasi DEF/OD milik SPM; N01 tidak mengubahnya. |
+| 8 | `08-verifikasi.md` | **tidak diubah** | Bukti uji 2026-12-11 (PostgreSQL 15.20). Tetap sah sebagai bukti; tidak perlu status. |
+| 9 | `09-sql-mentah-migration-0001.md` | **FINAL** | SQL wajib di migration `0001`: `role_assignments_active_uq` (B1), `role_permissions_platform_guard` (M2), 7 trigger, `resolve_storefront_by_host` (ADR-0034). |
+
+## 3. Yang berubah pada 2026-12-13
+
+| Berkas | Perubahan | Alasan |
+|---|---|---|
+| `04-kontrak-event.md` | Status → FINAL; DEF-11 dan DEF-13 ditandai **TERTUTUP** dengan nomor ADR | ADR-0037, ADR-0038 disahkan di PR #40 |
+| `09-sql-mentah-migration-0001.md` | Status → FINAL; rujukan ADR-0034 dan ADR-0029 ditambahkan | Migration `0001` sudah di-merge (PR #31) |
+| `README.md` | Menunjuk ke register ini | Satu sumber status |
+
+**Tidak ada isi kontrak yang diubah untuk menyesuaikan kode.** Perubahan di atas hanya status dan rujukan ADR. Bila kode menyimpang dari kontrak, kode yang diperbaiki — bukan kontrak.
+
+## 4. Temuan yang harus dibaca SPM (bukan blocker, tapi jangan disembunyikan)
+
+1. **Jumlah tabel: 30, bukan 29.** `01-erd-fisik-r0.md` §1 menyebut "30 tabel" dan mendaftar 30 nama. Ringkasan tugas menyebut 29. Kontrak yang benar adalah 30; angka 29 di ringkasan tugas adalah kekeliruan penulisan, bukan kekurangan tabel. Tidak ada tabel yang ditambahkan atau dihapus.
+2. **Kode error: 30, bukan 28.** 28 kode asli + `INTERNAL_ERROR` + `RATE_LIMITED` (ADR-0033). Ringkasan tugas menyebut 28 karena mengikuti 10.3 sebelum ADR-0033.
+3. **`06-checklist-dor.md` §4.3 belum final.** Lihat §2 baris 6. Ini bukan pekerjaan N01.
+
+## 5. Rujukan
+
+`docs/adr/README.md` (registry ADR) · `docs/contracts/r0/07-doc-defects.md` (klasifikasi DEF) · PR #40 (ADR-028…033, 035…039)
