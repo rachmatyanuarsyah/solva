@@ -2,7 +2,7 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: 7.7.1 (envelope), 7.7.2 (pengiriman), 7.7.3 (katalog), 7.7.5 (event inventory), 9.8 (outbox).
-> Status: **DRAFT KONTRAK**. Implementasi: R0-14.
+> Status: **FINAL** (2026-12-13, N01). Implementasi: R0-14. DEF-11 dikunci di ADR-0037, DEF-13 di ADR-0038. Register status: `10-status-kontrak.md`.
 
 ## 1. Envelope — satu format, tanpa pengecualian
 
@@ -139,8 +139,8 @@ Job yang ditolak **tidak** di-retry (pasangan yang salah tidak akan menjadi bena
 
 ## 8. Ambiguitas
 
-| ID | Temuan | Usulan |
+| ID | Temuan | Status |
 |---|---|---|
-| DEF-11 | 7.7.3 mencantumkan `tenant.provisioned` dan `company.provisioned` tetapi tidak menetapkan apakah keduanya dalam satu transaksi | Kontrak: satu transaksi, dua event, `company.provisioned` ber-`causation_id` = `tenant.provisioned` |
-| DEF-12 | Tidak ada kebijakan retensi `outbox_events` dan `inbox_processed_events` | Usul: outbox `PUBLISHED` disimpan 30 hari; inbox 30 hari. Perlu keputusan PM |
-| DEF-13 | 7.7.2 menyebut "replay manual memerlukan permission" tanpa menamainya | Kontrak memakai `platform.event.replay`; perlu konfirmasi |
+| DEF-11 | 7.7.3 mencantumkan `tenant.provisioned` dan `company.provisioned` tetapi tidak menetapkan apakah keduanya dalam satu transaksi | **TERTUTUP — ADR-0037.** Satu transaksi, dua event, `company.provisioned` ber-`causation_id` = `tenant.provisioned` |
+| DEF-12 | Tidak ada kebijakan retensi `outbox_events` dan `inbox_processed_events` | **MASIH TERBUKA** — butuh keputusan PM/Owner. Usul: outbox `PUBLISHED` 30 hari; inbox 30 hari |
+| DEF-13 | 7.7.2 menyebut "replay manual memerlukan permission" tanpa menamainya | **TERTUTUP — ADR-0038.** Permission `platform.event.replay`, scope `PLATFORM`, hanya Platform Super Admin |
