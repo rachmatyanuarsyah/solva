@@ -1,27 +1,120 @@
 # @solva/db
 
-Koneksi PostgreSQL + Drizzle ORM. **Belum ada schema bisnis di sini** — schema
-fisik R0 dimiliki R0-06 dan mengikuti `docs/contracts/r0/01-erd-fisik-r0.md`.
+Schema, migration, RLS, dan fixture sintetis untuk Solva.
 
 ## Isi
 
-| Berkas                | Isi                                                                                                   |
-| --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `src/env.ts`          | `loadDatabaseConfig()` — membaca `DATABASE_URL`, `DATABASE_POOL_MAX`, `DATABASE_STATEMENT_TIMEOUT_MS` |
-| `src/client.ts`       | `createDb()` — membuat `Pool` + instance Drizzle, tanpa koneksi global                                |
-| `src/schema/index.ts` | Kosong dengan sengaja; diisi R0-06                                                                    |
-| `drizzle.config.ts`   | Konfigurasi `drizzle-kit generate/check`                                                              |
+| Path | Isi |
+|---|---|
+| `src/schema/*.ts` | 30 tabel Drizzle, dipecah per domain |
+| `migrations/0001_tenancy_core.sql` | Migration 0001 — DDL + trigger + RLS + resolver |
+| `src/tenant-context.ts` | `withTenantContext` / `withoutTenantContext` |
+| `src/seed.ts` | Fixture sintetis idempotent (R0-22) |
+| `scripts/schema-lint.mjs` | Schema lint L-1…L-9 (R0-07) |
+| `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
+| `tests/` | Uji negatif DB, uji RLS, fixture pelanggaran lint |
 
-## Pemakaian
+## Menjalankan
 
-```ts
-import { createDb, loadDatabaseConfig, unwrap } from '@solva/db';
+```bash
+# 0. Bootstrap role database — WAJIB sekali per database, sebelum migration.
+#    Migration 0001 hanya MERUJUK app_rw; ia tidak membuatnya.
+psql -v ON_ERROR_STOP=1 -f scripts/bootstrap-roles.sql
 
-const handle = createDb(unwrap(loadDatabaseConfig()));
-await handle.close();
+# 1. Terapkan migration (role migrasi privileged, bukan role aplikasi)
+psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql
+
+# 2. Schema lint
+DATABASE_URL=postgres://... pnpm db:lint
+
+# 3. Seed fixture sintetis (idempotent — aman dijalankan berulang)
+DATABASE_URL=postgres://... pnpm db:seed
+
+# 4. Uji RLS (butuh role NON-superuser; superuser melewati RLS)
+DATABASE_URL=postgres://app_rw:... pnpm test:rls
 ```
 
-## Yang sengaja TIDAK ada
+## Tiga role database
 
-- Tabel, migration, RLS, helper `SET LOCAL`, trigger. Semua itu area wajib
-  review manusia dan menjadi lingkup R0-06/R0-07/R0-08.
+| Role | Sifat | Dipakai untuk |
+|---|---|---|
+| role migrasi | pemilik tabel, privileged | migration, seed |
+| `app_rw` | **tanpa** BYPASSRLS, bukan pemilik tabel | seluruh koneksi aplikasi |
+| `solva_resolver` | `NOLOGIN BYPASSRLS`, hanya pemilik fungsi | `resolve_storefront_by_host` |
+| `app_auth` | LOGIN, tanpa BYPASSRLS | verifikasi kredensial (R1) |
+
+Role-role ini **tidak dibuat oleh migration**. Jalankan
+`scripts/bootstrap-roles.sql` sekali per database sebelum migration 0001.
+Migration hanya memberi grant bila role sudah ada (`IF EXISTS (SELECT 1 FROM
+pg_roles ...)`), jadi database bersih tanpa bootstrap tetap bisa menerapkan
+migration — hanya tanpa role aplikasi.
+
+Password tidak ada di repo. Set lewat secret manager / CI:
+
+```sql
+ALTER ROLE app_rw WITH PASSWORD :'app_rw_password';
+```
+
+### Hak akses `app_rw`
+
+| Objek | Hak |
+|---|---|
+| semua tabel | `SELECT` (RLS menyaring baris pada tabel tenant-scoped) |
+| tabel non-platform, non-sensitif | `INSERT, UPDATE, DELETE` |
+| `platform_roles`, `platform_role_assignments`, `permissions`, `plans`, `module_definitions`, `config_parameter_definitions` | **`SELECT` saja** — tabel platform tanpa RLS; tulis = eskalasi privilege |
+| `user_credentials`, `mfa_recovery_codes` | **tidak ada akses** — berisi `password_hash` / `code_hash`, tanpa RLS |
+| `users` | `SELECT` penuh — **global by design**, lihat di bawah |
+
+`users` sengaja global: satu identitas per `email_normalized` lintas tenant,
+tanpa `tenant_id`, tanpa RLS. `app_rw` karena itu bisa membaca baris user milik
+tenant lain. Ini konsekuensi yang diterima secara sadar — identitas adalah
+entitas platform, bukan milik tenant. Kode aplikasi wajib tidak mengekspos kolom
+`users` lintas tenant ke pengguna; kontrolnya di lapisan aplikasi, bukan RLS.
+
+Karena `app_rw` tidak bisa membaca `user_credentials` / `mfa_recovery_codes`,
+verifikasi login dan MFA harus lewat `app_auth` atau fungsi `SECURITY DEFINER`
+milik `solva_resolver`. Jangan mengembalikan grant SELECT penuh ke `app_rw`
+untuk "membetulkan" login.
+
+`SECURITY DEFINER` **tidak** melewati RLS. Karena itu resolver domain dimiliki
+role `NOLOGIN BYPASSRLS` — tidak ada yang bisa login sebagai role itu, jadi ia
+bukan jalur koneksi yang bisa lupa diaudit, melainkan properti owner fungsi.
+
+## Konteks tenant
+
+```ts
+import { withTenantContext } from '@solva/db/tenant-context';
+
+const rows = await withTenantContext(pool, { tenantId, companyId }, (tx) =>
+  tx.query('SELECT id, display_name FROM companies'),
+);
+```
+
+- Konteks hanya di-set di dalam transaksi (`set_config(..., true)` = `SET LOCAL`).
+- Tanpa konteks, RLS fail-closed: **0 baris, bukan error**.
+- `companyId` kosong berarti "semua company dalam tenant".
+- Konteks di-reset saat transaksi selesai, termasuk saat callback melempar error.
+
+## Schema lint
+
+`pnpm db:lint` membaca katalog PostgreSQL dan gagal (exit 1) bila:
+
+| Aturan | Kondisi |
+|---|---|
+| L-1 | tabel bisnis tanpa `tenant_id` |
+| L-2 | tabel transaksi tanpa `company_id` |
+| L-3 | FK ke tabel company-scoped tidak komposit |
+| L-4 | kolom `quantity*` di `inventory_cost_balances` |
+| L-5 | kolom float/double untuk uang atau quantity |
+| L-6 | tabel append-only tanpa trigger penjaga |
+| L-7 | tabel tenant-scoped tanpa RLS aktif + FORCE + policy |
+| L-8 | kolom `status` tanpa `CHECK (status IN (...))` |
+| L-9 | PK bukan `uuid` (kecuali ledger berurutan) |
+
+L-1…L-5 berasal dari `docs/data-model.md` §9.8; L-6…L-9 dari invariant ERD §6–§7.
+
+## Guardrail 12.7
+
+Semua data di `src/seed.ts` sintetis: domain `.test`, email `@example.test`,
+nama "Demo …". Tidak ada data pelanggan nyata, tidak ada secret, tidak ada
+akses produksi.
