@@ -511,6 +511,7 @@ CREATE INDEX "idempotency_records_expiry_idx" ON "idempotency_records" USING btr
 CREATE INDEX "outbox_events_relay_idx" ON "outbox_events" USING btree ("status","next_attempt_at") WHERE "outbox_events"."status" IN ('PENDING','FAILED');
 CREATE INDEX "outbox_events_tenant_idx" ON "outbox_events" USING btree ("tenant_id","company_id","occurred_at");
 CREATE INDEX "outbox_events_aggregate_idx" ON "outbox_events" USING btree ("aggregate_type","aggregate_id");
+
 -- ============================================================================
 -- 0001 — Tenancy core: SQL mentah yang tidak bisa dimodelkan Drizzle
 -- ============================================================================
@@ -951,6 +952,21 @@ $$;
 -- bukan milik tenant, dan pemisahan data bisnis tetap ditegakkan RLS pada tabel
 -- yang punya tenant_id. Kode aplikasi wajib tidak mengekspos kolom `users`
 -- lintas tenant ke pengguna; kontrolnya ada di lapisan aplikasi, bukan RLS.
+--
+-- N1/N2 (ADR-0034, amandemen 2026-12-12) — `tenants` dan `users` TIDAK diberi
+-- RLS (keduanya tidak punya tenant_id, jadi tidak ada predikat policy yang bisa
+-- ditulis), tetapi `app_rw` juga TIDAK boleh menulis ke keduanya:
+--   * `tenants` menentukan provisioning/penangguhan tenant;
+--   * `users` menentukan pembuatan identitas.
+-- Keduanya operasi platform-admin. Koneksi trafik pengguna akhir tidak punya
+-- kebutuhan sah untuk INSERT/UPDATE/DELETE di sana, dan loop generik "semua
+-- tabel non-platform" di bawah akan memberikannya bila kedua tabel ini tidak
+-- dikecualikan. Karena itu keduanya masuk `write_denied_tables`: dilewati loop
+-- tulis, lalu dicabut eksplisit SETELAH loop (urutan menentukan — REVOKE harus
+-- datang belakangan agar tidak bisa dihidupkan lagi oleh grant generik).
+-- SELECT tetap diberikan: resolver dan join identitas membutuhkannya.
+-- Jalur tulis yang sah: fungsi SECURITY DEFINER milik role provisioning, atau
+-- `app_auth` (R1) untuk pembuatan identitas. Bukan `app_rw`.
 DO $$
 DECLARE
   platform_tables text[] := ARRAY[
@@ -965,6 +981,11 @@ DECLARE
     'user_credentials',
     'mfa_recovery_codes'
   ];
+  -- N1/N2: non-RLS, tetapi baca-saja untuk app_rw.
+  write_denied_tables text[] := ARRAY[
+    'tenants',
+    'users'
+  ];
   t text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
@@ -978,7 +999,7 @@ BEGIN
       EXECUTE format('REVOKE ALL ON TABLE public.%I FROM app_rw', t);
     END LOOP;
 
-    -- B3: tulis hanya pada tabel non-platform dan non-sensitif.
+    -- B3: tulis hanya pada tabel non-platform, non-sensitif, dan non-write-denied.
     FOR t IN
       SELECT c.relname
         FROM pg_class c
@@ -987,8 +1008,16 @@ BEGIN
          AND c.relkind = 'r'
          AND c.relname <> ALL (platform_tables)
          AND c.relname <> ALL (sensitive_tables)
+         AND c.relname <> ALL (write_denied_tables)
     LOOP
       EXECUTE format('GRANT INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
+    END LOOP;
+
+    -- N1/N2: dicabut SETELAH loop, bukan hanya dilewati di dalamnya. Ini yang
+    -- membuat keputusan tahan terhadap perubahan daftar tabel di masa depan.
+    FOREACH t IN ARRAY write_denied_tables LOOP
+      EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON TABLE public.%I FROM app_rw', t);
+      EXECUTE format('GRANT SELECT ON TABLE public.%I TO app_rw', t);
     END LOOP;
 
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw;
