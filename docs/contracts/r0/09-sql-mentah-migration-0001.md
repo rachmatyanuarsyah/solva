@@ -2,7 +2,8 @@
 
 > Bagian dari [Blueprint Solva v.1](../../blueprint.md) · Kontrak R0-01 · Pemilik: Principal Architect
 > Turunan dari: review Backend Architect 2026-12-11 (B1, M2, M3), 9.8 (schema lint), 7.6 (RLS).
-> Status: **FINAL** (2026-12-13, N01). Materialisasi: R0-06 (Data Engineer) — sudah selesai, PR #31. Lima batas `SECURITY DEFINER` dikunci di ADR-0034; `NULLS NOT DISTINCT` di ADR-0029. Register status: `10-status-kontrak.md`. Amandemen pasca-N15: `12-amandemen-pasca-n15.md`.
+> Status: **FINAL** (2026-12-13, N01). Materialisasi: R0-06 (Data Engineer) — sudah selesai, PR #31. Lima batas `SECURITY DEFINER` dikunci di ADR-0034; `NULLS NOT DISTINCT` di ADR-0029. Register status: `10-status-kontrak.md`.
+> **`created_by` tidak muncul di berkas ini, dan itu benar.** Kewajiban `created_by` hanya untuk tabel transaksi/ledger; R0 tidak memuat satu pun. Aturan lengkap + cara verifikasi: `01-erd-fisik-r0.md` §2.1.
 
 ## 1. Mengapa berkas ini ada
 
@@ -78,57 +79,6 @@ Dari `01-erd-fisik-r0.md` §6, semuanya SQL mentah dengan alasan yang sama:
 | `companies_fiscal_year_lock` | `companies` | Tolak perubahan `fiscal_year_start_month` bila `fiscal_year_start_month` sudah dikunci |
 | `storefront_domains_primary_guard` | `storefront_domains` | Pesan error yang jelas untuk pelanggaran partial unique index |
 
-## 4a. Amandemen pasca-N15 — wajib di migration `0002` (forward-only)
-
-`0001` sudah di-merge dan **tidak boleh diubah**. Tiga hal berikut ditemukan saat gate N17 gagal dan harus masuk `0002`. Ini bukan pilihan gaya: tanpa ketiganya, kontrak `01-erd-fisik-r0.md` §2/§5/§9 tidak ditegakkan database. Rincian dan alasan: `12-amandemen-pasca-n15.md` A-2, A-3, A-5.
-
-```sql
--- (1) E-07 — outbox_events: jam server tidak boleh mundur relatif ke waktu kejadian.
-ALTER TABLE outbox_events
-  ADD CONSTRAINT outbox_events_recorded_after_occurred
-  CHECK (recorded_at >= occurred_at);
-
--- (2) L-4 — FK terpisah tenant_id → tenants(id) untuk setiap tabel company_id NULLABLE.
---     Menutup celah MATCH SIMPLE: company_id IS NULL membuat FK komposit tidak diperiksa.
-ALTER TABLE module_settings
-  ADD CONSTRAINT module_settings_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-ALTER TABLE config_parameters
-  ADD CONSTRAINT config_parameters_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-ALTER TABLE sessions
-  ADD CONSTRAINT sessions_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-ALTER TABLE outbox_events
-  ADD CONSTRAINT outbox_events_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-ALTER TABLE audit_logs
-  ADD CONSTRAINT audit_logs_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-ALTER TABLE idempotency_records
-  ADD CONSTRAINT idempotency_records_tenant_fk
-  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT;
-
--- (3) L-7 — UNIQUE (tenant_id, company_id, id) pada setiap tabel company-scoped.
---     Tanpa ini, FK komposit ke (tenant_id, company_id, id) tidak mungkin dibuat.
-ALTER TABLE companies            ADD CONSTRAINT companies_tenant_company_id_uq            UNIQUE (tenant_id, id);
-ALTER TABLE branches             ADD CONSTRAINT branches_tenant_company_id_uq             UNIQUE (tenant_id, company_id, id);
-ALTER TABLE channels             ADD CONSTRAINT channels_tenant_company_id_uq             UNIQUE (tenant_id, company_id, id);
-ALTER TABLE storefronts          ADD CONSTRAINT storefronts_tenant_company_id_uq          UNIQUE (tenant_id, company_id, id);
-ALTER TABLE storefront_domains   ADD CONSTRAINT storefront_domains_tenant_company_id_uq   UNIQUE (tenant_id, company_id, id);
-ALTER TABLE module_settings      ADD CONSTRAINT module_settings_tenant_company_id_uq      UNIQUE (tenant_id, company_id, id);
-ALTER TABLE config_parameters    ADD CONSTRAINT config_parameters_tenant_company_id_uq    UNIQUE (tenant_id, company_id, id);
-ALTER TABLE document_sequences   ADD CONSTRAINT document_sequences_tenant_company_id_uq   UNIQUE (tenant_id, company_id, id);
-ALTER TABLE outbox_events        ADD CONSTRAINT outbox_events_tenant_company_id_uq        UNIQUE (tenant_id, company_id, id);
-ALTER TABLE idempotency_records  ADD CONSTRAINT idempotency_records_tenant_company_id_uq  UNIQUE (tenant_id, company_id, id);
-ALTER TABLE audit_logs           ADD CONSTRAINT audit_logs_tenant_company_id_uq           UNIQUE (tenant_id, company_id, id);
-ALTER TABLE job_runs             ADD CONSTRAINT job_runs_tenant_company_id_uq             UNIQUE (tenant_id, company_id, id);
-```
-
-**Catatan `companies`:** tabel ini company-scoped terhadap dirinya sendiri, jadi unique-nya `(tenant_id, id)` — `id` sudah menjadi identitas company. Menambahkan `company_id` ke tabel `companies` akan membuat kolom yang menunjuk dirinya sendiri.
-
-**Catatan `created_by` (L-10):** kolom ini **tidak** ditambahkan lewat `0002` untuk tabel yang sudah berisi baris. `ALTER TABLE ... ADD COLUMN created_by uuid NOT NULL` gagal pada tabel berisi data tanpa default. Urutan yang benar: (a) `ADD COLUMN created_by uuid NULL`, (b) backfill dari `audit_logs`/`headers.source_id` bila ada, (c) `SET NOT NULL` hanya setelah backfill terbukti lengkap. Bila backfill tidak bisa lengkap, kolom tetap `NULL`-able dan **itu harus dilaporkan sebagai DEF**, bukan ditutupi dengan default palsu. Keputusan bentuk akhir ada di N05/N06 (Data Engineer), bukan di sini.
-
 ## 5. B3 — fungsi resolver pra-autentikasi
 
 ```sql
@@ -181,5 +131,3 @@ RLS pada `storefront_domains` **tetap aktif** untuk semua jalur lain. Pengecuali
 | S-07 | `resolve_storefront_by_host` untuk host `ACTIVE` | 1 baris, empat kolom |
 | S-08 | `UPDATE audit_logs` | Gagal trigger |
 | S-09 | `UPDATE companies SET fiscal_year_start_month` setelah dikunci | Gagal trigger |
-| S-10 | `INSERT` `outbox_events` dengan `recorded_at < occurred_at` | Gagal `CHECK` (E-07, `0002`) |
-| S-11 | `INSERT` `outbox_events` dengan `tenant_id` tenant lain + `company_id IS NULL` | Gagal FK `outbox_events_tenant_fk` (L-4, `0002`) — bukan diterima `MATCH SIMPLE` |
