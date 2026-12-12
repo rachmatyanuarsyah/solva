@@ -7,8 +7,16 @@
  * Tes ini MANDIRI: ia membuat fixture-nya sendiri (idempotent, ON CONFLICT DO
  * NOTHING) sehingga tidak bergantung pada seeder R0-22. Semua data sintetis.
  *
- * Prasyarat: migration 0001 sudah diterapkan.
- *   DATABASE_URL=postgres://app_rw:...@127.0.0.1:5432/solva_test node --test
+ * Prasyarat: migration 0001 sudah diterapkan, dan DUA koneksi tersedia.
+ *
+ *   DATABASE_URL       role uji (NOSUPERUSER, NOBYPASSRLS) — semua assertion
+ *   DATABASE_ADMIN_URL role privileged — HANYA untuk menulis fixture
+ *
+ * Kenapa dua koneksi: gate `tests/0001_grants.sql` (S3/B3) mewajibkan role
+ * aplikasi TIDAK punya hak tulis pada `plans` dan `tenants`. Kalau fixture
+ * men-seed kedua tabel itu lewat role uji, gate dan tes ini tidak mungkin
+ * hijau bersamaan. Fixture ditulis lewat role privileged; assertion tetap
+ * dijalankan sebagai role uji agar RLS benar-benar berlaku.
  */
 import process from 'node:process';
 import { test, before, after } from 'node:test';
@@ -35,16 +43,18 @@ const STOREFRONT_A1 = '01900000-0000-7000-8000-00000000f0a5';
 const STOREFRONT_B1 = '01900000-0000-7000-8000-00000000f0b5';
 const DOMAIN_A1 = 'r008-a.example.test';
 
-let pool;
+let pool; // role uji — dipakai SEMUA assertion isolasi
+let adminPool; // role privileged — HANYA untuk seed tabel platform
 
-async function seed() {
-  // Tabel platform: tanpa RLS, bisa ditulis langsung.
-  await pool.query(
+async function seed(admin) {
+  // Tabel platform (`plans`, `tenants`): hak tulis role uji DICABUT oleh
+  // gate S3/B3, jadi fixture ditulis lewat koneksi privileged.
+  await admin.query(
     `INSERT INTO plans (id, code, name) VALUES ($1, 'R008', 'R008')
      ON CONFLICT (id) DO NOTHING`,
     [PLAN],
   );
-  await pool.query(
+  await admin.query(
     `INSERT INTO tenants (id, slug, name, plan_id, status) VALUES
        ($1, 'r008-a', 'R008 A', $3, 'ACTIVE'),
        ($2, 'r008-b', 'R008 B', $3, 'ACTIVE')
@@ -107,12 +117,20 @@ async function seed() {
 }
 
 before(async () => {
+  const adminUrl = process.env.DATABASE_ADMIN_URL;
+  if (!adminUrl) {
+    throw new Error(
+      'DATABASE_ADMIN_URL wajib diisi: fixture tabel platform harus ditulis lewat role privileged',
+    );
+  }
+  adminPool = new Pool({ connectionString: adminUrl, max: 2 });
   pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 4 });
-  await seed();
+  await seed(adminPool);
 });
 
 after(async () => {
   await pool.end();
+  await adminPool.end();
 });
 
 test('isolasi tenant: tenant A hanya melihat company miliknya', async () => {
