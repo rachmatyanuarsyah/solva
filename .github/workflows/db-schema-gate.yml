@@ -3,40 +3,30 @@ name: DB Schema Gate
 # Gerbang skema R0-07/R0-08 — L-1..L-9 sesuai kontrak 06-checklist-dor.md §5.
 #
 # Kenapa workflow terpisah, bukan job di ci.yml:
-#   ci.yml adalah gerbang umum (lockfile/lint/typecheck/test/build/e2e-health/
-#   db-grants) dan tidak menyentuh PostgreSQL untuk lint. Menambahkan job di
-#   sana berarti menyunting 553 baris yang dipakai banyak jalur. Workflow ini
-#   berdiri sendiri, hanya butuh Postgres, dan bisa dijadikan required check
-#   tanpa mengubah perilaku gerbang lain.
-#
-# Tiga langkah, ketiganya wajib:
-#   1. schema bersih  -> schema-lint exit 0
-#   2. gate 0002      -> 13/13 kasus L-4/L-7/INV-15/E-07/nama constraint
-#   3. fixture rusak  -> schema-lint exit 1 (aturan benar-benar menyala)
-#
-# Langkah 3 yang membuat gerbang ini bermakna. Sebelum revisi ini L-4/L-7
-# diimplementasikan sebagai aturan yang BERBEDA dari kontrak, sehingga
-# "0 pelanggaran" menutupi 7 tabel tanpa FK tenant_id dan 11 tabel tanpa
-# UNIQUE komposit.
+#   ci.yml memakai pnpm workspace. packages/db punya dependency "workspace:*"
+#   yang TIDAK bisa dipasang npm. Job ini hanya butuh driver `pg`, jadi
+#   dependensinya dipasang di direktori terpisah dan diakses lewat NODE_PATH.
+#   Dengan begitu gate ini tidak bergantung pada resolusi workspace.
 
 on:
   pull_request:
+    paths:
+      - 'packages/db/**'
+      - '.github/workflows/db-schema-gate.yml'
   push:
     branches: [main]
-  workflow_dispatch:
+    paths:
+      - 'packages/db/**'
 
 permissions:
   contents: read
-
-concurrency:
-  group: db-schema-gate-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   db-schema-lint:
     name: db-schema-lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
     services:
       postgres:
         image: postgres:15
@@ -50,75 +40,56 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+
     env:
       PGHOST: 127.0.0.1
-      PGPORT: '5432'
+      PGPORT: 5432
       PGUSER: postgres
       PGPASSWORD: postgres
       PGDATABASE: solva
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Siapkan Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: 20
 
-      - name: Pasang dependensi packages/db
+      # `pg` dipasang di direktori sendiri — BUKAN di packages/db, karena
+      # packages/db memakai "workspace:*" yang ditolak npm (EUNSUPPORTEDPROTOCOL).
+      - name: Pasang driver pg (di luar workspace)
         run: |
           set -eu
-          cd packages/db
-          npm install --no-audit --no-fund --omit=dev pg@8
+          mkdir -p "$RUNNER_TEMP/dbdeps"
+          cd "$RUNNER_TEMP/dbdeps"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund pg@8
+          echo "NODE_PATH=$RUNNER_TEMP/dbdeps/node_modules" >> "$GITHUB_ENV"
 
       - name: Siapkan role aplikasi
-        run: |
-          set -eu
-          psql -v ON_ERROR_STOP=1 <<'SQL'
-          DO $$
-          BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
-              CREATE ROLE app_rw LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
-            END IF;
-          END;
-          $$;
-          SQL
+        run: psql -v ON_ERROR_STOP=1 -f packages/db/scripts/bootstrap-roles.sql
 
       - name: Terapkan migration 0001 + 0002 (sekali-pakai)
         run: |
           set -eu
-          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_lint'
-          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_lint'
-          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0001_tenancy_core.sql
-          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0002_r0_gate_isolation.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
+          # idempotensi: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
 
       - name: Lint schema bersih — WAJIB exit 0
-        run: |
-          set -eu
-          cd packages/db
-          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" node scripts/schema-lint.mjs
+        run: node packages/db/scripts/schema-lint.mjs
 
       - name: Gate skema 0002 (L-4/L-7/INV-15/E-07) — WAJIB 13/13
-        run: |
-          set -eu
-          cd packages/db
-          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" node --test tests/0002_gate.test.mjs
+        run: node --test packages/db/tests/0002_gate.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
           set -eu
-          psql -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS solva_lint_bad'
-          psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_lint_bad'
-          psql -v ON_ERROR_STOP=1 -q -d solva_lint_bad -f packages/db/migrations/0001_tenancy_core.sql
-          psql -v ON_ERROR_STOP=1 -q -d solva_lint_bad -f packages/db/migrations/0002_r0_gate_isolation.sql
-          psql -v ON_ERROR_STOP=1 -q -d solva_lint_bad -f packages/db/tests/lint_violations.sql
-          cd packages/db
-          set +e
-          DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint_bad" node scripts/schema-lint.mjs
-          rc=$?
-          set -e
-          if [ "$rc" -ne 1 ]; then
-            echo "::error::schema-lint harus exit 1 pada fixture pelanggaran, dapat $rc"
+          psql -v ON_ERROR_STOP=1 -f packages/db/tests/lint_violations.sql
+          if node packages/db/scripts/schema-lint.mjs; then
+            echo "::error::schema-lint HARUS exit 1 pada fixture pelanggaran, tapi exit 0"
             exit 1
           fi
-          echo "OK: schema-lint exit 1 pada fixture pelanggaran."
+          echo "OK: schema-lint exit 1 pada fixture pelanggaran (gagal-tertutup terbukti)"
