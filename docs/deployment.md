@@ -144,15 +144,24 @@ schema R0 dimiliki R0-06 (Data Engineer). Tidak ada schema karangan di sini.
 Total batas ±864 MB. Tanpa batas ini satu container bisa menghabiskan seluruh
 RAM droplet dan memicu OOM pada container lain.
 
-#### 13.3.4 Nama folder server (`apps/api` vs `apps/server`)
+#### 13.3.4 Nama folder server — `apps/server` (keputusan final)
 
-Blueprint §7.3 menamai container server `apps/server`; scaffold R0-03 memakai
-`apps/api`. **Keputusan itu milik Principal Architect dan belum diambil.**
+**Keputusan final Principal Architect (R0-05b): `apps/server`.** Scaffold R0-03
+sempat memakai `apps/api`; itu hanya artefak scaffold dan sudah di-rename.
 
-Supaya keputusan itu murah, nama folder hanya ditulis di **satu** tempat:
+Dasar keputusan:
+
+- `docs/architecture.md` §7.3 menamai `apps/server (tRPC + HTTP routes)`;
+  `docs/deployment.md` §13.3.2/§13.3.4 juga menyebut `apps/server`.
+- Nama `api` ambigu: repo sudah punya `api/openapi.yaml` (kontrak REST publik),
+  sedangkan ADR-0006 menetapkan tRPC internal + REST publik hidup di satu app
+  yang sama, dan worker/outbox ada di sisi server.
+- Konsisten dengan `apps/storefront`, `apps/web`, `apps/worker`, `apps/server`.
+
+Nama folder hanya ditulis di **satu** tempat:
 
 ```
-packages/config/workspace-roots.mjs   ->  export const server = 'api';
+packages/config/workspace-roots.mjs   ->  export const server = 'server';
 ```
 
 Dibaca oleh: `.github/workflows/ci.yml`, `Makefile`, `docker-compose.yml`
@@ -160,14 +169,23 @@ Dibaca oleh: `.github/workflows/ci.yml`, `Makefile`, `docker-compose.yml`
 `make check` + job `lint` di CI gagal bila `workspace-roots.mjs` dan default
 compose berbeda pendapat.
 
-Rename yang sudah diuji (build + `GET /health` 200 tetap hijau):
+`scripts/check-workspace-roots.mjs` memeriksa default compose, ARG Dockerfile,
+path hardcoded di CI, **dan** nama paket npm (`apps/<server>/package.json` harus
+`@solva/<server>`). Cek nama paket ditambahkan pada R0-05b: sebelumnya skrip ini
+hanya memeriksa path, sehingga `make check` bisa hijau padahal `package.json`
+masih `@solva/api`. README tetap tidak diperiksa skrip — itu dicek manual.
+
+Rename R0-05b yang sudah dijalankan (build + `GET /health` 200 tetap hijau):
 
 ```bash
 sed -i "s/export const server = 'api';/export const server = 'server';/" \
   packages/config/workspace-roots.mjs
 git mv apps/api apps/server
-# ubah default SOLVA_SERVER_DIR di docker-compose.yml menjadi 'server'
+# default SOLVA_SERVER_DIR di docker-compose.yml -> 'server'
+# apps/server/package.json: "name": "@solva/server"
+# README.md + apps/server/README.md: @solva/server
 make check && pnpm build && make health
+pnpm --filter @solva/server start
 ```
 
 #### 13.3.5 Caddy di development
