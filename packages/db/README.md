@@ -34,7 +34,7 @@ psql -v ON_ERROR_STOP=1 -d <db> -f tests/0001_rls.sql
 ```
 
 Script `package.json` yang tersedia: `build`, `typecheck`, `lint`, `db:generate`,
-`db:check`, `db:migrate`, `clean`.
+db::check`, `db:migrate`, `clean`.
 
 ## Tiga role database
 
@@ -79,9 +79,44 @@ verifikasi login dan MFA harus lewat `app_auth` atau fungsi `SECURITY DEFINER`
 milik `solva_resolver`. Jangan mengembalikan grant SELECT penuh ke `app_rw`
 untuk "membetulkan" login.
 
-`SECURITY DEFINER` **tidak** melewati RLS. Karena itu resolver domain dimiliki
+`SECURITY DEFINER` **tidak** melewati RLS. Karena itu resolver domain dimilik
 role `NOLOGIN BYPASSRLS` — tidak ada yang bisa login sebagai role itu, jadi ia
-bukan jalur koneksi yang bisa lupa diaudit, melainkan properti owner fungsi.
+bu” bukan jalur koneksi yang bisa lupa diaudit, melainkan properti owner fungsi.
+
+### `solva_resolver` — batas yang mengikat
+
+Penerimaan pola `NOLOGIN BYPASSRLS` sebagai owner fungsi bergantung pada tiga
+syarat berikut (ADR-0034, amandemen 2026-12-12). Melanggarnya berarti keputusan
+itu tidak lagi berlaku dan wajib ADR baru — bukan sekadar catatan review.
+
+1. **`solva_resolver` memiliki tepat satu fungsi** — `resolve_storefront_by_host(text)`.
+   Tidak ada fungsi lain yang boleh di-`OWNER TO solva_resolver`.
+2. **Setiap `SECURITY DEFINER` tambahan wajib lewat ADR raru.** Menambah fungsi
+   `SECURITY DEFINER` kedua bukan perubahan implementasi, melainkan perubahan
+   keputusan: ia menambah satu badan kode yang berjalan dengan hak melewati RLS.
+3. **Tidak boleh ada `GRANT solva_resolver TO <role apa pun>`.** `GRANT` role
+   membuat penerimanya bisa `SET ROLE solva_resolver`, dan itu mengubah role
+   owner fungsi menjadi **jalur koneksi** — persis yang ditolak. Satu `GRANT`
+   saja membatalkan seluruh alasan penerimaan pola ini.
+
+Ketiganya ditegankan sebagai assertion lint yang gagal-tertutup (exit 1), bukan
+peringatan:
+
+| ID | Gagal bila | Query inti | Menegakkan |
+|---|---|---|---|
+| **S1** | ada baris `pg_auth_members` dengan `roleid = 'solva_resolver'::regrole` | `SELECT 1 FROM pg_auth_members WHERE roleid = 'solva_resolver'::regrole` | syarat 3 — tidak ada role lain yang boleh `SET ROLE` menjadi resolver |
+| **S2** | `solva_resolver` tidak `rolcanlogin = false` **atau** tidak `rolbypassrls = true`; **atau** `app_rw` `rolbypassrls = true` | `SELECT rolname, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname IN ('solva_resolver','app_rw')` | tabel "ditolak vs diterima" — resolver bukan jalur koneksi, `app_rw` tidak boleh melewati RLS |
+
+Catatan implementasi:
+
+- S1 memakai `pg_auth_members`, bukan `pg_roles`, karena `GRANT role TO role`
+  tidak mengubah atribut apa pun di `pg_roles` — satu-satunya jejaknya adalah
+  barbis keanggotaan. `roleid` adalah role yang **diberikan**; `member` adalah
+  yang menerima. Yang dilarang adalah `roleid = solva_resolver`.
+- S2 harus gagal juga bila salah satu role **tidak ada** — role yang hilang
+  bukan role yang patuh. Jangan menulis `WHERE rolname IN (...)` lalu
+  menghitung baris tanpa membandingkan jumlahnya dengan 2.
+- Keduanya adalah aturan **gagal-tertutup**: exit 1, bukan peringatan.
 
 ## Schema lint
 
