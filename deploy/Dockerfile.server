@@ -3,7 +3,7 @@
 # Nama folder aplikasi server TIDAK ditulis di dalam file ini. Ia datang dari
 # build arg SERVER_DIR yang defaultnya dibaca dari satu sumber:
 # packages/config/workspace-roots.mjs -> dievaluasi oleh Makefile/compose.
-# Jadi memutuskan `apps/api` vs `apps/server` cukup mengubah satu berkas.
+# Jadi nama folder server cukup diubah di satu berkas.
 #
 # Catatan build di droplet 1 GB (blueprint §13.3): "build image dilakukan di
 # CI, bukan di droplet". Dockerfile ini disediakan untuk kasus Anda perlu
@@ -20,7 +20,7 @@ WORKDIR /repo
 
 # Dideklarasikan ulang di stage ini karena ARG sebelum FROM tidak otomatis
 # tersedia di dalam stage. Dipakai untuk COPY manifest di bawah.
-ARG SERVER_DIR=api
+ARG SERVER_DIR=server
 
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     CI=true
@@ -46,7 +46,7 @@ RUN pnpm install --frozen-lockfile
 FROM deps AS build
 WORKDIR /repo
 
-ARG SERVER_DIR=api
+ARG SERVER_DIR=server
 ENV SERVER_DIR=${SERVER_DIR}
 
 COPY . .
@@ -70,7 +70,7 @@ RUN test -f "apps/${SERVER_DIR}/dist/index.js" \
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 WORKDIR /app
 
-ARG SERVER_DIR=api
+ARG SERVER_DIR=server
 # ARG hanya hidup saat build; CMD dieksekusi saat runtime, di mana ARG sudah
 # tidak ada. Tanpa ENV ini, `${SERVER_DIR}` di CMD diekspansi jadi string
 # kosong -> `apps//dist/index.js` -> "Cannot find module". Stage `build` sudah
