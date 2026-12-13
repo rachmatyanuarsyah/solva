@@ -54,8 +54,8 @@ export interface RequestContext {
 
 /**
  * Sumber data konteks. Abstraksi ini ada supaya urutan langkah bisa diuji
- * tanpa database, DAN supaya ketergantungan yang belum ada bisa dinyatakan
- * eksplisit (lihat `TODO-DEF-19` di bawah) alih-alih dikarang.
+ * tanpa database; implementasi produksinya `createSqlContextRepository()`
+ * (DEF-19) menjalankan query nyata ke `sessions`/membership.
  */
 export interface ContextRepository {
   /** Langkah 1. `null` = tidak ada session yang cocok. */
@@ -289,11 +289,16 @@ export function assertPermission(
  * (R0-09). Bila berbeda, setiap request akan UNAUTHORIZED — kegagalan yang
  * terlihat seperti "semua user logout", bukan seperti bug hash.
  *
- * TODO-DEF-19 — `ContextRepository` nyata (query `sessions` by `token_hash`,
- * `tenant_memberships`, `company_memberships`) BELUM ADA di `main` maupun di
- * PR #45. R0-11 karena itu TIDAK DAPAT DIVERIFIKASI end-to-end sampai
- * repository itu ada; yang dibuktikan di sini adalah URUTAN dan KODE ERROR
- * lewat repository palsu yang mencatat urutan pemanggilan.
+ * DEF-19 (SELESAI di N11) — `ContextRepository` nyata ada di
+ * `createSqlContextRepository()` di bawah: query `sessions` by `token_hash`,
+ * `tenant_memberships`, `company_memberships`, `tenants`, `companies`, dan
+ * `platform_role_assignments`. R0-11 kini diverifikasi end-to-end terhadap
+ * PostgreSQL nyata di `tests/integration/r0.test.mjs` (suite "DEF-19").
+ *
+ * Bentuk hash SATU: `hashToken` (penulis `sessions.token_hash`, auth R0-09) dan
+ * `hashSessionToken` (pembaca, di sini) sama-sama SHA-256 heksadesimal. Test
+ * DEF-19 membandingkan keduanya secara langsung supaya penyimpangan bentuk
+ * (gejalanya "semua user logout") tidak lolos.
  */
 export function hashSessionToken(token: string): string {
   // SHA-256 heksadesimal. Sama dengan `sessions.token_hash` (text).
@@ -301,8 +306,9 @@ export function hashSessionToken(token: string): string {
 }
 
 /**
- * Bangun `ContextRepository` di atas `PoolClient` nyata. Dipakai begitu
- * `sessions`/membership tersedia; sampai itu, test memakai repository palsu.
+ * Bangun `ContextRepository` di atas `PoolClient` nyata. Ini implementasi yang
+ * dipakai produksi (DEF-19); test integrasi memakainya langsung terhadap
+ * PostgreSQL nyata, bukan repository palsu.
  */
 export function createSqlContextRepository(): ContextRepository {
   return {
