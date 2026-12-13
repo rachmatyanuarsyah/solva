@@ -1,0 +1,100 @@
+name: DB Schema Gate
+
+# Gerbang skema R0-07/R0-08 — L-1..L-9 sesuai kontrak 06-checklist-dor.md §5.
+#
+# Kenapa workflow terpisah, bukan job di ci.yml:
+#   ci.yml memakai pnpm workspace. packages/db punya dependency "workspace:*"
+#   yang TIDAK bisa dipasang npm (EUNSUPPORTEDPROTOCOL). Job ini hanya butuh
+#   driver `pg`, jadi pg dipasang di direktori sementara lalu node_modules-nya
+#   DISALIN ke packages/db/node_modules. NODE_PATH tidak dipakai karena
+#   schema-lint.mjs adalah ESM dan ESM mengabaikan NODE_PATH.
+
+on:
+  pull_request:
+    paths:
+      - 'packages/db/**'
+      - '.github/workflows/db-schema-gate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/db/**'
+
+permissions:
+  contents: read
+
+jobs:
+  db-schema-lint:
+    name: db-schema-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # pg dipasang di direktori sendiri (bukan di packages/db, karena
+      # "workspace:*" ditolak npm), lalu node_modules-nya disalin ke
+      # packages/db/node_modules supaya resolusi ESM menemukannya.
+      - name: Pasang driver pg
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/dbdeps"
+          cd "$RUNNER_TEMP/dbdeps"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund pg@8
+          mkdir -p "$GITHUB_WORKSPACE/packages/db/node_modules"
+          cp -R "$RUNNER_TEMP/dbdeps/node_modules/." "$GITHUB_WORKSPACE/packages/db/node_modules/"
+          node -e "import('pg').then(()=>console.log('pg OK'))" --input-type=module \
+            || (cd "$GITHUB_WORKSPACE/packages/db" && node -e "import('pg').then(()=>console.log('pg OK'))")
+
+      - name: Siapkan role aplikasi
+        run: psql -v ON_ERROR_STOP=1 -f packages/db/scripts/bootstrap-roles.sql
+
+      - name: Terapkan migration 0001 + 0002 (sekali-pakai)
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
+          # idempotensi: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
+
+      - name: Lint schema bersih — WAJIB exit 0
+        run: node packages/db/scripts/schema-lint.mjs
+
+      - name: Gate skema 0002 (L-4/L-7/INV-15/E-07) — WAJIB 13/13
+        run: node --test packages/db/tests/0002_gate.test.mjs
+
+      - name: Fixture pelanggaran — WAJIB exit 1
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -f packages/db/tests/lint_violations.sql
+          if node packages/db/scripts/schema-lint.mjs; then
+            echo "::error::schema-lint HARUS exit 1 pada fixture pelanggaran, tapi exit 0"
+            exit 1
+          fi
+          echo "OK: schema-lint exit 1 pada fixture pelanggaran (gagal-tertutup terbukti)"
