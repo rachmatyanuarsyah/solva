@@ -13,9 +13,9 @@
 #   lihat docs/deployment.md §13.3.1 ("Swap 2 GB").
 #
 # Nama folder server tidak ditulis di banyak tempat: default di bawah ini
-# dibaca dari packages/config/workspace-roots.mjs (satu sumber). Bila Principal
-# Architect memutuskan `apps/server`, ubah workspace-roots.mjs DAN default di
-# sini — `make check` + CI gagal bila keduanya berbeda.
+# harus sama dengan `server` di packages/config/workspace-roots.mjs (satu
+# sumber; keputusan final R0-05b: `apps/server`). `make check` + CI gagal bila
+# keduanya berbeda.
 name: solva-dev
 
 services:
@@ -121,7 +121,7 @@ services:
       dockerfile: deploy/Dockerfile.server
       args:
         # Default HARUS sama dengan `server` di packages/config/workspace-roots.mjs.
-        SERVER_DIR: ${SOLVA_SERVER_DIR:-api}
+        SERVER_DIR: ${SOLVA_SERVER_DIR:-server}
     restart: unless-stopped
     depends_on:
       postgres:

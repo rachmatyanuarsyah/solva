@@ -33,7 +33,7 @@ importers:
         specifier: ^8.20.0
         version: 8.75.0(eslint@9.39.5)(typescript@5.9.3)
 
-  apps/api:
+  apps/server:
     dependencies:
       '@solva/db':
         specifier: workspace:*

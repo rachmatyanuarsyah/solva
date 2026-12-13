@@ -46,7 +46,7 @@ for (const file of files) {
 
   // process.env['NAME'], process.env.NAME, dan env['NAME'] — bentuk terakhir
   // dipakai fungsi yang menerima `env: NodeJS.ProcessEnv` sebagai parameter
-  // (apps/api/src/index.ts, packages/db/src/env.ts), jadi `process.env` tidak
+  // (apps/server/src/index.ts, packages/db/src/env.ts), jadi `process.env` tidak
   // pernah muncul di sana. Tanpa pola ini pemindai melaporkan "3 variabel"
   // padahal sebenarnya lebih banyak.
   for (const match of source.matchAll(/process\.env\[['"]([A-Z][A-Z0-9_]*)['"]\]/g)) {

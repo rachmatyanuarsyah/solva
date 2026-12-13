@@ -1,7 +1,8 @@
-# @solva/api
+# @solva/server
 
-Server aplikasi Solva — padanan `apps/server` di blueprint §7.3 (tRPC + HTTP
-routes). Nama direktori mengikuti keputusan Owner pada R0-03.
+Server aplikasi Solva — `apps/server` di blueprint §7.3 (tRPC + HTTP routes).
+Nama direktori mengikuti keputusan final Principal Architect pada R0-05b:
+`apps/server`, bukan `apps/api` (artefak scaffold R0-03).
 
 ## Isi R0-03
 
@@ -10,8 +11,8 @@ endpoint `GET /health`, pembacaan konfigurasi dari environment, dan shutdown
 SIGINT/SIGTERM yang rapi.
 
 ```bash
-pnpm --filter @solva/api build
-node apps/api/dist/index.js
+pnpm --filter @solva/server build
+node apps/server/dist/index.js
 curl http://127.0.0.1:3000/health
 ```
 

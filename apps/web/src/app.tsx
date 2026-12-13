@@ -84,7 +84,7 @@ export function App(): JSX.Element {
         {health.kind === 'error' && (
           <p style={{ margin: 0, color: '#b42318' }}>
             API belum berjalan ({health.message}). Jalankan{' '}
-            <code>pnpm --filter @solva/api start</code>.
+            <code>pnpm --filter @solva/server start</code>.
           </p>
         )}
       </section>

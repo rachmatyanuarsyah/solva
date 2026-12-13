@@ -1,9 +1,13 @@
 // Menjaga nama folder aplikasi server tetap satu sumber (keputusan blueprint §7.3).
 //
-// Blueprint menamai container server `apps/server`; scaffold R0-03 memakai
-// `apps/api`. Keputusan itu milik Principal Architect dan belum diambil, jadi
-// yang bisa kita jamin sekarang: nama folder hanya ditulis di SATU tempat
+// Blueprint menamai container server `apps/server`; scaffold R0-03 sempat
+// memakai `apps/api`. Keputusan final (R0-05b) adalah `apps/server`, jadi yang
+// dijaga di sini: nama folder hanya ditulis di SATU tempat
 // (packages/config/workspace-roots.mjs) dan semua tempat lain setuju dengannya.
+//
+// CATATAN CAKUPAN: skrip ini TIDAK memeriksa README. `make check` hijau bukan
+// bukti rename lengkap — README diperiksa manual. Nama paket npm (`@solva/server`)
+// SUDAH diperiksa (lihat bagian 5).
 //
 // Skrip ini sengaja tidak bergantung pada Makefile atau docker-compose.yml
 // yang mungkin belum ada di branch ini — ia memeriksa apa yang ada, dan
@@ -83,10 +87,12 @@ if (await exists('deploy/Dockerfile.server')) {
   if (!/ARG\s+SERVER_DIR/.test(dockerfile)) {
     problems.push('deploy/Dockerfile.server tidak menerima ARG SERVER_DIR');
   }
-  // Path absolut apps/api yang di-hardcode akan patah saat rename.
-  if (/apps\/api\//.test(dockerfile)) {
+  // Path absolut apps/<server>/ yang di-hardcode akan patah saat rename.
+  // Pola dibangun dari `server` saat ini, bukan dari nama lama: setelah rename
+  // R0-05b, `apps/api/` tidak lagi nama yang berbahaya.
+  if (new RegExp(`apps/${server}/`).test(dockerfile)) {
     problems.push(
-      'deploy/Dockerfile.server menulis path apps/api/ secara harfiah; ' +
+      `deploy/Dockerfile.server menulis path apps/${server}/ secara harfiah; ` +
         'pakai ${SERVER_DIR} supaya rename murah',
     );
   }
@@ -94,14 +100,28 @@ if (await exists('deploy/Dockerfile.server')) {
   notes.push('deploy/Dockerfile.server belum ada di branch ini — dilewati');
 }
 
-// 4. Workflow CI tidak boleh menulis path apps/api secara harfiah.
+// 4. Workflow CI tidak boleh menulis path apps/<server>/ secara harfiah.
 if (await exists('.github/workflows/ci.yml')) {
   const ci = await readFile(join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  if (/apps\/api\//.test(ci)) {
+  if (new RegExp(`apps/${server}/`).test(ci)) {
     problems.push(
-      '.github/workflows/ci.yml menulis path apps/api/ secara harfiah; ' +
+      `.github/workflows/ci.yml menulis path apps/${server}/ secara harfiah; ` +
         'baca dari workspace-roots.mjs supaya rename murah',
     );
+  }
+}
+
+// 5. Nama paket npm harus mengikuti nama folder. Ini yang dulu TIDAK diperiksa
+//    (gap R0-05b): `make check` bisa hijau padahal package.json masih
+//    `@solva/api`. README tetap diperiksa manual.
+if (typeof server === 'string' && server !== '') {
+  const pkgPath = `apps/${server}/package.json`;
+  if (await exists(pkgPath)) {
+    const pkg = JSON.parse(await readFile(join(ROOT, pkgPath), 'utf8'));
+    const expected = `@solva/${server}`;
+    if (pkg.name !== expected) {
+      problems.push(`${pkgPath} name='${String(pkg.name)}' != '${expected}'`);
+    }
   }
 }
 

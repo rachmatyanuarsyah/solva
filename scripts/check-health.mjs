@@ -1,6 +1,6 @@
 // Bukti bahwa server hasil build benar-benar melayani GET /health -> 200.
 //
-// Kenapa bukan `pnpm --filter @solva/api start &` seperti biasa:
+// Kenapa bukan `pnpm --filter @solva/server start &` seperti biasa:
 //   - workflow ini DILARANG memakai background process / `&` (kriteria R0-04);
 //   - server yang mati diam-diam akan membuat `curl` gagal dengan pesan yang
 //     tidak berguna. Di sini stderr server ikut ditampilkan.
