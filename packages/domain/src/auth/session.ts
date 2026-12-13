@@ -15,9 +15,7 @@ export interface SessionScope {
 }
 
 export type SessionScopeViolation =
-  | 'PLATFORM_HAS_TENANT_SCOPE'
-  | 'CUSTOMER_MISSING_SCOPE'
-  | 'STAFF_MISSING_TENANT';
+  'PLATFORM_HAS_TENANT_SCOPE' | 'CUSTOMER_MISSING_SCOPE' | 'STAFF_MISSING_TENANT';
 
 /**
  * Cermin dari tiga CHECK di `sessions`:

@@ -356,12 +356,7 @@ export async function verifyMfa(
   deps: AuthDeps,
   input: { challengeToken: string; totpCode: string; correlationId: string },
 ): Promise<{ sessionToken: string; sessionId: string }> {
-  enforceRateLimit(
-    deps.rateLimiter,
-    'auth.mfa.verify',
-    input.challengeToken,
-    input.correlationId,
-  );
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.verify', input.challengeToken, input.correlationId);
   const challenge = consumeChallenge(input.challengeToken);
 
   const client = await deps.authPool.connect();
@@ -678,11 +673,7 @@ export async function resolveSession(
 }
 
 /** `auth.logout` — cabut session, bukan hapus baris (audit tetap ada). */
-export async function logout(
-  deps: AuthDeps,
-  sessionId: string,
-  tenantId: string,
-): Promise<void> {
+export async function logout(deps: AuthDeps, sessionId: string, tenantId: string): Promise<void> {
   await withTenantContext(deps.appPool, { tenantId }, async (tx) => {
     await tx.query(
       `UPDATE sessions SET revoked_at = now(), revoked_reason = 'LOGOUT', updated_at = now()
