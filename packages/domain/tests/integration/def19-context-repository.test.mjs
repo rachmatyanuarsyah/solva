@@ -1,16 +1,12 @@
 /**
  * DEF-19 â€” `ContextRepository` NYATA dipakai `resolve.ts` (R0-11 end-to-end).
  *
- * Sebelum ini `resolveContext` hanya diuji dengan repository palsu, sehingga
- * R0-11 tidak dapat diverifikasi end-to-end. Test ini membuktikan dua hal yang
- * diminta SPM:
- *
- *   1. `createSqlContextRepository()` benar-benar menjalankan query nyata ke
- *      `sessions` (by `token_hash`), `tenant_memberships`, dan
- *      `company_memberships` â€” bukan repository palsu.
- *   2. Bentuk hash token SATU: penulis `sessions.token_hash` (`hashToken`, auth
- *      R0-09) dan pembaca (`hashSessionToken`, context) menghasilkan string
- *      yang sama. Bila berbeda, gejalanya "semua user logout".
+ * 1. `createSqlContextRepository()` menjalankan query nyata ke `sessions`
+ *    (by `token_hash`), `tenant_memberships`, `company_memberships` â€” dipakai
+ *    `resolveContext` terhadap PostgreSQL nyata, bukan repository palsu.
+ * 2. Bentuk hash token SATU: `hashToken` (penulis `sessions.token_hash`, auth
+ *    R0-09) === `hashSessionToken` (pembaca, context). Bila berbeda, gejalanya
+ *    "semua user logout".
  *
  * PostgreSQL nyata, data sintetis. Bukan H6.
  */
@@ -20,151 +16,167 @@ import { after, before, describe, it } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
-  createInMemoryRateLimiter,
   createSqlContextRepository,
-  hashPassword,
   hashSessionToken,
   hashToken,
-  login,
-  provisionTenant,
   resolveContext,
-  seedRegistry,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
-const AUTH_URL =
-  process.env.AUTH_DATABASE_URL ?? 'postgres://app_auth:app_auth@127.0.0.1:5432/solva';
 
 let admin;
 let appPool;
-let authPool;
-const createdTenants = [];
+const created = [];
 
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 2 });
   appPool = new Pool({ connectionString: APP_URL, max: 4 });
-  authPool = new Pool({ connectionString: AUTH_URL, max: 4 });
-
-  const client = await admin.connect();
-  try {
-    await client.query('BEGIN');
-    await seedRegistry(client);
-    await client.query(
-      `INSERT INTO plans (id, code, name, status, limits)
-       VALUES (gen_random_uuid(), 'R0_TEST', 'R0 Test', 'ACTIVE', '{}'::jsonb)
-       ON CONFLICT (code) DO NOTHING`,
-    );
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
 });
 
 after(async () => {
-  const client = await admin.connect();
+  const c = await admin.connect();
   try {
-    for (const tenantId of createdTenants) {
-      await client.query('DELETE FROM config_parameters WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM module_settings WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM document_sequences WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM sessions WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM storefront_domains WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM storefronts WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM channels WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM role_assignments WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM roles WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
-      await client.query('DELETE FROM tenant_memberships WHERE[˜[ÚYH	IËÝ[˜[YJNÂˆ]ØZ]ÛY[œ]Y\žJ	ÑSUH”“ÓHY[\Ý[˜ÞWÜ™XÛÜ™ÈÒT‘H[˜[ÚYH	IËÝ[˜[YJNÂˆ]ØZ]ÛY[œ]Y\žJ	ÑSUH”“ÓHÛÛ\[šY\ÈÒT‘H[˜[ÚYH	IËÝ[˜[YJNÂˆ]ØZ]ÛY[œ]Y\žJ	ÑSUH”“ÓH[˜[ÈÒT‘HYH	IËÝ[˜[YJNÂˆBˆHš[˜[HÂˆÛY[œ™[X\ÙJ
-NÂˆ]ØZ]YZ[‹™[™
+    for (const t of created) {
+      for (const table of [
+        'sessions',
+        'company_memberships',
+        'tenant_memberships',
+        'companies',
+      ]) {
+        await c.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [t.tenantId]);
+      }
+      await c.query('DELETE FROM tenants WHERE id = $1', [t.tenantId]);
+      await c.query('DELETE FROM users WHERE id = $1', [t.userId]);
+    }
+  } finally {
+    c.release();
+    await admin.end();
+    await appPool.end();
+  }
+});
 
-NÂˆ]ØZ]\ÛÛ™[™
+/** Satu tenant + company + user + membership ACTIVE, dalam satu transaksi. */
+async function seedTenant() {
+  const c = await admin.connect();
+  try {
+    const tenantId = randomUUID();
+    const companyId = randomUUID();
+    const userId = randomUUID();
+    const slug = `def19-${randomUUID().slice(0, 8)}`;
+    await c.query('BEGIN');
+    await c.query(
+      `INSERT INTO plans (id, code, name, status, limits)
+       VALUES (gen_random_uuid(), $1, 'R0 Test', 'ACTIVE', '{}'::jsonb)
+       ON CONFLICT (code) DO NOTHING`,
+      [`R0_${randomUUID().slice(0, 8)}`],
+    );
+    await c.query(
+      `INSERT INTO tenants (id, slug, name, plan_id, status)
+       SELECT $1, $2, 'DEF19 Tenant', p.id, 'ACTIVE' FROM plans p
+        WHERE p.status = 'ACTIVE' LIMIT 1`,
+      [tenantId, slug],
+    );
+    await c.query(
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
+       VALUES ($1, $2, 'PT DEF19', 'DEF19', 'ACTIVE')`,
+      [companyId, tenantId],
+    );
+    await c.query(
+      `INSERT INTO users (id, email_normalized, display_name, status)
+       VALUES ($1, $2, 'DEF19 User', 'ACTIVE')`,
+      [userId, `${slug}@example.com`],
+    );
+    await c.query(
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
+       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE')`,
+      [tenantId, userId],
+    );
+    await c.query(
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')`,
+      [tenantId, companyId, userId],
+    );
+    await c.query('COMMIT');
+    created.push({ tenantId, userId });
+    return { tenantId, companyId, userId };
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
 
-NÂˆ]ØZ]]]ÛÛ™[™
+/** Tulis session seperti auth R0-09: token_hash = sha256 hex. */
+async function writeSession({ tenantId, companyId, userId }, rawToken) {
+  const c = await admin.connect();
+  try {
+    await c.query(
+      `INSERT INTO sessions
+         (id, user_id, audience, tenant_id, company_id, token_hash,
+          csrf_secret_hash, mfa_satisfied, expires_at)
+       VALUES (gen_random_uuid(), $1, 'STAFF', $2, $3, $4, 'x', true,
+               now() + interval '1 hour')`,
+      [userId, tenantId, companyId, hashToken(rawToken)],
+    );
+  } finally {
+    c.release();
+  }
+}
 
-NÂˆBŸJNÂ‚˜\Þ[˜È[˜Ý[ÛˆÜ™X]U\Ù\Š[XZ[\ÜÝÛÜ™
-HÂˆÛÛœÝÛY[H]ØZ]YZ[‹˜ÛÛ›™XÝ
+describe('DEF-19 â€” ContextRepository nyata + hash token satu bentuk', () => {
+  it('hash penulis (auth) dan pembaca (context) identik', () => {
+    const token = `tok-${randomUUID()}`;
+    assert.equal(hashToken(token), hashSessionToken(token));
+    assert.match(hashSessionToken(token), /^[0-9a-f]{64}$/);
+  });
 
-NÂˆžHÂˆÛÛœÝ\Ù\’YH˜[™ÛUURQ
+  it('resolveContext menemukan session lewat repository SQL nyata', async () => {
+    const seeded = await seedTenant();
+    const rawToken = `tok-${randomUUID()}`;
+    await writeSession(seeded, rawToken);
 
-NÂˆ]ØZ]ÛY[œ]Y\žJˆS”ÑT•S•È\Ù\œÈ
-Y[XZ[Û›Ü›X[^™Y\Ü^WÛ˜[YKÝ]\ÊBˆSQTÈ
-	K	‹	Ë	ÐPÕU‘IÊXˆÝ\Ù\’Y[XZ[ÓÝÙ\Ø\ÙJ
-K[XZ[Kˆ
-NÂˆ]ØZ]ÛY[œ]Y\žJˆS”ÑT•S•È\Ù\—ØÜ™Y[X[È
-\Ù\—ÚY\ÜÝÛÜ™Ú\Ú\ÜÝÛÜ™Ý\]YØ]
-BˆSQTÈ
-	K	‹›ÝÊ
-JXˆÝ\Ù\’Y]ØZ]\Ú\ÜÝÛÜ™
-\ÜÝÛÜ™
-WKˆ
-NÂˆ™]\›ˆ\Ù\’YÂˆHš[˜[HÂˆÛY[œ™[X\ÙJ
-NÂˆBŸB‚™[˜Ý[Ûˆ]]\Ê
-HÂˆ™]\›ˆÂˆ]]ÛÛˆ\ÛÛˆ˜]S[Z]\ŽˆÜ™X]R[“Y[[ÜžT˜]S[Z]\Š
-KˆËÈÜ\Ý[Û›NˆY[X˜XØH[\È[˜[]Ø]ÛÛ™ZÜÚHYZ[‹ˆ›ÙZÜÚBˆËÈY[XZØZH[\[Y[\ÚH™\ÛZNÈ[š]Y[X™\œÚ\™\ÛÛ][Û•[˜]˜Z[X›Q\œ›Ü‹‚ˆY[X™\œÚ\™\ÛÛ™\ŽˆÂˆ\Þ[˜È™\ÛÛ™Tš[X\žSY[X™\œÚ\
-\Ù\’Y
-HÂˆÛÛœÝÛY[H]ØZ]YZ[‹˜ÛÛ›™XÝ
+    const repo = createSqlContextRepository();
+    const client = await appPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', seeded.tenantId]);
+      await client.query('SELECT set_config($1, $2, true)', ['app.company_id', '']);
 
-NÂˆžHÂˆÛÛœÝÈ›ÝÜÈHH]ØZ]ÛY[œ]Y\žJˆÑSPÕK[˜[ÚYˆ
-ÑSPÕÛK˜ÛÛ\[žWÚY”“ÓHÛÛ\[žWÛY[X™\œÚ\ÈÛBˆÒT‘HÛK[˜[ÚYHK[˜[ÚYS‘ÛK\Ù\—ÚYHK\Ù\—ÚYˆS‘ÛKœÝ]\ÈH	ÐPÕU‘IÂˆÔ‘Tˆ–HÛK˜Ü™X]YØ]SRUJHTÈÛÛ\[žWÚYˆ”“ÓH[˜[ÛY[X™\œÚ\ÈBˆÒT‘HK\Ù\—ÚYH	HS‘KœÝ]\ÈH	ÐPÕU‘IÂˆÔ‘Tˆ–HK˜Ü™X]YØ]SRUXˆÝ\Ù\’YKˆ
-NÂˆÛÛœÝ›ÝÈH›ÝÜÖÌNÂˆ™]\›ˆ›ÝÈOOH[™Yš[™YÈ[ˆÈ[˜[Yˆ›ÝË[˜[ÚYÛÛ\[žRYˆ›ÝË˜ÛÛ\[žWÚYNÂˆHš[˜[HÂˆÛY[œ™[X\ÙJ
-NÂˆBˆKˆKˆNÂŸB‚™\ØÜšX™J	ÑQ‹LNH8 %ÛÛ^™\ÜÚ]ÜžHžX]H
-È\ÚÚÙ[ˆØ]H™[ZÉË
+      const ctx = await resolveContext(client, repo, {
+        builder: 'tenant',
+        correlationId: 'ctx-1',
+        sessionToken: rawToken,
+      });
 
-HOˆÂˆ]
-	Ú\Ú[[\È
-]]
-H[ˆ[X˜XØH
-ÛÛ^
-HY[ZÉË
+      assert.equal(ctx.userId, seeded.userId);
+      assert.equal(ctx.audience, 'STAFF');
+      assert.equal(ctx.tenantId, seeded.tenantId);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+  });
 
-HOˆÂˆÛÛœÝÚÙ[ˆHÚËIÜ˜[™ÛUURQ
-
-_XÂˆ\ÜÙ\™\]X[
-\ÚÚÙ[ŠÚÙ[ŠK\ÚÙ\ÜÚ[Û•ÚÙ[ŠÚÙ[ŠJNÂˆËÈÚLMˆ^HØ\˜ZÝ\ˆZÜØY\Ú[X[‚ˆ\ÜÙ\›X]Ú
-\ÚÙ\ÜÚ[Û•ÚÙ[ŠÚÙ[ŠK×–ÌNXKY—^ÍIÊNÂˆJNÂ‚ˆ]
-	Ü™\ÛÛ™PÛÛ^Y[™[]ZØ[ˆÙ\ÜÚ[Ûˆ]Ø]™\ÜÚ]ÜžHÔSžX]IË\Þ[˜È
-
-HOˆÂˆÛÛœÝ[XZ[HÝIÜ˜[™ÛUURQ
-
-_P^[\K˜ÛÛXÂˆÛÛœÝ\Ù\’YH]ØZ]Ü™X]U\Ù\Š[XZ[	ÒØ]TØ[™P™[˜\ŒLŒÈIÊNÂ‚ˆÛÛœÝ›Ýš\Ú[Û™YH]ØZ]›Ýš\Ú[Û•[˜[
-YZ[‹ÂˆY[\Ý[˜ÞRÙ^Nˆ˜[™ÛUURQ
-
-KˆÛYÎˆÝIÜ˜[™ÛUURQ
-
-KœÛXÙJ
-_Xˆ[˜[˜[YNˆ	ÐÛÛ^\Ý	Ëˆ[ÛÙNˆ	ÔŒÕTÕ	ËˆÛÛ\[žNˆÈYØ[˜[YNˆ	ÔÛÛ^	Ë\Ü^S˜[YNˆ	ÐÛÛ^	ÈKˆÝÛ™\ŽˆÈ\Ù\’YKˆÝÜ™Yœ›ÛˆÈ˜[YNˆ	ÕÚÛÈÛÛ^	ËÝX™ÛXZ[ŽˆÝIÜ˜[™ÛUURQ
-
-_KœÛXÙJ
-_XKˆÛÜœ™[][Û’Yˆ	ØÉËˆJNÂˆÜ™X]Y[˜[Ëœ\Ú
-›Ýš\Ú[Û™Y[˜[Y
-NÂ‚ˆÛÛœÝ™\Ý[H]ØZ]ÙÚ[Š]]\Ê
-KÂˆ[XZ[ˆ\ÜÝÛÜ™ˆ	ÒØ]TØ[™P™[˜\ŒLŒÈIËˆ]YY[˜ÙNˆ	ÔÕQ‘‰ËˆÛÜœ™[][Û’Yˆ	ØÉËˆJNÂˆ\ÜÙ\›ÚÊ™\Ý[œÙ\ÜÚ[Û•ÚÙ[ŠNÂ‚ˆËÈ™\ÜÚ]ÜžH–PUH8 %ZØ[ˆ[ÝKˆ]Y\žHÙ\ÜÚ[ÛœØžHÚÙ[—Ú\Ú™\š˜[[‚ˆËÈÙX˜YØZH\ÜÈH[[H˜[œØZÜÚH™\‹XÑUÐÐS\[˜[ÚY‚ˆÛÛœÝ™\ÈHÜ™X]TÜ[ÛÛ^™\ÜÚ]ÜžJ
-NÂˆÛÛœÝÛY[H]ØZ]\ÛÛ˜ÛÛ›™XÝ
-
-NÂˆžHÂˆ]ØZ]ÛY[œ]Y\žJ	Ð‘QÒS‰ÊNÂˆ]ØZ]ÛY[œ]Y\žJ	ÔÑSPÕÙ]ØÛÛ™šYÊ	K	‹YJIËÂˆ	Ø\[˜[ÚY	Ëˆ›Ýš\Ú[Û™Y[˜[YˆJNÂˆ]ØZ]ÛY[œ]Y\žJ	ÔÑSPÕÙ]ØÛÛ™šYÊ	K	‹YJIËÉØ\˜ÛÛ\[žWÚY	Ë	É×JNÂ‚ˆÛÛœÝÝH]ØZ]™\ÛÛ™PÛÛ^
-ÛY[™\ËÂˆZ[\Žˆ	Ý[˜[	ËˆÛÜœ™[][Û’Yˆ	ØÝLIËˆÙ\ÜÚ[Û•ÚÙ[Žˆ™\Ý[œÙ\ÜÚ[Û•ÚÙ[‹ˆJNÂ‚ˆ\ÜÙ\™\]X[
-Ý\Ù\’Y\Ù\’Y
-NÂˆ\ÜÙ\™\]X[
-Ý˜]YY[˜ÙK	ÔÕQ‘‰ÊNÂˆ\ÜÙ\™\]X[
-Ý[˜[Y›Ýš\Ú[Û™Y[˜[Y
-NÂˆ]ØZ]ÛY[œ]Y\žJ	ÐÓÓSRU	ÊNÂˆHš[˜[HÂˆÛY[œ™[X\ÙJ
-NÂˆBˆJNÂ‚ˆ]
-	ÝÚÙ[ˆX[™ÈYZÈ\›˜Z][\È8¡¤ˆSUUÔ’V‘Q
-ZØ[ˆÜ˜\Ú
-IË\Þ[˜È
-
-HOˆÂˆÛÛœÝ™\ÈHÜ™X]TÜ[ÛÛ^™\ÜÚ]ÜžJ
-NÂˆÛÛœÝÛY[H]ØZ]\ÛÛ˜ÛÛ›™XÝ
-
-NÂˆžHÂˆ]ØZ]ÛY[œ]Y\žJ	Ð‘QÒS‰ÊNÂˆ]ØZ]ÛY[œ]Y\žJ	ÔÑSPÕÙ]ØÛÛ™šYÊ	K	‹YJIËÂˆ	Ø\[˜[ÚY	Ëˆ	ÌLLLL	ËˆJNÂˆÛÛœÝ\œ›ÜˆH]ØZ]™\ÛÛ™PÛÛ^
-ÛY[™\ËÂˆZ[\Žˆ	Ý[˜[	ËˆÛÜœ™[][Û’Yˆ	ØÝL‰ËˆÙ\ÜÚ[Û•ÚÙ[ŽˆYZËXYKIÜ˜[™ÛUURQ
-
-_XˆJK˜Ø]Ú
-
-JHOˆJNÂˆ\ÜÙ\™\]X[
-\œ›Ü‹˜ÛÙK	ÕSUUÔ’V‘Q	ÊNÂˆ]ØZ]ÛY[œ]Y\žJ	Ô“ÓPÒÉÊNÂˆHš[˜[HÂˆÛY[œ™[X\ÙJ
-NÂˆBˆJNÂŸJNÂ
+  it('token yang tidak pernah ditulis â†’ UNAUTHORIZED (bukan crash)', async () => {
+    const repo = createSqlContextRepository();
+    const client = await appPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT set_config($1, $2, true)', [
+        'app.tenant_id',
+        '00000000-0000-0000-0000-000000000000',
+      ]);
+      const error = await resolveContext(client, repo, {
+        builder: 'tenant',
+        correlationId: 'ctx-2',
+        sessionToken: `tidak-ada-${randomUUID()}`,
+      }).catch((e) => e);
+      assert.equal(error.code, 'UNAUTHORIZED');
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+  });
+});
