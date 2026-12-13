@@ -38,6 +38,10 @@ const TENANT_ROLES = [
   { key: 'INVENTORY_MANAGER', name: 'Inventory Manager', maxScope: 'COMPANY', mfaRequired: false },
   { key: 'WAREHOUSE_OPERATOR', name: 'Warehouse Operator', maxScope: 'WAREHOUSE', mfaRequired: false },
   { key: 'PURCHASING', name: 'Purchasing', maxScope: 'COMPANY', mfaRequired: false },
+  // DEF-16 (DITERIMA SPM): template Production Manager ADA di R0, tetapi
+  // permission `manufacturing.*` ditahan sampai R5. Penahannya adalah modul
+  // `manufacturing` yang DISABLED (registry/modules.ts), bukan penghapusan
+  // permission dari template. Jangan hapus role ini dari R0.
   { key: 'PRODUCTION_MANAGER', name: 'Production Manager', maxScope: 'COMPANY', mfaRequired: false },
   { key: 'MARKETING', name: 'Marketing / Content Editor', maxScope: 'COMPANY', mfaRequired: false },
   { key: 'CUSTOMER_SUPPORT', name: 'Customer Support', maxScope: 'COMPANY', mfaRequired: false },
@@ -262,6 +266,33 @@ for (const [roleKey, grants] of tenantGrants) {
 // adalah template mati yang tidak bisa dibedakan dari salah ketik.
 for (const role of TENANT_ROLES) {
   if (!tenantGrants.has(role.key)) fail(`§3.2: role ${role.key} tidak punya satu pun permission`);
+}
+
+// DEF-17 (DITERIMA SPM): `audit.read` untuk Finance ber-scope COMPANY, bukan
+// TENANT. Ditegakkan di sini supaya matriks tidak bisa diam-diam kembali ke
+// TENANT tanpa membuat generator gagal.
+{
+  const finance = tenantGrants.get('FINANCE') ?? [];
+  const auditRead = finance.find((grant) => grant.permissionKey === 'audit.read');
+  if (auditRead === undefined) {
+    fail('DEF-17: Finance harus memegang audit.read');
+  }
+  if (auditRead.scope !== 'COMPANY') {
+    fail(`DEF-17: audit.read untuk Finance harus COMPANY, ditemukan ${auditRead.scope}`);
+  }
+}
+
+// DEF-16 (DITERIMA SPM): Production Manager ada di R0; permission
+// `manufacturing.*` harus berasal dari R5 (ditahan oleh modul DISABLED).
+{
+  const production = tenantGrants.get('PRODUCTION_MANAGER') ?? [];
+  for (const grant of production) {
+    if (!grant.permissionKey.startsWith('manufacturing.')) continue;
+    const entry = catalog.get(grant.permissionKey);
+    if (entry === undefined || entry.availableFrom !== 'R5') {
+      fail(`DEF-16: ${grant.permissionKey} harus tersedia dari R5`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
