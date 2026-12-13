@@ -1,0 +1,166 @@
+name: Domain Enforcement
+
+# Penegakan kontrak @solva/domain (R0-10, R0-11, R0-14) terhadap PostgreSQL NYATA.
+#
+# KENAPA WORKFLOW INI ADA — kegagalan gate yang menggagalkan N11:
+#
+#   `ci / test` menjalankan `turbo run test`. Script `test` milik @solva/domain
+#   adalah `tsc -p tsconfig.test.json && node --test .test-dist/tests/`, dan
+#   `tsconfig.test.json` hanya mengompilasi `tests/*.ts`. Akibatnya
+#   `tests/unit/enforcement.test.mjs` dan `tests/integration/enforcement.test.mjs`
+#   TIDAK PERNAH ikut. `ci / db-integration` hanya memanggil `@solva/db`.
+#
+#   Jadi sebelum workflow ini ada, seluruh suite penegakan — 7 langkah konteks,
+#   ADR-0032 (P-09/P-10/P-11), idempotency (T-06..T-08), event (E-01..E-04),
+#   outbox, DLQ, job pembersihan — berstatus hijau TANPA PERNAH DIEKSEKUSI.
+#
+#   `scripts/check-test-coverage.mjs` tidak bisa menangkap ini: ia hanya
+#   memeriksa bahwa ADA script runner, bukan bahwa CI memanggilnya.
+#
+# Workflow ini memanggil runner yang MENYEBUT file-nya secara eksplisit, jadi
+# tidak ada lagi jalur di mana suite itu "lulus" karena tidak dijalankan.
+#
+# Nama check run yang dihasilkan (dipakai sebagai bukti di laporan N09):
+#   Domain Enforcement / unit-enforcement
+#   Domain Enforcement / integration-enforcement
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: domain-enforcement-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+  TURBO_TELEMETRY_DISABLED: '1'
+  DO_NOT_TRACK: '1'
+  HUSKY: '0'
+
+jobs:
+  unit-enforcement:
+    name: unit-enforcement
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      # `@solva/domain` meng-import `@solva/shared` dari `dist/`.
+      - name: Build dependensi workspace
+        run: pnpm build
+
+      # 7 langkah konteks (T-01..T-05, T-16), ADR-0032 (P-09/P-10/P-11),
+      # katalog permission. Tanpa database.
+      - name: Unit penegakan (konteks + ADR-0032) — WAJIB 27/27
+        run: pnpm --filter @solva/domain test:unit
+
+  integration-enforcement:
+    name: integration-enforcement
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solva
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: solva
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Aktifkan pnpm dari packageManager
+        run: |
+          corepack enable
+          corepack prepare --activate
+
+      - name: Resolusi store pnpm
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache store pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-node${{ hashFiles('.nvmrc') }}-pnpm-
+
+      - name: Install (frozen)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build dependensi workspace
+        run: pnpm build
+
+      - name: Siapkan database + role uji
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -q -f packages/db/scripts/bootstrap-roles.sql
+          psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_it'
+          psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_it'
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0002_r0_gate_isolation.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
+          ALTER ROLE app_rw WITH PASSWORD 'app_rw';
+          ALTER ROLE app_auth WITH PASSWORD 'app_auth';
+          SQL
+
+      # Idempotency (T-06..T-08), event (E-01..E-04), outbox ditulis DALAM
+      # transaksi, relay/backoff/DLQ setelah 12, job pembersihan, P-11.
+      #
+      # `DATABASE_URL` = koneksi ADMIN karena fixture menulis `plans`/`tenants`
+      # yang hak tulisnya dicabut dari role aplikasi oleh gate S3/B3. Ini
+      # kredensial database LOKAL service container CI — bukan secret.
+      - name: Integrasi penegakan (idempotency + outbox + DLQ) — WAJIB 17/17
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:enforcement:integration
