@@ -1,0 +1,74 @@
+name: Deploy Staging
+
+# Deploy staging — N07 (R0-04 lanjutan).
+#
+# Kontrak:
+#   - HANYA berjalan setelah workflow CI selesai SUKSES pada `main`.
+#   - HANYA berjalan bila pemilik produk menyalakan saklar `STAGING_DEPLOY_ENABLED`
+#     (repository variable, bukan secret). Default mati: tanpa saklar ini,
+#     workflow tidak melakukan apa pun.
+#   - Memakai `environment: staging` sehingga aturan environment (reviewer,
+#     branch restriction) berlaku bila dikonfigurasi manusia.
+#   - TIDAK memegang secret. Langkah deploy di bawah adalah PLACEHOLDER yang
+#     sengaja gagal-tertutup: ia tidak mengunduh kredensial, tidak menyentuh
+#     server, dan hanya mencetak apa yang masih dibutuhkan manusia.
+#
+# Guardrail §12.7: kredensial staging/production dipegang manusia. Agen tidak
+# menambahkan secret ke repo maupun workflow ini.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    name: deploy-staging
+    # Hanya setelah CI hijau pada main, dan hanya bila saklar dinyalakan.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       vars.STAGING_DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ringkas pemicu
+        run: |
+          echo "event            : ${{ github.event_name }}"
+          echo "CI conclusion    : ${{ github.event.workflow_run.conclusion }}"
+          echo "CI head branch   : ${{ github.event.workflow_run.head_branch }}"
+          echo "CI head sha      : ${{ github.event.workflow_run.head_sha }}"
+          echo "STAGING_DEPLOY_ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}"
+
+      - name: Deploy staging (PLACEHOLDER — butuh manusia)
+        run: |
+          cat <<'MSG'
+          ::warning::Deploy staging BELUM diotomasi. Langkah ini sengaja tidak
+          melakukan apa pun selain melaporkan prasyarat yang belum ada.
+
+          Yang dibutuhkan sebelum deploy staging bisa dijalankan otomatis:
+            1. Kredensial staging (SSH key / registry token) disimpan sebagai
+               GitHub Environment secret pada environment `staging` — oleh manusia.
+            2. Environment `staging` dibuat dengan required reviewer.
+            3. Repository variable STAGING_DEPLOY_ENABLED = 'true'.
+            4. Langkah deploy nyata (tarik image, jalankan migrasi forward-only,
+               restart layanan, health check) ditulis dan ditinjau manusia.
+
+          Guardrail §12.7: agen AI tidak memegang kredensial staging/production.
+          MSG
+          echo "Tidak ada deploy yang dijalankan oleh workflow ini."
