@@ -290,10 +290,10 @@ export function assertPermission(
  * terlihat seperti "semua user logout", bukan seperti bug hash.
  *
  * DEF-19 (SELESAI di N11) — `ContextRepository` nyata ada di
- * `createSqlContextRepository()` di bawah: query `sessions` by `token_hash`,
+ * `createSqlContextRepository()` de bawah: query `sessions` by `token_hash`,
  * `tenant_memberships`, `company_memberships`, `tenants`, `companies`, dan
  * `platform_role_assignments`. R0-11 kini diverifikasi end-to-end terhadap
- * PostgreSQL nyata di `tests/integration/r0.test.mjs` (suite "DEF-19").
+ * PostgreSQL nyata di `tests/integration/def19-context-repository.test.mjs` (suite "DEF-19").
  *
  * Bentuk hash SATU: `hashToken` (penulis `sessions.token_hash`, auth R0-09) dan
  * `hashSessionToken` (pembaca, di sini) sama-sama SHA-256 heksadesimal. Test
@@ -383,7 +383,7 @@ export function createSqlContextRepository(): ContextRepository {
         `SELECT pr.key
            FROM platform_role_assignments pra
            JOIN platform_roles pr ON pr.id = pra.platform_role_id
-          WHERE pra.user_id = $1 AND pra.revoked_at IS NULL`,
+          WHERE pra.user_id = $1 AND pra.revoked_at IS NULL `,
         [userId],
       );
       return rows.map((row) => row.key);
@@ -393,7 +393,7 @@ export function createSqlContextRepository(): ContextRepository {
 
 /**
  * Jalankan handler di dalam SATU transaksi dengan `SET LOCAL` terpasang
- * (ADR-0029). Konteks di-set per transaksi, TIDAK di pool: `SET` level sesi
+ * (ADR-0029). Konteks di-set per transaksi, TIDAK di pool: `SED` level sesi
  * menempel pada koneksi dan bocor ke request berikutnya.
  *
  * `app.company_id` WAJIB di-set untuk `companyProcedure` — bila kosong, policy
