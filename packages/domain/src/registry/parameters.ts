@@ -1,0 +1,497 @@
+/**
+ * Registry parameter — R0-13 (FR-007), ADR-0031.
+ *
+ * Kontrak yang mengikat:
+ *  - `config_parameters.parameter_key` harus ada di
+ *    `config_parameter_definitions` → FK di DB; key tak terdaftar →
+ *    `VALIDATION_FAILED`.
+ *  - Nilai harus lolos `config_parameter_definitions.validation`; gagal →
+ *    `VALIDATION_FAILED` dengan `fieldErrors`.
+ *  - HANYA parameter di `docs/requirements/parameters.md` yang boleh
+ *    dikonfigurasi. Menambah parameter = PR ke file itu, bukan ke kode ini.
+ *  - ADR-0031: definisi terpisah dari nilai, scope eksplisit.
+ */
+import type { PoolClient } from 'pg';
+import { validationFailed } from '@solva/shared';
+
+export type ParameterScope = 'PLATFORM' | 'TENANT' | 'COMPANY' | 'STOREFRONT';
+export type ParameterValueType = 'BOOLEAN' | 'INTEGER' | 'DECIMAL' | 'STRING' | 'ENUM' | 'JSON';
+
+export interface ParameterValidation {
+  readonly min?: number;
+  readonly max?: number;
+  readonly enum?: readonly string[];
+  readonly pattern?: string;
+  readonly required?: boolean;
+}
+
+export interface ParameterDefinition {
+  readonly parameterKey: string;
+  readonly scope: ParameterScope;
+  readonly valueType: ParameterValueType;
+  readonly defaultValue: unknown;
+  readonly validation: ParameterValidation;
+  readonly availableFrom: string;
+}
+
+/**
+ * Registry parameter — disalin dari `docs/requirements/parameters.md` (3.3).
+ *
+ * Setiap baris di sini punya padanan persis di tabel dokumen itu. Bila ada
+ * parameter yang tidak ada di dokumen, ia TIDAK boleh ada di sini.
+ */
+export const PARAMETER_DEFINITIONS: readonly ParameterDefinition[] = [
+  {
+    parameterKey: 'tenant.offboarding_export_days',
+    scope: 'TENANT',
+    valueType: 'INTEGER',
+    defaultValue: 30,
+    validation: { min: 7, max: 180 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'platform.worker_concurrency_per_tenant',
+    scope: 'PLATFORM',
+    valueType: 'INTEGER',
+    defaultValue: 5,
+    validation: { min: 1, max: 50 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'checkout.guest.enabled',
+    scope: 'STOREFRONT',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.guest.max_unpaid_orders',
+    scope: 'STOREFRONT',
+    valueType: 'INTEGER',
+    defaultValue: 2,
+    validation: { min: 1, max: 10 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.guest.max_unpaid_orders_per_ip',
+    scope: 'STOREFRONT',
+    valueType: 'INTEGER',
+    defaultValue: 5,
+    validation: { min: 0, max: 50 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.guest.payment_deadline_hours',
+    scope: 'STOREFRONT',
+    valueType: 'INTEGER',
+    defaultValue: 6,
+    validation: { min: 1, max: 24 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.guest.max_qty_per_sku',
+    scope: 'STOREFRONT',
+    valueType: 'INTEGER',
+    defaultValue: 10,
+    validation: { min: 0, max: 999 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.guest.captcha',
+    scope: 'STOREFRONT',
+    valueType: 'ENUM',
+    defaultValue: 'ADAPTIVE',
+    validation: { enum: ['OFF', 'ADAPTIVE', 'ALWAYS'] },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'checkout.customer.max_unpaid_orders',
+    scope: 'STOREFRONT',
+    valueType: 'INTEGER',
+    defaultValue: 3,
+    validation: { min: 1, max: 20 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'fulfillment.warehouse_priority',
+    scope: 'STOREFRONT',
+    valueType: 'STRING',
+    defaultValue: null,
+    validation: {},
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'payments.manual_transfer.deadline_hours',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 24,
+    validation: { min: 1, max: 168 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'payments.manual_transfer.review_sla_hours',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 12,
+    validation: { min: 1, max: 72 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'payments.manual_transfer.late_payment_window_days',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 7,
+    validation: { min: 0, max: 30 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'payments.manual_transfer.unique_code_mode',
+    scope: 'COMPANY',
+    valueType: 'ENUM',
+    defaultValue: 'NONE',
+    validation: { enum: ['NONE', 'ADD_1_999'] },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'payments.manual_transfer.underpayment_tolerance',
+    scope: 'COMPANY',
+    valueType: 'DECIMAL',
+    defaultValue: 0,
+    validation: { min: 0, max: 10000 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'order.completion_days_after_delivery',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 7,
+    validation: { min: 0, max: 60 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'shipping.auto_deliver_days_after_booked',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 7,
+    validation: { min: 2, max: 30 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'returns.window_days',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 7,
+    validation: { min: 0, max: 90 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'returns.refund_shipping',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: false,
+    validation: {},
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'notifications.payment_reminder_hours_before',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 3,
+    validation: { min: 0, max: 24 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'tax.vat_rate',
+    scope: 'COMPANY',
+    valueType: 'DECIMAL',
+    defaultValue: null,
+    validation: { min: 0 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'tax.vat_base_ratio',
+    scope: 'COMPANY',
+    valueType: 'DECIMAL',
+    defaultValue: null,
+    validation: { min: 0, max: 1 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'tax.prices_include_tax',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'promotion.floor_policy',
+    scope: 'COMPANY',
+    valueType: 'ENUM',
+    defaultValue: 'CAP',
+    validation: { enum: ['CAP', 'ALLOW_FLAGGED'] },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'inventory.adjustment_requires_approval',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'inventory.reconciliation.schedule',
+    scope: 'COMPANY',
+    valueType: 'STRING',
+    defaultValue: '0 1 * * *',
+    validation: {},
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'transfer.allow_partial_receipt',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'transfer.discrepancy_requires_approval',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'transfer.in_transit_aging_alert_days',
+    scope: 'COMPANY',
+    valueType: 'INTEGER',
+    defaultValue: 14,
+    validation: { min: 1, max: 365 },
+    availableFrom: 'R1b',
+  },
+  {
+    parameterKey: 'purchasing.over_receipt_tolerance_pct',
+    scope: 'COMPANY',
+    valueType: 'DECIMAL',
+    defaultValue: 0,
+    validation: { min: 0, max: 20 },
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'accounting.manual_journal_requires_approval',
+    scope: 'COMPANY',
+    valueType: 'BOOLEAN',
+    defaultValue: true,
+    validation: {},
+    availableFrom: 'R1a',
+  },
+  {
+    parameterKey: 'landed_cost.allocation_basis',
+    scope: 'COMPANY',
+    valueType: 'ENUM',
+    defaultValue: 'VALUE',
+    validation: { enum: ['VALUE', 'QUANTITY', 'WEIGHT'] },
+    availableFrom: 'R2',
+  },
+  {
+    parameterKey: 'landed_cost.allocation_basis_by_cost_type',
+    scope: 'COMPANY',
+    valueType: 'JSON',
+    defaultValue: {},
+    validation: {},
+    availableFrom: 'R2',
+  },
+  {
+    parameterKey: 'landed_cost.capitalizable_cost_types',
+    scope: 'COMPANY',
+    valueType: 'JSON',
+    defaultValue: [],
+    validation: {},
+    availableFrom: 'R2',
+  },
+];
+
+/**
+ * Validasi nilai terhadap definisi. Mengembalikan daftar pesan (kosong = sah).
+ *
+ * Tipe diperiksa lebih dulu, lalu batas/enum/pattern. `null` hanya sah bila
+ * definisi memang tidak punya default (mis. `tax.vat_rate` sebelum aktivasi).
+ */
+export function validateParameterValue(definition: ParameterDefinition, value: unknown): string[] {
+  const errors: string[] = [];
+
+  if (value === null || value === undefined) {
+    if (definition.validation.required === true) {
+      errors.push('Nilai wajib diisi');
+    }
+    return errors;
+  }
+
+  switch (definition.valueType) {
+    case 'BOOLEAN':
+      if (typeof value !== 'boolean') errors.push('Harus boolean');
+      break;
+    case 'INTEGER':
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        errors.push('Harus bilangan bulat');
+      }
+      break;
+    case 'DECIMAL':
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        errors.push('Harus angka desimal');
+      }
+      break;
+    case 'STRING':
+      if (typeof value !== 'string') errors.push('Harus teks');
+      break;
+    case 'ENUM':
+      if (typeof value !== 'string' || !(definition.validation.enum ?? []).includes(value)) {
+        errors.push(`Harus salah satu dari: ${(definition.validation.enum ?? []).join(', ')}`);
+      }
+      break;
+    case 'JSON':
+      if (typeof value !== 'object') errors.push('Harus objek/array JSON');
+      break;
+  }
+
+  if (typeof value === 'number') {
+    if (definition.validation.min !== undefined && value < definition.validation.min) {
+      errors.push(`Minimal ${definition.validation.min}`);
+    }
+    if (definition.validation.max !== undefined && value > definition.validation.max) {
+      errors.push(`Maksimal ${definition.validation.max}`);
+    }
+  }
+
+  if (typeof value === 'string' && definition.validation.pattern !== undefined) {
+    if (!new RegExp(definition.validation.pattern).test(value)) {
+      errors.push('Format tidak sesuai');
+    }
+  }
+
+  return errors;
+}
+
+/** `config.list` — nilai efektif + default + sumber. */
+export async function listParameters(
+  client: PoolClient,
+  input: { tenantId: string; companyId: string | null; scope?: ParameterScope },
+): Promise<
+  {
+    key: string;
+    value: unknown;
+    defaultValue: unknown;
+    source: 'DEFAULT' | 'OVERRIDE';
+    updatedAt: Date | null;
+  }[]
+> {
+  const { rows } = await client.query<{
+    parameter_key: string;
+    scope: ParameterScope;
+    default_value: unknown;
+    value: unknown | null;
+    updated_at: Date | null;
+  }>(
+    `SELECT d.parameter_key, d.scope, d.default_value, p.value, p.updated_at
+       FROM config_parameter_definitions d
+       LEFT JOIN config_parameters p
+         ON p.parameter_key = d.parameter_key
+        AND p.tenant_id = $1
+        AND p.company_id IS NOT DISTINCT FROM $2
+      WHERE ($3::text IS NULL OR d.scope = $3)
+      ORDER BY d.parameter_key`,
+    [input.tenantId, input.companyId, input.scope ?? null],
+  );
+
+  return rows.map((row) => ({
+    key: row.parameter_key,
+    value: row.value ?? row.default_value,
+    defaultValue: row.default_value,
+    source: row.value === null ? 'DEFAULT' : 'OVERRIDE',
+    updatedAt: row.updated_at,
+  }));
+}
+
+/**
+ * `config.setParameter`.
+ *
+ * Key tak terdaftar → `VALIDATION_FAILED`; nilai tidak lolos → `VALIDATION_FAILED`
+ * dengan `fieldErrors`. Tidak ada jalur yang menulis key di luar registry.
+ */
+export async function setParameter(
+  client: PoolClient,
+  input: {
+    tenantId: string;
+    companyId: string | null;
+    storefrontId: string | null;
+    parameterKey: string;
+    value: unknown;
+    updatedBy: string | null;
+    correlationId: string;
+  },
+): Promise<{ parameterKey: string; value: unknown; version: number }> {
+  const { rows: defs } = await client.query<{
+    parameter_key: string;
+    scope: ParameterScope;
+    value_type: ParameterValueType;
+    default_value: unknown;
+    validation: ParameterValidation;
+    available_from: string;
+  }>(
+    `SELECT parameter_key, scope, value_type, default_value, validation, available_from
+       FROM config_parameter_definitions WHERE parameter_key = $1`,
+    [input.parameterKey],
+  );
+  const row = defs[0];
+
+  if (row === undefined) {
+    throw validationFailed(input.correlationId, {
+      parameterKey: [`Parameter tidak terdaftar: ${input.parameterKey}`],
+    });
+  }
+
+  const definition: ParameterDefinition = {
+    parameterKey: row.parameter_key,
+    scope: row.scope,
+    valueType: row.value_type,
+    defaultValue: row.default_value,
+    validation: row.validation ?? {},
+    availableFrom: row.available_from,
+  };
+
+  const errors = validateParameterValue(definition, input.value);
+  if (errors.length > 0) {
+    throw validationFailed(input.correlationId, { value: errors });
+  }
+
+  const { rows } = await client.query<{ value: unknown; version: string }>(
+    `INSERT INTO config_parameters
+       (id, tenant_id, company_id, storefront_id, parameter_key, value, updated_by, version)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb, $6, 1)
+     ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key)
+     DO UPDATE SET value = EXCLUDED.value,
+                   updated_by = EXCLUDED.updated_by,
+                   version = config_parameters.version + 1,
+                   updated_at = now()
+     RETURNING value, version`,
+    [
+      input.tenantId,
+      input.companyId,
+      input.storefrontId,
+      input.parameterKey,
+      JSON.stringify(input.value),
+      input.updatedBy,
+    ],
+  );
+
+  const saved = rows[0];
+  return {
+    parameterKey: input.parameterKey,
+    value: saved?.value ?? input.value,
+    version: Number(saved?.version ?? '1'),
+  };
+}
