@@ -17,6 +17,7 @@
  * INSERT INV-15 harus bisa mencapai constraint (bukan ditolak RLS lebih dulu).
  */
 import process from 'node:process';
+import console from 'node:console';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
