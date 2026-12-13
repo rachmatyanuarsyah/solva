@@ -3,7 +3,7 @@
 > Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: keputusan ADR-0031
 
 ## Status
-Diusulkan (2026-12-11). Menunggu persetujuan Backend Architect.
+**Diterima (2026-12-13).** Disahkan Principal Architect pada N01 (R0-02). Tabel `config_parameter_definitions` dan `config_parameters` beserta trigger scope guard sudah ada di migration `0001_tenancy_core.sql` (R0-06, PR #31).
 
 ## Konteks
 
@@ -84,22 +84,22 @@ butuh kode. Registry menyimpan konfigurasi, bukan logika.
 ## Alternatif yang ditolak
 
 - **Satu tabel `config_parameters` tanpa definisi.** Setiap key bebas; tidak ada
-tipe, tidak ada validasi, tidak ada default. Ini yang membuat tabel konfigurasi
-menjadi tempat sampah.
+  tipe, tidak ada validasi, tidak ada default. Ini yang membuat tabel konfigurasi
+  menjadi tempat sampah.
 - **Definisi di kode (konstanta TypeScript).** Menambah parameter butuh deploy.
   Untuk platform yang harus menyesuaikan perilaku per tenant tanpa deploy, itu
   terlalu kaku.
 - **Definisi di file konfigurasi (YAML).** Sama: butuh deploy, dan tidak bisa
-divalidasi database.
+  divalidasi database.
 - **Enum PostgreSQL untuk `value_type`.** Menambah tipe butuh `ALTER TYPE` yang
   mengunci tabel. `TEXT` + `CHECK` cukup.
 - **Satu nilai per key tanpa hierarki.** Memaksa setiap company menyalin nilai
-tenant, dan perubahan tenant tidak menurun ke company.
+  tenant, dan perubahan tenant tidak menurun ke company.
 
 ## Konsekuensi
 
 - **Dua tabel, dua jalur tulis.** Definisi ditulis oleh operator (seed); nilai
-ditulis oleh `config.setParameter`.
+  ditulis oleh `config.setParameter`.
 - **`NULLS NOT DISTINCT` wajib** pada unique `(tenant_id, company_id,
   storefront_id, parameter_key)` — tanpa itu, dua baris tenant-level dengan
   `company_id NULL` bisa masuk.

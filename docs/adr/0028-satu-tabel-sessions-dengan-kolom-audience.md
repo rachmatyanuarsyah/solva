@@ -3,7 +3,7 @@
 > Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: keputusan ADR-0028
 
 ## Status
-Diusulkan (2026-12-11). Menunggu persetujuan Backend Architect.
+**Diterima (2026-12-13).** Disahkan Principal Architect pada N01 (R0-02). Bentuk satu tabel `sessions` + kolom `audience` sudah diimplementasikan migration `0001_tenancy_core.sql` (R0-06, PR #31).
 
 ## Konteks
 

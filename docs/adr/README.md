@@ -32,10 +32,15 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-025 | [Rekonsiliasi berbasis checkpoint](0025-rekonsiliasi-berbasis-checkpoint.md) | Diterima |
 | ADR-026 | [Pengesahan kebijakan posting dan pajak oleh Owner dengan review agen AI](0026-pengesahan-kebijakan-posting-dan-pajak-oleh-owner.md) | Diterima |
 | ADR-027 | [Greenfield — Solva dibangun dari nol, `aplikasi-aol` diarsipkan sebagai referensi](0027-greenfield-aplikasi-aol-diarsipkan-sebagai-referensi.md) | Diterima |
-| ADR-028 | [Satu tabel `sessions` dengan kolom `audience`, bukan tiga tabel](0028-satu-tabel-sessions-dengan-kolom-audience.md) | Diusulkan |
-| ADR-029 | [RLS dengan `nullif(current_setting(...), '')` dan `SET LOCAL` per transaksi](0029-rls-dengan-nullif-dan-set-local-per-transaksi.md) | Diusulkan |
-| ADR-030 | [Bentuk `idempotency_records` dan alur idempotensi mutation](0030-bentuk-idempotency-records-dan-alur-mutation.md) | Diusulkan |
-| ADR-031 | [Batas registry parameter — definisi terpisah dari nilai, scope eksplisit, validasi data](0031-batas-registry-parameter.md) | Diusulkan |
-| ADR-032 | [Role kustom tidak boleh melebihi role pembuatnya](0032-role-kustom-tidak-boleh-melebihi-pembuatnya.md) | Diusulkan |
-| ADR-033 | [Kode error `INTERNAL_ERROR` dan `RATE_LIMITED` di luar daftar 10.3](0033-kode-error-internal-error-dan-rate-limited.md) | Diusulkan |
+| ADR-028 | [Satu tabel `sessions` dengan kolom `audience`, bukan tiga tabel](0028-satu-tabel-sessions-dengan-kolom-audience.md) | Diterima |
+| ADR-029 | [RLS dengan `nullif(current_setting(...), '')` dan `SET LOCAL` per transaksi](0029-rls-dengan-nullif-dan-set-local-per-transaksi.md) | Diterima |
+| ADR-030 | [Bentuk `idempotency_records` dan alur idempotensi mutation](0030-bentuk-idempotency-records-dan-alur-mutation.md) | Diterima |
+| ADR-031 | [Batas registry parameter — definisi terpisah dari nilai, scope eksplisit, validasi data](0031-batas-registry-parameter.md) | Diterima |
+| ADR-032 | [Role kustom tidak boleh melebihi role pembuatnya](0032-role-kustom-tidak-boleh-melebihi-pembuatnya.md) | Diterima |
+| ADR-033 | [Kode error `INTERNAL_ERROR` dan `RATE_LIMITED` di luar daftar 10.3](0033-kode-error-internal-error-dan-rate-limited.md) | Diterima |
 | ADR-034 | [Resolver domain pra-autentikasi memakai `SECURITY DEFINER`](0034-resolver-domain-pra-autentikasi-security-definer.md) | Diterima |
+| ADR-035 | [Nomor dokumen internal boleh berlubang](0035-nomor-dokumen-internal-boleh-berlubang.md) | Diterima |
+| ADR-036 | [`permission(...)` adalah modifier, bukan builder konteks](0036-permission-sebagai-modifier-bukan-builder.md) | Diterima |
+| ADR-037 | [`tenant.provisioned` dan `company.provisioned` diterbitkan dalam satu transaksi](0037-provisioning-satu-transaksi-dua-event.md) | Diterima |
+| ADR-038 | [Permission replay event bernama `platform.event.replay`](0038-permission-replay-event.md) | Diterima |
+| ADR-040 | [Penomoran lint kanonik dan amandemen kontrak pasca-N15](0040-penomoran-lint-kanonik-dan-amandemen-kontrak-pasca-n15.md) | Diterima |

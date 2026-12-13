@@ -3,7 +3,7 @@
 > Bagian dari [Blueprint Solva v.1](../blueprint.md) · Versi v.1 · Sumber kebenaran untuk: keputusan ADR-0032
 
 ## Status
-Diusulkan (2026-12-11). Menunggu persetujuan Backend Architect + Owner (area auth/identity).
+**Diterima (2026-12-13).** Disahkan Principal Architect pada N01 (R0-02). Lima batas ditegakkan `role_permissions_platform_guard` di migration `0001_tenancy_core.sql` (R0-06, PR #31).
 
 ## Konteks
 
