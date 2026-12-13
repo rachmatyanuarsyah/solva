@@ -1,0 +1,105 @@
+/**
+ * Rate limit auth — R0-09, ADR-0033.
+ *
+ * Kontrak yang mengikat:
+ *  - `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` dibatasi.
+ *  - Melebihi batas → `RATE_LIMITED` (429) dengan `retryAfterSeconds`.
+ *  - T-18: 11 panggilan `auth.login` berturut-turut → `RATE_LIMITED`.
+ *
+ * Implementasi R0 adalah penghitung jendela tetap di memori proses. Itu cukup
+ * untuk satu instance dan untuk membuktikan kontrak; batas yang dibagi antar
+ * instance (Redis) adalah pekerjaan R1a dan TIDAK dijanjikan di sini.
+ *
+ * Kunci limit memakai hash identitas, bukan email mentah: tabel penghitung
+ * tidak boleh menjadi salinan daftar email yang dicoba.
+ */
+import { createHash } from 'node:crypto';
+import { rateLimited } from '@solva/shared';
+import type { AppError } from '@solva/shared';
+
+export type RateLimitedOperation = 'auth.login' | 'auth.mfa.verify' | 'auth.mfa.useRecoveryCode';
+
+export interface RateLimitPolicy {
+  readonly maxAttempts: number;
+  readonly windowSeconds: number;
+}
+
+/**
+ * Batas per operasi. Angka ini adalah kebijakan R0 yang dipilih konservatif:
+ * 10 percobaan per 5 menit per identitas. Ia BUKAN angka dari ADR — ADR-0033
+ * hanya menetapkan kode dan perilakunya. Bila Owner menetapkan angka lain,
+ * ubah di sini dan di test T-18.
+ */
+export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimitPolicy>> = {
+  'auth.login': { maxAttempts: 10, windowSeconds: 300 },
+  'auth.mfa.verify': { maxAttempts: 10, windowSeconds: 300 },
+  'auth.mfa.useRecoveryCode': { maxAttempts: 5, windowSeconds: 900 },
+};
+
+export interface RateLimitDecision {
+  readonly allowed: boolean;
+  readonly retryAfterSeconds: number;
+}
+
+export interface RateLimiter {
+  check(operation: RateLimitedOperation, identity: string, nowMs?: number): RateLimitDecision;
+  reset(operation: RateLimitedOperation, identity: string): void;
+}
+
+/** Hash identitas supaya penghitung tidak menyimpan email mentah. */
+export function rateLimitKey(identity: string): string {
+  return createHash('sha256').update(identity.trim().toLowerCase(), 'utf8').digest('hex');
+}
+
+export function createInMemoryRateLimiter(
+  policies: Readonly<Record<RateLimitedOperation, RateLimitPolicy>> = DEFAULT_RATE_LIMITS,
+): RateLimiter {
+  const buckets = new Map<string, { count: number; windowStartMs: number }>();
+
+  return {
+    check(operation, identity, nowMs = Date.now()): RateLimitDecision {
+      const policy = policies[operation];
+      const key = `${operation}:${rateLimitKey(identity)}`;
+      const existing = buckets.get(key);
+      const windowMs = policy.windowSeconds * 1000;
+
+      if (existing === undefined || nowMs - existing.windowStartMs >= windowMs) {
+        buckets.set(key, { count: 1, windowStartMs: nowMs });
+        return { allowed: true, retryAfterSeconds: 0 };
+      }
+
+      if (existing.count >= policy.maxAttempts) {
+        const elapsed = nowMs - existing.windowStartMs;
+        const retryAfterSeconds = Math.max(1, Math.ceil((windowMs - elapsed) / 1000));
+        return { allowed: false, retryAfterSeconds };
+      }
+
+      existing.count += 1;
+      return { allowed: true, retryAfterSeconds: 0 };
+    },
+
+    reset(operation, identity): void {
+      buckets.delete(`${operation}:${rateLimitKey(identity)}`);
+    },
+  };
+}
+
+/**
+ * Gerbang yang dipanggil procedure sebelum menyentuh kredensial.
+ * Melempar `RATE_LIMITED` — bukan mengembalikan boolean — supaya tidak ada
+ * jalur yang lupa memeriksa hasilnya.
+ */
+export function enforceRateLimit(
+  limiter: RateLimiter,
+  operation: RateLimitedOperation,
+  identity: string,
+  correlationId: string,
+  nowMs?: number,
+): void {
+  const decision = limiter.check(operation, identity, nowMs);
+  if (!decision.allowed) {
+    throw rateLimited(correlationId, decision.retryAfterSeconds);
+  }
+}
+
+export type { AppError };
