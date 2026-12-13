@@ -4,12 +4,16 @@
 # wajib memuat importer-nya. Tanpa itu job `lockfile` di ci.yml gagal dengan
 # ERR_PNPM_OUTDATED_LOCKFILE.
 #
-# Workflow ini menghapus dirinya sendiri pada langkah terakhir, jadi ia tidak
-# tertinggal di repo. Jalankan manual lewat tab Actions (workflow_dispatch).
+# Dipicu oleh push ke branch ini (workflow_dispatch tidak bisa dipakai karena
+# workflow harus ada di default branch lebih dulu). Penjaga anti-loop: job
+# berhenti bila commit terakhir adalah commit regenerasi lockfile itu sendiri.
+# Workflow ini menghapus dirinya sendiri pada langkah terakhir.
 name: Fix lockfile (one-shot)
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - feat/r0-09-13-15-16-modules
 
 permissions:
   contents: write
@@ -25,18 +29,36 @@ jobs:
           ref: feat/r0-09-13-15-16-modules
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Penjaga anti-loop
+        id: guard
+        run: |
+          subject="$(git log -1 --pretty=%s)"
+          echo "Commit terakhir: $subject"
+          case "$subject" in
+            *"regenerasi pnpm-lock"*|*"hapus workflow sekali-jalan"*)
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       - name: Setup Node.js
+        if: steps.guard.outputs.skip == 'false'
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Aktifkan pnpm dari packageManager
+        if: steps.guard.outputs.skip == 'false'
         run: corepack enable && corepack prepare --activate
 
       - name: Regenerasi lockfile
+        if: steps.guard.outputs.skip == 'false'
         run: pnpm install --lockfile-only --no-frozen-lockfile
 
       - name: Commit dan push bila berubah
+        if: steps.guard.outputs.skip == 'false'
         run: |
           git config user.name "N11 Senior Developer"
           git config user.email "n11@solva.local"
@@ -49,6 +71,7 @@ jobs:
           git push origin HEAD:feat/r0-09-13-15-16-modules
 
       - name: Hapus workflow ini
+        if: steps.guard.outputs.skip == 'false'
         run: |
           git rm .github/workflows/fix-lockfile.yml
           git commit -m "chore(ci): hapus workflow sekali-jalan fix-lockfile"
