@@ -258,7 +258,10 @@ describe('R0-14 outbox (04-kontrak-event §2, §5)', () => {
       await client.query('COMMIT');
 
       await client.query('BEGIN');
-      await assert.rejects(() => appendEvent(client, input), (error) => error.code === '23505');
+      await assert.rejects(
+        () => appendEvent(client, input),
+        (error) => error.code === '23505',
+      );
       await client.query('ROLLBACK');
     } finally {
       client.release();
@@ -291,10 +294,9 @@ describe('R0-14 outbox (04-kontrak-event §2, §5)', () => {
     } finally {
       client.release();
     }
-    const { rows } = await admin.query(
-      'SELECT payload FROM outbox_events WHERE tenant_id = $1',
-      [tenantId],
-    );
+    const { rows } = await admin.query('SELECT payload FROM outbox_events WHERE tenant_id = $1', [
+      tenantId,
+    ]);
     assert.equal(rows[0].payload.correlation_id, correlationId);
   });
 
@@ -326,10 +328,9 @@ describe('R0-14 outbox (04-kontrak-event §2, §5)', () => {
     } finally {
       client.release();
     }
-    const { rows } = await admin.query(
-      'SELECT payload FROM outbox_events WHERE tenant_id = $1',
-      [tenantId],
-    );
+    const { rows } = await admin.query('SELECT payload FROM outbox_events WHERE tenant_id = $1', [
+      tenantId,
+    ]);
     const envelope = rows[0].payload;
     for (const field of [
       'event_id',
@@ -416,10 +417,9 @@ describe('R0-14 outbox (04-kontrak-event §2, §5)', () => {
 
     // Paksa siap kirim setiap putaran: backoff tidak boleh membuat uji tidur.
     for (let attempt = 1; attempt <= MAX_PUBLISH_ATTEMPTS; attempt += 1) {
-      await admin.query(
-        `UPDATE outbox_events SET next_attempt_at = now() WHERE tenant_id = $1`,
-        [tenantId],
-      );
+      await admin.query(`UPDATE outbox_events SET next_attempt_at = now() WHERE tenant_id = $1`, [
+        tenantId,
+      ]);
       await runRelayOnce(
         admin,
         async () => {
@@ -562,10 +562,10 @@ describe('ADR-0032 P-11 (batas 4)', () => {
 
       // "Cabut" permission pembuat: hapus baris role_permissions miliknya.
       // Tidak ada kaskade yang boleh menyentuh role CUSTOM_A.
-      await client.query(
-        `DELETE FROM role_permissions WHERE tenant_id = $1 AND role_id <> $2`,
-        [tenantId, roleId],
-      );
+      await client.query(`DELETE FROM role_permissions WHERE tenant_id = $1 AND role_id <> $2`, [
+        tenantId,
+        roleId,
+      ]);
     } finally {
       client.release();
     }

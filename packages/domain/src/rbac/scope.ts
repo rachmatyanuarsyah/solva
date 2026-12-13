@@ -86,7 +86,8 @@ export function grantsAreSubsetOf(
   const excess: PermissionGrant[] = [];
   for (const wanted of candidate) {
     const covered = actor.some(
-      (held) => held.permissionKey === wanted.permissionKey && scopeCovers(held.scope, wanted.scope),
+      (held) =>
+        held.permissionKey === wanted.permissionKey && scopeCovers(held.scope, wanted.scope),
     );
     if (!covered) excess.push(wanted);
   }

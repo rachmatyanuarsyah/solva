@@ -36,13 +36,23 @@ const TENANT_ROLES = [
   { key: 'TENANT_ADMIN', name: 'Tenant Administrator', maxScope: 'TENANT', mfaRequired: true },
   { key: 'FINANCE', name: 'Finance', maxScope: 'COMPANY', mfaRequired: true },
   { key: 'INVENTORY_MANAGER', name: 'Inventory Manager', maxScope: 'COMPANY', mfaRequired: false },
-  { key: 'WAREHOUSE_OPERATOR', name: 'Warehouse Operator', maxScope: 'WAREHOUSE', mfaRequired: false },
+  {
+    key: 'WAREHOUSE_OPERATOR',
+    name: 'Warehouse Operator',
+    maxScope: 'WAREHOUSE',
+    mfaRequired: false,
+  },
   { key: 'PURCHASING', name: 'Purchasing', maxScope: 'COMPANY', mfaRequired: false },
   // DEF-16 (DITERIMA SPM): template Production Manager ADA di R0, tetapi
   // permission `manufacturing.*` ditahan sampai R5. Penahannya adalah modul
   // `manufacturing` yang DISABLED (registry/modules.ts), bukan penghapusan
   // permission dari template. Jangan hapus role ini dari R0.
-  { key: 'PRODUCTION_MANAGER', name: 'Production Manager', maxScope: 'COMPANY', mfaRequired: false },
+  {
+    key: 'PRODUCTION_MANAGER',
+    name: 'Production Manager',
+    maxScope: 'COMPANY',
+    mfaRequired: false,
+  },
   { key: 'MARKETING', name: 'Marketing / Content Editor', maxScope: 'COMPANY', mfaRequired: false },
   { key: 'CUSTOMER_SUPPORT', name: 'Customer Support', maxScope: 'COMPANY', mfaRequired: false },
   { key: 'READ_ONLY_AUDITOR', name: 'Read-only Auditor', maxScope: 'TENANT', mfaRequired: false },
@@ -391,6 +401,17 @@ ${platformRoleLines.join('\n')}
 ];
 `;
 
+// Output dinormalkan lewat Prettier SEBELUM dibandingkan/ditulis, supaya
+// `--check` idempoten: `format:check:code` di CI menjalankan `prettier --check`
+// pada berkas ini, dan tanpa normalisasi generator akan menghasilkan teks yang
+// berbeda dari versi yang sudah diformat.
+const prettier = await import('prettier');
+const normalized = await prettier.format(output, {
+  parser: 'typescript',
+  singleQuote: true,
+  printWidth: 100,
+});
+
 if (process.argv.includes('--check')) {
   let existing = '';
   try {
@@ -398,7 +419,7 @@ if (process.argv.includes('--check')) {
   } catch {
     fail(`${OUT_PATH} belum ada. Jalankan generator tanpa --check.`);
   }
-  if (existing !== output) {
+  if (existing !== normalized) {
     fail('katalog.generated.ts TIDAK sinkron dengan matriks. Jalankan generator.');
   }
   process.stdout.write(
@@ -407,7 +428,7 @@ if (process.argv.includes('--check')) {
   process.exit(0);
 }
 
-writeFileSync(OUT_PATH, output, 'utf8');
+writeFileSync(OUT_PATH, normalized, 'utf8');
 process.stdout.write(
   `ditulis ${OUT_PATH}: ${sortedCatalog.length} permission, ${TENANT_ROLES.length} role tenant, ${PLATFORM_ROLES.length} role platform\n`,
 );

@@ -46,7 +46,11 @@ export async function loadActorGrants(
   tenantId: string,
   userId: string,
 ): Promise<ActorGrants> {
-  const { rows } = await tx.query<{ permission_key: string; scope: PermissionScope; role_key: string }>(
+  const { rows } = await tx.query<{
+    permission_key: string;
+    scope: PermissionScope;
+    role_key: string;
+  }>(
     `SELECT rp.permission_key, rp.scope, r.key AS role_key
        FROM role_assignments ra
        JOIN roles r
@@ -158,10 +162,7 @@ export function assertSystemRoleMutable(
 ): void {
   if (!role.isSystem && !role.isTemplate) return;
   if (actor.isOwner) return;
-  throw forbidden(
-    correlationId,
-    'Role sistem/template hanya bisa diubah oleh Owner',
-  );
+  throw forbidden(correlationId, 'Role sistem/template hanya bisa diubah oleh Owner');
 }
 
 /**
@@ -177,10 +178,7 @@ export function assertNotPlatformRoleInTenant(
   correlationId: string,
 ): void {
   if (platformRoleKey === null) return;
-  throw forbidden(
-    correlationId,
-    'Role platform tidak bisa diberikan dalam konteks tenant',
-  );
+  throw forbidden(correlationId, 'Role platform tidak bisa diberikan dalam konteks tenant');
 }
 
 /**

@@ -59,10 +59,7 @@ export interface RequestContext {
  */
 export interface ContextRepository {
   /** Langkah 1. `null` = tidak ada session yang cocok. */
-  findSessionByTokenHash(
-    tx: PoolClient,
-    tokenHash: string,
-  ): Promise<SessionRow | null>;
+  findSessionByTokenHash(tx: PoolClient, tokenHash: string): Promise<SessionRow | null>;
   /** Langkah 3. */
   findTenantMembership(
     tx: PoolClient,

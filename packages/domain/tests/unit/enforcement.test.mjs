@@ -4,7 +4,6 @@
  * Tanpa database: yang diuji adalah URUTAN dan KEPUTUSAN, bukan SQL. Uji
  * integrasi terpisah membuktikan SQL-nya.
  */
-/* global process */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
@@ -36,7 +35,10 @@ describe('R0-10 katalog permission', () => {
     const keys = new Set(PERMISSION_CATALOG.map((entry) => entry.key));
     for (const role of TENANT_ROLE_TEMPLATES) {
       for (const grant of role.permissions) {
-        assert.ok(keys.has(grant.permissionKey), `${role.key}: ${grant.permissionKey} tidak di katalog`);
+        assert.ok(
+          keys.has(grant.permissionKey),
+          `${role.key}: ${grant.permissionKey} tidak di katalog`,
+        );
       }
     }
   });
@@ -47,7 +49,10 @@ describe('R0-10 katalog permission', () => {
     );
     for (const role of TENANT_ROLE_TEMPLATES) {
       for (const grant of role.permissions) {
-        assert.ok(!platformOnly.has(grant.permissionKey), `${role.key} memegang ${grant.permissionKey}`);
+        assert.ok(
+          !platformOnly.has(grant.permissionKey),
+          `${role.key} memegang ${grant.permissionKey}`,
+        );
       }
     }
   });
@@ -177,9 +182,7 @@ describe('ADR-0032 lima batas', () => {
         return { rows: [{ permission_key: 'user.invite', scope: 'COMPANY' }] };
       },
     };
-    await assert.doesNotReject(() =>
-      assertCanAssignRole(fakeTx, admin, 'role-1', CORRELATION),
-    );
+    await assert.doesNotReject(() => assertCanAssignRole(fakeTx, admin, 'role-1', CORRELATION));
   });
 
   it('P-11: batas 4 — tidak ada kaskade surut (fungsi sengaja kosong)', () => {
@@ -353,7 +356,12 @@ describe('R0-11 tujuh langkah konteks', () => {
         }),
       (error) => error.code === 'FORBIDDEN',
     );
-    assert.deepEqual(calls, ['1:session', '3:tenant_membership', '4:tenant_status', '5:company_in_tenant']);
+    assert.deepEqual(calls, [
+      '1:session',
+      '3:tenant_membership',
+      '4:tenant_status',
+      '5:company_in_tenant',
+    ]);
   });
 
   it('T-03: membership tenant ada tetapi tanpa company_memberships → FORBIDDEN', async () => {
@@ -395,10 +403,7 @@ describe('R0-11 tujuh langkah konteks', () => {
 
   it('T-16: non-anggota pada tenant SUSPENDED → FORBIDDEN, bukan TENANT_SUSPENDED', async () => {
     const calls = [];
-    const repo = makeRepo(
-      baseState({ tenantMembership: null, tenantStatus: 'SUSPENDED' }),
-      calls,
-    );
+    const repo = makeRepo(baseState({ tenantMembership: null, tenantStatus: 'SUSPENDED' }), calls);
     await assert.rejects(
       () =>
         resolveContext(fakeTx, repo, {

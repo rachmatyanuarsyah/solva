@@ -53,8 +53,7 @@ export interface IdempotencyClaim {
 }
 
 export type IdempotencyOutcome =
-  | { readonly kind: 'CLAIMED' }
-  | { readonly kind: 'REPLAY'; readonly record: IdempotencyRecord };
+  { readonly kind: 'CLAIMED' } | { readonly kind: 'REPLAY'; readonly record: IdempotencyRecord };
 
 /**
  * Klaim kunci idempotency di DALAM transaksi domain.
@@ -75,12 +74,9 @@ export async function claimIdempotencyKey(
   // `idempotency_key` bertipe uuid di skema. Kunci non-UUID ditolak di sini
   // dengan kode kontrak, bukan dibiarkan menjadi error 22P02 dari driver.
   if (!UUID_RE.test(claim.idempotencyKey)) {
-    throw new AppError(
-      'VALIDATION_FAILED',
-      'Idempotency-Key harus berupa UUID',
-      correlationId,
-      { field: 'Idempotency-Key' },
-    );
+    throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', correlationId, {
+      field: 'Idempotency-Key',
+    });
   }
 
   const ttlMs = ttlForOperation(claim.operation);
@@ -117,11 +113,7 @@ export async function claimIdempotencyKey(
   if (existing === undefined) {
     // Baris hilang di antara INSERT dan SELECT: hanya mungkin bila ada yang
     // memangkasnya. Gagal tertutup — jangan jalankan operasi dua kali.
-    throw new AppError(
-      'INTERNAL_ERROR',
-      'Rekaman idempotency hilang saat dibaca',
-      correlationId,
-    );
+    throw new AppError('INTERNAL_ERROR', 'Rekaman idempotency hilang saat dibaca', correlationId);
   }
 
   if (existing.expires_at.getTime() <= Date.now()) {

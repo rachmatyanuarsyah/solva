@@ -330,12 +330,7 @@ export async function runRelayOnce(
     const resultClient = await pool.connect();
     try {
       await resultClient.query('BEGIN');
-      const outcome = await recordPublishResult(
-        resultClient,
-        row.id,
-        row.attemptCount + 1,
-        error,
-      );
+      const outcome = await recordPublishResult(resultClient, row.id, row.attemptCount + 1, error);
       await resultClient.query('COMMIT');
       if (outcome.kind === 'PUBLISHED') published += 1;
       else if (outcome.kind === 'RETRY') retried += 1;
