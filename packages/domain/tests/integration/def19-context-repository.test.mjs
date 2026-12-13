@@ -38,12 +38,7 @@ after(async () => {
   const c = await admin.connect();
   try {
     for (const t of created) {
-      for (const table of [
-        'sessions',
-        'company_memberships',
-        'tenant_memberships',
-        'companies',
-      ]) {
+      for (const table of ['sessions', 'company_memberships', 'tenant_memberships', 'companies']) {
         await c.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [t.tenantId]);
       }
       await c.query('DELETE FROM tenants WHERE id = $1', [t.tenantId]);
