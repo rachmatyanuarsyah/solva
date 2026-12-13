@@ -1,0 +1,55 @@
+# Workflow sekali-jalan: regenerasi pnpm-lock.yaml.
+#
+# Alasan: `packages/domain` adalah workspace package baru, sehingga lockfile
+# wajib memuat importer-nya. Tanpa itu job `lockfile` di ci.yml gagal dengan
+# ERR_PNPM_OUTDATED_LOCKFILE.
+#
+# Workflow ini menghapus dirinya sendiri pada langkah terakhir, jadi ia tidak
+# tertinggal di repo. Jalankan manual lewat tab Actions (workflow_dispatch).
+name: Fix lockfile (one-shot)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    name: regenerate lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: feat/r0-09-13-15-16-modules
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Aktifkan pnpm dari packageManager
+        run: corepack enable && corepack prepare --activate
+
+      - name: Regenerasi lockfile
+        run: pnpm install --lockfile-only --no-frozen-lockfile
+
+      - name: Commit dan push bila berubah
+        run: |
+          git config user.name "N11 Senior Developer"
+          git config user.email "n11@solva.local"
+          if git diff --quiet -- pnpm-lock.yaml; then
+            echo "Lockfile sudah mutakhir; tidak ada yang di-commit."
+            exit 0
+          fi
+          git add pnpm-lock.yaml
+          git commit -m "chore(deps): regenerasi pnpm-lock.yaml untuk packages/domain"
+          git push origin HEAD:feat/r0-09-13-15-16-modules
+
+      - name: Hapus workflow ini
+        run: |
+          git rm .github/workflows/fix-lockfile.yml
+          git commit -m "chore(ci): hapus workflow sekali-jalan fix-lockfile"
+          git push origin HEAD:feat/r0-09-13-15-16-modules
