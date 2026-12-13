@@ -1,0 +1,38 @@
+{
+  "name": "@solva/domain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aturan domain R0 Solva: mesin pajak nol, identitas & sesi, registry modul/parameter, provisioning idempotent",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
+    "test:integration": "node --import tsx --test tests/integration/*.test.mjs",
+    "lint": "eslint . --max-warnings=0",
+    "clean": "rm -rf dist .test-dist .turbo"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "@solva/db": "workspace:*",
+    "@solva/shared": "workspace:*",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
