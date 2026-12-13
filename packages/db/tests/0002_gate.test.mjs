@@ -62,7 +62,12 @@ async function fkColumns(table, target) {
   );
   return rows.map((r) => ({
     name: r.conname,
-    cols: Array.isArray(r.cols) ? r.cols : String(r.cols).replace(/^\{|\}$/g, '').split(',').filter(Boolean),
+    cols: Array.isArray(r.cols)
+      ? r.cols
+      : String(r.cols)
+          .replace(/^\{|\}$/g, '')
+          .split(',')
+          .filter(Boolean),
   }));
 }
 
@@ -81,7 +86,12 @@ async function uniqueColumnSets(table) {
     [table],
   );
   return rows.map((r) =>
-    Array.isArray(r.cols) ? r.cols : String(r.cols).replace(/^\{|\}$/g, '').split(',').filter(Boolean),
+    Array.isArray(r.cols)
+      ? r.cols
+      : String(r.cols)
+          .replace(/^\{|\}$/g, '')
+          .split(',')
+          .filter(Boolean),
   );
 }
 
@@ -197,7 +207,9 @@ test('INV-15 kontrol positif: tenant_id sah + company_id NULL diterima', async (
     [ID, TENANT, MODULE],
   );
 
-  const { rows } = await db.query('SELECT count(*)::int AS n FROM module_settings WHERE id = $1', [ID]);
+  const { rows } = await db.query('SELECT count(*)::int AS n FROM module_settings WHERE id = $1', [
+    ID,
+  ]);
   assert.equal(rows[0].n, 1, 'kontrol positif gagal: baris sah tidak tersimpan — FK terlalu ketat');
 });
 
@@ -235,7 +247,9 @@ test('E-07 kontrol positif: recorded_at = occurred_at diterima', async () => {
     [ID, TENANT, '01900000-0000-7000-8000-000000000e0a'],
   );
 
-  const { rows } = await db.query('SELECT count(*)::int AS n FROM outbox_events WHERE id = $1', [ID]);
+  const { rows } = await db.query('SELECT count(*)::int AS n FROM outbox_events WHERE id = $1', [
+    ID,
+  ]);
   assert.equal(rows[0].n, 1, 'kontrol positif gagal: event sah tidak tersimpan');
 });
 
@@ -251,6 +265,10 @@ test('config_parameters_parameter_key_fk: nama eksplisit, tidak terpotong 63 kar
       WHERE con.contype = 'f' AND n.nspname = 'public' AND c.relname = 'config_parameters'
         AND con.conname = 'config_parameters_parameter_key_fk'`,
   );
-  assert.equal(rows.length, 1, 'constraint config_parameters_parameter_key_fk tidak ada dengan nama eksplisit');
+  assert.equal(
+    rows.length,
+    1,
+    'constraint config_parameters_parameter_key_fk tidak ada dengan nama eksplisit',
+  );
   assert.ok(rows[0].len <= 63, `nama constraint ${rows[0].len} karakter — melewati batas 63`);
 });

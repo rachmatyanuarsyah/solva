@@ -299,7 +299,11 @@ function runLint(cat) {
   for (const t of tableNames) {
     if (NO_TENANT_ID_ALLOWED.has(t) || TENANT_ONLY_TABLES.has(t)) continue;
     if (!has(t, 'company_id')) {
-      add('L-2', t, 'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)');
+      add(
+        'L-2',
+        t,
+        'tabel transaksi tanpa kolom company_id (dan tidak ada di allowlist tenant-only)',
+      );
     }
   }
   // Daftar eksplisit: entri yang hilang dari schema adalah temuan (rename/drop
@@ -499,7 +503,11 @@ function runLint(cat) {
       continue;
     for (const c of cols) {
       if (c.udt_name !== 'uuid') {
-        add('P-1', pk.table_name, `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`);
+        add(
+          'P-1',
+          pk.table_name,
+          `PK ${c.column_name} bertipe ${c.udt_name} — wajib uuid (UUIDv7)`,
+        );
       }
     }
   }
@@ -532,7 +540,11 @@ function runLint(cat) {
       add('S2', RESOLVER_ROLE, 'rolcanlogin = true — resolver bukan jalur koneksi');
     }
     if (!resolver.rolbypassrls) {
-      add('S2', RESOLVER_ROLE, 'rolbypassrls = false — fungsi SECURITY DEFINER miliknya akan fail-closed');
+      add(
+        'S2',
+        RESOLVER_ROLE,
+        'rolbypassrls = false — fungsi SECURITY DEFINER miliknya akan fail-closed',
+      );
     }
   }
   const appRw = roles.get(APP_ROLE);
@@ -549,7 +561,11 @@ function runLint(cat) {
       if (['tenants', 'users', 'tenant_entitlements'].includes(p.table_name)) {
         for (const [priv, flag] of WRITE_PRIVS) {
           if (p[flag]) {
-            add('S3', p.table_name, `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — hak tulis wajib dicabut`);
+            add(
+              'S3',
+              p.table_name,
+              `${APP_ROLE} masih memegang ${priv} pada ${p.table_name} — hak tulis wajib dicabut`,
+            );
           }
         }
       }
@@ -563,9 +579,20 @@ function runLint(cat) {
         add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tanpa tenant_id`);
         continue;
       }
-      if (!meta?.rls_enabled) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`);
-      if (!meta?.rls_forced) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE`);
-      if (!(policiesByTable.get(p.table_name) ?? []).length) add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped tanpa policy RLS`);
+      if (!meta?.rls_enabled)
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya TIDAK aktif`,
+        );
+      if (!meta?.rls_forced)
+        add(
+          'S4',
+          p.table_name,
+          `${APP_ROLE} bisa menulis tabel tenant-scoped yang RLS-nya tidak FORCE`,
+        );
+      if (!(policiesByTable.get(p.table_name) ?? []).length)
+        add('S4', p.table_name, `${APP_ROLE} bisa menulis tabel tenant-scoped tanpa policy RLS`);
     }
   }
 
@@ -597,7 +624,10 @@ try {
     Array.isArray(v)
       ? v
       : typeof v === 'string'
-        ? v.replace(/^\{|\}$/g, '').split(',').filter(Boolean)
+        ? v
+            .replace(/^\{|\}$/g, '')
+            .split(',')
+            .filter(Boolean)
         : [];
   for (const fk of cat.fks) {
     fk.columns = toArray(fk.columns);
@@ -612,7 +642,9 @@ try {
   if (asJson) {
     console.log(JSON.stringify({ tables: cat.tables.length, violations }, null, 2));
   } else {
-    console.log(`schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`);
+    console.log(
+      `schema-lint: ${cat.tables.length} tabel diperiksa, ${violations.length} pelanggaran`,
+    );
     for (const v of violations) {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }

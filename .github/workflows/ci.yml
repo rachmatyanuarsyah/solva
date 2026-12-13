@@ -502,6 +502,10 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_lint'
           psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_lint'
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0001_tenancy_core.sql
+          # L-4 (FK tenant_id) dan L-7 (UNIQUE komposit) hanya terpenuhi setelah
+          # 0002. Tanpa baris ini, lint yang menegakkan arti kontrak akan gagal
+          # pada skema yang sebenarnya sudah benar.
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0002_r0_gate_isolation.sql
           DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
             node packages/db/scripts/schema-lint.mjs
 
@@ -521,6 +525,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -c 'DROP DATABASE IF EXISTS solva_lint_neg'
           psql -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE solva_lint_neg'
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0001_tenancy_core.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0002_r0_gate_isolation.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/tests/lint_violations.sql
 
           set +e
