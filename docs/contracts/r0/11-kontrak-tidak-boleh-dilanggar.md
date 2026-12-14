@@ -78,4 +78,5 @@ ADR-0030, `04-kontrak-event.md` §2 · Verifikasi: `grep -rn "outbox" apps/api/s
 
 - **Bentuk final `TaxCalculator`** — belum disetujui Akuntan (N03). Jangan menilai PR atas dasar §4.3 `06-checklist-dor.md`.
 - **Retensi `outbox_events`/`inbox_processed_events`** (DEF-12) — masih terbuka, menunggu PM/Owner.
-- **Keputusan DEF-01, DEF-04, DEF-09, DEF-15, DEF-16, DEF-17** — masih terbuka; jangan menolak PR karena tidak memenuhinya, tetapi jangan pula menganggapnya selesai. (DEF-14 sudah terkunci di ADR-0032 dan **wajib** dipatuhi — lihat butir 8.)
+- **Keputusan DEF-01, DEF-04, DEF-09, DEF-15** — masih terbuka; jangan menolak PR karena tidak memenuhinya, tetapi jangan pula menganggapnya selesai. (DEF-14 sudah terkunci di ADR-0032 dan **wajib** dipatuhi — lihat butir 8.)
+- **DEF-16 dan DEF-17 sudah TIDAK terbuka** — diputuskan Owner 2026-12-15 dan dikunci di **ADR-0041**. Keduanya kini **wajib** dipatuhi: template `Production Manager` ada di R0 dengan `manufacturing.*` ditahan modul `DISABLED`; Finance memegang `audit.read` pada scope `COMPANY` (bukan `TENANT`). PR yang melanggar keduanya boleh ditolak.
