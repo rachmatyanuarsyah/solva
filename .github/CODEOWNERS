@@ -11,6 +11,8 @@
 **/migrations/            @rachmatyanuarsyah
 **/schema/                @rachmatyanuarsyah
 /packages/db/             @rachmatyanuarsyah
+/packages/domain/**       @rachmatyanuarsyah
+/packages/shared/src/**   @rachmatyanuarsyah
 **/identity/              @rachmatyanuarsyah
 **/auth/                  @rachmatyanuarsyah
 **/tenancy/               @rachmatyanuarsyah
