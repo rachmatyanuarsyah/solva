@@ -44,3 +44,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-037 | [`tenant.provisioned` dan `company.provisioned` diterbitkan dalam satu transaksi](0037-provisioning-satu-transaksi-dua-event.md) | Diterima |
 | ADR-038 | [Permission replay event bernama `platform.event.replay`](0038-permission-replay-event.md) | Diterima |
 | ADR-040 | [Penomoran lint kanonik dan amandemen kontrak pasca-N15](0040-penomoran-lint-kanonik-dan-amandemen-kontrak-pasca-n15.md) | Diterima |
+| ADR-041 | [Keputusan DEF-16 (template Production Manager di R0) dan DEF-17 (`audit.read` Finance)](0041-keputusan-def-16-dan-def-17.md) | Diterima (2026-12-15) — berlaku setelah PR di-merge |
