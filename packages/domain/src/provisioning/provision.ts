@@ -1,0 +1,390 @@
+/**
+ * Provisioning tenant — R0-15 (3.1.1.5).
+ *
+ * Bentuk yang mengikat:
+ *  - CLI + procedure, TANPA layar. Tidak ada layar provisioning di R0; itu
+ *    keputusan yang tercatat dan diserahkan ke SPM untuk disahkan.
+ *  - Idempotent: `idempotency_key` + `request_hash` (ADR-0030). Key sama dengan
+ *    payload sama → hasil tersimpan dikembalikan, tidak ada penulisan ulang.
+ *    Key sama dengan payload BEDA → `IDEMPOTENCY_CONFLICT`.
+ *  - Rollback penuh: SELURUH provisioning berjalan dalam SATU transaksi. Tidak
+ *    ada tenant setengah jadi — bila satu langkah gagal, semuanya batal.
+ *
+ * TODO-DEF-01 — tabel COA, periode akuntansi, mapping akun, dan warehouse
+ * BELUM ADA di R0 (baru di R1a). Karena itu kriteria provisioning dipecah:
+ *
+ *   R0 membuktikan idempotensi pada artefak yang tabelnya ADA:
+ *     tenant, company, tenant_membership, company_membership, role,
+ *     role_assignment, storefront, storefront_domain, document_sequence,
+ *     module_settings, config_parameters.
+ *
+ *   R1a membuktikan sisanya (COA, periode, mapping, warehouse IN_TRANSIT).
+ *
+ * Modul ini TIDAK menebak isi tabel yang belum ada.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { AppError, conflict, idempotencyConflict, requestHash } from '@solva/shared';
+import { MODULE_DEFINITIONS } from '../registry/modules.js';
+import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
+import { ensureDocumentSequence } from './sequence.js';
+
+export interface ProvisionTenantInput {
+  readonly idempotencyKey: string;
+  readonly slug: string;
+  readonly tenantName: string;
+  readonly planCode: string;
+  readonly company: {
+    readonly legalName: string;
+    readonly displayName: string;
+    readonly baseCurrency?: string;
+    readonly timezone?: string;
+    readonly fiscalYearStartMonth?: number;
+  };
+  readonly owner: {
+    readonly userId: string;
+  };
+  readonly storefront: {
+    readonly name: string;
+    readonly subdomain: string;
+  };
+  readonly correlationId: string;
+}
+
+export interface ProvisionTenantResult {
+  readonly tenantId: string;
+  readonly companyId: string;
+  readonly storefrontId: string;
+  readonly domainId: string;
+  readonly roleIds: Readonly<Record<string, string>>;
+  readonly replayed: boolean;
+}
+
+/**
+ * Namespace UUID tetap untuk ID deterministik (DEF-08). SPM menerima
+ * `tenant_id` UUID deterministik dipertahankan untuk R0 sebagai utang teknis.
+ * Nilainya TIDAK boleh berubah: mengubahnya berarti tenant yang sama mendapat
+ * ID berbeda pada provisioning ulang.
+ */
+const SOLVA_NAMESPACE = '6f1c2a4e-8b3d-5f70-9a21-4c8e7d0b1f35';
+
+/** UUIDv5 (SHA-1, RFC 4122) — deterministik dari namespace + nama. */
+export function uuidv5(name: string, namespace = SOLVA_NAMESPACE): string {
+  const namespaceBytes = Buffer.from(namespace.replace(/-/g, ''), 'hex');
+  const hash = createHash('sha1').update(namespaceBytes).update(name, 'utf8').digest();
+  const bytes = Buffer.from(hash.subarray(0, 16));
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Role template yang dibuat untuk setiap tenant baru (3.1.2.2). */
+const TENANT_ROLE_TEMPLATES: readonly { key: string; name: string }[] = [
+  { key: 'OWNER', name: 'Owner' },
+  { key: 'TENANT_ADMIN', name: 'Tenant Administrator' },
+  { key: 'FINANCE', name: 'Finance' },
+  { key: 'SALES', name: 'Sales' },
+  { key: 'WAREHOUSE', name: 'Warehouse' },
+  { key: 'PURCHASING', name: 'Purchasing' },
+  { key: 'READ_ONLY_AUDITOR', name: 'Read-only Auditor' },
+];
+
+/** Dokumen yang butuh sequence di R0 (yang tabelnya ada). */
+const DOCUMENT_SEQUENCES: readonly { docType: string; prefix: string }[] = [
+  { docType: 'SALES_ORDER', prefix: 'SO-' },
+  { docType: 'INVOICE', prefix: 'INV-' },
+  { docType: 'PAYMENT', prefix: 'PAY-' },
+  { docType: 'JOURNAL', prefix: 'JE-' },
+];
+
+function periodKeyFor(date: Date): string {
+  return `${date.getUTCFullYear()}${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Jalankan provisioning. Satu transaksi, satu idempotency record.
+ */
+export async function provisionTenant(
+  pool: Pool,
+  input: ProvisionTenantInput,
+): Promise<ProvisionTenantResult> {
+  const payloadForHash = {
+    slug: input.slug,
+    tenantName: input.tenantName,
+    planCode: input.planCode,
+    company: input.company,
+    owner: input.owner,
+    storefront: input.storefront,
+  };
+  const hash = requestHash(payloadForHash);
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // 1. Idempotency — kunci dikunci lebih dulu supaya dua permintaan paralel
+    //    dengan key sama tidak berjalan bersamaan.
+    const { rows: existing } = await client.query<{
+      id: string;
+      request_hash: string;
+      status: string;
+      response_body: ProvisionTenantResult | null;
+    }>(
+      `SELECT id, request_hash, status, response_body
+         FROM idempotency_records
+        WHERE operation = 'provisioning.tenant' AND idempotency_key = $1
+        FOR UPDATE`,
+      [input.idempotencyKey],
+    );
+
+    const record = existing[0];
+    if (record !== undefined) {
+      if (record.request_hash !== hash) {
+        await client.query('ROLLBACK');
+        throw idempotencyConflict(input.correlationId);
+      }
+      if (record.status === 'COMPLETED' && record.response_body !== null) {
+        await client.query('ROLLBACK');
+        return { ...record.response_body, replayed: true };
+      }
+      if (record.status === 'IN_PROGRESS') {
+        await client.query('ROLLBACK');
+        throw conflict(input.correlationId, 'Provisioning dengan key ini sedang berjalan');
+      }
+    }
+
+    const tenantId = uuidv5(`tenant:${input.slug}`);
+    const companyId = uuidv5(`company:${input.slug}`);
+    const storefrontId = uuidv5(`storefront:${input.slug}`);
+    const domainId = uuidv5(`domain:${input.slug}`);
+
+    // 2. Plan harus ada. Tidak ada plan default yang dikarang di sini.
+    //    Diperiksa SEBELUM idempotency record ditulis: record mereferensikan
+    //    company_id, dan company belum ada pada titik ini.
+    const { rows: plans } = await client.query<{ id: string }>(
+      `SELECT id FROM plans WHERE code = $1 AND status = 'ACTIVE'`,
+      [input.planCode],
+    );
+    const plan = plans[0];
+    if (plan === undefined) {
+      throw new AppError(
+        'VALIDATION_FAILED',
+        `Plan tidak ditemukan atau tidak ACTIVE: ${input.planCode}`,
+        input.correlationId,
+        { fieldErrors: { planCode: ['Plan tidak ditemukan atau tidak ACTIVE'] } },
+      );
+    }
+
+    // 3. Tenant — idempotent lewat ON CONFLICT (slug).
+    await client.query(
+      `INSERT INTO tenants (id, slug, name, plan_id, status, deployment_mode)
+       VALUES ($1, $2, $3, $4, 'ACTIVE', 'SAAS_SHARED')
+       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+      [tenantId, input.slug, input.tenantName, plan.id],
+    );
+
+    // 4. Company — harus ada sebelum idempotency record (FK company_id).
+    await client.query(
+      `INSERT INTO companies
+         (id, tenant_id, legal_name, display_name, base_currency, timezone,
+          fiscal_year_start_month, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE')
+       ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = now()`,
+      [
+        companyId,
+        tenantId,
+        input.company.legalName,
+        input.company.displayName,
+        input.company.baseCurrency ?? 'IDR',
+        input.company.timezone ?? 'Asia/Jakarta',
+        input.company.fiscalYearStartMonth ?? 1,
+      ],
+    );
+
+    // 5. Idempotency record — setelah tenant & company ada, supaya FK sah.
+    if (record === undefined) {
+      await client.query(
+        `INSERT INTO idempotency_records
+           (id, tenant_id, company_id, operation, idempotency_key, request_hash,
+            status, locked_until, expires_at)
+         VALUES (gen_random_uuid(), $1, $2, 'provisioning.tenant', $3, $4,
+                 'IN_PROGRESS', now() + interval '5 minutes', now() + interval '24 hours')`,
+        [tenantId, companyId, input.idempotencyKey, hash],
+      );
+    } else {
+      await client.query(
+        `UPDATE idempotency_records
+            SET status = 'IN_PROGRESS', locked_until = now() + interval '5 minutes', updated_at = now()
+          WHERE id = $1`,
+        [record.id],
+      );
+    }
+
+    // 5. Membership owner.
+    await client.query(
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
+       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE')
+       ON CONFLICT (tenant_id, user_id) DO NOTHING`,
+      [tenantId, input.owner.userId],
+    );
+    await client.query(
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')
+       ON CONFLICT (tenant_id, company_id, user_id) DO NOTHING`,
+      [tenantId, companyId, input.owner.userId],
+    );
+
+    // 6. Role template + assignment OWNER.
+    const roleIds: Record<string, string> = {};
+    for (const template of TENANT_ROLE_TEMPLATES) {
+      const roleId = uuidv5(`role:${input.slug}:${template.key}`);
+      roleIds[template.key] = roleId;
+      await client.query(
+        `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system)
+         VALUES ($1, $2, $3, $4, true, true)
+         ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+        [roleId, tenantId, template.key, template.name],
+      );
+    }
+
+    const ownerRoleId = roleIds['OWNER'];
+    if (ownerRoleId === undefined) {
+      throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', input.correlationId);
+    }
+    // Tidak ada unique constraint pada role_assignments, jadi idempotensi
+    // ditegakkan dengan NOT EXISTS — bukan ON CONFLICT yang akan gagal.
+    await client.query(
+      `INSERT INTO role_assignments
+         (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by)
+       SELECT gen_random_uuid(), $1, $2, $3, $4, 'COMPANY', $3
+        WHERE NOT EXISTS (
+          SELECT 1 FROM role_assignments
+           WHERE tenant_id = $1 AND company_id = $2 AND user_id = $3
+             AND role_id = $4 AND revoked_at IS NULL
+        )`,
+      [tenantId, companyId, input.owner.userId, ownerRoleId],
+    );
+
+    // 7. Channel + storefront + domain.
+    const channelId = uuidv5(`channel:${input.slug}:web`);
+    await client.query(
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, status)
+       VALUES ($1, $2, $3, 'WEBSITE', 'Website', 'ACTIVE')
+       ON CONFLICT (tenant_id, company_id, code) DO NOTHING`,
+      [channelId, tenantId, companyId],
+    );
+    await client.query(
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status)
+       VALUES ($1, $2, $3, $4, $5, 'ACTIVE')
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+      [storefrontId, tenantId, companyId, channelId, input.storefront.name],
+    );
+
+    const domain = `${input.storefront.subdomain}.solva.id`;
+    // `storefront_domains_active_ck` menuntut `activated_at` terisi bila status
+    // ACTIVE. Subdomain platform dianggap sudah terverifikasi saat provisioning.
+    await client.query(
+      `INSERT INTO storefront_domains
+         (id, tenant_id, company_id, storefront_id, domain, domain_type, status,
+          is_primary, verified_at, activated_at)
+       VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUBDOMAIN', 'ACTIVE', true, now(), now())
+       ON CONFLICT (domain) DO UPDATE SET updated_at = now()`,
+      [domainId, tenantId, companyId, storefrontId, domain],
+    );
+
+    // 8. Sequence dokumen — idempotent, tidak menurunkan next_value.
+    const periodKey = periodKeyFor(new Date());
+    for (const sequence of DOCUMENT_SEQUENCES) {
+      await ensureDocumentSequence(client, {
+        tenantId,
+        companyId,
+        docType: sequence.docType,
+        periodKey,
+        prefix: sequence.prefix,
+      });
+    }
+
+    // 9. Module settings — hanya modul yang rilisnya sudah lewat R0 dan
+    //    default-nya ACTIVE. Modul R1a+ dibiarkan memakai default definisinya.
+    for (const definition of MODULE_DEFINITIONS) {
+      if (definition.defaultState !== 'ACTIVE') continue;
+      await client.query(
+        `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')
+         ON CONFLICT (tenant_id, company_id, module_key) DO NOTHING`,
+        [tenantId, companyId, definition.moduleKey],
+      );
+    }
+
+    // 10. Config parameter — hanya yang punya default non-null dan scope COMPANY.
+    for (const definition of PARAMETER_DEFINITIONS) {
+      if (definition.scope !== 'COMPANY' || definition.defaultValue === null) continue;
+      await client.query(
+        `INSERT INTO config_parameters
+           (id, tenant_id, company_id, parameter_key, value, version)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4::jsonb, 1)
+         ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key) DO NOTHING`,
+        [tenantId, companyId, definition.parameterKey, JSON.stringify(definition.defaultValue)],
+      );
+    }
+
+    const result: ProvisionTenantResult = {
+      tenantId,
+      companyId,
+      storefrontId,
+      domainId,
+      roleIds,
+      replayed: false,
+    };
+
+    // 11. Tutup idempotency record — dalam transaksi yang sama.
+    await client.query(
+      `UPDATE idempotency_records
+          SET status = 'COMPLETED', response_status = 200, response_body = $2::jsonb,
+              resource_type = 'tenant', resource_id = $3, locked_until = NULL, updated_at = now()
+        WHERE operation = 'provisioning.tenant' AND idempotency_key = $1`,
+      [input.idempotencyKey, JSON.stringify(result), tenantId],
+    );
+
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Verifikasi bahwa tenant benar-benar utuh — dipakai CLI setelah provisioning
+ * dan oleh test. Mengembalikan daftar artefak yang hilang (kosong = utuh).
+ */
+export async function verifyProvisionedTenant(
+  client: PoolClient,
+  tenantId: string,
+): Promise<string[]> {
+  const missing: string[] = [];
+  const checks: readonly { label: string; sql: string }[] = [
+    { label: 'tenant', sql: 'SELECT 1 FROM tenants WHERE id = $1' },
+    { label: 'company', sql: 'SELECT 1 FROM companies WHERE tenant_id = $1' },
+    { label: 'tenant_membership', sql: 'SELECT 1 FROM tenant_memberships WHERE tenant_id = $1' },
+    { label: 'company_membership', sql: 'SELECT 1 FROM company_memberships WHERE tenant_id = $1' },
+    { label: 'roles', sql: 'SELECT 1 FROM roles WHERE tenant_id = $1' },
+    { label: 'role_assignment', sql: 'SELECT 1 FROM role_assignments WHERE tenant_id = $1' },
+    { label: 'storefront', sql: 'SELECT 1 FROM storefronts WHERE tenant_id = $1' },
+    { label: 'storefront_domain', sql: 'SELECT 1 FROM storefront_domains WHERE tenant_id = $1' },
+    { label: 'document_sequence', sql: 'SELECT 1 FROM document_sequences WHERE tenant_id = $1' },
+    { label: 'module_settings', sql: 'SELECT 1 FROM module_settings WHERE tenant_id = $1' },
+    { label: 'config_parameters', sql: 'SELECT 1 FROM config_parameters WHERE tenant_id = $1' },
+  ];
+
+  for (const check of checks) {
+    const { rows } = await client.query(check.sql, [tenantId]);
+    if (rows.length === 0) missing.push(check.label);
+  }
+  return missing;
+}
+
+export { randomUUID };
