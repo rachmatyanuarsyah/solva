@@ -19,9 +19,13 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
-    "test:integration": "node --import tsx --test tests/integration/*.test.mjs",
+    "test:integration": "node --import tsx --test tests/integration/r0.test.mjs tests/integration/enforcement.test.mjs",
     "lint": "eslint . --max-warnings=0",
-    "clean": "rm -rf dist .test-dist .turbo"
+    "clean": "rm -rf dist .test-dist .turbo",
+    "test:unit": "node --test tests/unit/enforcement.test.mjs tests/unit/*.test.mjs",
+    "test:enforcement": "node --test tests/unit/*.test.mjs tests/integration/enforcement.test.mjs",
+    "test:enforcement:integration": "node --import tsx --test tests/integration/enforcement.test.mjs",
+    "test:def19": "node --import tsx --test tests/integration/def19-context-repository.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
