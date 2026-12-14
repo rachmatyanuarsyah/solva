@@ -84,8 +84,14 @@ for (const group of WORKSPACE_DIRS) {
     const uncovered = testFiles.filter((file) => {
       const relFile = relative(pkgDir, file);
       return !runners.some(([, cmd]) => {
-        // `tests/*.test.mjs`, `tests/`, atau `tests/**` mencakup semuanya.
-        if (/tests\/(\*\*|\*\.test|\*\.spec|$)/.test(cmd)) return true;
+        // `tests/**` atau `tests/*.test.*` / `tests/*.spec.*` mencakup semua file test.
+        if (/tests\/\*\*|tests\/[^\s]*\*\.(test|spec)/.test(cmd)) return true;
+        // `node --test .test-dist/tests/` hanya menjalankan hasil kompilasi
+        // tsconfig.test.json (sumber .ts/.tsx/.js/.jsx). File .mjs TIDAK dikompilasi
+        // ke .test-dist, jadi TIDAK tercakup. Cabang `$` yang lama menganggap `tests/`
+        // polos — termasuk `.test-dist/tests/` — mencakup semuanya, sehingga file .mjs
+        // yang tidak pernah dikompilasi lolos diam-diam.
+        if (/\.test-dist\/tests\//.test(cmd) && /\.(ts|tsx|js|jsx)$/.test(relFile)) return true;
         // Kalau script menyebut path file secara eksplisit, cocokkan langsung.
         return cmd.includes(relFile);
       });
