@@ -11,7 +11,8 @@
 | Diputuskan di kontrak (perlu dikunci ADR R0-02) | 7 | DEF-02, DEF-03, DEF-05, DEF-07, DEF-08, DEF-11, DEF-13 |
 | **Diputuskan reviewer 2026-12-11** | 2 | DEF-14 (ADR-0032), DEF-15 (katalog disahkan) |
 | **Diselesaikan di revisi kontrak** | 1 | DEF-18 (ADR-0033) |
-| Butuh keputusan PM/Owner | 6 | DEF-01, DEF-04, DEF-09, DEF-12, DEF-16, DEF-17 |
+| **Diputuskan Owner 2026-12-15** | 2 | DEF-16, DEF-17 (ADR-0041) |
+| Butuh keputusan PM/Owner | 4 | DEF-01, DEF-04, DEF-09, DEF-12 |
 | Diselesaikan di task lain | 2 | DEF-06, DEF-10 |
 
 ---
@@ -240,7 +241,7 @@
 
 **Usulan kontrak:** template dibuat di R0 dengan permission `manufacturing.*`; modul `manufacturing` `DISABLED` sehingga procedure-nya menolak `MODULE_DISABLED`. Role ada, kemampuannya mati sampai R5.
 
-**Butuh:** konfirmasi bahwa ini yang dimaksud, bukan "tunda template sampai R5".
+**Butuh:** ~~konfirmasi bahwa ini yang dimaksud, bukan "tunda template sampai R5"~~ **DIPUTUSKAN 2026-12-15 oleh Owner: template `Production Manager` ADA di R0, permission `manufacturing.*` ditahan modul `DISABLED` sampai R5.** Dikunci di **ADR-0041**. Sudah diterapkan di `packages/domain/src/rbac/catalog.generated.ts:1211`, `packages/domain/src/registry/modules.ts:147-151`, dan diuji `packages/domain/tests/unit/enforcement.test.mjs:69`.
 
 ---
 
@@ -254,7 +255,7 @@
 
 **Usulan kontrak:** Finance mendapat `audit.read` pada scope `COMPANY` (bukan `TENANT`), sehingga bisa melihat jejak approval di company-nya tanpa melihat aktivitas tenant lain.
 
-**Butuh:** konfirmasi PM. Bila ditolak, Finance tidak bisa menelusuri approval-nya sendiri — itu masalah operasional nyata.
+**Butuh:** ~~konfirmasi PM. Bila ditolak, Finance tidak bisa menelusuri approval-nya sendiri — itu masalah operasional nyata.~~ **DIPUTUSKAN 2026-12-15 oleh Owner: Finance mendapat `audit.read` pada scope `COMPANY`; Auditor tetap `TENANT`.** Dikunci di **ADR-0041**. Sudah diterapkan di `packages/domain/src/rbac/catalog.generated.ts:1047` dan diuji `packages/domain/tests/unit/enforcement.test.mjs:61`.
 
 ---
 
@@ -264,7 +265,7 @@ Setiap DEF di atas menjadi satu issue `doc-defect` dengan label `r0`, `contract`
 
 **Blocker R0-15:** DEF-01, DEF-04, DEF-05.
 **Blocker R0-17:** DEF-01.
-**Blocker R0-10:** DEF-16, DEF-17.
+**Blocker R0-10:** ~~DEF-16, DEF-17~~ — **keduanya sudah diputuskan (ADR-0041, 2026-12-15); R0-10 tidak lagi terblokir oleh DEF.**
 
 ---
 
