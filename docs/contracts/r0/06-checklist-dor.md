@@ -286,12 +286,19 @@ Ketujuh DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat kla
 
 | ID | Pertanyaan | Dampak bila tidak diputuskan |
 |---|---|---|
-| DEF-01 | Apakah kriteria provisioning R0 dipersempit ke artefak yang tabelnya ada? | R0-15 tidak bisa dinyatakan selesai |
-| DEF-04 | Apakah semua modul di 3.1.1.7 memang company-scoped? | `module_settings` bisa salah bentuk |
-| DEF-09 | Kode error untuk "MFA wajib belum terdaftar" | Perilaku login tidak konsisten |
-| DEF-12 | Retensi `outbox_events`/`inbox_processed_events` | Tabel tumbuh tanpa batas |
 | DEF-14 | Apakah role kustom boleh melebihi role pembuatnya? | Risiko eskalasi privilege |
 | DEF-15 | Apakah katalog permission §2 disahkan sebagai bagian blueprint? | R0-10 membangun di atas daftar yang belum resmi |
+
+**Diputuskan Owner 2026-12-15 lewat ADR-0042** — DEF-01, DEF-04, DEF-09, dan DEF-12 sudah keluar dari tabel di atas:
+
+| ID | Keputusan | ADR |
+|---|---|---|
+| DEF-01 | Kriteria provisioning R0 dipecah: R0 membuktikan tenant/company/membership/role template/storefront/domain/sequence/`module_settings`/`config_parameters`; COA/periode/mapping/warehouse `IN_TRANSIT` dibuktikan di R1a | **ADR-0042** |
+| DEF-04 | Tambah `module_definitions.scope` + trigger `module_settings_scope_guard`; `company_id IS NULL` hanya sah untuk modul ber-scope `PLATFORM`/`TENANT` | **ADR-0042** |
+| DEF-09 | `FORBIDDEN` + `details.reason = 'MFA_ENROLLMENT_REQUIRED'`; tidak ada kode error baru di 10.3 | **ADR-0042** |
+| DEF-12 | `outbox_events` `PUBLISHED` disimpan 30 hari; `inbox_processed_events` 30 hari; `DEAD_LETTER` disimpan sampai di-replay atau diputuskan manual | **ADR-0042** |
+
+Keempatnya **tidak lagi menjadi blocker R0-15/R0-17**. DEF-01 adalah keputusan cakupan (bukan perubahan kontrak); DEF-09 memilih bentuk yang sudah berjalan di kode; DEF-12 menetapkan kebijakan retensi yang penegakannya belum dapat dibuktikan di R0; hanya DEF-04 yang menuntut perubahan schema — dan itu pekerjaan R0-06/R0-07, bukan perubahan kontrak di sini.
 
 **Diputuskan Owner 2026-12-15 lewat ADR-0041** — DEF-16 dan DEF-17 sudah keluar dari tabel di atas:
 
