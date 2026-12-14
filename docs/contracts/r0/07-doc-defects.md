@@ -11,8 +11,8 @@
 | Diputuskan di kontrak (perlu dikunci ADR R0-02) | 7 | DEF-02, DEF-03, DEF-05, DEF-07, DEF-08, DEF-11, DEF-13 |
 | **Diputuskan reviewer 2026-12-11** | 2 | DEF-14 (ADR-0032), DEF-15 (katalog disahkan) |
 | **Diselesaikan di revisi kontrak** | 1 | DEF-18 (ADR-0033) |
-| **Diputuskan Owner 2026-12-15** | 2 | DEF-16, DEF-17 (ADR-0041) |
-| Butuh keputusan PM/Owner | 4 | DEF-01, DEF-04, DEF-09, DEF-12 |
+| **Diputuskan Owner 2026-12-15** | 6 | DEF-16, DEF-17 (ADR-0041); DEF-01, DEF-04, DEF-09, DEF-12 (ADR-0042) |
+| Butuh keputusan PM/Owner | 0 | — |
 | Diselesaikan di task lain | 2 | DEF-06, DEF-10 |
 
 ---
@@ -29,7 +29,7 @@
 - R0: provisioning idempotent membentuk tenant, company, membership, role template, storefront, domain, sequence, module_settings, config_parameters.
 - R1a: provisioning membentuk COA, periode, mapping, warehouse `IN_TRANSIT` (dibuktikan di migration R1a).
 
-**Butuh:** keputusan PM. Ini blocker R0-15.
+**Butuh:** ~~keputusan PM. Ini blocker R0-15.~~ **DIPUTUSKAN 2026-12-15 oleh Owner: kriteria dipecah — R0 membuktikan tenant, company, membership, role template, storefront, domain, sequence, `module_settings`, `config_parameters`; COA/periode/mapping/warehouse `IN_TRANSIT` dibuktikan di R1a.** Dikunci di **ADR-0042**. R0-15 tidak lagi terblokir oleh DEF-01.
 
 ---
 
@@ -75,7 +75,7 @@
 
 **Usulan kontrak:** tambah `module_definitions.scope` + trigger `module_settings_scope_guard`. `company_id IS NULL` hanya sah untuk modul ber-scope `PLATFORM`/`TENANT`.
 
-**Butuh:** konfirmasi bahwa daftar 3.1.1.7 memang seluruhnya company-scoped (tidak ada modul tenant-level di R0–R6).
+**Butuh:** ~~konfirmasi bahwa daftar 3.1.1.7 memang seluruhnya company-scoped (tidak ada modul tenant-level di R0–R6).~~ **DIPUTUSKAN 2026-12-15 oleh Owner: tambah `module_definitions.scope` + trigger `module_settings_scope_guard`; `company_id IS NULL` hanya sah untuk modul ber-scope `PLATFORM`/`TENANT`.** Dikunci di **ADR-0042**. Implementasi kolom + trigger ada di R0-06/R0-07.
 
 ---
 
@@ -145,7 +145,7 @@
 
 **Usulan:** `FORBIDDEN` dengan `details.reason = 'MFA_ENROLLMENT_REQUIRED'`, atau tambah kode baru `MFA_ENROLLMENT_REQUIRED` ke 10.3 lewat ADR.
 
-**Butuh:** keputusan PM (menambah kode error mengubah 10.3, yang merupakan sumber kebenaran).
+**Butuh:** ~~keputusan PM (menambah kode error mengubah 10.3, yang merupakan sumber kebenaran).~~ **DIPUTUSKAN 2026-12-15 oleh Owner: `FORBIDDEN` + `details.reason = 'MFA_ENROLLMENT_REQUIRED'`; TIDAK ada kode error baru di 10.3.** Dikunci di **ADR-0042**. Sudah diterapkan di `packages/domain/src/auth/identity.ts:49`.
 
 ---
 
@@ -187,7 +187,7 @@
 
 **Usulan:** `outbox_events` berstatus `PUBLISHED` disimpan 30 hari; `inbox_processed_events` 30 hari. `DEAD_LETTER` disimpan sampai di-replay atau diputuskan manual.
 
-**Butuh:** keputusan PM.
+**Butuh:** ~~keputusan PM.~~ **DIPUTUSKAN 2026-12-15 oleh Owner: `outbox_events` berstatus `PUBLISHED` disimpan 30 hari; `inbox_processed_events` 30 hari; `DEAD_LETTER` disimpan sampai di-replay atau diputuskan manual.** Dikunci di **ADR-0042**. Penegakan retensi belum dapat dibuktikan di R0 (test E-12).
 
 ---
 
@@ -263,8 +263,8 @@
 
 Setiap DEF di atas menjadi satu issue `doc-defect` dengan label `r0`, `contract`, dan `blocker` bila menyentuh R0-15/R0-17. Isi issue: ID DEF, kutipan dokumen, masalah, usulan, dampak bila tidak diputuskan.
 
-**Blocker R0-15:** DEF-01, DEF-04, DEF-05.
-**Blocker R0-17:** DEF-01.
+**Blocker R0-15:** ~~DEF-01, DEF-04, DEF-05~~ — **DEF-01 dan DEF-04 sudah diputuskan (ADR-0042, 2026-12-15); DEF-05 terkunci di ADR-0035. R0-15 tidak lagi terblokir oleh DEF.**
+**Blocker R0-17:** ~~DEF-01~~ — **diputuskan (ADR-0042, 2026-12-15); R0-17 tidak lagi terblokir oleh DEF.**
 **Blocker R0-10:** ~~DEF-16, DEF-17~~ — **keduanya sudah diputuskan (ADR-0041, 2026-12-15); R0-10 tidak lagi terblokir oleh DEF.**
 
 ---
