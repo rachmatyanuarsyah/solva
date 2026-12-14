@@ -292,8 +292,15 @@ Ketujuh DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat kla
 | DEF-12 | Retensi `outbox_events`/`inbox_processed_events` | Tabel tumbuh tanpa batas |
 | DEF-14 | Apakah role kustom boleh melebihi role pembuatnya? | Risiko eskalasi privilege |
 | DEF-15 | Apakah katalog permission §2 disahkan sebagai bagian blueprint? | R0-10 membangun di atas daftar yang belum resmi |
-| DEF-16 | `Production Manager` di R0 padahal R5 | Template role dengan permission mati |
-| DEF-17 | Cakupan `audit.read` untuk Finance | Kebocoran audit lintas company |
+
+**Diputuskan Owner 2026-12-15 lewat ADR-0041** — DEF-16 dan DEF-17 sudah keluar dari tabel di atas:
+
+| ID | Keputusan | ADR |
+|---|---|---|
+| DEF-16 | Template `Production Manager` ada di R0; permission `manufacturing.*` tidak aktif karena modul `manufacturing` `DISABLED` sampai R5 | **ADR-0041** |
+| DEF-17 | Finance memegang `audit.read` pada scope `COMPANY`, bukan `TENANT`; Auditor tetap `TENANT` | **ADR-0041** |
+
+Keduanya **tidak lagi menjadi blocker R0-10**. Isi matriks `05-matriks-permission.md` §3.1/§3.2 tidak berubah — kode sudah sesuai matriks.
 
 ### 11.3 Bisa diselesaikan di task masing-masing
 
