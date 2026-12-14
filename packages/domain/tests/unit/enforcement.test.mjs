@@ -15,6 +15,7 @@ import {
   assertRolePermissionsWithinActor,
   assertSystemRoleMutable,
   grantsAreSubsetOf,
+  loadActorGrants,
   resolveContext,
   scopeCovers,
   stripContextFields,
@@ -494,5 +495,66 @@ describe('R0-11 tujuh langkah konteks', () => {
         }),
       (error) => error.code === 'FORBIDDEN',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Temuan review PR #51 — filter scope assignment di `loadActorGrants`
+// ---------------------------------------------------------------------------
+// `05-matriks-permission.md` §1 menetapkan
+//   allow = ∃ assignment aktif ... AND assignment.scope mencakup resource
+// Sebelum perbaikan, klausa terakhir tidak ada: `role_assignments.scope_type` /
+// `company_id` / `branch_id` / `warehouse_id` diabaikan, sehingga penugasan
+// COMPANY di Company A menghasilkan grant yang sama saat konteks Company B.
+//
+// Uji di sini mengunci SQL + parameter (tanpa database). Bukti PERILAKU —
+// Company A vs Company B — ada di uji integrasi, karena hanya PostgreSQL nyata
+// yang bisa membuktikan semantik `ra.company_id = $3`.
+function recordingTx() {
+  const calls = [];
+  return {
+    calls,
+    async query(sql, params) {
+      calls.push({ sql, params });
+      return { rows: [] };
+    },
+  };
+}
+
+describe('R0-10 loadActorGrants — filter scope assignment', () => {
+  it('meneruskan companyId konteks sebagai parameter filter', async () => {
+    const tx = recordingTx();
+    await loadActorGrants(tx, 't-1', 'u-1', { companyId: 'company-A' });
+    assert.equal(tx.calls.length, 1);
+    assert.deepEqual(tx.calls[0].params, ['t-1', 'u-1', 'company-A', null, null]);
+  });
+
+  it('companyId berbeda menghasilkan parameter berbeda (isolasi A vs B)', async () => {
+    const txA = recordingTx();
+    const txB = recordingTx();
+    await loadActorGrants(txA, 't-1', 'u-1', { companyId: 'company-A' });
+    await loadActorGrants(txB, 't-1', 'u-1', { companyId: 'company-B' });
+    assert.equal(txA.calls[0].params[2], 'company-A');
+    assert.equal(txB.calls[0].params[2], 'company-B');
+  });
+
+  it('SQL memuat keempat cabang scope_type (TENANT/COMPANY/BRANCH/WAREHOUSE)', async () => {
+    const tx = recordingTx();
+    await loadActorGrants(tx, 't-1', 'u-1', { companyId: 'company-A' });
+    const sql = tx.calls[0].sql;
+    assert.match(sql, /ra\.scope_type = 'TENANT'/);
+    assert.match(sql, /ra\.scope_type = 'COMPANY' AND ra\.company_id = \$3/);
+    assert.match(sql, /ra\.scope_type = 'BRANCH' AND ra\.company_id = \$3 AND ra\.branch_id = \$4/);
+    assert.match(
+      sql,
+      /ra\.scope_type = 'WAREHOUSE' AND ra\.company_id = \$3 AND ra\.warehouse_id = \$5/,
+    );
+  });
+
+  it('konteks tenant-level (companyId null) tidak meloloskan assignment company', async () => {
+    const tx = recordingTx();
+    await loadActorGrants(tx, 't-1', 'u-1', { companyId: null });
+    // `ra.company_id = NULL` bukan true → hanya cabang TENANT yang bisa lolos.
+    assert.equal(tx.calls[0].params[2], null);
   });
 });

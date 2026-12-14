@@ -33,6 +33,22 @@ export interface ActorGrants {
 }
 
 /**
+ * Konteks aktif yang dipakai untuk memfilter assignment.
+ *
+ * `companyId` = company aktif hasil langkah 5/6 (`null` untuk konteks
+ * tenant-level). `branchId`/`warehouseId` menyempitkan lebih jauh; keduanya
+ * `null` di R0 karena konteks branch/warehouse belum ada.
+ *
+ * Sengaja WAJIB (bukan opsional): pemanggil yang lupa mengisi konteks harus
+ * gagal saat kompilasi, bukan diam-diam menerima seluruh grant tenant.
+ */
+export interface ActorGrantContext {
+  readonly companyId: string | null;
+  readonly branchId?: string | null;
+  readonly warehouseId?: string | null;
+}
+
+/**
  * Rakit permission efektif aktor dari assignment aktif.
  *
  * Dirakit ulang setiap panggilan — tidak di-cache lintas request (kontrak
@@ -40,11 +56,29 @@ export interface ActorGrants {
  *
  * `revoked_at IS NULL` adalah satu-satunya definisi "aktif"; tidak ada kolom
  * status terpisah yang bisa menyimpang darinya.
+ *
+ * FILTER SCOPE (temuan review PR #51). `05-matriks-permission.md` §1
+ * menetapkan `allow = ∃ assignment aktif ... AND assignment.scope mencakup
+ * resource`. Sebelum ini klausa itu tidak ada: `role_assignments.scope_type` /
+ * `company_id` / `branch_id` / `warehouse_id` diabaikan, sehingga penugasan
+ * ber-scope COMPANY di Company A menghasilkan grant yang sama saat konteks
+ * Company B. Filter di bawah menutupnya:
+ *
+ *   - `TENANT`    → berlaku di seluruh tenant, termasuk lintas company.
+ *   - `COMPANY`   → hanya bila `company_id` = company konteks.
+ *   - `BRANCH`    → hanya bila company cocok DAN `branch_id` = branch konteks.
+ *   - `WAREHOUSE` → hanya bila company cocok DAN `warehouse_id` = warehouse konteks.
+ *
+ * Gagal-tertutup: bila `companyId` konteks `null` (konteks tenant-level),
+ * `ra.company_id = $3` bernilai NULL — bukan true — sehingga hanya assignment
+ * `TENANT` yang lolos. Tidak ada assignment company yang bocor ke konteks
+ * tenant-level, dan sebaliknya.
  */
 export async function loadActorGrants(
   tx: PoolClient,
   tenantId: string,
   userId: string,
+  context: ActorGrantContext,
 ): Promise<ActorGrants> {
   const { rows } = await tx.query<{
     permission_key: string;
@@ -59,8 +93,14 @@ export async function loadActorGrants(
          ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
       WHERE ra.tenant_id = $1
         AND ra.user_id = $2
-        AND ra.revoked_at IS NULL`,
-    [tenantId, userId],
+        AND ra.revoked_at IS NULL
+        AND (
+          ra.scope_type = 'TENANT'
+          OR (ra.scope_type = 'COMPANY' AND ra.company_id = $3)
+          OR (ra.scope_type = 'BRANCH' AND ra.company_id = $3 AND ra.branch_id = $4)
+          OR (ra.scope_type = 'WAREHOUSE' AND ra.company_id = $3 AND ra.warehouse_id = $5)
+        )`,
+    [tenantId, userId, context.companyId, context.branchId ?? null, context.warehouseId ?? null],
   );
 
   const grants: PermissionGrant[] = [];

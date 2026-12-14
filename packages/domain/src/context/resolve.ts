@@ -245,7 +245,12 @@ export async function resolveContext(
   }
 
   // --- Langkah 7: permission + scope --------------------------------------
-  const actor: ActorGrants = await loadActorGrants(tx, tenantId, session.userId);
+  // Konteks company diteruskan ke perakit grant: `05-matriks-permission.md` §1
+  // menuntut assignment difilter terhadap scope yang mencakup konteks, jadi
+  // penugasan COMPANY di Company A tidak boleh berlaku di Company B.
+  const actor: ActorGrants = await loadActorGrants(tx, tenantId, session.userId, {
+    companyId,
+  });
   const permissions = new Set(actor.grants.map((grant) => `${grant.permissionKey}@${grant.scope}`));
 
   if (input.requiredPermission !== undefined && input.requiredPermission !== null) {
