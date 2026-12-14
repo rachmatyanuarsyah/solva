@@ -82,12 +82,18 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
           # idempotensi: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0002_r0_gate_isolation.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0003_module_scope_guard.sql
+          # idempotensi 0003: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0003_module_scope_guard.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
 
       - name: Gate skema 0002 (L-4/L-7/INV-15/E-07) — WAJIB 13/13
         run: node --test packages/db/tests/0002_gate.test.mjs
+
+      - name: Gate DEF-04 scope modul (ADR-0042) — WAJIB 12/12
+        run: node --test packages/db/tests/0003_module_scope_guard.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
