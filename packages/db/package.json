@@ -31,7 +31,7 @@
     "test:integration": "node --import tsx --test tests/tenant-context.test.mjs",
     "test:gate": "node --test tests/0002_gate.test.mjs",
     "test:scope-guard": "node --test tests/0003_module_scope_guard.test.mjs",
-    "test:retention": "node --import tsx --test tests/0004_outbox_retention.test.mjs",
+    "test:retention": "pnpm --filter @solva/shared build && node --import tsx --test tests/0004_outbox_retention.test.mjs",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
