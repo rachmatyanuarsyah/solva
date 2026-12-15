@@ -8,7 +8,8 @@
  *  - Login gagal SERAGAM `UNAUTHORIZED`: "email tidak ada" dan "password salah"
  *    menghasilkan kode, pesan, dan jumlah kerja yang sama (DoR §7, M2).
  *  - MFA wajib untuk role privileged (NFR-014). Bila wajib tetapi belum
- *    enrolment, kode error-nya BELUM ditetapkan — lihat TODO-DEF-09.
+ *    enrolment, kode error-nya `FORBIDDEN` + `details.reason =
+ *    'MFA_ENROLLMENT_REQUIRED'` — diputuskan ADR-0042 §5 (DEF-09).
  *  - Recovery code sekali pakai: `used_at` diisi dalam transaksi yang sama
  *    dengan pembuatan session; kode yang sudah dipakai → `UNAUTHORIZED`.
  *  - Secret TOTP dan hash tidak pernah masuk log.
@@ -44,10 +45,16 @@ export const MFA_REQUIRED_ROLE_KEYS: readonly string[] = [
 ];
 
 /**
- * TODO-DEF-09 — kode error "MFA wajib tetapi belum terdaftar" BELUM ditetapkan
- * di 10.3. Sampai PM memutuskan, dipakai kode TERDEKAT yang sudah ada:
- * `FORBIDDEN` + `details.reason = 'MFA_ENROLLMENT_REQUIRED'` (usulan DEF-09
- * sendiri). JANGAN mengarang kode baru di sini.
+ * DEF-09 — diputuskan ADR-0042 §5 (2026-12-15).
+ *
+ * "MFA wajib tetapi belum terdaftar" TIDAK mendapat kode error baru di 10.3.
+ * Bentuk yang dipakai: `FORBIDDEN` + `details.reason =
+ * 'MFA_ENROLLMENT_REQUIRED'`. Alasan ADR: kode baru akan menambah permukaan
+ * kontrak untuk satu kondisi yang sudah bisa dinyatakan dengan `FORBIDDEN`,
+ * dan `details.reason` sudah menjadi pola yang dipakai kode lain.
+ *
+ * JANGAN mengarang kode baru di sini. Bila kelak butuh kode tersendiri, itu
+ * perubahan kontrak 10.3 lewat ADR — bukan keputusan lokal di berkas ini.
  */
 export const MFA_ENROLLMENT_REQUIRED_REASON = 'MFA_ENROLLMENT_REQUIRED';
 
@@ -280,7 +287,7 @@ export async function login(deps: AuthDeps, input: LoginInput): Promise<LoginRes
     const mfaMandatory = await requiresMfa(deps.appPool, user.id);
 
     if (mfaMandatory && user.mfa_enrolled_at === null) {
-      // TODO-DEF-09: kode error khusus belum ada. Pakai kode terdekat.
+      // DEF-09 / ADR-0042 §5: `FORBIDDEN` + reason, tanpa kode error baru.
       throw new AppError(
         'FORBIDDEN',
         'MFA wajib untuk role ini tetapi belum terdaftar',
