@@ -347,35 +347,122 @@ export async function runRelayOnce(
 }
 
 /**
- * Retensi outbox — DEF-12. **TIDAK DAPAT DITEGAKKAN DI R0.**
+ * Retensi outbox — DEF-12.
  *
  * `outbox_events` bersifat APPEND-ONLY: trigger `outbox_events_append_only`
- * (migration 0001) menolak DELETE dan menolak perubahan kolom domain. Jadi
- * retensi DEF-12 ("PUBLISHED disimpan 30 hari") TIDAK bisa dijalankan sebagai
- * DELETE pada tabel ini.
+ * (migration 0001) menolak DELETE dan menolak perubahan kolom domain.
  *
- * Kenapa fungsi ini tidak memaksa jalan:
- *  - Menghapus baris memerlukan melumpuhkan trigger append-only. Itu perubahan
- *    pada penegak isolasi/audit — dilarang H5, dan tidak boleh dilakukan
- *    diam-diam hanya karena test retensi ingin hijau.
- *  - Alternatifnya (tabel arsip + migration baru) adalah perubahan SKEMA, yang
- *    di luar lingkup N09 (lapisan penegakan di atas skema yang ada) dan harus
- *    lewat PR kontrak/skema terpisah.
+ * **Diperbarui oleh DEF-12 / ADR-0042 §4.** Kebijakan retensi kini ditetapkan:
+ * `PUBLISHED` disimpan 30 hari lalu dipurge; `DEAD_LETTER` disimpan sampai
+ * di-replay atau diputuskan manual; `inbox_processed_events` 30 hari.
  *
- * Yang dikembalikan: 0, selalu. Pemanggil (job pembersihan) mencatatnya sebagai
- * `outboxPruned: 0` — bukan kegagalan, tetapi juga bukan klaim bahwa retensi
- * berjalan.
+ * Penegakannya TIDAK melumpuhkan trigger append-only. Migration `0004`
+ * memberi trigger itu SATU pengecualian sempit: DELETE hanya sah untuk baris
+ * berstatus `PUBLISHED` yang `published_at`-nya lebih tua dari 30 hari. UPDATE
+ * tetap ditolak seluruhnya, dan kolom domain tetap append-only. Ambang 30 hari
+ * adalah lantai di database — permintaan retensi lebih pendek ditolak trigger,
+ * bukan dilayani.
  *
- * TODO-DEF-12 — butuh keputusan: (a) tabel arsip `outbox_events_archive` +
- * migration baru, atau (b) pengecualian trigger untuk job retensi. Sampai itu
- * diputuskan, `outbox_events` tumbuh tanpa batas dan itu risiko yang diketahui.
+ * Yang TIDAK dihapus, dan kenapa:
+ *  - `PENDING`/`FAILED` yang lebih tua dari 30 hari: tanda consumer mati. Itu
+ *    harus memicu alarm, bukan dihapus (ADR-0042 §4).
+ *  - `DEAD_LETTER`: bukti kegagalan yang belum diselesaikan.
+ *  - `PUBLISHED` tanpa `published_at`: fail-closed, tidak pernah dihapus.
+ *
+ * Batas jujur: test E-12 mencatat retensi tidak dapat dibuktikan di R0. ADR-0042
+ * menetapkan kebijakan; fungsi ini menegakkannya, dan
+ * `packages/db/tests/0004_outbox_retention.test.mjs` membuktikannya terhadap
+ * PostgreSQL nyata. Gate R0 tetap tidak boleh menyatakan retensi terverifikasi
+ * hanya atas dasar ADR.
  */
 export async function pruneOutbox(
-  _tx: PoolClient,
-  _publishedRetentionDays = 30,
-  _batchSize = 1000,
+  tx: PoolClient,
+  publishedRetentionDays = 30,
+  batchSize = 1000,
 ): Promise<number> {
-  return 0;
+  // Lantai 30 hari ditegakkan di sini DAN di trigger. Di sini supaya pemanggil
+  // mendapat penolakan yang jelas, bukan 0 baris yang tampak seperti "tidak ada
+  // yang perlu dipangkas".
+  if (!Number.isInteger(publishedRetentionDays) || publishedRetentionDays < 30) {
+    throw new AppError(
+      'BAD_REQUEST',
+      `retensi outbox minimal 30 hari (DEF-12/ADR-0042); diminta ${publishedRetentionDays}`,
+      'prune-outbox-retention',
+      { publishedRetentionDays },
+    );
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new AppError(
+      'BAD_REQUEST',
+      `batchSize harus bilangan bulat >= 1; diminta ${batchSize}`,
+      'prune-outbox-batch',
+      { batchSize },
+    );
+  }
+
+  // Satu statement, satu batch. `status = 'PUBLISHED'` dan `published_at IS NOT
+  // NULL` ada di WHERE, bukan hanya di trigger: trigger adalah jaring terakhir,
+  // bukan satu-satunya penjaga. `DEAD_LETTER` tidak pernah disebut di sini.
+  const { rowCount } = await tx.query(
+    `DELETE FROM outbox_events
+      WHERE id IN (
+        SELECT id
+          FROM outbox_events
+         WHERE status = 'PUBLISHED'
+           AND published_at IS NOT NULL
+           AND published_at < now() - make_interval(days => $1)
+         ORDER BY published_at
+         LIMIT $2
+      )`,
+    [publishedRetentionDays, batchSize],
+  );
+
+  return rowCount ?? 0;
+}
+
+/**
+ * Retensi `inbox_processed_events` — DEF-12 / ADR-0042 §4.
+ *
+ * Tabel ini tidak punya trigger append-only, jadi DELETE biasa sah. Dipisah
+ * dari `pruneOutbox()` karena tabelnya berbeda dan kegagalannya harus bisa
+ * dibedakan: outbox yang gagal dipangkas berarti trigger/izin, inbox yang gagal
+ * berarti dedup consumer menumpuk.
+ */
+export async function pruneInbox(
+  tx: PoolClient,
+  retentionDays = 30,
+  batchSize = 1000,
+): Promise<number> {
+  if (!Number.isInteger(retentionDays) || retentionDays < 30) {
+    throw new AppError(
+      'BAD_REQUEST',
+      `retensi inbox minimal 30 hari (DEF-12/ADR-0042); diminta ${retentionDays}`,
+      'prune-inbox-retention',
+      { retentionDays },
+    );
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new AppError(
+      'BAD_REQUEST',
+      `batchSize harus bilangan bulat >= 1; diminta ${batchSize}`,
+      'prune-inbox-batch',
+      { batchSize },
+    );
+  }
+
+  const { rowCount } = await tx.query(
+    `DELETE FROM inbox_processed_events
+      WHERE (consumer, event_id) IN (
+        SELECT consumer, event_id
+          FROM inbox_processed_events
+         WHERE processed_at < now() - make_interval(days => $1)
+         ORDER BY processed_at
+         LIMIT $2
+      )`,
+    [retentionDays, batchSize],
+  );
+
+  return rowCount ?? 0;
 }
 
 /** Sidik jari kanonis envelope — dipakai consumer untuk dedup bila perlu. */
