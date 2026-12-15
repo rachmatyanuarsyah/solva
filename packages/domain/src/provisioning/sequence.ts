@@ -10,8 +10,10 @@
  *
  * Lubang terjadi bila transaksi yang sudah mengambil nomor kemudian rollback —
  * itu disengaja: menutup lubang berarti memakai ulang nomor, yang justru
- * dilarang. TODO-DEF-05 ditandai sampai PM memutuskan apakah lubang perlu
- * dilaporkan ke audit.
+ * dilarang. DEF-05 — DIPUTUSKAN (ADR-0035, 2026-12-13): nomor dokumen internal
+ * BOLEH berlubang. Lubang adalah konsekuensi desain yang harus dijelaskan ke
+ * auditor, bukan indikasi dokumen hilang, dan tidak perlu dilaporkan sebagai
+ * anomali.
  */
 import type { PoolClient } from 'pg';
 
