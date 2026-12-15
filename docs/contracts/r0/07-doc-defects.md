@@ -77,6 +77,8 @@
 
 **Butuh:** ~~konfirmasi bahwa daftar 3.1.1.7 memang seluruhnya company-scoped (tidak ada modul tenant-level di R0–R6).~~ **DIPUTUSKAN 2026-12-15 oleh Owner: tambah `module_definitions.scope` + trigger `module_settings_scope_guard`; `company_id IS NULL` hanya sah untuk modul ber-scope `PLATFORM`/`TENANT`.** Dikunci di **ADR-0042**. Implementasi kolom + trigger ada di R0-06/R0-07.
 
+**Status:** **SELESAI** — diimplementasikan di **PR #56** (merge commit `638b538`, 2026-12-15) atas dasar **ADR-0042** §2. Migration `packages/db/migrations/0003_module_scope_guard.sql` menegakkan `module_definitions.scope` (`PLATFORM`/`TENANT`/`COMPANY`) + trigger `module_settings_scope_guard` dan `module_definitions_scope_guard`; diuji 12/12 di `packages/db/tests/0003_module_scope_guard.test.mjs` dan dijalankan di job `db-integration`.
+
 ---
 
 ## DEF-05 · Apakah nomor dokumen harus tanpa lubang?
