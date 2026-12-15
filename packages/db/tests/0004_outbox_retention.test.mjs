@@ -131,15 +131,27 @@ test('pruneOutbox menghapus PUBLISHED yang lebih tua dari 30 hari', async () => 
   const { pruneOutbox } = await import('../../domain/src/outbox/outbox.js');
   const removed = await pruneOutbox(db, 30, 1000);
   assert.ok(removed >= 1, `harus menghapus minimal 1 baris, dapat ${removed}`);
-  assert.equal(await exists('outbox_events', OLD_PUBLISHED), false, 'PUBLISHED 31 hari harus terhapus');
+  assert.equal(
+    await exists('outbox_events', OLD_PUBLISHED),
+    false,
+    'PUBLISHED 31 hari harus terhapus',
+  );
 });
 
 test('pruneOutbox TIDAK menyentuh PUBLISHED yang masih di dalam 30 hari', async () => {
-  assert.equal(await exists('outbox_events', NEW_PUBLISHED), true, 'PUBLISHED 1 hari harus tetap ada');
+  assert.equal(
+    await exists('outbox_events', NEW_PUBLISHED),
+    true,
+    'PUBLISHED 1 hari harus tetap ada',
+  );
 });
 
 test('pruneOutbox TIDAK menghapus DEAD_LETTER berapa pun umurnya', async () => {
-  assert.equal(await exists('outbox_events', OLD_DEAD), true, 'DEAD_LETTER 90 hari harus tetap ada');
+  assert.equal(
+    await exists('outbox_events', OLD_DEAD),
+    true,
+    'DEAD_LETTER 90 hari harus tetap ada',
+  );
 });
 
 test('pruneOutbox TIDAK menghapus PENDING/FAILED yang lebih tua dari 30 hari', async () => {
@@ -148,7 +160,11 @@ test('pruneOutbox TIDAK menghapus PENDING/FAILED yang lebih tua dari 30 hari', a
 });
 
 test('pruneOutbox TIDAK menghapus PUBLISHED tanpa published_at (fail-closed)', async () => {
-  assert.equal(await exists('outbox_events', PUBLISHED_NO_TS), true, 'PUBLISHED tanpa published_at harus tetap ada');
+  assert.equal(
+    await exists('outbox_events', PUBLISHED_NO_TS),
+    true,
+    'PUBLISHED tanpa published_at harus tetap ada',
+  );
 });
 
 test('pruneOutbox menolak retensi lebih pendek dari 30 hari', async () => {
@@ -172,7 +188,10 @@ test('DELETE langsung pada PUBLISHED yang masih baru tetap ditolak trigger', asy
 
 test('UPDATE pada outbox_events tetap ditolak — 0004 hanya membuka DELETE', async () => {
   await assert.rejects(
-    () => db.query("UPDATE outbox_events SET payload = '{\"x\":1}'::jsonb WHERE id = $1", [NEW_PUBLISHED]),
+    () =>
+      db.query('UPDATE outbox_events SET payload = \'{"x":1}\'::jsonb WHERE id = $1', [
+        NEW_PUBLISHED,
+      ]),
     /append-only/,
   );
 });
