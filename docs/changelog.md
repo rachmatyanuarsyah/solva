@@ -64,3 +64,19 @@
 | OD-08 dipecah: OD-19 RajaOngkir via API key di konfigurasi; OD-20 payment gateway sebagai modul berpilihan provider, sebelum SaaS GA; OD-21 integrasi akuntansi berpilihan provider — Accurate Online (Client ID/Secret, database, gudang) di R3, Mekari Jurnal sebelum SaaS GA | 11.2, integrasi RajaOngkir/payment gateway/Accurate, FR-073, FR-087, FR-118 |
 | OD-03: bulan awal tahun buku per company sesuai akta/DJP (default Januari), mulai tanggal 1, tahun pertama boleh pendek, dikunci setelah ada posting | 3.1.15.7, data-model `companies` |
 | OD-15: provider email transaksional Resend untuk R1a lewat adapter; Amazon SES sebagai jalur pindah; aturan domain pengirim | 3.1.17, integrasi email |
+
+### A.6 Penutupan doc-defect #35 dan #36 (2026-12-15)
+
+Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Keduanya **tidak** menuntut perubahan kode: keputusannya sudah tercatat sebagai ADR dan sudah ada di `main`.
+
+| Issue | Temuan | Keputusan | ADR | Dampak kode |
+|---|---|---|---|---|
+| #35 | Resolver domain pra-autentikasi butuh owner fungsi `BYPASSRLS` — bertentangan dengan ADR-0034? | Pola `NOLOGIN BYPASSRLS` sebagai **owner fungsi** `SECURITY DEFINER` **sesuai** maksud ADR-0034; `tenants` dan `users` tetap non-RLS dengan `app_rw` hanya `SELECT` | ADR-0034 (Diterima 2026-12-12) | Tidak ada — migration `0001_tenancy_core.sql` (R0-06, PR #31) sudah mengimplementasikan pola ini |
+| #36 | `data-model.md` §9.8 hanya mendefinisikan 5 kondisi lint, R0-07 menyebut L-1…L-9 | `L-1`…`L-9` di `06-checklist-dor.md` §5 adalah **kanonik**; `schema-lint.mjs` wajib menyesuaikan ID-nya | ADR-0040 (Diterima 2026-12-13) | Perbaikan ID di `schema-lint.mjs` dirutekan ke Senior Developer (retry_count=1) |
+
+**Catatan tata kelola.** Kedua ADR sudah di-merge ke `main` sebelum entri ini ditulis. Entri ini mencatat **penutupan** temuan, bukan keputusan baru. Tidak ada berkas di `docs/contracts/r0/` yang diubah oleh entri ini.
+
+**Yang masih terbuka dari kedua temuan ini:**
+
+- #36: penyesuaian ID di `packages/db/scripts/schema-lint.mjs` agar cocok dengan penomoran kanonik — pekerjaan Senior Developer, dilacak terpisah.
+- #35: tidak ada. Implementasi sudah sesuai keputusan.
