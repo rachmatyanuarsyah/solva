@@ -284,10 +284,16 @@ Ketujuh DEF di atas **tidak lagi terbuka**. `07-doc-defects.md` tetap memuat kla
 
 ### 11.2 Butuh keputusan PM/Owner (blocker R0-15/R0-17)
 
-| ID | Pertanyaan | Dampak bila tidak diputuskan |
+**Tidak ada butir yang tersisa di tabel ini.** DEF-14 dan DEF-15 — dua butir terakhir — sudah diputuskan reviewer 2026-12-11 dan dikeluarkan dari tabel di bawah; lihat subbagian "Diputuskan reviewer 2026-12-11" pada bagian ini.
+
+**Diputuskan reviewer 2026-12-11** — DEF-14 dan DEF-15 sudah keluar dari tabel di atas:
+
+| ID | Keputusan | Dasar |
 |---|---|---|
-| DEF-14 | Apakah role kustom boleh melebihi role pembuatnya? | Risiko eskalasi privilege |
-| DEF-15 | Apakah katalog permission §2 disahkan sebagai bagian blueprint? | R0-10 membangun di atas daftar yang belum resmi |
+| DEF-14 | Role kustom **tidak boleh** melebihi role pembuatnya. Pemberi role hanya bisa memberikan permission yang ia miliki pada scope yang sama atau lebih luas; ditegakkan di `rbac.role.create`/`rbac.assignment.grant`; uji P-09/P-10/P-11 | **ADR-0032** (lima batas: dua titik penegakan, perbandingan `(permission_key, scope)`, `OWNER` hanya untuk tenant sendiri, tanpa kaskade surut, role sistem tidak bisa diubah non-`OWNER`) |
+| DEF-15 | Katalog permission `05-matriks-permission.md` §2 **disahkan** sebagai baseline R0 dan sumber kebenaran tunggal; dimaterialisasi sebagai tabel `permissions` (M2), sehingga key baru wajib lewat registry + ADR | **Katalog disahkan** (bersyarat B2 + M2 selesai — keduanya selesai di revisi ini) |
+
+Keduanya **tidak lagi menjadi blocker R0-15/R0-17**. Penegakan DEF-14 adalah pekerjaan R0-10; DEF-15 tidak menuntut perubahan kontrak karena §2 sudah menjadi sumber kebenaran.
 
 **Diputuskan Owner 2026-12-15 lewat ADR-0042** — DEF-01, DEF-04, DEF-09, dan DEF-12 sudah keluar dari tabel di atas:
 
