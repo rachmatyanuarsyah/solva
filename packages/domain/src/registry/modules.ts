@@ -9,13 +9,14 @@
  *  - `company_id IS NULL` hanya sah untuk modul ber-scope PLATFORM/TENANT
  *    (trigger `module_settings_scope_guard` sudah ada di migration 0001).
  *
- * TODO-DEF-04 — apakah SEMUA modul di 3.1.1.7 memang company-scoped?
- * Jawaban dari dokumen: ya. `docs/requirements/01-platform-tenancy.md` §3.1.1.7
- * mendaftar 16 key dan kolom Scope-nya "Company" untuk SETIAP baris. Jadi
- * implementasi mengikuti kontrak yang berlaku (semua company-scoped), dan
- * DEF-04 tetap ditandai sampai PM mengonfirmasi daftar itu tertutup untuk
- * R0–R6. Bila nanti ada modul tenant-level, ia masuk lewat PR ke dokumen itu,
- * bukan lewat kode ini.
+ * DEF-04 — DIPUTUSKAN (ADR-0042 §2, 2026-12-15). `module_definitions.scope`
+ * ada di migration 0001 dan trigger `module_settings_scope_guard` menegakkan:
+ * `company_id IS NULL` hanya sah untuk modul ber-scope PLATFORM/TENANT.
+ * Migration 0003 menambah `module_definitions_scope_guard` untuk menutup arah
+ * sebaliknya (mengubah scope definisi saat baris module_settings sudah ada).
+ * Daftar 3.1.1.7 (`docs/requirements/01-platform-tenancy.md`) seluruhnya
+ * company-scoped untuk R0–R6; modul tenant-level kelak cukup ditandai
+ * `scope = 'TENANT'` pada definisinya, tanpa migrasi ulang.
  */
 import type { Pool, PoolClient } from 'pg';
 import { AppError, validationFailed } from '@solva/shared';

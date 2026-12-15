@@ -10,8 +10,9 @@
  *  - Rollback penuh: SELURUH provisioning berjalan dalam SATU transaksi. Tidak
  *    ada tenant setengah jadi — bila satu langkah gagal, semuanya batal.
  *
- * TODO-DEF-01 — tabel COA, periode akuntansi, mapping akun, dan warehouse
- * BELUM ADA di R0 (baru di R1a). Karena itu kriteria provisioning dipecah:
+ * DEF-01 — DIPUTUSKAN (ADR-0042 §1, 2026-12-15). Tabel COA, periode akuntansi,
+ * mapping akun, dan warehouse BELUM ADA di R0 (baru di R1a). Karena itu
+ * kriteria provisioning dipecah:
  *
  *   R0 membuktikan idempotensi pada artefak yang tabelnya ADA:
  *     tenant, company, tenant_membership, company_membership, role,
