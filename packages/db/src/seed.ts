@@ -221,10 +221,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
   for (const c of FIXTURES.companies) {
     await setTenant(tx, tenantId(c.tenant));
     const r = await tx.query(
-      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
-       VALUES ($1,$2,$3,$4,'ACTIVE')
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+       VALUES ($1,$2,$3,$4,'ACTIVE',$5)
        ON CONFLICT (id) DO NOTHING`,
-      [c.id, tenantId(c.tenant), c.legalName, c.displayName],
+      [c.id, tenantId(c.tenant), c.legalName, c.displayName, user('owner-a').id],
     );
     summary.companies += r.rowCount ?? 0;
   }
@@ -234,10 +234,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const co = company(ch.company);
     await setTenant(tx, tenantId(co.tenant));
     await tx.query(
-      `INSERT INTO channels (id, tenant_id, company_id, code, name, status)
-       VALUES ($1,$2,$3,$4,$5,'ACTIVE')
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, status, created_by)
+       VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6)
        ON CONFLICT (id) DO NOTHING`,
-      [ch.id, tenantId(co.tenant), co.id, ch.code, ch.name],
+      [ch.id, tenantId(co.tenant), co.id, ch.code, ch.name, user('owner-a').id],
     );
   }
 
@@ -246,10 +246,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const co = company(s.company);
     await setTenant(tx, tenantId(co.tenant));
     const r = await tx.query(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status)
-       VALUES ($1,$2,$3,$4,$5,'ACTIVE')
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, created_by)
+       VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6)
        ON CONFLICT (id) DO NOTHING`,
-      [s.id, tenantId(co.tenant), co.id, channel(s.channel).id, s.name],
+      [s.id, tenantId(co.tenant), co.id, channel(s.channel).id, s.name, user('owner-a').id],
     );
     summary.storefronts += r.rowCount ?? 0;
   }
@@ -261,10 +261,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     await setTenant(tx, tenantId(co.tenant));
     const r = await tx.query(
       `INSERT INTO storefront_domains
-         (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, verified_at, activated_at)
-       VALUES ($1,$2,$3,$4,$5,'CUSTOM','ACTIVE', true, now(), now())
+         (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, verified_at, activated_at, created_by)
+       VALUES ($1,$2,$3,$4,$5,'CUSTOM','ACTIVE', true, now(), now(), $6)
        ON CONFLICT (id) DO NOTHING`,
-      [d.id, tenantId(co.tenant), co.id, sf.id, d.domain],
+      [d.id, tenantId(co.tenant), co.id, sf.id, d.domain, user('owner-a').id],
     );
     summary.domains += r.rowCount ?? 0;
   }
@@ -289,10 +289,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
   for (const m of memberships) {
     await setTenant(tx, tenantId(m.tenant));
     const r = await tx.query(
-      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
-       VALUES ($1,$2,$3,'ACTIVE')
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES ($1,$2,$3,'ACTIVE',$4)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`tenant-membership:${m.tenant}:${m.user}`), tenantId(m.tenant), user(m.user).id],
+      [id(`tenant-membership:${m.tenant}:${m.user}`), tenantId(m.tenant), user(m.user).id, user('owner-a').id],
     );
     summary.memberships += r.rowCount ?? 0;
   }
@@ -307,14 +307,15 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const co = company(m.company);
     await setTenant(tx, tenantId(co.tenant));
     const r = await tx.query(
-      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
-       VALUES ($1,$2,$3,$4,'ACTIVE')
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES ($1,$2,$3,$4,'ACTIVE',$5)
        ON CONFLICT (id) DO NOTHING`,
       [
         id(`company-membership:${m.company}:${m.user}`),
         tenantId(co.tenant),
         co.id,
         user(m.user).id,
+        user('owner-a').id,
       ],
     );
     summary.memberships += r.rowCount ?? 0;
@@ -334,10 +335,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
   for (const r0 of FIXTURES.roles) {
     await setTenant(tx, tenantId(r0.tenant));
     const r = await tx.query(
-      `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system)
-       VALUES ($1,$2,$3,$4, false, true)
+      `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
+       VALUES ($1,$2,$3,$4, false, true, $5)
        ON CONFLICT (id) DO NOTHING`,
-      [r0.id, tenantId(r0.tenant), r0.roleKey, r0.name],
+      [r0.id, tenantId(r0.tenant), r0.roleKey, r0.name, user('owner-a').id],
     );
     summary.roles += r.rowCount ?? 0;
   }
@@ -353,8 +354,8 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const ro = role(rp.role);
     await setTenant(tx, tenantId(ro.tenant));
     await tx.query(
-      `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-       VALUES ($1,$2,$3,$4,$5)
+      `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (id) DO NOTHING`,
       [
         id(`role-permission:${rp.role}:${rp.permission}`),
@@ -362,6 +363,7 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
         ro.id,
         rp.permission,
         rp.scope,
+        user('owner-a').id,
       ],
     );
   }
@@ -378,8 +380,8 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     await setTenant(tx, tenantId(ro.tenant));
     const r = await tx.query(
       `INSERT INTO role_assignments
-         (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
+         (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (id) DO NOTHING`,
       [
         id(`role-assignment:${a.key}`),
@@ -388,6 +390,7 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
         user(a.user).id,
         ro.id,
         a.scope,
+        user('owner-a').id,
         user('owner-a').id,
       ],
     );
@@ -414,10 +417,10 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const tId = co ? tenantId(co.tenant) : tenantId(ms.tenant!);
     await setTenant(tx, tId);
     const r = await tx.query(
-      `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-       VALUES ($1,$2,$3,$4,$5)
+      `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`module-setting:${ms.key}`), tId, co?.id ?? null, ms.module, ms.state],
+      [id(`module-setting:${ms.key}`), tId, co?.id ?? null, ms.module, ms.state, user('owner-a').id],
     );
     summary.modules += r.rowCount ?? 0;
   }
@@ -442,8 +445,8 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     const tId = co ? tenantId(co.tenant) : tenantId(pv.tenant!);
     await setTenant(tx, tId);
     const r = await tx.query(
-      `INSERT INTO config_parameters (id, tenant_id, company_id, parameter_key, value)
-       VALUES ($1,$2,$3,$4,$5::jsonb)
+      `INSERT INTO config_parameters (id, tenant_id, company_id, parameter_key, value, created_by)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6)
        ON CONFLICT (id) DO NOTHING`,
       [
         id(`parameter-value:${pv.key}`),
@@ -451,6 +454,7 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
         co?.id ?? null,
         pv.parameter,
         JSON.stringify(pv.value),
+        user('owner-a').id,
       ],
     );
     summary.parameters += r.rowCount ?? 0;
