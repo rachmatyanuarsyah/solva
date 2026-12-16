@@ -514,7 +514,11 @@ function runLint(cat) {
   for (const t of CREATED_BY_EXEMPT) {
     if (!tableNames.includes(t)) continue;
     if (has(t, 'created_by')) {
-      add('L-10', t, 'tabel pengecualian A-1 memakai created_by — pengecualian eksplisit, bukan pola');
+      add(
+        'L-10',
+        t,
+        'tabel pengecualian A-1 memakai created_by — pengecualian eksplisit, bukan pola',
+      );
     }
   }
 
@@ -716,7 +720,9 @@ try {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
     if (!violations.length) {
-      console.log('  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos');
+      console.log(
+        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos',
+      );
     }
   }
   process.exit(violations.length ? 1 : 0);
