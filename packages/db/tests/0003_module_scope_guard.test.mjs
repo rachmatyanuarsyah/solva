@@ -80,10 +80,10 @@ before(async () => {
     [TENANT, PLAN],
   );
   await db.query(
-    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
-     VALUES ($1, $2, 'PT DEF-04', 'PT DEF-04', 'ACTIVE')
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+     VALUES ($1, $2, 'PT DEF-04', 'PT DEF-04', 'ACTIVE', $3)
      ON CONFLICT (id) DO NOTHING`,
-    [COMPANY, TENANT],
+    [COMPANY, TENANT, COMPANY],
   );
 
   for (const [key, id] of Object.entries(DEF)) {
@@ -123,8 +123,8 @@ async function rejectsCheckViolation(sql, params, pattern, message) {
 // ---------------------------------------------------------------------------
 test('DEF-04: COMPANY + company_id NULL DITOLAK', async () => {
   await rejectsCheckViolation(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ('01900000-0000-7000-8000-0000000d0421', $1, NULL, $2, 'ACTIVE')`,
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ('01900000-0000-7000-8000-0000000d0421', $1, NULL, $2, 'ACTIVE', '01900000-0000-7000-8000-0000000d0421')`,
     [TENANT, MOD_COMPANY],
     /berscope COMPANY: company_id wajib diisi/,
     'modul COMPANY dengan company_id NULL DITERIMA — ADR-0042 dilanggar',
@@ -134,8 +134,8 @@ test('DEF-04: COMPANY + company_id NULL DITOLAK', async () => {
 test('DEF-04: COMPANY + company_id terisi DITERIMA', async () => {
   const ID = '01900000-0000-7000-8000-0000000d0422';
   await db.query(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ($1, $2, $3, $4, 'ACTIVE')
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ($1, $2, $3, $4, 'ACTIVE', $1)
      ON CONFLICT (id) DO NOTHING`,
     [ID, TENANT, COMPANY, MOD_COMPANY],
   );
@@ -148,8 +148,8 @@ test('DEF-04: COMPANY + company_id terisi DITERIMA', async () => {
 test('DEF-04: TENANT + company_id NULL DITERIMA', async () => {
   const ID = '01900000-0000-7000-8000-0000000d0423';
   await db.query(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ($1, $2, NULL, $3, 'ACTIVE')
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ($1, $2, NULL, $3, 'ACTIVE', $1)
      ON CONFLICT (id) DO NOTHING`,
     [ID, TENANT, MOD_TENANT],
   );
@@ -166,8 +166,8 @@ test('DEF-04: TENANT + company_id NULL DITERIMA', async () => {
 test('DEF-04: PLATFORM + company_id NULL DITERIMA', async () => {
   const ID = '01900000-0000-7000-8000-0000000d0424';
   await db.query(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ($1, $2, NULL, $3, 'ACTIVE')
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ($1, $2, NULL, $3, 'ACTIVE', $1)
      ON CONFLICT (id) DO NOTHING`,
     [ID, TENANT, MOD_PLATFORM],
   );
@@ -183,8 +183,8 @@ test('DEF-04: PLATFORM + company_id NULL DITERIMA', async () => {
 
 test('DEF-04: TENANT + company_id terisi DITOLAK', async () => {
   await rejectsCheckViolation(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ('01900000-0000-7000-8000-0000000d0425', $1, $2, $3, 'ACTIVE')`,
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ('01900000-0000-7000-8000-0000000d0425', $1, $2, $3, 'ACTIVE', '01900000-0000-7000-8000-0000000d0425')`,
     [TENANT, COMPANY, MOD_TENANT],
     /berscope TENANT: company_id harus NULL/,
     'modul TENANT dengan company_id terisi DITERIMA — baris tidak akan pernah dibaca resolver',
@@ -193,8 +193,8 @@ test('DEF-04: TENANT + company_id terisi DITOLAK', async () => {
 
 test('DEF-04: module_key tak terdaftar DITOLAK', async () => {
   await rejectsCheckViolation(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ('01900000-0000-7000-8000-0000000d0426', $1, NULL, 'def04.ghost', 'ACTIVE')`,
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ('01900000-0000-7000-8000-0000000d0426', $1, NULL, 'def04.ghost', 'ACTIVE', '01900000-0000-7000-8000-0000000d0426')`,
     [TENANT],
     /tidak terdaftar di module_definitions/,
     'module_key tak terdaftar DITERIMA — FR-006 tidak ditegakkan',
@@ -207,8 +207,8 @@ test('DEF-04: module_key tak terdaftar DITOLAK', async () => {
 test('DEF-04: UPDATE baris TENANT sah menjadi company_id terisi DITOLAK', async () => {
   const ID = '01900000-0000-7000-8000-0000000d0427';
   await db.query(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ($1, $2, NULL, $3, 'ACTIVE')
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ($1, $2, NULL, $3, 'ACTIVE', $1)
      ON CONFLICT (id) DO NOTHING`,
     [ID, TENANT, MOD_UPDATE],
   );
