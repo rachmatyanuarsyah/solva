@@ -292,7 +292,12 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
       `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
        VALUES ($1,$2,$3,'ACTIVE',$4)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`tenant-membership:${m.tenant}:${m.user}`), tenantId(m.tenant), user(m.user).id, user('owner-a').id],
+      [
+        id(`tenant-membership:${m.tenant}:${m.user}`),
+        tenantId(m.tenant),
+        user(m.user).id,
+        user('owner-a').id,
+      ],
     );
     summary.memberships += r.rowCount ?? 0;
   }
@@ -420,7 +425,14 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
       `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
        VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (id) DO NOTHING`,
-      [id(`module-setting:${ms.key}`), tId, co?.id ?? null, ms.module, ms.state, user('owner-a').id],
+      [
+        id(`module-setting:${ms.key}`),
+        tId,
+        co?.id ?? null,
+        ms.module,
+        ms.state,
+        user('owner-a').id,
+      ],
     );
     summary.modules += r.rowCount ?? 0;
   }
