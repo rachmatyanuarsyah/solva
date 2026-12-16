@@ -85,6 +85,9 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0003_module_scope_guard.sql
           # idempotensi 0003: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0003_module_scope_guard.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0005_created_by.sql
+          # idempotensi 0005: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0005_created_by.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
