@@ -181,19 +181,27 @@ Catatan implementasi:
 | L-1 | tabel bisnis tanpa `tenant_id` |
 | L-2 | tabel transaksi tanpa `company_id` |
 | L-3 | FK ke tabel company-scoped tidak komposit |
-| L-4 | kolom `quantity*` di `inventory_cost_balances` |
-| L-5 | kolom float/double untuk uang atau quantity |
-| L-6 | tabel append-only tanpa trigger penjaga |
-| L-7 | tabel tenant-scoped tanpa RLS aktif + FORCE + policy |
-| L-8 | kolom `status` tanpa `CHECK (status IN (...))` |
-| L-9 | PK bukan `uuid` (kecuali ledger berurutan) |
+| L-4 | tabel dengan `company_id` nullable tanpa FK terpisah `tenant_id` → `tenants(id)` |
+| L-5 | kolom `quantity*` di `inventory_cost_balances` |
+| L-6 | kolom float/double/real untuk uang atau quantity |
+| L-7 | tabel company-scoped tanpa `UNIQUE (tenant_id, company_id, id)` |
+| L-8 | tabel tanpa `tenant_id` yang tidak ada di allowlist eksplisit |
+| L-9 | tabel ber-`tenant_id` tanpa RLS aktif |
+| A-1 | tabel append-only tanpa trigger penjaga |
+| A-2 | tabel ber-RLS tanpa FORCE atau tanpa policy |
+| C-1 | kolom `status` tanpa `CHECK (status IN (...))` |
+| P-1 | PK bukan `uuid` (kecuali ledger berurutan) |
 | S1 | ada role yang menjadi anggota `solva_resolver` (`pg_auth_members`) |
 | S2 | `solva_resolver` bukan `NOLOGIN BYPASSRLS`, atau `app_rw` `BYPASSRLS` |
 | S3 | `app_rw` memegang hak tulis pada `tenants` / `users` |
 | **S4** | **tabel yang writable oleh `app_rw` tidak punya `tenant_id` + RLS (aktif + FORCE + policy), dan tidak ada di `WRITABLE_WITHOUT_TENANT_ALLOWED`** |
 
-L-1…L-5 berasal dari `docs/data-model.md` §9.8; L-6…L-9 dari invariant ERD §6–§7;
-S1…S3 dari ADR-0034 (amandemen 2026-12-12).
+L-1…L-9 mengikuti penomoran kanonik `docs/contracts/r0/06-checklist-dor.md` §5 (ADR-0040).
+A-1/A-2/C-1/P-1 adalah aturan tambahan di luar L-1…L-9 dan tidak boleh dipakai untuk
+mengklaim kontrak. S1…S3 dari ADR-0034 (amandemen 2026-12-12).
+
+**L-10 belum ditegakkan** — kontrak `06-checklist-dor.md` §5 memuat L-10 (`created_by`),
+tetapi `schema-lint.mjs` belum memeriksanya (lihat `12-amandemen-pasca-n15.md` A-1).
 
 **S4 bersifat universal.** Ia tidak lagi hanya memeriksa tabel platform: setiap
 tabel yang `app_rw` bisa tulis wajib tenant-scoped dan ber-RLS, atau terdaftar
