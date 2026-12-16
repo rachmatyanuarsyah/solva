@@ -73,9 +73,9 @@ async function seedTenant() {
       [tenantId, slug],
     );
     await c.query(
-      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
-       VALUES ($1, $2, 'PT DEF19', 'DEF19', 'ACTIVE')`,
-      [companyId, tenantId],
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+       VALUES ($1, $2, 'PT DEF19', 'DEF19', 'ACTIVE', $3)`,
+      [companyId, tenantId, userId],
     );
     await c.query(
       `INSERT INTO users (id, email_normalized, display_name, status)
@@ -83,13 +83,13 @@ async function seedTenant() {
       [userId, `${slug}@example.com`],
     );
     await c.query(
-      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
-       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE')`,
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE', $2)`,
       [tenantId, userId],
     );
     await c.query(
-      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
-       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')`,
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE', $3)`,
       [tenantId, companyId, userId],
     );
     await c.query('COMMIT');
