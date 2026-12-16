@@ -6,7 +6,7 @@
  * adalah schema yang BENAR-BENAR terpasang. Dipakai di CI setelah migration
  * diterapkan ke database sementara.
  *
- * PENOMORAN KANONIK L-1..L-9
+ * PENOMORAN KANONIK L-1..L-10
  * --------------------------
  * Sumber tunggal: docs/contracts/r0/06-checklist-dor.md §5. Sebelum revisi ini
  * kode memakai penomoran lain (L-4 = kolom quantity, L-7 = RLS, L-8 = status
@@ -23,8 +23,9 @@
  *   L-7  Setiap tabel company-scoped punya UNIQUE (tenant_id, company_id, id)
  *   L-8  Tabel tanpa tenant_id wajib ada di allowlist EKSPLISIT
  *   L-9  Setiap tabel ber-tenant_id punya RLS aktif
+ *   L-10 Tabel bisnis daftar tertutup wajib created_by uuid NOT NULL
  *
- * Aturan tambahan (bukan L-1..L-9, tidak boleh dipakai untuk mengklaim kontrak):
+ * Aturan tambahan (bukan L-1..L-10, tidak boleh dipakai untuk mengklaim kontrak):
  *   A-1  Tabel append-only wajib punya trigger penjaga
  *   A-2  Tabel ber-RLS wajib FORCE (owner tabel tidak boleh melewati policy)
  *   C-1  Kolom status wajib punya CHECK berisi daftar nilai
@@ -101,6 +102,43 @@ const TRANSACTION_TABLES = new Set([
   'outbox_events',
   'idempotency_records',
   'audit_logs',
+  'job_runs',
+]);
+
+/**
+ * L-10 — daftar TERTUTUP tabel yang wajib `created_by uuid NOT NULL`
+ * (12-amandemen-pasca-n15.md A-1). Literal, bukan pola nama.
+ */
+const CREATED_BY_REQUIRED = new Set([
+  'document_sequences',
+  'module_settings',
+  'config_parameters',
+  'storefronts',
+  'storefront_domains',
+  'branches',
+  'channels',
+  'companies',
+  'tenant_memberships',
+  'company_memberships',
+  'roles',
+  'role_permissions',
+  'role_assignments',
+]);
+
+/**
+ * L-10 — pengecualian EKSPLISIT (A-1). Tabel ini TIDAK memakai `created_by`;
+ * bila kolom itu muncul di salah satunya, itu temuan (bukan kelalaian).
+ * Isi pengecualian: tabel tanpa `tenant_id` / system log (audit_logs,
+ * outbox_events, idempotency_records, inbox_processed_events, job_runs).
+ */
+const CREATED_BY_EXEMPT = new Set([
+  'outbox_events',
+  'audit_logs',
+  'sessions',
+  'user_credentials',
+  'mfa_recovery_codes',
+  'idempotency_records',
+  'inbox_processed_events',
   'job_runs',
 ]);
 
@@ -452,6 +490,35 @@ function runLint(cat) {
   }
 
   // -------------------------------------------------------------------------
+  // L-10 — tabel bisnis daftar tertutup wajib created_by uuid NOT NULL
+  // -------------------------------------------------------------------------
+  // Daftar tertutup literal (A-1), bukan pola nama. Tabel yang hilang dari
+  // schema adalah temuan (rename/drop tanpa memperbarui lint).
+  for (const t of CREATED_BY_REQUIRED) {
+    if (!tableNames.includes(t)) {
+      add('L-10', t, 'tabel daftar tertutup L-10 tidak ada di schema');
+      continue;
+    }
+    const c = colMeta(t, 'created_by');
+    if (!c) {
+      add('L-10', t, 'tabel daftar tertutup tanpa kolom created_by (A-1)');
+      continue;
+    }
+    if (c.udt_name !== 'uuid') {
+      add('L-10', t, `created_by bertipe ${c.data_type} — wajib uuid`);
+    }
+    if (!c.not_null) {
+      add('L-10', t, 'created_by nullable — wajib NOT NULL (A-1)');
+    }
+  }
+  for (const t of CREATED_BY_EXEMPT) {
+    if (!tableNames.includes(t)) continue;
+    if (has(t, 'created_by')) {
+      add('L-10', t, 'tabel pengecualian A-1 memakai created_by — pengecualian eksplisit, bukan pola');
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // A-1 — tabel append-only wajib punya trigger
   // -------------------------------------------------------------------------
   for (const t of APPEND_ONLY_TABLES) {
@@ -649,7 +716,7 @@ try {
       console.log(`  ✗ ${v.rule}  ${v.table}: ${v.message}`);
     }
     if (!violations.length) {
-      console.log('  ✓ L-1..L-9 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos');
+      console.log('  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos');
     }
   }
   process.exit(violations.length ? 1 : 0);
