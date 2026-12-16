@@ -32,9 +32,18 @@ Pemeriksaan atas dua berkas kontrak akuntansi R0, ditambah penilaian cakupan rev
 | 3 | Setiap purpose di kebijakan posting punya akun di COA | ✅ seluruh purpose yang dirujuk P-01…P-19 / S-01…S-08 terpetakan |
 | 4 | Control account sesuai §3.1.15.5 | ✅ 9 akun: `1-1300` ACCOUNTS_RECEIVABLE, `1-1400` INVENTORY, `1-1410` INVENTORY_IN_TRANSIT, `2-1100` ACCOUNTS_PAYABLE, `2-1200` GRNI, `2-1300` CUSTOMER_DEPOSIT, `2-1310` UNIQUE_CODE_CLEARING, `2-1320` SHIPPING_PASS_THROUGH, `2-1330` REFUND_PAYABLE |
 | 5 | Satu akun control tidak dipetakan ke purpose non-control | ✅ tidak ada |
-| 6 | `BANK` dipetakan ke lebih dari satu akun | ✅ `1-1100` Kas dan `1-1201` Bank — sesuai §3.1.15.5 ("`BANK` per `cash_bank_account`"). **Ditegaskan (F-03):** `1-1100` Kas adalah kas tunai dan memang merupakan `cash_bank_account` bertipe kas; `BANK` tidak memerlukan purpose terpisah karena §3.1.15.5 mendefinisikan `BANK` per `cash_bank_account`, bukan per jenis rekening. Template hanya membuat **satu** akun bank contoh; nama dan nomor rekening wajib diisi tenant |
+| 6 | `BANK` dipetakan ke lebih dari satu akun | ✅ `1-1100` Kas dan `1-1201` Bank — sesuai §3.1.15.5 ("`BANK` per `cash_bank_account`"). Lihat keputusan F-03 di §2.1. Template hanya membuat **satu** akun bank contoh; nama dan nomor rekening wajib diisi tenant |
 | 7 | Purpose di COA yang tidak muncul di tabel kebijakan | ℹ️ `INVENTORY_IN_TRANSIT`, `INVENTORY_TRANSFER_LOSS`, `ROUNDING_DIFFERENCE` (dirujuk §3.1.15.5, bukan tabel P/S); `SYSTEM` adalah aktor, bukan purpose |
 | 8 | Token di tabel kebijakan yang bukan purpose | ℹ️ `PAID`, `RESTOCK`, `QUARANTINE` adalah status/aksi, bukan mapping purpose |
+
+### 2.1 Keputusan F-03 — `1-1100` Kas dan purpose `BANK`
+
+**Keputusan: kas tunai adalah `cash_bank_account`; tidak dibuat purpose terpisah.**
+
+- `1-1100` Kas adalah **kas tunai** (petty cash / kas di tangan) dan **memang** merupakan `cash_bank_account` bertipe kas. Karena itu pemetaannya ke purpose `BANK` **benar** dan dipertahankan.
+- §3.1.15.5 mendefinisikan `BANK` **per `cash_bank_account`**, bukan per jenis rekening (bank vs kas). Satu `cash_bank_account` = satu akun detail ber-purpose `BANK`. Karena itu `BANK` multi-akun (`1-1100` Kas dan `1-1201` Bank) adalah perilaku yang dimaksud, bukan penyimpangan.
+- **Tidak diperlukan purpose baru** (mis. `CASH_ON_HAND`). Menambah purpose akan mengubah kontrak §3.1.15.5 dan tabel kebijakan posting v1 tanpa kebutuhan akuntansi — ditolak.
+- Konsekuensi R1a: setiap `cash_bank_account` (kas tunai maupun rekening bank) wajib memiliki tepat satu akun detail ber-purpose `BANK`; mapping R1a dibuat per akun. Nama akun bank `1-1201` masih placeholder dan wajib diisi sebelum go-live R1a.
 
 ## 3. Penilaian cakupan Lampiran C.2 (F-01)
 
@@ -83,7 +92,7 @@ Pilihan standar (SAK EMKM vs SAK EP) dan konsekuensi penambahan akun di atas ada
 |---|---|---|
 | F-01 — cakupan C.2 belum dinilai | **Ditutup** | Ditambahkan §3 penilaian akuntansi per butir C.2 (8 butir) |
 | F-02 — klaim netralitas SAK tidak terbukti | **Ditutup** | Klaim ditarik; daftar akun yang belum ada dicatat; OD-18 dicatat sebagai keputusan Owner (§4) |
-| F-03 — `1-1100` Kas ke purpose `BANK` | **Ditutup** | Ditegaskan pada §2 butir 6: kas tunai adalah `cash_bank_account`; `BANK` per `cash_bank_account` |
+| F-03 — `1-1100` Kas ke purpose `BANK` | **Ditutup** | Keputusan eksplisit di §2.1: kas tunai adalah `cash_bank_account`; tidak dibuat purpose terpisah; `BANK` per `cash_bank_account` |
 | F-04 — identitas review belum lengkap | **Ditutup** | Ditambahkan §0 identitas review: versi kebijakan v1, pemeriksa, akuntan penelaah, tanggal |
 
 ## 7. Batas catatan ini
