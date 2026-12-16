@@ -189,8 +189,8 @@ export async function provisionTenant(
     await client.query(
       `INSERT INTO companies
          (id, tenant_id, legal_name, display_name, base_currency, timezone,
-          fiscal_year_start_month, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE')
+          fiscal_year_start_month, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE', $8)
        ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = now()`,
       [
         companyId,
@@ -200,6 +200,7 @@ export async function provisionTenant(
         input.company.baseCurrency ?? 'IDR',
         input.company.timezone ?? 'Asia/Jakarta',
         input.company.fiscalYearStartMonth ?? 1,
+        input.owner.userId,
       ],
     );
 
@@ -224,16 +225,16 @@ export async function provisionTenant(
 
     // 5. Membership owner.
     await client.query(
-      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
-       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE')
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES (gen_random_uuid(), $1, $2, 'ACTIVE', $3)
        ON CONFLICT (tenant_id, user_id) DO NOTHING`,
-      [tenantId, input.owner.userId],
+      [tenantId, input.owner.userId, input.owner.userId],
     );
     await client.query(
-      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status)
-       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE', $4)
        ON CONFLICT (tenant_id, company_id, user_id) DO NOTHING`,
-      [tenantId, companyId, input.owner.userId],
+      [tenantId, companyId, input.owner.userId, input.owner.userId],
     );
 
     // 6. Role template + assignment OWNER.
@@ -242,10 +243,10 @@ export async function provisionTenant(
       const roleId = uuidv5(`role:${input.slug}:${template.key}`);
       roleIds[template.key] = roleId;
       await client.query(
-        `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system)
-         VALUES ($1, $2, $3, $4, true, true)
+        `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
+         VALUES ($1, $2, $3, $4, true, true, $5)
          ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
-        [roleId, tenantId, template.key, template.name],
+        [roleId, tenantId, template.key, template.name, input.owner.userId],
       );
     }
 
@@ -257,29 +258,29 @@ export async function provisionTenant(
     // ditegakkan dengan NOT EXISTS — bukan ON CONFLICT yang akan gagal.
     await client.query(
       `INSERT INTO role_assignments
-         (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by)
-       SELECT gen_random_uuid(), $1, $2, $3, $4, 'COMPANY', $3
+         (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by, created_by)
+       SELECT gen_random_uuid(), $1, $2, $3, $4, 'COMPANY', $3, $5
         WHERE NOT EXISTS (
           SELECT 1 FROM role_assignments
            WHERE tenant_id = $1 AND company_id = $2 AND user_id = $3
              AND role_id = $4 AND revoked_at IS NULL
         )`,
-      [tenantId, companyId, input.owner.userId, ownerRoleId],
+      [tenantId, companyId, input.owner.userId, ownerRoleId, input.owner.userId],
     );
 
     // 7. Channel + storefront + domain.
     const channelId = uuidv5(`channel:${input.slug}:web`);
     await client.query(
-      `INSERT INTO channels (id, tenant_id, company_id, code, name, status)
-       VALUES ($1, $2, $3, 'WEBSITE', 'Website', 'ACTIVE')
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, status, created_by)
+       VALUES ($1, $2, $3, 'WEBSITE', 'Website', 'ACTIVE', $4)
        ON CONFLICT (tenant_id, company_id, code) DO NOTHING`,
-      [channelId, tenantId, companyId],
+      [channelId, tenantId, companyId, input.owner.userId],
     );
     await client.query(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status)
-       VALUES ($1, $2, $3, $4, $5, 'ACTIVE')
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6)
        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
-      [storefrontId, tenantId, companyId, channelId, input.storefront.name],
+      [storefrontId, tenantId, companyId, channelId, input.storefront.name, input.owner.userId],
     );
 
     const domain = `${input.storefront.subdomain}.solva.id`;
@@ -288,10 +289,10 @@ export async function provisionTenant(
     await client.query(
       `INSERT INTO storefront_domains
          (id, tenant_id, company_id, storefront_id, domain, domain_type, status,
-          is_primary, verified_at, activated_at)
-       VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUBDOMAIN', 'ACTIVE', true, now(), now())
+          is_primary, verified_at, activated_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUBDOMAIN', 'ACTIVE', true, now(), now(), $6)
        ON CONFLICT (domain) DO UPDATE SET updated_at = now()`,
-      [domainId, tenantId, companyId, storefrontId, domain],
+      [domainId, tenantId, companyId, storefrontId, domain, input.owner.userId],
     );
 
     // 8. Sequence dokumen — idempotent, tidak menurunkan next_value.
@@ -303,6 +304,7 @@ export async function provisionTenant(
         docType: sequence.docType,
         periodKey,
         prefix: sequence.prefix,
+        createdBy: input.owner.userId,
       });
     }
 
@@ -311,10 +313,10 @@ export async function provisionTenant(
     for (const definition of MODULE_DEFINITIONS) {
       if (definition.defaultState !== 'ACTIVE') continue;
       await client.query(
-        `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-         VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE')
+        `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE', $4)
          ON CONFLICT (tenant_id, company_id, module_key) DO NOTHING`,
-        [tenantId, companyId, definition.moduleKey],
+        [tenantId, companyId, definition.moduleKey, input.owner.userId],
       );
     }
 
@@ -323,10 +325,16 @@ export async function provisionTenant(
       if (definition.scope !== 'COMPANY' || definition.defaultValue === null) continue;
       await client.query(
         `INSERT INTO config_parameters
-           (id, tenant_id, company_id, parameter_key, value, version)
-         VALUES (gen_random_uuid(), $1, $2, $3, $4::jsonb, 1)
+           (id, tenant_id, company_id, parameter_key, value, version, created_by)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4::jsonb, 1, $5)
          ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key) DO NOTHING`,
-        [tenantId, companyId, definition.parameterKey, JSON.stringify(definition.defaultValue)],
+        [
+          tenantId,
+          companyId,
+          definition.parameterKey,
+          JSON.stringify(definition.defaultValue),
+          input.owner.userId,
+        ],
       );
     }
 
