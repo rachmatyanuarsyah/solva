@@ -67,28 +67,28 @@ async function seed(admin) {
   // untuk menulis, bukan hanya membaca.
   await withTenantContext(pool, { tenantId: TENANT_A }, async (tx) => {
     await tx.query(
-      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status) VALUES
-         ($1, $3, 'PT R008 A1', 'PT R008 A1', 'ACTIVE'),
-         ($2, $3, 'PT R008 A2', 'PT R008 A2', 'ACTIVE')
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by) VALUES
+         ($1, $3, 'PT R008 A1', 'PT R008 A1', 'ACTIVE', $1),
+         ($2, $3, 'PT R008 A2', 'PT R008 A2', 'ACTIVE', $2)
        ON CONFLICT (id) DO NOTHING`,
       [COMPANY_A1, COMPANY_A2, TENANT_A],
     );
     await tx.query(
-      `INSERT INTO channels (id, tenant_id, company_id, code, name) VALUES
-         ($1, $2, $3, 'WEBSITE', 'Web A1')
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by) VALUES
+         ($1, $2, $3, 'WEBSITE', 'Web A1', $1)
        ON CONFLICT (id) DO NOTHING`,
       [CHANNEL_A1, TENANT_A, COMPANY_A1],
     );
     await tx.query(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name) VALUES
-         ($1, $2, $3, $4, 'SF A1')
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by) VALUES
+         ($1, $2, $3, $4, 'SF A1', $1)
        ON CONFLICT (id) DO NOTHING`,
       [STOREFRONT_A1, TENANT_A, COMPANY_A1, CHANNEL_A1],
     );
     await tx.query(
       `INSERT INTO storefront_domains
-         (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at)
-       VALUES ($1, $2, $3, $4, $5, 'CUSTOM', 'ACTIVE', true, now())
+         (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'CUSTOM', 'ACTIVE', true, now(), $1)
        ON CONFLICT (id) DO NOTHING`,
       ['01900000-0000-7000-8000-00000000f0a6', TENANT_A, COMPANY_A1, STOREFRONT_A1, DOMAIN_A1],
     );
@@ -96,20 +96,20 @@ async function seed(admin) {
 
   await withTenantContext(pool, { tenantId: TENANT_B }, async (tx) => {
     await tx.query(
-      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status) VALUES
-         ($1, $2, 'PT R008 B1', 'PT R008 B1', 'ACTIVE')
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by) VALUES
+         ($1, $2, 'PT R008 B1', 'PT R008 B1', 'ACTIVE', $1)
        ON CONFLICT (id) DO NOTHING`,
       [COMPANY_B1, TENANT_B],
     );
     await tx.query(
-      `INSERT INTO channels (id, tenant_id, company_id, code, name) VALUES
-         ($1, $2, $3, 'WEBSITE', 'Web B1')
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by) VALUES
+         ($1, $2, $3, 'WEBSITE', 'Web B1', $1)
        ON CONFLICT (id) DO NOTHING`,
       [CHANNEL_B1, TENANT_B, COMPANY_B1],
     );
     await tx.query(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name) VALUES
-         ($1, $2, $3, $4, 'SF B1')
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by) VALUES
+         ($1, $2, $3, $4, 'SF B1', $1)
        ON CONFLICT (id) DO NOTHING`,
       [STOREFRONT_B1, TENANT_B, COMPANY_B1, CHANNEL_B1],
     );
@@ -177,8 +177,8 @@ test('INSERT lintas tenant ditolak RLS', async () => {
     () =>
       withTenantContext(pool, { tenantId: TENANT_A }, (tx) =>
         tx.query(
-          `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
-           VALUES ('01900000-0000-7000-8000-00000000f0fe', $1, 'PT X', 'PT X', 'ACTIVE')`,
+          `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+           VALUES ('01900000-0000-7000-8000-00000000f0fe', $1, 'PT X', 'PT X', 'ACTIVE', '01900000-0000-7000-8000-00000000f0fe')`,
           [TENANT_B],
         ),
       ),

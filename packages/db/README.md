@@ -13,7 +13,7 @@ Schema, migration, RLS, dan fixture sintetis untuk Solva.
 | `src/uuid.ts` | `uuidv7` dan `stableUuid` untuk id fixture deterministik — R0-22 |
 | `migrations/0001_tenancy_core.sql` | Migration 0001 — DDL + trigger + RLS + resolver |
 | `scripts/bootstrap-roles.sql` | Membuat role `app_rw`, `solva_resolver`, `app_auth` (B2b) |
-| `scripts/schema-lint.mjs` | Schema lint L-1…L-9 + S1…S4 (R0-07) |
+| `scripts/schema-lint.mjs` | Schema lint L-1…L-10 + S1…S4 (R0-07) |
 | `tests/` | Uji negatif DB, uji RLS, uji konteks tenant, fixture pelanggaran lint |
 
 ## Menjalankan
@@ -187,6 +187,7 @@ Catatan implementasi:
 | L-7 | tabel company-scoped tanpa `UNIQUE (tenant_id, company_id, id)` |
 | L-8 | tabel tanpa `tenant_id` yang tidak ada di allowlist eksplisit |
 | L-9 | tabel ber-`tenant_id` tanpa RLS aktif |
+| L-10 | tabel bisnis daftar tertutup (A-1) tanpa `created_by uuid NOT NULL`, atau tabel pengecualian eksplisit yang memakai `created_by` |
 | A-1 | tabel append-only tanpa trigger penjaga |
 | A-2 | tabel ber-RLS tanpa FORCE atau tanpa policy |
 | C-1 | kolom `status` tanpa `CHECK (status IN (...))` |
@@ -196,12 +197,14 @@ Catatan implementasi:
 | S3 | `app_rw` memegang hak tulis pada `tenants` / `users` |
 | **S4** | **tabel yang writable oleh `app_rw` tidak punya `tenant_id` + RLS (aktif + FORCE + policy), dan tidak ada di `WRITABLE_WITHOUT_TENANT_ALLOWED`** |
 
-L-1…L-9 mengikuti penomoran kanonik `docs/contracts/r0/06-checklist-dor.md` §5 (ADR-0040).
-A-1/A-2/C-1/P-1 adalah aturan tambahan di luar L-1…L-9 dan tidak boleh dipakai untuk
+L-1…L-10 mengikuti penomoran kanonik `docs/contracts/r0/06-checklist-dor.md` §5 (ADR-0040).
+A-1/A-2/C-1/P-1 adalah aturan tambahan di luar L-1…L-10 dan tidak boleh dipakai untuk
 mengklaim kontrak. S1…S3 dari ADR-0034 (amandemen 2026-12-12).
 
-**L-10 belum ditegakkan** — kontrak `06-checklist-dor.md` §5 memuat L-10 (`created_by`),
-tetapi `schema-lint.mjs` belum memeriksanya (lihat `12-amandemen-pasca-n15.md` A-1).
+**L-10 ditegakkan** — daftar tertutup 13 tabel dan daftar pengecualian eksplisit
+diambil literal dari `12-amandemen-pasca-n15.md` A-1 (bukan pola nama). Kolom
+`created_by` ditambahkan oleh migrasi `0005_created_by.sql` (forward-only; `0001`
+tidak diubah).
 
 **S4 bersifat universal.** Ia tidak lagi hanya memeriksa tabel platform: setiap
 tabel yang `app_rw` bisa tulis wajib tenant-scoped dan ber-RLS, atau terdaftar

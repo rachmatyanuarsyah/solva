@@ -100,20 +100,20 @@ async function seedScopeFixture() {
     createdUsers.push(userId);
 
     await client.query(
-      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
-       VALUES ($1, $3, 'IT Co A', 'IT Co A', 'ACTIVE'),
-              ($2, $3, 'IT Co B', 'IT Co B', 'ACTIVE')`,
-      [companyA, companyB, tenantId],
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+       VALUES ($1, $3, 'IT Co A', 'IT Co A', 'ACTIVE', $4),
+              ($2, $3, 'IT Co B', 'IT Co B', 'ACTIVE', $4)`,
+      [companyA, companyB, tenantId, userId],
     );
     await client.query(
-      `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system)
-       VALUES ($1, $2, 'CUSTOM_SCOPE', 'Custom Scope', false, false)`,
-      [roleId, tenantId],
+      `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
+       VALUES ($1, $2, 'CUSTOM_SCOPE', 'Custom Scope', false, false, $3)`,
+      [roleId, tenantId, userId],
     );
     await client.query(
-      `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-       VALUES (gen_random_uuid(), $1, $2, 'order.read', 'COMPANY')`,
-      [tenantId, roleId],
+      `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+       VALUES (gen_random_uuid(), $1, $2, 'order.read', 'COMPANY', $3)`,
+      [tenantId, roleId, userId],
     );
   } finally {
     client.release();
@@ -129,9 +129,9 @@ async function assignScope(tenantId, companyId, userId, roleId, scopeType) {
   const client = await admin.connect();
   try {
     await client.query(
-      `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type)
-       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)`,
-      [tenantId, companyId, userId, roleId, scopeType],
+      `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6)`,
+      [tenantId, companyId, userId, roleId, scopeType, userId],
     );
   } finally {
     client.release();

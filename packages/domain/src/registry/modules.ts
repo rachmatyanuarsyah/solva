@@ -21,6 +21,13 @@
 import type { Pool, PoolClient } from 'pg';
 import { AppError, validationFailed } from '@solva/shared';
 
+/**
+ * L-10 (A-1): `created_by` wajib NOT NULL. Pemanggil `modules.setState` boleh
+ * mengirim `updatedBy: null` (tidak ada aktor manusia), tetapi baris tetap
+ * butuh pembuat. Nilai ini hanya dipakai saat `updatedBy` null.
+ */
+const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
+
 export type ModuleScope = 'PLATFORM' | 'TENANT' | 'COMPANY';
 export type ModuleState = 'ACTIVE' | 'DISABLED';
 
@@ -248,12 +255,19 @@ export async function setModuleState(
   // DEF-04: semua modul 3.1.1.7 company-scoped, jadi company_id wajib terisi.
   // Trigger `module_settings_scope_guard` tetap penentu akhir di database.
   const { rows } = await client.query<{ state: ModuleState; updated_at: Date }>(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, updated_by)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, updated_by, created_by)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6)
      ON CONFLICT (tenant_id, company_id, module_key)
      DO UPDATE SET state = EXCLUDED.state, updated_by = EXCLUDED.updated_by, updated_at = now()
      RETURNING state, updated_at`,
-    [input.tenantId, input.companyId, input.moduleKey, input.state, input.updatedBy],
+    [
+      input.tenantId,
+      input.companyId,
+      input.moduleKey,
+      input.state,
+      input.updatedBy,
+      input.updatedBy ?? SYSTEM_ACTOR_ID,
+    ],
   );
 
   const row = rows[0];

@@ -150,3 +150,6 @@ ALTER TABLE module_settings DROP CONSTRAINT module_settings_tenant_id_tenants_id
 
 -- L-7: cabut UNIQUE komposit dari tabel nyata
 ALTER TABLE outbox_events DROP CONSTRAINT outbox_events_tenant_company_id_uq;
+
+-- L-10: cabut NOT NULL created_by dari tabel daftar tertutup
+ALTER TABLE companies ALTER COLUMN created_by DROP NOT NULL;

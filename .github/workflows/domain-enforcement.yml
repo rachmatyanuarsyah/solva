@@ -150,6 +150,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0001_tenancy_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0002_r0_gate_isolation.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0003_module_scope_guard.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0004_outbox_retention.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0005_created_by.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';

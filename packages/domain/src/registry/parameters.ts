@@ -14,6 +14,13 @@
 import type { PoolClient } from 'pg';
 import { validationFailed } from '@solva/shared';
 
+/**
+ * L-10 (A-1): `created_by` wajib NOT NULL. Pemanggil `config.setParameter`
+ * boleh mengirim `updatedBy: null` (tidak ada aktor manusia), tetapi baris
+ * tetap butuh pembuat. Nilai ini hanya dipakai saat `updatedBy` null.
+ */
+const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
+
 export type ParameterScope = 'PLATFORM' | 'TENANT' | 'COMPANY' | 'STOREFRONT';
 export type ParameterValueType = 'BOOLEAN' | 'INTEGER' | 'DECIMAL' | 'STRING' | 'ENUM' | 'JSON';
 
@@ -470,8 +477,8 @@ export async function setParameter(
 
   const { rows } = await client.query<{ value: unknown; version: string }>(
     `INSERT INTO config_parameters
-       (id, tenant_id, company_id, storefront_id, parameter_key, value, updated_by, version)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb, $6, 1)
+       (id, tenant_id, company_id, storefront_id, parameter_key, value, updated_by, version, created_by)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb, $6, 1, $7)
      ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key)
      DO UPDATE SET value = EXCLUDED.value,
                    updated_by = EXCLUDED.updated_by,
@@ -485,6 +492,7 @@ export async function setParameter(
       input.parameterKey,
       JSON.stringify(input.value),
       input.updatedBy,
+      input.updatedBy ?? SYSTEM_ACTOR_ID,
     ],
   );
 

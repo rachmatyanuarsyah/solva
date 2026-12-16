@@ -84,12 +84,13 @@ export async function ensureDocumentSequence(
     periodKey: string;
     prefix: string;
     padding?: number;
+    createdBy: string;
   },
 ): Promise<void> {
   await client.query(
     `INSERT INTO document_sequences
-       (id, tenant_id, company_id, doc_type, period_key, prefix, next_value, padding, version)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 1, $6, 1)
+       (id, tenant_id, company_id, doc_type, period_key, prefix, next_value, padding, version, created_by)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 1, $6, 1, $7)
      ON CONFLICT (tenant_id, company_id, doc_type, period_key) DO NOTHING`,
     [
       input.tenantId,
@@ -98,6 +99,7 @@ export async function ensureDocumentSequence(
       input.periodKey,
       input.prefix,
       input.padding ?? 6,
+      input.createdBy,
     ],
   );
 }
