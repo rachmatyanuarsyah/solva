@@ -361,10 +361,11 @@ $$;
 BEGIN;
 SET LOCAL ROLE app_rw;
 SET LOCAL app.tenant_id = '01900000-0000-7000-8000-0000000000a1';
-INSERT INTO companies (id, tenant_id, legal_name, display_name, status)
+INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
 VALUES ('01900000-0000-7000-8000-0000000000c1',
         '01900000-0000-7000-8000-0000000000a1',
-        'PT Grant Test', 'PT Grant Test', 'ACTIVE');
+        'PT Grant Test', 'PT Grant Test', 'ACTIVE',
+        '01900000-0000-7000-8000-0000000000c1');
 DO $$
 DECLARE n bigint;
 BEGIN
