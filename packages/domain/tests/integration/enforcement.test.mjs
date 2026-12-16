@@ -549,14 +549,14 @@ describe('ADR-0032 P-11 (batas 4)', () => {
       );
       await client.query('BEGIN');
       await client.query(
-        `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system)
-         VALUES ($1, $2, 'CUSTOM_A', 'Custom A', false, false)`,
-        [roleId, tenantId],
+        `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
+         VALUES ($1, $2, 'CUSTOM_A', 'Custom A', false, false, $3)`,
+        [roleId, tenantId, roleId],
       );
       await client.query(
-        `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-         VALUES (gen_random_uuid(), $1, $2, 'order.read', 'COMPANY')`,
-        [tenantId, roleId],
+        `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+         VALUES (gen_random_uuid(), $1, $2, 'order.read', 'COMPANY', $3)`,
+        [tenantId, roleId, roleId],
       );
       await client.query('COMMIT');
 
