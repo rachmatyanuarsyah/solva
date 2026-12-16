@@ -173,9 +173,9 @@ test('INV-15: module_settings (tenant_id palsu, company_id NULL) ditolak', async
 
   await assert.rejects(
     db.query(
-      `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-       VALUES ($1, $2, NULL, $3, 'ACTIVE')`,
-      [ID, FAKE_TENANT, MODULE],
+      `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+       VALUES ($1, $2, NULL, $3, 'ACTIVE', $4)`,
+      [ID, FAKE_TENANT, MODULE, ID],
     ),
     (err) => {
       assert.match(String(err.message), /foreign key constraint|violates foreign key/i);
@@ -202,10 +202,10 @@ test('INV-15 kontrol positif: tenant_id sah + company_id NULL diterima', async (
   );
 
   await db.query(
-    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-     VALUES ($1, $2, NULL, $3, 'ACTIVE')
+    `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+     VALUES ($1, $2, NULL, $3, 'ACTIVE', $4)
      ON CONFLICT (id) DO NOTHING`,
-    [ID, TENANT, MODULE],
+    [ID, TENANT, MODULE, ID],
   );
 
   const { rows } = await db.query('SELECT count(*)::int AS n FROM module_settings WHERE id = $1', [
