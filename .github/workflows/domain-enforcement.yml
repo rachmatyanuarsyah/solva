@@ -153,6 +153,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
+          -- R0-17: suite acceptance memakai koneksi `app_auth` untuk tabel
+          -- identitas (users, user_credentials, mfa_recovery_codes, sessions).
+          -- Migration 0001 tidak memberi grant tabel kepada `app_auth`; tanpa
+          -- baris ini suite gagal 42501, bukan karena logika.
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_auth;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_auth;
           SQL
 
       # Idempotency (T-06..T-08), event (E-01..E-04), outbox ditulis DALAM
@@ -183,3 +189,21 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:def19
+
+      # R0-17: suite acceptance R0 (6 kriteria [K] 17.3 + test negatif isolasi).
+      # File `tests/integration/r0.test.mjs` ada di `main` tetapi TIDAK PERNAH
+      # dipanggil workflow mana pun — `test:integration` hanya disebut di
+      # komentar, bukan di langkah CI. Langkah ini menyebut file-nya eksplisit
+      # sehingga suite itu benar-benar dieksekusi terhadap PostgreSQL nyata.
+      #
+      # `DATABASE_URL` = koneksi ADMIN untuk fixture `plans`/`tenants` (hak
+      # tulisnya dicabut dari role aplikasi oleh gate S3/B3).
+      # `APP_DATABASE_URL` = `app_rw` (NOSUPERUSER + NOBYPASSRLS).
+      # `AUTH_DATABASE_URL` = `app_auth` (NOSUPERUSER + NOBYPASSRLS).
+      # Ketiganya kredensial database LOKAL service container CI — bukan secret.
+      - name: Suite acceptance R0 (6 kriteria [K] 17.3) — WAJIB 19/19
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+          AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:integration
