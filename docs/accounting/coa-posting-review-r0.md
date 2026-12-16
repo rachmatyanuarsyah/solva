@@ -1,19 +1,8 @@
 # Catatan Pemeriksaan COA & Kebijakan Posting v1 — R0-21
 
 > Status: **CATATAN PEMERIKSAAN AGEN AI — BUKAN PENGESAHAN AKUNTAN**
-> Versi kebijakan yang diperiksa: **v1** (`docs/requirements/15-akuntansi.md` §3.1.15.4)
 > Tanggal: 2026-12-16 · Rujukan: Blueprint v.1.2 §3.1.15.11, Lampiran B, Lampiran C.2
 > Sumber yang diperiksa: `docs/accounting/coa-template.md`, `docs/requirements/15-akuntansi.md` §3.1.15.4–3.1.15.5, `docs/requirements/14-costing.md` §3.1.14.8–3.1.14.9, `docs/requirements/16-saldo-awal.md`, `docs/accounting/posting-signoff-checklist.md`
-
-## 0. Identitas review
-
-| Butir | Isi |
-|---|---|
-| Versi kebijakan | **v1** (kebijakan posting §3.1.15.4, COA Lampiran B) |
-| Pemeriksa | Agen AI (catatan pemeriksaan mekanis + penilaian cakupan C.2) |
-| Akuntan penelaah | Akuntan Perusahaan Senior — review akuntan terpisah; status `ACCOUNTANT_REVIEWED` **belum diberikan** |
-| Tanggal pemeriksaan | 2026-12-16 |
-| Kesimpulan | Catatan pemeriksaan; belum merupakan pengesahan akuntan |
 
 ## 1. Apa yang diperiksa
 
@@ -93,7 +82,6 @@ Pilihan standar (SAK EMKM vs SAK EP) dan konsekuensi penambahan akun di atas ada
 | F-01 — cakupan C.2 belum dinilai | **Ditutup** | Ditambahkan §3 penilaian akuntansi per butir C.2 (8 butir) |
 | F-02 — klaim netralitas SAK tidak terbukti | **Ditutup** | Klaim ditarik; daftar akun yang belum ada dicatat; OD-18 dicatat sebagai keputusan Owner (§4) |
 | F-03 — `1-1100` Kas ke purpose `BANK` | **Ditutup** | Keputusan eksplisit di §2.1: kas tunai adalah `cash_bank_account`; tidak dibuat purpose terpisah; `BANK` per `cash_bank_account` |
-| F-04 — identitas review belum lengkap | **Ditutup** | Ditambahkan §0 identitas review: versi kebijakan v1, pemeriksa, akuntan penelaah, tanggal |
 
 ## 7. Batas catatan ini
 
