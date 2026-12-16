@@ -77,8 +77,8 @@ before(async () => {
     [TENANT, PLAN, SLUG],
   );
   await db.query(
-    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_at, updated_at)
-     VALUES ($1, $2, 'DEF-12 company', 'DEF-12 company', 'ACTIVE', now(), now())`,
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_at, updated_at, created_by)
+     VALUES ($1, $2, 'DEF-12 company', 'DEF-12 company', 'ACTIVE', now(), now(), $1)`,
     [COMPANY, TENANT],
   );
 
