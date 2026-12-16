@@ -37,19 +37,19 @@ INSERT INTO tenants (id, slug, name, plan_id, status) VALUES
   ('01900000-0000-7000-8000-0000000000b1','tenant-b','Tenant B','01900000-0000-7000-8000-000000000001','ACTIVE')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO companies (id, tenant_id, legal_name, display_name, status) VALUES
-  ('01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a1','PT A','PT A','ACTIVE'),
-  ('01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b1','PT B','PT B','ACTIVE')
+INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a1','PT A','PT A','ACTIVE','01900000-0000-7000-8000-0000000000c1'),
+  ('01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b1','PT B','PT B','ACTIVE','01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO channels (id, tenant_id, company_id, code, name) VALUES
-  ('01900000-0000-7000-8000-0000000000a3','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','WEBSITE','Web A'),
-  ('01900000-0000-7000-8000-0000000000b3','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','WEBSITE','Web B')
+INSERT INTO channels (id, tenant_id, company_id, code, name, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000a3','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','WEBSITE','Web A','01900000-0000-7000-8000-0000000000c1'),
+  ('01900000-0000-7000-8000-0000000000b3','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','WEBSITE','Web B','01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name) VALUES
-  ('01900000-0000-7000-8000-0000000000a4','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a3','SF A'),
-  ('01900000-0000-7000-8000-0000000000b4','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b3','SF B')
+INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000a4','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a3','SF A','01900000-0000-7000-8000-0000000000c1'),
+  ('01900000-0000-7000-8000-0000000000b4','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b3','SF B','01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO users (id, email_normalized, display_name, status) VALUES
@@ -57,8 +57,8 @@ INSERT INTO users (id, email_normalized, display_name, status) VALUES
   ('01900000-0000-7000-8000-0000000000c2','u2@example.test','User Two','ACTIVE')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO roles (id, tenant_id, key, name) VALUES
-  ('01900000-0000-7000-8000-0000000000d1','01900000-0000-7000-8000-0000000000a1','owner','Owner')
+INSERT INTO roles (id, tenant_id, key, name, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000d1','01900000-0000-7000-8000-0000000000a1','owner','Owner','01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO permissions (id, key, category, description, available_from, is_platform_only) VALUES
@@ -75,13 +75,13 @@ INSERT INTO config_parameter_definitions (id, parameter_key, scope, value_type, 
   ('01900000-0000-7000-8000-000000000101','tax.default_rate','COMPANY','DECIMAL','{"v":0.11}'::jsonb,'R0')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO branches (id, tenant_id, company_id, code, name) VALUES
-  ('01900000-0000-7000-8000-0000000000a5','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','HQ','HQ A'),
-  ('01900000-0000-7000-8000-0000000000b5','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','HQ','HQ B')
+INSERT INTO branches (id, tenant_id, company_id, code, name, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000a5','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','HQ','HQ A','01900000-0000-7000-8000-0000000000c1'),
+  ('01900000-0000-7000-8000-0000000000b5','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','HQ','HQ B','01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at) VALUES
-  ('01900000-0000-7000-8000-0000000000a6','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a4','a.example.test','CUSTOM','ACTIVE',true, now())
+INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at, created_by) VALUES
+  ('01900000-0000-7000-8000-0000000000a6','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000a4','a.example.test','CUSTOM','ACTIVE',true, now(),'01900000-0000-7000-8000-0000000000c1')
 ON CONFLICT (id) DO NOTHING;
 
 \echo '=== F0 seed siap (role privileged) ==='
@@ -96,11 +96,11 @@ BEGIN
   -- S-01: dua assignment TENANT identik harus DITOLAK (role_assignments_active_uq,
   -- NULLS NOT DISTINCT). Tanpa NULLS NOT DISTINCT, PostgreSQL menganggap NULL
   -- distinct dan baris kedua akan masuk.
-  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type)
-    VALUES ('01900000-0000-7000-8000-000000000201','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT');
+  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+    VALUES ('01900000-0000-7000-8000-000000000201','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT', '01900000-0000-7000-8000-0000000000c1');
   BEGIN
-    INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type)
-      VALUES ('01900000-0000-7000-8000-000000000202','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT');
+    INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000202','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT', '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-01 GAGAL: dua assignment TENANT identik DITERIMA (role_assignments_active_uq tidak bekerja)';
   EXCEPTION WHEN unique_violation THEN
     RAISE NOTICE 'OK  S-01 dua assignment TENANT identik ditolak';
@@ -108,14 +108,14 @@ BEGIN
 
   -- S-02: setelah satu dicabut, insert baru harus DITERIMA.
   UPDATE role_assignments SET revoked_at = now() WHERE id = '01900000-0000-7000-8000-000000000201';
-  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type)
-    VALUES ('01900000-0000-7000-8000-000000000203','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT');
+  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+    VALUES ('01900000-0000-7000-8000-000000000203','01900000-0000-7000-8000-0000000000a1',NULL,'01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','TENANT', '01900000-0000-7000-8000-0000000000c1');
   RAISE NOTICE 'OK  S-02 setelah dicabut, assignment baru diterima';
 
   -- S-03: permission platform-only ke role tenant harus DITOLAK (trigger M2).
   BEGIN
-    INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-      VALUES ('01900000-0000-7000-8000-000000000301','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','platform.tenant.provision','TENANT');
+    INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000301','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','platform.tenant.provision','TENANT', '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-03 GAGAL: permission platform-only DITERIMA ke role tenant (trigger M2 tidak bekerja)';
   EXCEPTION WHEN check_violation THEN
     RAISE NOTICE 'OK  S-03 permission platform-only ke role tenant ditolak';
@@ -123,30 +123,30 @@ BEGIN
 
   -- S-04: permission_key tak terdaftar harus DITOLAK (FK).
   BEGIN
-    INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-      VALUES ('01900000-0000-7000-8000-000000000302','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','ghost.permission','TENANT');
+    INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000302','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','ghost.permission','TENANT', '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-04 GAGAL: permission_key tak terdaftar DITERIMA (FK tidak bekerja)';
   EXCEPTION WHEN foreign_key_violation THEN
     RAISE NOTICE 'OK  S-04 permission_key tak terdaftar ditolak';
   END;
 
   -- S-04b: permission sah harus DITERIMA.
-  INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope)
-    VALUES ('01900000-0000-7000-8000-000000000303','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','tenant.company.read','TENANT');
+  INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+    VALUES ('01900000-0000-7000-8000-000000000303','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000d1','tenant.company.read','TENANT', '01900000-0000-7000-8000-0000000000c1');
   RAISE NOTICE 'OK  S-04b permission sah diterima';
 
   -- S-05: scope BRANCH menunjuk cabang company lain harus DITOLAK (FK komposit M3).
   BEGIN
-    INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, branch_id)
-      VALUES ('01900000-0000-7000-8000-000000000304','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','BRANCH','01900000-0000-7000-8000-0000000000b5');
+    INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, branch_id, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000304','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','BRANCH','01900000-0000-7000-8000-0000000000b5', '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-05 GAGAL: scope BRANCH ke cabang company lain DITERIMA (FK komposit M3 tidak bekerja)';
   EXCEPTION WHEN foreign_key_violation THEN
     RAISE NOTICE 'OK  S-05 scope BRANCH ke cabang company lain ditolak';
   END;
 
   -- S-05b: scope BRANCH cabang sendiri harus DITERIMA.
-  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, branch_id)
-    VALUES ('01900000-0000-7000-8000-000000000305','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','BRANCH','01900000-0000-7000-8000-0000000000a5');
+  INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, branch_id, created_by)
+    VALUES ('01900000-0000-7000-8000-000000000305','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000c1','01900000-0000-7000-8000-0000000000d1','BRANCH','01900000-0000-7000-8000-0000000000a5', '01900000-0000-7000-8000-0000000000c1');
   RAISE NOTICE 'OK  S-05b scope BRANCH cabang sendiri diterima';
 
   -- S-08: UPDATE audit_logs harus DITOLAK (trigger append-only).
@@ -170,22 +170,22 @@ BEGIN
 
   -- S-10: module_settings company_id NULL untuk modul COMPANY harus DITOLAK.
   BEGIN
-    INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-      VALUES ('01900000-0000-7000-8000-000000000501','01900000-0000-7000-8000-0000000000a1',NULL,'catalog','ACTIVE');
+    INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000501','01900000-0000-7000-8000-0000000000a1',NULL,'catalog','ACTIVE', '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-10 GAGAL: modul COMPANY dengan company_id NULL DITERIMA (scope guard tidak bekerja)';
   EXCEPTION WHEN check_violation THEN
     RAISE NOTICE 'OK  S-10 modul COMPANY dengan company_id NULL ditolak';
   END;
 
   -- S-10b: module_settings company_id NULL untuk modul TENANT harus DITERIMA.
-  INSERT INTO module_settings (id, tenant_id, company_id, module_key, state)
-    VALUES ('01900000-0000-7000-8000-000000000502','01900000-0000-7000-8000-0000000000a1',NULL,'analytics','ACTIVE');
+  INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+    VALUES ('01900000-0000-7000-8000-000000000502','01900000-0000-7000-8000-0000000000a1',NULL,'analytics','ACTIVE', '01900000-0000-7000-8000-0000000000c1');
   RAISE NOTICE 'OK  S-10b modul TENANT dengan company_id NULL diterima';
 
   -- S-11: domain unik global — tenant B mengklaim host tenant A harus DITOLAK.
   BEGIN
-    INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at)
-      VALUES ('01900000-0000-7000-8000-000000000601','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b4','a.example.test','CUSTOM','ACTIVE',true, now());
+    INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000601','01900000-0000-7000-8000-0000000000b1','01900000-0000-7000-8000-0000000000b2','01900000-0000-7000-8000-0000000000b4','a.example.test','CUSTOM','ACTIVE',true, now(), '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-11 GAGAL: domain sama di tenant lain DITERIMA (unik global tidak bekerja)';
   EXCEPTION WHEN unique_violation THEN
     RAISE NOTICE 'OK  S-11 domain sama di tenant lain ditolak';
@@ -193,8 +193,8 @@ BEGIN
 
   -- S-12: domain menunjuk storefront company lain harus DITOLAK (FK komposit).
   BEGIN
-    INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at)
-      VALUES ('01900000-0000-7000-8000-000000000602','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000b4','x.example.test','CUSTOM','ACTIVE',true, now());
+    INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain, domain_type, status, is_primary, activated_at, created_by)
+      VALUES ('01900000-0000-7000-8000-000000000602','01900000-0000-7000-8000-0000000000a1','01900000-0000-7000-8000-0000000000a2','01900000-0000-7000-8000-0000000000b4','x.example.test','CUSTOM','ACTIVE',true, now(), '01900000-0000-7000-8000-0000000000c1');
     RAISE EXCEPTION 'S-12 GAGAL: domain ke storefront company lain DITERIMA (FK komposit tidak bekerja)';
   EXCEPTION WHEN foreign_key_violation THEN
     RAISE NOTICE 'OK  S-12 domain ke storefront company lain ditolak';
