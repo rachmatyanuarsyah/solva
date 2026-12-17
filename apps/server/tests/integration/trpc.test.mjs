@@ -26,6 +26,7 @@
  *           tenantProcedure tetap jalan (T-03).
  *   RTR-13  Error tak terduga (database tak terjangkau) → 500 INTERNAL_ERROR
  *           tanpa detail teknis di badan respons.
+ */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
