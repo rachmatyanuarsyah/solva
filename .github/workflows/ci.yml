@@ -411,6 +411,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_grants'
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0001_tenancy_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -d solva_grants -f packages/db/tests/0001_grants.sql
 
       - name: Gate uji negatif (0001_negative.sql)
@@ -420,6 +421,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_negative'
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0001_tenancy_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -d solva_negative -f packages/db/tests/0001_negative.sql
 
       - name: Gate isolasi RLS (0001_rls.sql)
@@ -429,6 +431,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c 'CREATE DATABASE solva_rls'
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0001_tenancy_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
 
   # ---------------------------------------------------------------------------
@@ -510,6 +513,7 @@ jobs:
           # pada skema yang sebenarnya sudah benar.
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0002_r0_gate_isolation.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0006_catalog_pricing.sql
           DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
             node packages/db/scripts/schema-lint.mjs
 
@@ -531,6 +535,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0001_tenancy_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0002_r0_gate_isolation.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/tests/lint_violations.sql
 
           set +e
@@ -630,6 +635,7 @@ jobs:
           # append-only satu pengecualian sempit (DELETE PUBLISHED > 30 hari).
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0004_outbox_retention.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0005_created_by.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_test') THEN

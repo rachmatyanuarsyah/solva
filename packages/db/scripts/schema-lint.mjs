@@ -123,6 +123,20 @@ const CREATED_BY_REQUIRED = new Set([
   'roles',
   'role_permissions',
   'role_assignments',
+  // R1a-02 (docs/contracts/r1a/01-erd-katalog-pricing.md §5): master data
+  // katalog & pricing dibuat manusia → wajib created_by.
+  'uoms',
+  'categories',
+  'brands',
+  'products',
+  'product_categories',
+  'product_variants',
+  'skus',
+  'sku_barcodes',
+  'sku_uom_conversions',
+  'product_media',
+  'price_lists',
+  'price_list_items',
 ]);
 
 /**
@@ -147,6 +161,8 @@ const APPEND_ONLY_TABLES = new Set(['audit_logs', 'outbox_events', 'mfa_recovery
 
 /** Kolom uang: presisi wajib NUMERIC. */
 const MONEY_COLUMNS = new Set([
+  'price',
+  'base_price',
   'total_amount',
   'subtotal',
   'amount',
