@@ -49,7 +49,7 @@ Semua nilai uang dan quantity pada input/output adalah **string desimal** (ADR-0
 |---|---|---|---|---|
 | `pricing.priceList.list` / `.get` | `pricing.read` | `{ status?, channelId? }` / `{ priceListId }` | `PriceList[]` / `PriceListDetail` | |
 | `pricing.priceList.create` | `pricing.manage` | `{ name, channelId?, roundingRule?, idempotencyKey }` | `PriceList` (`DRAFT`) | `currency` selalu base currency company |
-| `pricing.priceList.setItems` | `pricing.manage` | `{ priceListId, items: [{ skuId, price, effectiveFrom, effectiveUntil? }], idempotencyKey }` | `{ upserted, closed }` | Pada list `DRAFT`: ganti bebas. Pada list `ACTIVE`: INV-P2 — item yang berlaku ditutup pada `effectiveFrom` baru, item baru disisipkan; tumpang tindih → `CONFLICT` |
+| `pricing.priceList.setItems` | `pricing.manage` | `{ priceListId, items: [{ skuId, price, effectiveFrom, effectiveUntil? }], idempotencyKey }` | `{ upserted, closed }` | List `DRAFT`: item dengan `(skuId, effectiveFrom)` sama diganti di tempat, selain itu disisipkan. List `ACTIVE` (INV-P2): `effectiveFrom` wajib ≥ waktu server (harga mundur ditolak `VALIDATION_FAILED`); `effectiveUntil` **ditolak** `VALIDATION_FAILED` sampai DEC-R1A-01 diputuskan; item yang berlaku pada saat itu ditutup, item baru disisipkan; mulai di waktu yang sama dengan item yang ada → `CONFLICT`. List `ARCHIVED` → `INVALID_STATE_TRANSITION`. Tumpang tindih → `CONFLICT` |
 | `pricing.priceList.activate` | `pricing.manage` | `{ priceListId, idempotencyKey }` | `PriceList` | INV-P1: list ACTIVE lama di slot yang sama → `ARCHIVED` dalam transaksi yang sama. Event `price_list.activated` |
 | `pricing.priceList.archive` | `pricing.manage` | `{ priceListId, idempotencyKey }` | `PriceList` | `DRAFT`/`ACTIVE` → `ARCHIVED` |
 | `pricing.resolve` | `pricing.read` | `{ skuIds[], channelId?, at? }` | `[{ skuId, price, source: 'CHANNEL'\|'DEFAULT'\|'SKU_BASE', priceListId?, priceListItemId? } \| { skuId, sellable: false, reason }]` | Untuk admin dan uji. Storefront/checkout memanggil application service yang sama, bukan procedure ini |
@@ -61,6 +61,7 @@ Fungsi murni di application service Pricing, dipanggil oleh checkout (S4) dan st
 ```text
 resolvePrice(skuId, channelId, at, qty = 1):
   sku := SKU company aktif; bila tidak ada / INACTIVE / deleted → NOT_SELLABLE('SKU_INACTIVE')
+  bila produk SKU bukan ACTIVE (DRAFT/ARCHIVED/deleted) → NOT_SELLABLE('PRODUCT_INACTIVE')
   untuk list di [price list ACTIVE channelId (bila ada), price list ACTIVE default]:
      item := item list untuk skuId dengan effective_from ≤ at < coalesce(effective_until, ∞)
              dan min_qty terbesar ≤ qty          -- R1a: min_qty selalu 1
@@ -70,6 +71,8 @@ resolvePrice(skuId, channelId, at, qty = 1):
 ```
 
 - `at` default waktu server; checkout **wajib** memakai satu `at` untuk seluruh order supaya semua line konsisten.
+- Price list dicari dari **company milik SKU**, bukan dari konteks; hasil sama di konteks company maupun tenant.
+- Semua waktu dari klien (`at`, `effectiveFrom`, `effectiveUntil`, `expectedUpdatedAt`) WAJIB ISO 8601 dengan zona waktu (`Z` atau `±hh:mm`); tanpa zona → `VALIDATION_FAILED`.
 - Harga dikembalikan apa adanya sesuai mode `tax.prices_include_tax` (3.1.7.3); pembulatan `rounding_rule` hanya dipakai kalkulator (R1b), bukan saat resolusi.
 - Customer-specific dan customer group (R2) disisipkan di depan daftar list kelak tanpa mengubah kontrak keluaran.
 - Snapshot ke order line (FR-042) adalah tanggung jawab slice S4: ia menyimpan `price`, `source`, `priceListId`, `priceListItemId`.
@@ -87,6 +90,8 @@ Envelope 7.7.1, ditulis ke outbox dalam transaksi yang sama dengan perubahan (AD
 
 ## 5. Error
 
+Urutan pemeriksaan mengikuti kontrak R0 `03` §2.1: konteks dan permission lebih dulu, baru validasi input. Pemanggil tanpa hak menerima `FORBIDDEN`, tidak pernah aturan field.
+
 Hanya kode yang sudah terdaftar (10.3 + ADR-0033): `NOT_FOUND`, `CONFLICT` (unique/versi/rentang bentrok), `VALIDATION_FAILED`, `INVALID_STATE_TRANSITION`, `FORBIDDEN`, `IDEMPOTENCY_CONFLICT`. Pelanggaran constraint database dipetakan: `23505` → `CONFLICT`, `23P01` → `CONFLICT`, `23514` → `VALIDATION_FAILED`, `23503` pada INSERT/UPDATE (referensi tidak ada atau milik company lain) → `NOT_FOUND` tanpa mengungkap keberadaan data company lain, `23503` pada DELETE (baris masih dirujuk) → `CONFLICT`.
 
 ## 6. Acceptance test aplikasi (R1a-03)
@@ -102,3 +107,10 @@ Hanya kode yang sudah terdaftar (10.3 + ADR-0033): `NOT_FOUND`, `CONFLICT` (uniq
 | AT-CAT-09 | Semua procedure: user company A tidak dapat membaca/mengubah katalog company B (`FORBIDDEN`/`NOT_FOUND`), termasuk dengan id yang diketahui |
 | AT-CAT-10 | Mutation dengan `idempotencyKey` sama tidak menggandakan produk/SKU/item; payload beda → `IDEMPOTENCY_CONFLICT` |
 | AT-CAT-11 | Mutation menulis tepat satu event outbox per perubahan, dalam transaksi yang sama |
+
+## 7. Keputusan terbuka slice 1
+
+| ID | Pertanyaan | Default sementara | Dampak |
+|---|---|---|---|
+| DEC-R1A-01 | Harga berbatas waktu (promo) pada price list ACTIVE: setelah batasnya, apakah harga reguler sebelumnya otomatis berlaku lagi? | Ditolak di list ACTIVE; promo dibuat di list DRAFT lalu diaktifkan | Tanpa keputusan, menutup harga reguler membuat SKU tanpa harga list setelah promo berakhir |
+| DEC-R1A-02 | Mengarsipkan price list ACTIVE mengubah harga di storefront tetapi tidak ada event dalam katalog §4 | Belum ada event; cache HTML (S2) tidak ter-invalidasi saat arsip | Usulan: tambah event `price_list.archived` sebelum slice S2 |
