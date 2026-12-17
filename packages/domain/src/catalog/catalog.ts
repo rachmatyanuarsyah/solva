@@ -415,9 +415,24 @@ function validateProductFields(fields: ProductFields, errors: FieldErrors): void
 
 export function listProducts(
   call: DomainCall,
-  input: { status?: Product['status']; categoryId?: string; cursor?: string; limit?: number } = {},
+  input: {
+    status?: Product['status'];
+    categoryId?: string;
+    search?: string;
+    cursor?: string;
+    limit?: number;
+  } = {},
 ): Promise<{ items: Product[]; nextCursor: string | null }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+  // Kontrak §2.1: `search` mencocokkan nama, slug, atau kode SKU (tanpa beda
+  // huruf besar). Karakter wildcard LIKE di-escape: masukan adalah teks biasa.
+  const search =
+    typeof input.search === 'string' && input.search.trim() !== ''
+      ? `%${input.search
+          .trim()
+          .slice(0, 100)
+          .replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+      : null;
   return runQuery(
     call,
     'catalog.read',
@@ -429,9 +444,12 @@ export function listProducts(
           AND ($2::uuid IS NULL OR primary_category_id = $2
                OR id IN (SELECT product_id FROM product_categories WHERE category_id = $2))
           AND ($3::uuid IS NULL OR id > $3)
+          AND ($5::text IS NULL OR name ILIKE $5 OR slug ILIKE $5
+               OR id IN (SELECT product_id FROM skus
+                          WHERE deleted_at IS NULL AND sku_code ILIKE $5))
         ORDER BY id
         LIMIT $4`,
-        [input.status ?? null, input.categoryId ?? null, input.cursor ?? null, limit + 1],
+        [input.status ?? null, input.categoryId ?? null, input.cursor ?? null, limit + 1, search],
       );
       const items = rows.slice(0, limit).map(toProduct);
       return {
