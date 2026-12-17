@@ -7,11 +7,15 @@
 --   * Semua tabel company-scoped: FK komposit (tenant_id, company_id, …) — ADR-008, L-3.
 --   * UNIQUE (tenant_id, company_id, id) di setiap tabel — L-7.
 --   * SKU unik per company (FR-035, OD-02); barcode unik per company bila diisi.
---   * Satu base UOM per SKU; konversi pembelian > 0 (FR-038).
+--   * Satu base UOM per SKU; konversi pembelian > 0 dan ≠ base UOM, ditegakkan FK +
+--     CHECK yang ikut berubah bila base UOM SKU diganti (FR-038).
+--   * Media dan varian wajib milik produk yang sama dengan SKU-nya.
 --   * Rentang efektif price_list_items tidak tumpang tindih — exclusion constraint (3.1.5.1).
 --   * Maksimal satu price list ACTIVE default (channel NULL) dan satu ACTIVE per channel.
 --   * Mata uang price list = 'IDR' (base currency v1, companies_currency_ck).
---   * RLS fail-closed (ADR-0029) + grant app_rw (B3).
+--   * RLS fail-closed (ADR-0029); WITH CHECK juga membatasi company bila konteks
+--     company di-set (lebih ketat dari pola 0001) + grant app_rw (B3).
+--   * Riwayat harga tidak dapat dihapus lewat CASCADE (INV-P2).
 --   * created_by uuid NOT NULL pada tabel daftar tertutup L-10 (perluasan R1a).
 --
 -- Forward-only, idempotent (IF NOT EXISTS / DROP … IF EXISTS sebelum CREATE).
@@ -145,6 +149,8 @@ CREATE TABLE IF NOT EXISTS product_categories (
   CONSTRAINT product_categories_category_fk FOREIGN KEY (tenant_id, company_id, category_id)
     REFERENCES categories (tenant_id, company_id, id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS product_categories_category_idx
+  ON product_categories (tenant_id, company_id, category_id);
 
 CREATE TABLE IF NOT EXISTS product_variants (
   id uuid PRIMARY KEY,
@@ -189,6 +195,9 @@ CREATE TABLE IF NOT EXISTS skus (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT skus_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
+  -- Target FK komposit: media milik produk yang sama; konversi mengikuti base UOM.
+  CONSTRAINT skus_product_id_uq UNIQUE (tenant_id, company_id, product_id, id),
+  CONSTRAINT skus_base_uom_uq UNIQUE (tenant_id, company_id, id, base_uom_id),
   CONSTRAINT skus_product_fk FOREIGN KEY (tenant_id, company_id, product_id)
     REFERENCES products (tenant_id, company_id, id),
   -- Varian wajib milik produk yang sama dengan SKU.
@@ -232,39 +241,23 @@ CREATE TABLE IF NOT EXISTS sku_uom_conversions (
   tenant_id uuid NOT NULL,
   company_id uuid NOT NULL,
   sku_id uuid NOT NULL,
+  -- Salinan base UOM SKU, dijaga FK ON UPDATE CASCADE: bila base UOM SKU diganti,
+  -- kolom ini ikut berubah dan CHECK di bawah menolak konversi ke base UOM sendiri.
+  base_uom_id uuid NOT NULL,
   uom_id uuid NOT NULL,
   conversion_to_base numeric(20, 6) NOT NULL,
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT sku_uom_conversions_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
-  CONSTRAINT sku_uom_conversions_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id)
-    REFERENCES skus (tenant_id, company_id, id) ON DELETE CASCADE,
+  CONSTRAINT sku_uom_conversions_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id, base_uom_id)
+    REFERENCES skus (tenant_id, company_id, id, base_uom_id) ON UPDATE CASCADE ON DELETE CASCADE,
   CONSTRAINT sku_uom_conversions_uom_fk FOREIGN KEY (tenant_id, company_id, uom_id)
     REFERENCES uoms (tenant_id, company_id, id),
   CONSTRAINT sku_uom_conversions_uq UNIQUE (tenant_id, company_id, sku_id, uom_id),
-  CONSTRAINT sku_uom_conversions_positive_ck CHECK (conversion_to_base > 0)
+  CONSTRAINT sku_uom_conversions_positive_ck CHECK (conversion_to_base > 0),
+  CONSTRAINT sku_uom_conversions_not_base_ck CHECK (uom_id <> base_uom_id)
 );
-
--- Base UOM tidak boleh didaftarkan ulang sebagai UOM konversi.
-CREATE OR REPLACE FUNCTION sku_uom_conversions_not_base() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM skus s
-     WHERE s.tenant_id = NEW.tenant_id AND s.company_id = NEW.company_id
-       AND s.id = NEW.sku_id AND s.base_uom_id = NEW.uom_id
-  ) THEN
-    RAISE EXCEPTION 'UOM konversi tidak boleh sama dengan base UOM SKU'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END;
-$$;
-DROP TRIGGER IF EXISTS sku_uom_conversions_not_base ON sku_uom_conversions;
-CREATE TRIGGER sku_uom_conversions_not_base
-  BEFORE INSERT OR UPDATE ON sku_uom_conversions
-  FOR EACH ROW EXECUTE FUNCTION sku_uom_conversions_not_base();
 
 -- Media produk. alt_text wajib (FR-133). Rendisi (WebP/AVIF) milik CMS
 -- (media_assets/media_renditions, slice CMS) dan dirujuk lewat object_key.
@@ -283,10 +276,13 @@ CREATE TABLE IF NOT EXISTS product_media (
   CONSTRAINT product_media_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   CONSTRAINT product_media_product_fk FOREIGN KEY (tenant_id, company_id, product_id)
     REFERENCES products (tenant_id, company_id, id) ON DELETE CASCADE,
-  CONSTRAINT product_media_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id)
-    REFERENCES skus (tenant_id, company_id, id) ON DELETE CASCADE,
+  -- SKU (bila diisi) wajib milik produk yang sama.
+  CONSTRAINT product_media_sku_fk FOREIGN KEY (tenant_id, company_id, product_id, sku_id)
+    REFERENCES skus (tenant_id, company_id, product_id, id) ON DELETE CASCADE,
   CONSTRAINT product_media_alt_ck CHECK (length(btrim(alt_text)) > 0)
 );
+CREATE INDEX IF NOT EXISTS product_media_product_idx
+  ON product_media (tenant_id, company_id, product_id, sort_order);
 
 -- ---------------------------------------------------------------------------
 -- Pricing
@@ -314,7 +310,8 @@ CREATE TABLE IF NOT EXISTS price_lists (
     rounding_rule IN ('NONE', 'CEIL_100', 'CEIL_500', 'CEIL_1000', 'CHARM_900')
   ),
   CONSTRAINT price_lists_status_ck CHECK (status IN ('DRAFT', 'ACTIVE', 'ARCHIVED')),
-  CONSTRAINT price_lists_activated_ck CHECK (status = 'DRAFT' OR activated_at IS NOT NULL)
+  -- DRAFT boleh langsung ARCHIVED tanpa pernah aktif; ACTIVE wajib punya activated_at.
+  CONSTRAINT price_lists_activated_ck CHECK (status <> 'ACTIVE' OR activated_at IS NOT NULL)
 );
 -- Maksimal satu price list ACTIVE default per company, dan satu ACTIVE per channel.
 CREATE UNIQUE INDEX IF NOT EXISTS price_lists_active_default_uq
@@ -337,7 +334,7 @@ CREATE TABLE IF NOT EXISTS price_list_items (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT price_list_items_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   CONSTRAINT price_list_items_list_fk FOREIGN KEY (tenant_id, company_id, price_list_id)
-    REFERENCES price_lists (tenant_id, company_id, id) ON DELETE CASCADE,
+    REFERENCES price_lists (tenant_id, company_id, id) ON DELETE RESTRICT,
   CONSTRAINT price_list_items_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id)
     REFERENCES skus (tenant_id, company_id, id),
   CONSTRAINT price_list_items_price_ck CHECK (price >= 0),
@@ -352,6 +349,8 @@ CREATE TABLE IF NOT EXISTS price_list_items (
 );
 CREATE INDEX IF NOT EXISTS price_list_items_lookup_idx
   ON price_list_items (tenant_id, company_id, price_list_id, sku_id, effective_from);
+CREATE INDEX IF NOT EXISTS price_list_items_sku_idx
+  ON price_list_items (tenant_id, company_id, sku_id);
 
 -- ---------------------------------------------------------------------------
 -- RLS (ADR-0029): pola company-scoped yang sama dengan 0001.
@@ -370,12 +369,24 @@ BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
     EXECUTE format(
-      'CREATE POLICY %I ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND (coalesce(nullif(current_setting(''app.company_id'', true), ''''), '''') = '''' OR company_id = nullif(current_setting(''app.company_id'', true), '''')::uuid)) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)',
+      'CREATE POLICY %I ON %I USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND (coalesce(nullif(current_setting(''app.company_id'', true), ''''), '''') = '''' OR company_id = nullif(current_setting(''app.company_id'', true), '''')::uuid)) WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid AND (coalesce(nullif(current_setting(''app.company_id'', true), ''''), '''') = '''' OR company_id = nullif(current_setting(''app.company_id'', true), '''')::uuid))',
       t || '_tenant_isolation', t
     );
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
       EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
     END IF;
   END LOOP;
+END;
+$$;
+
+-- INV-P2: riwayat harga append-or-close. app_rw tidak boleh menghapus item harga
+-- (perubahan = tutup effective_until + item baru). Price list DRAFT yang salah
+-- diarsipkan, bukan dihapus.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+    REVOKE DELETE ON TABLE public.price_list_items FROM app_rw;
+    REVOKE DELETE ON TABLE public.price_lists FROM app_rw;
+  END IF;
 END;
 $$;

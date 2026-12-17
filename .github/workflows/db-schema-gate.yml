@@ -101,7 +101,7 @@ jobs:
       - name: Gate DEF-04 scope modul (ADR-0042) — WAJIB 12/12
         run: node --test packages/db/tests/0003_module_scope_guard.test.mjs
 
-      - name: Gate katalog & pricing 0006 (R1a-02) — WAJIB 13/13
+      - name: Gate katalog & pricing 0006 (R1a-02) — WAJIB 20/20
         run: node --test packages/db/tests/0006_catalog_pricing.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1

@@ -693,6 +693,16 @@ jobs:
           set -eu
           pnpm --filter @solva/db test:retention
 
+      # R1a-02: katalog & pricing (migration 0006). Dijalankan di job wajib ini,
+      # bukan hanya di db-schema-gate (yang terbatas path packages/db/**), supaya
+      # perubahan di luar packages/db yang merusak constraint 0006 tetap tertangkap.
+      - name: Gate katalog & pricing 0006 (R1a-02) — WAJIB 20/20
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+        run: |
+          set -eu
+          pnpm --filter @solva/db test:catalog
+
   # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
   # required status check di GitHub Settings -> Branches. Ia hijau hanya bila
