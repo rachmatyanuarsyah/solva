@@ -36,6 +36,11 @@ export class TotpSecret {
     return new TotpSecret(base32Decode(encoded));
   }
 
+  /** Dari byte mentah hasil dekripsi penyimpanan (ADR-0044). Buffer disalin. */
+  static fromBytes(bytes: Buffer): TotpSecret {
+    return new TotpSecret(Buffer.from(bytes));
+  }
+
   /** Satu-satunya jalan keluar secret. Jangan diteruskan ke logger. */
   reveal(): Buffer {
     return Buffer.from(this.#bytes);

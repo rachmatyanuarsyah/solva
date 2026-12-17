@@ -89,8 +89,10 @@ jobs:
           # idempotensi 0005: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0005_created_by.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0006_catalog_pricing.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0007_auth_resolvers_totp.sql
           # idempotensi 0006: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0006_catalog_pricing.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0007_auth_resolvers_totp.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs

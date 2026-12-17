@@ -14,7 +14,7 @@
 /* global process */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   createInMemoryRateLimiter,
@@ -38,6 +38,7 @@ const AUTH_URL =
 
 let admin;
 let appPool;
+const TEST_MFA_KEY = randomBytes(32);
 let authPool;
 const createdTenants = [];
 
@@ -120,6 +121,8 @@ function authDeps(limiter = createInMemoryRateLimiter()) {
     authPool,
     appPool,
     rateLimiter: limiter,
+    // ADR-0044: kunci enkripsi secret TOTP — acak per proses uji, bukan secret.
+    mfaSecretKey: TEST_MFA_KEY,
     // Resolver membership untuk TEST saja: memakai koneksi admin supaya bisa
     // membaca lintas tenant. Di produksi port ini harus diisi implementasi
     // resmi (ketergantungan R0-11) — lihat MembershipResolutionUnavailableError.
@@ -236,12 +239,12 @@ describe('R0-09 — identity & session', () => {
     assert.equal(session.tenantId, provisioned.tenantId);
   });
 
-  it('resolusi session tanpa tenantId → error eksplisit (ketergantungan R0-11)', async () => {
+  // ADR-0044: resolusi session tanpa tenantId kini berjalan lewat fungsi
+  // SECURITY DEFINER `auth_find_session` (sebelumnya error eksplisit karena
+  // ketergantungan R0-11 belum ada). Token tak dikenal → null, bukan error.
+  it('resolusi session tanpa tenantId: token tak dikenal → null (ADR-0044)', async () => {
     const deps = authDeps();
-    await assert.rejects(
-      () => resolveSession(deps, 'token-apa-saja'),
-      (error) => error.code === 'SESSION_RESOLUTION_UNAVAILABLE',
-    );
+    assert.equal(await resolveSession(deps, 'token-apa-saja'), null);
   });
 
   it('user tanpa membership tidak mendapat session STAFF', async () => {

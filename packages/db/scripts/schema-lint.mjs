@@ -75,6 +75,9 @@ const NO_TENANT_ID_ALLOWED = new Map([
   ['platform_role_assignments', 'pemberian role platform; subjeknya user global, bukan tenant'],
   ['user_credentials', 'hash kredensial per user global; tidak boleh tenant-scoped'],
   ['mfa_recovery_codes', 'kode pemulihan per user global; tidak boleh tenant-scoped'],
+
+  // --- ADR-0044 ---
+  ['user_mfa_totp_secrets', 'secret TOTP terenkripsi per user global; tidak boleh tenant-scoped'],
 ]);
 
 /** Tabel tenant-scoped yang sah tidak punya company_id (bukan tabel transaksi). */
@@ -151,6 +154,7 @@ const CREATED_BY_EXEMPT = new Set([
   'sessions',
   'user_credentials',
   'mfa_recovery_codes',
+  'user_mfa_totp_secrets',
   'idempotency_records',
   'inbox_processed_events',
   'job_runs',

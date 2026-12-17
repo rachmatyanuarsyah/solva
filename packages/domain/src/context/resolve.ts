@@ -206,6 +206,12 @@ export async function resolveContext(
   const tenantId = session.tenantId;
   if (tenantId === null) throw forbidden(correlationId, 'Sesi tidak terikat tenant');
 
+  // ADR-0044: langkah 3–7 membaca tabel ber-RLS (membership, role). Tenant
+  // diambil dari baris session (server), BUKAN dari input klien, lalu dipasang
+  // sebagai SET LOCAL di transaksi pemanggil. WAJIB dipanggil di dalam BEGIN:
+  // di luar transaksi `is_local = true` tidak bertahan ke query berikutnya.
+  await tx.query('SELECT set_config($1, $2, true)', ['app.tenant_id', tenantId]);
+
   const tenantMembership = await repo.findTenantMembership(tx, tenantId, session.userId);
   if (tenantMembership === null || tenantMembership.status !== 'ACTIVE') {
     throw forbidden(correlationId, 'Bukan anggota aktif tenant ini');
@@ -311,6 +317,9 @@ export function hashSessionToken(token: string): string {
  */
 export function createSqlContextRepository(): ContextRepository {
   return {
+    // ADR-0044: `sessions` ber-RLS per tenant, sedangkan langkah 1 terjadi
+    // sebelum tenant diketahui. Fungsi SECURITY DEFINER read-only membaca satu
+    // baris berdasarkan hash token, tanpa kolom rahasia.
     async findSessionByTokenHash(tx, tokenHash) {
       const { rows } = await tx.query<{
         id: string;
@@ -325,8 +334,7 @@ export function createSqlContextRepository(): ContextRepository {
       }>(
         `SELECT id, user_id, audience, tenant_id, company_id, storefront_id,
                 mfa_satisfied, expires_at, revoked_at
-           FROM sessions
-          WHERE token_hash = $1`,
+           FROM auth_find_session($1)`,
         [tokenHash],
       );
       const row = rows[0];

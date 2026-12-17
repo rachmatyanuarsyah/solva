@@ -25,6 +25,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withTenantContext } from '@solva/db';
 import { AppError, unauthorized } from '@solva/shared';
 import { TotpSecret, buildOtpauthUri, verifyTotp } from './totp.js';
+import { confirmTotpSecret, loadStoredTotpSecret, storeTotpSecret } from './totp-store.js';
 import { enforceRateLimit } from './rate-limit.js';
 import type { RateLimiter } from './rate-limit.js';
 
@@ -94,6 +95,8 @@ export interface AuthDeps {
   readonly membershipResolver?: MembershipResolver;
   readonly rateLimiter: RateLimiter;
   readonly now?: () => number;
+  /** Kunci AES-256-GCM secret TOTP (`MFA_SECRET_KEY`, ADR-0044). */
+  readonly mfaSecretKey?: Buffer;
 }
 
 /** Hasil resolusi membership untuk keperluan pembentukan session. */
@@ -104,6 +107,25 @@ export interface ResolvedMembership {
 
 export interface MembershipResolver {
   resolvePrimaryMembership(userId: string): Promise<ResolvedMembership | null>;
+}
+
+/**
+ * Resolver membership nyata (ADR-0044): fungsi `SECURITY DEFINER`
+ * `auth_resolve_staff_memberships`, EXECUTE hanya untuk `app_auth`. Dipanggil
+ * setelah password terverifikasi; mengembalikan membership ACTIVE pertama
+ * (urut tenant) beserta company ACTIVE pertama, atau null.
+ */
+export function createSqlMembershipResolver(authPool: Pool): MembershipResolver {
+  return {
+    async resolvePrimaryMembership(userId) {
+      const { rows } = await authPool.query<{ tenant_id: string; company_id: string | null }>(
+        `SELECT tenant_id, company_id FROM auth_resolve_staff_memberships($1) LIMIT 1`,
+        [userId],
+      );
+      const row = rows[0];
+      return row === undefined ? null : { tenantId: row.tenant_id, companyId: row.company_id };
+    },
+  };
 }
 
 /**
@@ -354,10 +376,9 @@ function consumeChallenge(token: string): ChallengeRecord {
 /**
  * `auth.mfa.verify` — TOTP.
  *
- * ERD R0 tidak punya kolom/tabel untuk secret TOTP (lihat `TODO-DEF-41` di
- * `loadTotpSecret`). Karena itu jalur ini gagal TERTUTUP: tanpa secret, tidak
- * ada kode yang diterima. Jalur MFA yang benar-benar berfungsi di R0 adalah
- * `auth.mfa.useRecoveryCode`, yang tabelnya memang ada.
+ * Secret dibaca dari `user_mfa_totp_secrets` dan didekripsi dengan
+ * `deps.mfaSecretKey` (ADR-0044, menutup DEF-41). Tanpa secret tersimpan,
+ * tidak ada kode yang diterima; tanpa kunci, gagal dengan error eksplisit.
  */
 export async function verifyMfa(
   deps: AuthDeps,
@@ -368,10 +389,11 @@ export async function verifyMfa(
 
   const client = await deps.authPool.connect();
   try {
-    const secret = await loadTotpSecret(client, challenge.userId);
+    const secret = await loadStoredTotpSecret(client, deps.mfaSecretKey, challenge.userId);
     if (secret === null || !verifyTotp(secret, input.totpCode, Math.floor(Date.now() / 1000))) {
       throw unauthorized(input.correlationId);
     }
+    await confirmTotpSecret(client, challenge.userId);
     challenges.delete(hashToken(input.challengeToken));
     const session = await createSession(deps, {
       userId: challenge.userId,
@@ -382,19 +404,6 @@ export async function verifyMfa(
   } finally {
     client.release();
   }
-}
-
-/**
- * TODO-DEF-41 — ERD R0 tidak punya kolom/tabel untuk secret TOTP.
- * `users.mfa_enrolled_at` hanya menandai "sudah enrolment", bukan menyimpan
- * secret. Menambah tabel/kolom adalah perubahan skema (H4), jadi R0 TIDAK
- * mengarangnya. Fungsi ini mengembalikan `null` dan `auth.mfa.verify` gagal
- * tertutup (`UNAUTHORIZED`) — bukan menerima kode apa pun.
- *
- * Ini blocker nyata untuk MFA produksi dan harus diputuskan sebelum R1a.
- */
-async function loadTotpSecret(_client: PoolClient, _userId: string): Promise<TotpSecret | null> {
-  return null;
 }
 
 /**
@@ -432,6 +441,10 @@ export async function enrollMfa(
         [randomUUID(), input.userId, codeHash, batchId],
       );
     }
+    // Secret TOTP disimpan terenkripsi di transaksi yang sama (ADR-0044):
+    // enrolment tidak pernah meninggalkan recovery code tanpa secret, atau
+    // sebaliknya.
+    await storeTotpSecret(client, deps.mfaSecretKey, input.userId, secret);
     await client.query(`UPDATE users SET mfa_enrolled_at = now() WHERE id = $1`, [input.userId]);
     await client.query('COMMIT');
   } catch (error) {
@@ -641,7 +654,38 @@ export async function resolveSession(
   tenantId?: string,
 ): Promise<SessionRecord | null> {
   if (tenantId === undefined) {
-    throw new SessionResolutionUnavailableError();
+    // ADR-0044: hash token → session lewat fungsi SECURITY DEFINER read-only,
+    // sebelum tenant diketahui. Kolom rahasia tidak dikembalikan fungsi.
+    const { rows } = await deps.appPool.query<{
+      id: string;
+      user_id: string;
+      audience: SessionAudience;
+      tenant_id: string | null;
+      company_id: string | null;
+      storefront_id: string | null;
+      mfa_satisfied: boolean;
+      expires_at: Date;
+      revoked_at: Date | null;
+    }>(
+      `SELECT id, user_id, audience, tenant_id, company_id, storefront_id,
+              mfa_satisfied, expires_at, revoked_at
+         FROM auth_find_session($1)`,
+      [hashToken(token)],
+    );
+    const row = rows[0];
+    if (row === undefined || row.revoked_at !== null || row.expires_at.getTime() <= Date.now()) {
+      return null;
+    }
+    return {
+      id: row.id,
+      userId: row.user_id,
+      audience: row.audience,
+      tenantId: row.tenant_id,
+      companyId: row.company_id,
+      storefrontId: row.storefront_id,
+      mfaSatisfied: row.mfa_satisfied,
+      expiresAt: row.expires_at,
+    };
   }
 
   return withTenantContext(deps.appPool, { tenantId }, async (tx) => {
