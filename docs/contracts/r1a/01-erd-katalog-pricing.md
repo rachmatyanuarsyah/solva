@@ -18,7 +18,7 @@
 | `product_variants` | Varian produk (`option_values` JSON) | Company | — (status) | ya |
 | `skus` | Unit jual & stok: kode, base UOM, `track_inventory`, `base_price`, `tax_category`, berat/dimensi | Company | `deleted_at` | ya |
 | `sku_barcodes` | Barcode per SKU | Company | — | ya |
-| `sku_uom_conversions` | Konversi UOM pembelian default per SKU | Company | — | ya |
+| `sku_uom_conversions` | Konversi UOM pembelian default per SKU; menyimpan salinan `base_uom_id` SKU | Company | — | ya |
 | `product_media` | Media produk/SKU dengan `alt_text` wajib | Company | — | ya |
 | `price_lists` | Price list default (`channel_id` NULL) atau per channel | Company | — (status `ARCHIVED`) | ya |
 | `price_list_items` | Harga per SKU dengan rentang efektif | Company | — | ya |
@@ -36,10 +36,13 @@ Setiap tabel: `UNIQUE (tenant_id, company_id, id)` (L-7) dan FK komposit `(tenan
 | Slug produk/kategori/brand unik per company di antara baris aktif | Partial unique index `WHERE deleted_at IS NULL` |
 | Varian SKU milik produk yang sama | FK `(tenant_id, company_id, product_id, variant_id)` → `product_variants (tenant_id, company_id, product_id, id)` |
 | SKU memakai UOM company sendiri | FK komposit `skus_base_uom_fk` |
-| Konversi > 0 dan bukan base UOM | `CHECK (conversion_to_base > 0)` + trigger `sku_uom_conversions_not_base` |
+| Konversi > 0 dan bukan base UOM, termasuk saat base UOM SKU diganti | `CHECK (conversion_to_base > 0)`; kolom `base_uom_id` dijaga FK `(tenant_id, company_id, sku_id, base_uom_id)` → `skus (…, id, base_uom_id)` `ON UPDATE CASCADE` + `CHECK (uom_id <> base_uom_id)` |
+| Media yang menunjuk SKU: SKU milik produk yang sama | FK `(tenant_id, company_id, product_id, sku_id)` → `skus (tenant_id, company_id, product_id, id)` |
 | Price list default ACTIVE maks. satu per company | Partial unique `WHERE status='ACTIVE' AND channel_id IS NULL` |
 | Price list ACTIVE maks. satu per channel | Partial unique `WHERE status='ACTIVE' AND channel_id IS NOT NULL` |
 | Rentang efektif item tidak tumpang tindih per `(price_list_id, sku_id, min_qty)` | `EXCLUDE USING gist (… tstzrange(effective_from, effective_until, '[)') WITH &&)` — butuh `btree_gist` |
+| Price list `ACTIVE` wajib `activated_at`; `DRAFT` boleh langsung `ARCHIVED` | `CHECK (status <> 'ACTIVE' OR activated_at IS NOT NULL)` |
+| Riwayat harga tidak dapat dihapus (INV-P2) | `price_list_items → price_lists` `ON DELETE RESTRICT`; `app_rw` tanpa hak `DELETE` pada `price_lists` dan `price_list_items` |
 | Mata uang price list = base currency | `CHECK (currency = 'IDR')` — sama dengan `companies_currency_ck` |
 | Tier harga (`min_qty > 1`) belum ada di R1a | `CHECK (min_qty = 1)`; dilonggarkan migration R2 (FR-045) |
 | Harga ≥ 0 | `CHECK (price >= 0)`, `CHECK (base_price IS NULL OR base_price >= 0)` |
@@ -47,7 +50,9 @@ Setiap tabel: `UNIQUE (tenant_id, company_id, id)` (L-7) dan FK komposit `(tenan
 
 ## 3. RLS dan hak akses
 
-Pola company-scoped yang sama dengan migration `0001` (ADR-0029): `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `<tabel>_tenant_isolation` dengan `nullif(current_setting(...), '')`. `app_rw` mendapat `SELECT, INSERT, UPDATE, DELETE`. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
+Pola company-scoped migration `0001` (ADR-0029): `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `<tabel>_tenant_isolation` dengan `nullif(current_setting(...), '')`. **Lebih ketat dari `0001`:** `WITH CHECK` juga membatasi `company_id` bila konteks company di-set, sehingga konteks company A1 tidak dapat menulis baris company A2 dalam tenant yang sama. `app_rw` mendapat `SELECT, INSERT, UPDATE, DELETE`, kecuali `DELETE` pada `price_lists` dan `price_list_items`. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
+
+Celah yang sama pada tabel R0 (`WITH CHECK` hanya `tenant_id`) dicatat sebagai DEF-R1A-08, tidak diubah di slice ini.
 
 ## 4. Invariant yang ditegakkan aplikasi (bukan database)
 
@@ -57,7 +62,8 @@ Pola company-scoped yang sama dengan migration `0001` (ADR-0029): `ENABLE` + `FO
 | INV-C2 | `base_uom_id` tidak dapat diubah setelah SKU punya movement atau dipakai baris PO | Sama dengan INV-C1. |
 | INV-C3 | Perubahan slug produk/kategori membuat redirect 301 `AUTO_SLUG` (FR-131) dan event `product.slug_changed` | Tabel `redirects` milik slice S2 (CMS & SEO). Sampai S2, perubahan slug produk yang `ACTIVE` **ditolak** `INVALID_STATE_TRANSITION`. |
 | INV-C4 | Produk `ACTIVE` wajib punya minimal satu SKU `ACTIVE` | Lintas baris; diperiksa saat aktivasi. |
-| INV-P1 | Aktivasi price list: semua item valid; status `DRAFT → ACTIVE` menyetel `activated_at`; price list ACTIVE lama di slot yang sama otomatis `ARCHIVED` dalam transaksi yang sama | Butuh dua baris dalam satu transaksi. |
+| INV-C5 | Pohon kategori tanpa siklus (A→B→A ditolak `VALIDATION_FAILED`) | Database hanya menolak induk = diri sendiri; deteksi siklus butuh penelusuran pohon. |
+| INV-P1 | Aktivasi price list: semua item valid; status `DRAFT → ACTIVE` menyetel `activated_at`; price list ACTIVE lama di slot yang sama di-`ARCHIVED` **lebih dulu**, lalu list baru diaktifkan, dalam satu transaksi (partial unique index diperiksa seketika) | Butuh dua baris dalam satu transaksi. |
 | INV-P2 | Item price list `ACTIVE` tidak diedit di tempat: perubahan harga = tutup item lama (`effective_until`) + item baru | Riwayat harga harus utuh untuk audit dan snapshot. |
 
 ## 5. Perluasan L-10
@@ -85,11 +91,15 @@ ID baru, tidak memakai ulang ID mana pun. Berkas: `packages/db/tests/0006_catalo
 | AT-CAT-01 | SKU ganda dalam satu company ditolak; kode sama di company/tenant lain diterima |
 | AT-CAT-02 | SKU yang menunjuk produk atau UOM company/tenant lain ditolak FK komposit |
 | AT-CAT-03 | Varian milik produk lain ditolak |
-| AT-CAT-04 | Konversi ≤ 0 dan konversi ke base UOM ditolak; konversi valid diterima |
+| AT-CAT-04 | Konversi ≤ 0, konversi ke base UOM, dan `base_uom_id` palsu ditolak; konversi valid diterima |
 | AT-CAT-05 | Barcode ganda per company ditolak; `alt_text` kosong ditolak |
-| AT-CAT-06 | RLS: konteks tenant A tidak melihat/menulis data tenant B; tanpa konteks, nol baris |
+| AT-CAT-06 | RLS di 12 tabel: konteks tenant A tidak melihat/menulis tenant B; konteks company A1 tidak melihat/menulis company A2; tanpa konteks, nol baris |
+| AT-CAT-12 | Mengganti base UOM SKU ke UOM yang sudah jadi konversinya ditolak; ke UOM lain diterima dan konversi ikut |
+| AT-CAT-13 | Media dengan SKU milik produk lain ditolak |
 | AT-PRC-01 | Rentang efektif tumpang tindih ditolak; rentang bersambung `[)` diterima |
 | AT-PRC-02 | Satu ACTIVE default per company, satu ACTIVE per channel; DRAFT tidak dibatasi |
 | AT-PRC-03 | Harga negatif dan `min_qty ≠ 1` ditolak |
+| AT-PRC-08 | Price list `DRAFT` boleh langsung `ARCHIVED`; `ACTIVE` tanpa `activated_at` ditolak |
+| AT-PRC-09 | `app_rw` tidak dapat menghapus item harga maupun price list |
 
 Acceptance tingkat aplikasi (resolusi harga, INV-C*/INV-P*) ada di [`02-kontrak-trpc-katalog-pricing.md`](02-kontrak-trpc-katalog-pricing.md) §6.

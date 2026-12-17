@@ -27,7 +27,7 @@ Tenant dan company diambil dari konteks server (3.1.2.2); input tidak memuat `te
 |---|---|---|---|---|
 | `catalog.uom.list` | `catalog.read` | `{ status? }` | `Uom[]` | |
 | `catalog.uom.create` | `catalog.manage` | `{ code, name, idempotencyKey }` | `Uom` | `code` `^[A-Z0-9_]{1,16}$` |
-| `catalog.category.list` / `.create` / `.update` / `.delete` | read / manage | `{ name, slug?, parentId?, sortOrder? }` | `Category` | Slug dibuat dari nama bila kosong; delete = `deleted_at`, ditolak `CONFLICT` bila masih kategori utama produk aktif |
+| `catalog.category.list` / `.create` / `.update` / `.delete` | read / manage | `{ name, slug?, parentId?, sortOrder? }` | `Category` | Slug dibuat dari nama bila kosong; `parentId` yang membuat siklus ditolak `VALIDATION_FAILED` (INV-C5); delete = `deleted_at`, ditolak `CONFLICT` bila masih kategori utama produk aktif |
 | `catalog.brand.list` / `.create` / `.update` / `.delete` | read / manage | `{ name, slug? }` | `Brand` | |
 | `catalog.product.list` | `catalog.read` | `{ status?, categoryId?, search?, cursor?, limit? }` | `{ items, nextCursor }` | Paginasi cursor |
 | `catalog.product.get` | `catalog.read` | `{ productId }` | `ProductDetail` (varian, SKU, media, kategori) | |
@@ -87,7 +87,7 @@ Envelope 7.7.1, ditulis ke outbox dalam transaksi yang sama dengan perubahan (AD
 
 ## 5. Error
 
-Hanya kode yang sudah terdaftar (10.3 + ADR-0033): `NOT_FOUND`, `CONFLICT` (unique/versi/rentang bentrok), `VALIDATION_FAILED`, `INVALID_STATE_TRANSITION`, `FORBIDDEN`, `IDEMPOTENCY_CONFLICT`. Pelanggaran constraint database dipetakan: `23505` → `CONFLICT`, `23P01` → `CONFLICT`, `23514` → `VALIDATION_FAILED`, `23503` → `NOT_FOUND` (tanpa mengungkap keberadaan data company lain).
+Hanya kode yang sudah terdaftar (10.3 + ADR-0033): `NOT_FOUND`, `CONFLICT` (unique/versi/rentang bentrok), `VALIDATION_FAILED`, `INVALID_STATE_TRANSITION`, `FORBIDDEN`, `IDEMPOTENCY_CONFLICT`. Pelanggaran constraint database dipetakan: `23505` → `CONFLICT`, `23P01` → `CONFLICT`, `23514` → `VALIDATION_FAILED`, `23503` pada INSERT/UPDATE (referensi tidak ada atau milik company lain) → `NOT_FOUND` tanpa mengungkap keberadaan data company lain, `23503` pada DELETE (baris masih dirujuk) → `CONFLICT`.
 
 ## 6. Acceptance test aplikasi (R1a-03)
 
