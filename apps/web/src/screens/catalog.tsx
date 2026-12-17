@@ -13,7 +13,7 @@
  * State per bagian: loading, kosong, error, tanpa izin, dan aksi nonaktif
  * selama request berjalan.
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { R1A_PROCEDURES } from '../lib/contracts-r1a.js';
 import type {
@@ -36,6 +36,7 @@ import {
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { useCompanyTimeZone } from '../lib/company.js';
 import { isApiError, isPermissionError } from '../lib/errors.js';
 import { AsyncBoundary, Badge, Banner, PermissionState, Spinner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
@@ -48,14 +49,10 @@ const STATUS_TONE: Record<ProductStatus, 'neutral' | 'success' | 'warning'> = {
   ARCHIVED: 'warning',
 };
 
-function useCompanyTimeZone(): string {
-  const { me } = useSession();
-  return me?.companies.find((c) => c.id === me.activeCompanyId)?.timezone ?? 'Asia/Jakarta';
-}
-
 export function CatalogScreen(): JSX.Element {
   const { hasPermission, me } = useSession();
   const [tab, setTab] = useState<Tab>('products');
+  const timeZone = useCompanyTimeZone();
 
   if (!hasPermission('catalog.read')) {
     return <PermissionState />;
@@ -64,6 +61,14 @@ export function CatalogScreen(): JSX.Element {
     return (
       <Banner tone="warning" title="Belum ada company aktif">
         <p>Pilih company di dashboard. Katalog dikelola per company.</p>
+      </Banner>
+    );
+  }
+
+  if (timeZone === null) {
+    return (
+      <Banner tone="danger" title="Zona waktu company tidak diketahui">
+        <p>Waktu tidak dapat ditampilkan atau disimpan dengan benar. Muat ulang halaman.</p>
       </Banner>
     );
   }
@@ -89,6 +94,8 @@ export function CatalogScreen(): JSX.Element {
             key={key}
             type="button"
             role="tab"
+            id={`catalog-tab-${key}`}
+            aria-controls="catalog-tabpanel"
             aria-selected={tab === key}
             className={tab === key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
             onClick={() => setTab(key)}
@@ -97,7 +104,9 @@ export function CatalogScreen(): JSX.Element {
           </button>
         ))}
       </div>
-      {tab === 'products' ? <ProductsTab /> : <MasterTab />}
+      <div role="tabpanel" id="catalog-tabpanel" aria-labelledby={`catalog-tab-${tab}`}>
+        {tab === 'products' ? <ProductsTab /> : <MasterTab />}
+      </div>
     </div>
   );
 }
@@ -159,7 +168,7 @@ function ProductListCard({
   readonly onCreate: () => void;
   readonly onSelect: (id: string) => void;
 }): JSX.Element {
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const [status, setStatus] = useState<ProductStatus | ''>('');
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
@@ -180,7 +189,10 @@ function ProductListCard({
   const items = useMemo(() => [...(first.data?.items ?? []), ...pages], [first.data, pages]);
   const nextCursor = pages.length > 0 ? cursor : (first.data?.nextCursor ?? null);
 
+  // Generasi paginasi: jawaban "Muat lagi" dari filter lama diabaikan.
+  const generation = useRef(0);
   const resetPaging = (): void => {
+    generation.current += 1;
     setPages([]);
     setCursor(null);
     setMoreError(null);
@@ -188,6 +200,7 @@ function ProductListCard({
 
   const loadMore = async (): Promise<void> => {
     if (nextCursor === null) return;
+    const gen = generation.current;
     setLoadingMore(true);
     setMoreError(null);
     try {
@@ -195,10 +208,11 @@ function ProductListCard({
         ...filter,
         cursor: nextCursor,
       });
+      if (gen !== generation.current) return;
       setPages((prev) => [...prev, ...page.items]);
       setCursor(page.nextCursor);
     } catch (error) {
-      setMoreError(error);
+      if (gen === generation.current) setMoreError(error);
     } finally {
       setLoadingMore(false);
     }
@@ -488,7 +502,7 @@ function ProductDetailCard({
   readonly canManage: boolean;
   readonly onBack: () => void;
 }): JSX.Element {
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const product = useQueryProcedure<ProductDetail>(R1A_PROCEDURES.productGet, { productId });
   const uoms = useQueryProcedure<Uom[]>(R1A_PROCEDURES.uomList, {});
   const [confirm, setConfirm] = useState<'activate' | 'archive' | null>(null);
@@ -716,7 +730,9 @@ function CreateSkuForm({
     event.preventDefault();
     const price = basePrice.trim() === '' ? null : parseRupiahInput(basePrice);
     if (basePrice.trim() !== '' && price === null) {
-      setLocalError('Harga dasar tidak sah. Contoh: 15000 atau 15.000,50');
+      setLocalError(
+        'Harga dasar tidak sah. Titik = ribuan, koma = desimal. Contoh: 15000, 15.000 atau 15.000,50',
+      );
       return;
     }
     const codes = barcodes

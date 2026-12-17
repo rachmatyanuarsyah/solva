@@ -3,7 +3,8 @@
  * `VALIDATION_FAILED.details.fieldErrors`, banner error non-field, dan bilah
  * konfirmasi untuk aksi yang mengubah status (ringkasan dampak, §14.1).
  */
-import type { ReactNode } from 'react';
+import { Children, cloneElement, isValidElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { describeError, fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { Banner, Spinner } from './states.js';
 
@@ -12,28 +13,51 @@ export function Field({
   label,
   error,
   hint,
+  name,
   children,
 }: {
   readonly id: string;
   readonly label: string;
   readonly error?: unknown;
   readonly hint?: string;
+  /** Kunci di `fieldErrors`; default = bagian id setelah tanda hubung terakhir. */
+  readonly name?: string;
   readonly children: ReactNode;
 }): JSX.Element {
-  const messages =
-    error === undefined ? [] : (fieldErrorsOf(error)[id.split('-').pop() ?? ''] ?? []);
+  const key = name ?? id.split('-').pop() ?? '';
+  const messages = error === undefined ? [] : (fieldErrorsOf(error)[key] ?? []);
+  const hintId = hint === undefined ? undefined : `${id}-hint`;
+  const errorId = messages.length === 0 ? undefined : `${id}-error`;
+  const describedBy = [hintId, errorId].filter((x) => x !== undefined).join(' ');
+  // Kontrol tunggal mendapat aria-describedby/aria-invalid supaya pembaca layar
+  // mengumumkan petunjuk dan pesan error.
+  const control =
+    Children.count(children) === 1 && isValidElement(children)
+      ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+          ...(describedBy === '' ? {} : { 'aria-describedby': describedBy }),
+          ...(messages.length > 0 ? { 'aria-invalid': true } : {}),
+        })
+      : children;
   return (
     <div className="field">
       <label className="label" htmlFor={id}>
         {label}
       </label>
-      {children}
-      {hint !== undefined && <p className="hint">{hint}</p>}
-      {messages.map((message) => (
-        <p className="field-error" key={message}>
-          {message}
+      {control}
+      {hintId !== undefined && (
+        <p className="hint" id={hintId}>
+          {hint}
         </p>
-      ))}
+      )}
+      {errorId !== undefined && (
+        <div id={errorId}>
+          {messages.map((message) => (
+            <p className="field-error" key={message}>
+              {message}
+            </p>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -103,6 +127,7 @@ export function ConfirmBar({
   confirmLabel,
   pendingLabel,
   pending,
+  confirmDisabled = false,
   error,
   tone = 'primary',
   onConfirm,
@@ -113,6 +138,7 @@ export function ConfirmBar({
   readonly confirmLabel: string;
   readonly pendingLabel: string;
   readonly pending: boolean;
+  readonly confirmDisabled?: boolean;
   readonly error: unknown;
   readonly tone?: 'primary' | 'danger';
   readonly onConfirm: () => void;
@@ -129,7 +155,12 @@ export function ConfirmBar({
       </Banner>
       <FormError error={error} fields={[]} />
       <div className="row">
-        <button type="button" className={`btn btn-${tone}`} disabled={pending} onClick={onConfirm}>
+        <button
+          type="button"
+          className={`btn btn-${tone}`}
+          disabled={pending || confirmDisabled}
+          onClick={onConfirm}
+        >
           {pending ? <Spinner /> : null}
           {pending ? pendingLabel : confirmLabel}
         </button>

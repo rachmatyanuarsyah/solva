@@ -96,7 +96,9 @@ export function zonedLocalToIso(local: string, timeZone: string): string | null 
   let utc = wall - offsetMinutes(wall, timeZone) * 60_000;
   // Satu koreksi untuk jam di sekitar pergantian offset.
   utc = wall - offsetMinutes(utc, timeZone) * 60_000;
-  return new Date(utc).toISOString();
+  const iso = new Date(utc).toISOString();
+  // Jam dinding yang tidak ada / ganda (pergantian DST) → tolak, jangan digeser diam-diam.
+  return isoToZonedLocal(iso, timeZone) === local ? iso : null;
 }
 
 /** ISO → nilai `datetime-local` di zona waktu company. */
@@ -106,7 +108,16 @@ export function isoToZonedLocal(iso: string, timeZone: string): string {
   return local.toISOString().slice(0, 16);
 }
 
-/** Kunci idempotency per percobaan submit (kontrak api §10.4). */
+/**
+ * Kunci idempotency per niat submit (kontrak api §10.4). `randomUUID` hanya
+ * ada di secure context; host admin HTTP non-localhost memakai UUID v4 dari
+ * `getRandomValues` (tersedia di semua konteks).
+ */
 export function newIdempotencyKey(): string {
-  return crypto.randomUUID();
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

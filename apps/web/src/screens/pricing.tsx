@@ -40,6 +40,7 @@ import {
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner, PermissionState } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { SkuPicker } from '../components/sku-picker.js';
@@ -49,11 +50,6 @@ const STATUS_TONE: Record<PriceListStatus, 'neutral' | 'success' | 'warning'> = 
   ACTIVE: 'success',
   ARCHIVED: 'warning',
 };
-
-function useCompanyTimeZone(): string {
-  const { me } = useSession();
-  return me?.companies.find((c) => c.id === me.activeCompanyId)?.timezone ?? 'Asia/Jakarta';
-}
 
 function slotLabel(list: Pick<PriceList, 'channelId'>): string {
   return list.channelId === null ? 'Default' : `Channel ${list.channelId.slice(0, 8)}`;
@@ -87,6 +83,7 @@ export function PricingScreen(): JSX.Element {
   const { hasPermission, me } = useSession();
   const [selected, setSelected] = useState<string | null>(null);
   const skuLabels = useSkuLabels();
+  const timeZone = useCompanyTimeZone();
 
   if (!hasPermission('pricing.read')) {
     return <PermissionState />;
@@ -95,6 +92,14 @@ export function PricingScreen(): JSX.Element {
     return (
       <Banner tone="warning" title="Belum ada company aktif">
         <p>Pilih company di dashboard. Price list dikelola per company.</p>
+      </Banner>
+    );
+  }
+
+  if (timeZone === null) {
+    return (
+      <Banner tone="danger" title="Zona waktu company tidak diketahui">
+        <p>Waktu tidak dapat ditampilkan atau disimpan dengan benar. Muat ulang halaman.</p>
       </Banner>
     );
   }
@@ -128,7 +133,7 @@ export function PricingScreen(): JSX.Element {
 function PriceListsCard({ onSelect }: { readonly onSelect: (id: string) => void }): JSX.Element {
   const { hasPermission } = useSession();
   const canManage = hasPermission('pricing.manage');
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const [status, setStatus] = useState<PriceListStatus | ''>('');
   const lists = useQueryProcedure<PriceList[]>(
     R1A_PROCEDURES.priceListList,
@@ -316,7 +321,7 @@ function PriceListDetailCard({
 }): JSX.Element {
   const { hasPermission } = useSession();
   const canManage = hasPermission('pricing.manage');
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const detail = useQueryProcedure<PriceListDetail>(R1A_PROCEDURES.priceListGet, { priceListId });
   const activeLists = useQueryProcedure<PriceList[]>(R1A_PROCEDURES.priceListList, {
     status: 'ACTIVE',
@@ -414,16 +419,19 @@ function PriceListDetailCard({
                   title="Aktifkan price list?"
                   impact={[
                     `Harga di list ini berlaku untuk slot ${slotLabel(list)} mulai sekarang.`,
-                    activeLists.loading
-                      ? 'Memeriksa list ACTIVE lain di slot yang sama…'
-                      : displaced.length === 0
-                        ? 'Tidak ada list ACTIVE lain di slot ini.'
-                        : `List ACTIVE "${displaced.map((d) => d.name).join('", "')}" akan DIARSIPKAN dalam transaksi yang sama (INV-P1).`,
+                    activeLists.error !== null
+                      ? 'GAGAL memeriksa list ACTIVE lain di slot ini — dampak tidak diketahui. Muat ulang sebelum mengaktifkan.'
+                      : activeLists.loading
+                        ? 'Memeriksa list ACTIVE lain di slot yang sama…'
+                        : displaced.length === 0
+                          ? 'Tidak ada list ACTIVE lain di slot ini.'
+                          : `List ACTIVE "${displaced.map((d) => d.name).join('", "')}" akan DIARSIPKAN dalam transaksi yang sama (INV-P1).`,
                     `${String(list.items.length)} item harga.`,
                   ]}
                   confirmLabel="Ya, aktifkan"
                   pendingLabel="Mengaktifkan…"
                   pending={activate.pending}
+                  confirmDisabled={activeLists.loading || activeLists.error !== null}
                   error={activate.error}
                   onConfirm={() => void runStatus('activate')}
                   onCancel={() => (activate.clearError(), setConfirm(null))}
@@ -535,7 +543,7 @@ function SetItemForm({
   readonly rememberSkus: (skus: readonly Sku[]) => void;
   readonly onSaved: () => void;
 }): JSX.Element {
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const isActive = list.status === 'ACTIVE';
   const mutation = useMutationProcedure<
     Record<string, unknown>,
@@ -563,7 +571,9 @@ function SetItemForm({
     event.preventDefault();
     const amount = parseRupiahInput(price);
     if (amount === null) {
-      setLocalError('Harga tidak sah. Contoh: 15000 atau 15.000,50');
+      setLocalError(
+        'Harga tidak sah. Titik = ribuan, koma = desimal. Contoh: 15000, 15.000 atau 15.000,50',
+      );
       return;
     }
     const effectiveFrom = zonedLocalToIso(from, tz);
@@ -616,54 +626,65 @@ function SetItemForm({
           </p>
         </Banner>
       )}
-      <SkuPicker idPrefix="item" value={sku} onChange={edit(setSku)} onSkusLoaded={rememberSkus} />
-      <div className="grid-2">
-        <Field
-          id="item-price"
-          label={`Harga (${list.currency})`}
-          hint="Contoh: 15.000"
-          error={mutation.error}
-        >
-          <input
+      <fieldset
+        disabled={mutation.pending}
+        className="stack"
+        style={{ border: 0, padding: 0, margin: 0 }}
+      >
+        <SkuPicker
+          idPrefix="item"
+          value={sku}
+          onChange={edit(setSku)}
+          onSkusLoaded={rememberSkus}
+        />
+        <div className="grid-2">
+          <Field
             id="item-price"
-            className="input"
-            inputMode="decimal"
-            value={price}
-            onChange={(e) => edit(setPrice)(e.target.value)}
-          />
-        </Field>
-        <Field
-          id="item-effectiveFrom"
-          label="Berlaku mulai"
-          hint={`Zona waktu ${tz}`}
-          error={mutation.error}
-        >
-          <input
+            label={`Harga (${list.currency})`}
+            hint="Contoh: 15.000"
+            error={mutation.error}
+          >
+            <input
+              id="item-price"
+              className="input"
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => edit(setPrice)(e.target.value)}
+            />
+          </Field>
+          <Field
             id="item-effectiveFrom"
-            type="datetime-local"
-            className="input"
-            value={from}
-            onChange={(e) => edit(setFrom)(e.target.value)}
-          />
-        </Field>
-        <Field
-          id="item-effectiveUntil"
-          label="Berlaku sampai (opsional)"
-          hint={
-            isActive ? 'Tidak tersedia untuk list ACTIVE (DEC-R1A-01).' : 'Kosong = tanpa batas.'
-          }
-          error={mutation.error}
-        >
-          <input
+            label="Berlaku mulai"
+            hint={`Zona waktu ${tz}`}
+            error={mutation.error}
+          >
+            <input
+              id="item-effectiveFrom"
+              type="datetime-local"
+              className="input"
+              value={from}
+              onChange={(e) => edit(setFrom)(e.target.value)}
+            />
+          </Field>
+          <Field
             id="item-effectiveUntil"
-            type="datetime-local"
-            className="input"
-            value={until}
-            disabled={isActive}
-            onChange={(e) => edit(setUntil)(e.target.value)}
-          />
-        </Field>
-      </div>
+            label="Berlaku sampai (opsional)"
+            hint={
+              isActive ? 'Tidak tersedia untuk list ACTIVE (DEC-R1A-01).' : 'Kosong = tanpa batas.'
+            }
+            error={mutation.error}
+          >
+            <input
+              id="item-effectiveUntil"
+              type="datetime-local"
+              className="input"
+              value={until}
+              disabled={isActive}
+              onChange={(e) => edit(setUntil)(e.target.value)}
+            />
+          </Field>
+        </div>
+      </fieldset>
       {localError !== null && <p className="field-error">{localError}</p>}
       {saved !== null && (
         <p className="small" role="status">
@@ -691,7 +712,7 @@ function ResolveCard({
 }: {
   readonly rememberSkus: (skus: readonly Sku[]) => void;
 }): JSX.Element {
-  const tz = useCompanyTimeZone();
+  const tz = useCompanyTimeZone() ?? 'UTC';
   const [sku, setSku] = useState<Sku | null>(null);
   const [at, setAt] = useState('');
   const [query, setQuery] = useState<{ skuIds: string[]; at?: string } | null>(null);

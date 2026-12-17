@@ -451,6 +451,17 @@ describe('Katalog', () => {
       false,
       '% harus dicocokkan sebagai teks, bukan wildcard',
     );
+    const underscore = await listProducts(c, { search: '_', limit: 200 });
+    assert.equal(
+      underscore.items.some((p) => p.id === product.id),
+      false,
+      '_ harus dicocokkan sebagai teks, bukan wildcard',
+    );
+    const bySlug = await listProducts(c, { search: `produk-cari-${tag}`, limit: 200 });
+    assert.ok(
+      bySlug.items.some((p) => p.id === product.id),
+      'cocok lewat slug',
+    );
   });
 
   it('Konversi UOM: base UOM ditolak, valid tersimpan; brand dibuat', async () => {

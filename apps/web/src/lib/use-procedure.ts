@@ -20,34 +20,48 @@ export interface QueryState<T> {
 }
 
 export function useQueryProcedure<T>(path: string, input: unknown, enabled = true): QueryState<T> {
-  const [state, setState] = useState<{ loading: boolean; error: unknown; data: T | null }>({
-    loading: enabled,
+  const key = `${path}:${JSON.stringify(input ?? {})}`;
+  // `key` disimpan bersama data: data milik input lain TIDAK pernah dikembalikan
+  // (mis. SKU produk A saat produk B sedang dimuat). Muat ulang dengan input
+  // yang sama mempertahankan data lama sampai jawaban baru tiba.
+  const [state, setState] = useState<{ key: string; error: unknown; data: T | null }>({
+    key: '',
     error: null,
     data: null,
   });
+  const [inflightKey, setInflightKey] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-  const serialized = JSON.stringify(input ?? {});
 
   useEffect(() => {
     if (!enabled) {
-      setState({ loading: false, error: null, data: null });
+      setInflightKey(null);
       return undefined;
     }
     const controller = new AbortController();
-    setState((prev) => ({ ...prev, loading: true, error: null }));
-    callProcedure<T>(path, JSON.parse(serialized) as unknown, { signal: controller.signal })
+    setInflightKey(key);
+    callProcedure<T>(path, input ?? {}, { signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted) setState({ loading: false, error: null, data });
+        if (controller.signal.aborted) return;
+        setState({ key, error: null, data });
+        setInflightKey(null);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setState({ loading: false, error, data: null });
+        setState({ key, error, data: null });
+        setInflightKey(null);
       });
     return () => controller.abort();
-  }, [path, serialized, enabled, nonce]);
+    // `input` tercakup oleh `key` (serialisasi); objek baru dengan isi sama tidak memicu ulang.
+  }, [key, enabled, nonce]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { ...state, reload };
+  const current = enabled && state.key === key;
+  return {
+    loading: enabled && (inflightKey === key || !current),
+    error: current ? state.error : null,
+    data: current ? state.data : null,
+    reload,
+  };
 }
 
 export interface MutationState<TInput, TResult> {
@@ -64,7 +78,8 @@ export function useMutationProcedure<TInput, TResult>(
 ): MutationState<TInput, TResult> {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const keyRef = useRef<string>(newIdempotencyKey());
+  const keyRef = useRef<string | null>(null);
+  if (keyRef.current === null) keyRef.current = newIdempotencyKey();
   const inflight = useRef(false);
 
   const run = useCallback(
@@ -77,7 +92,7 @@ export function useMutationProcedure<TInput, TResult>(
         const result = await callProcedure<TResult>(
           path,
           input,
-          options.idempotent ? { idempotencyKey: keyRef.current } : {},
+          options.idempotent ? { idempotencyKey: keyRef.current ?? newIdempotencyKey() } : {},
         );
         keyRef.current = newIdempotencyKey();
         return result;
