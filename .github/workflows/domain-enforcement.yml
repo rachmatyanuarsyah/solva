@@ -86,6 +86,12 @@ jobs:
       - name: Unit penegakan (konteks + ADR-0032) — WAJIB 27/27
         run: pnpm --filter @solva/domain test:unit
 
+      # P-01 membandingkan database dengan katalog hasil generate; tautan
+      # katalog → matriks (05-matriks-permission.md) hanya sah bila berkas
+      # hasil generate tidak menyimpang dari matriks.
+      - name: Katalog permission sinkron dengan matriks
+        run: node scripts/gen-permission-catalog.mjs --check
+
   integration-enforcement:
     name: integration-enforcement
     runs-on: ubuntu-latest
