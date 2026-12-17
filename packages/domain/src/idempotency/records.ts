@@ -47,6 +47,13 @@ export interface IdempotencyRecord {
 
 export interface IdempotencyClaim {
   readonly tenantId: string;
+  /**
+   * Company konteks pemanggil (companyProcedure). WAJIB diisi bila
+   * `app.company_id` di-set: policy RLS company-scoped menyembunyikan baris
+   * ber-`company_id` NULL dari konteks company, sehingga `INSERT … RETURNING`
+   * gagal 42501. Ditemukan R1a-03 — R0 hanya memakai konteks tenant.
+   */
+  readonly companyId?: string | null;
   readonly operation: string;
   readonly idempotencyKey: string;
   readonly requestHash: string;
@@ -84,11 +91,18 @@ export async function claimIdempotencyKey(
 
   const inserted = await tx.query<{ id: string }>(
     `INSERT INTO idempotency_records
-       (id, tenant_id, operation, idempotency_key, request_hash, expires_at)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)
+       (id, tenant_id, company_id, operation, idempotency_key, request_hash, expires_at)
+     VALUES (gen_random_uuid(), $1, $6, $2, $3, $4, $5)
      ON CONFLICT (tenant_id, operation, idempotency_key) DO NOTHING
      RETURNING id`,
-    [claim.tenantId, claim.operation, claim.idempotencyKey, claim.requestHash, expiresAt],
+    [
+      claim.tenantId,
+      claim.operation,
+      claim.idempotencyKey,
+      claim.requestHash,
+      expiresAt,
+      claim.companyId ?? null,
+    ],
   );
 
   if (inserted.rowCount === 1) {
@@ -110,6 +124,18 @@ export async function claimIdempotencyKey(
   );
 
   const existing = rows[0];
+  if (existing === undefined && claim.companyId !== undefined && claim.companyId !== null) {
+    // Kunci unik per (tenant, operasi, kunci), tetapi RLS company-scoped
+    // menyembunyikan baris milik company lain: kunci ini sudah dipakai di
+    // company lain dalam tenant yang sama. Itu konflik pemakaian kunci, bukan
+    // kerusakan data.
+    throw new AppError(
+      'IDEMPOTENCY_CONFLICT',
+      'Kunci idempotency sudah dipakai untuk permintaan lain',
+      correlationId,
+      { operation: claim.operation },
+    );
+  }
   if (existing === undefined) {
     // Baris hilang di antara INSERT dan SELECT: hanya mungkin bila ada yang
     // memangkasnya. Gagal tertutup — jangan jalankan operasi dua kali.
