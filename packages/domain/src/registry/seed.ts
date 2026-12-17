@@ -8,7 +8,13 @@
  *
  * Katalog permission (`PERMISSION_CATALOG`, dihasilkan dari
  * `05-matriks-permission.md`) wajib ada sebelum provisioning: `role_permissions`
- * ber-FK ke `permissions(key)`.
+ * ber-FK ke `permissions(key)`. Seed ini dijalankan role admin/migrasi:
+ * `app_rw` hanya punya SELECT pada `permissions`.
+ *
+ * Catatan: mengubah `is_platform_only` menjadi true lewat upsert ini tidak
+ * mencabut grant tenant yang sudah ada — trigger `role_permissions_platform_guard`
+ * hanya memeriksa INSERT/UPDATE `role_permissions`. Perubahan seperti itu
+ * wajib membawa migrasi data sendiri.
  *
  * Ini BUKAN migration: tidak ada perubahan skema. Ia mengisi tabel registry
  * yang sudah ada di migration 0001.

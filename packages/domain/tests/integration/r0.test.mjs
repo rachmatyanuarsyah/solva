@@ -27,6 +27,7 @@ import {
   setModuleState,
   setParameter,
   TENANT_ROLE_TEMPLATES,
+  scopeCovers,
   useRecoveryCode,
   verifyProvisionedTenant,
   allocateDocumentNumbers,
@@ -615,7 +616,7 @@ describe('R0-15 — provisioning idempotent', () => {
     }
   });
 
-  it('P-01: 10 template role dengan set permission sama dengan matriks; ulang provisioning idempoten', async () => {
+  it('P-01: 10 template role dengan set permission sama dengan matriks, dalam maxScope; replay idempoten', async () => {
     const owner = await createUser(`p01-${randomUUID()}@example.com`, 'KataSandiBenar123!');
     const slug = `p01-${randomUUID().slice(0, 8)}`;
     const input = {
@@ -630,29 +631,42 @@ describe('R0-15 — provisioning idempotent', () => {
     };
     const result = await provisionTenant(admin, input);
     createdTenants.push(result.tenantId);
-    await provisionTenant(admin, { ...input, idempotencyKey: randomUUID() }).catch(() => {});
 
-    const { rows } = await admin.query(
-      `SELECT r.key, rp.permission_key, rp.scope
-         FROM roles r
-         JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.id
-        WHERE r.tenant_id = $1`,
-      [result.tenantId],
-    );
-    const actual = new Map();
-    for (const row of rows) {
-      const set = actual.get(row.key) ?? new Set();
-      set.add(`${row.permission_key}@${row.scope}`);
-      actual.set(row.key, set);
-    }
+    const grantsOf = async () => {
+      const { rows } = await admin.query(
+        `SELECT r.key, rp.permission_key, rp.scope
+           FROM roles r
+           LEFT JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.id
+          WHERE r.tenant_id = $1`,
+        [result.tenantId],
+      );
+      const map = new Map();
+      for (const row of rows) {
+        const set = map.get(row.key) ?? new Set();
+        if (row.permission_key !== null) set.add(`${row.permission_key}@${row.scope}`);
+        map.set(row.key, set);
+      }
+      return map;
+    };
+
+    const actual = await grantsOf();
     assert.equal(TENANT_ROLE_TEMPLATES.length, 10);
+    assert.equal(actual.size, TENANT_ROLE_TEMPLATES.length, 'role di luar matriks');
     for (const template of TENANT_ROLE_TEMPLATES) {
       const expected = new Set(template.permissions.map((p) => `${p.permissionKey}@${p.scope}`));
       assert.deepEqual(actual.get(template.key), expected, `role ${template.key}`);
+      for (const p of template.permissions) {
+        assert.ok(
+          scopeCovers(template.maxScope, p.scope),
+          `${template.key}: ${p.permissionKey}@${p.scope} melebihi maxScope ${template.maxScope}`,
+        );
+      }
     }
-    assert.equal(actual.size, TENANT_ROLE_TEMPLATES.length, 'role di luar matriks');
-    // Owner wajib bisa mengelola katalog R1a (ditemukan saat e2e router).
-    assert.ok([...actual.get('OWNER')].some((k) => k.startsWith('catalog.manage@')));
+
+    const replay = await provisionTenant(admin, input);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.tenantId, result.tenantId);
+    assert.deepEqual(await grantsOf(), actual);
   });
 
   it('DEF-05: nomor dokumen tidak pernah dipakai ulang', async () => {

@@ -229,24 +229,33 @@ export async function provisionTenant(
 
     // 6. Role template + permission-nya + assignment OWNER.
     // Template dan permission-nya berasal dari matriks (05-matriks-permission.md,
-    // dihasilkan ke `catalog.generated.ts`) — uji P-01. `ON CONFLICT DO NOTHING`
-    // membuat provisioning ulang idempoten; permission yang hilang ditambahkan.
+    // dihasilkan ke `catalog.generated.ts`) — uji P-01.
+    //
+    // Batas yang diterima R0 (review PR #82): provisioning hanya MENAMBAH
+    // permission template yang belum ada (`ON CONFLICT DO NOTHING`). Permission
+    // yang dihapus dari matriks TIDAK dicabut dari tenant yang sudah ada, dan
+    // role template lama di luar matriks tidak dihapus. Perubahan matriks yang
+    // mengurangi hak wajib membawa migrasi data sendiri.
     const roleIds: Record<string, string> = {};
     for (const template of TENANT_ROLE_TEMPLATES) {
-      const roleId = uuidv5(`role:${input.slug}:${template.key}`);
-      await client.query(
+      const { rows: stored } = await client.query<{ id: string }>(
         `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
          VALUES ($1, $2, $3, $4, true, true, $5)
-         ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
-        [roleId, tenantId, template.key, template.name, input.owner.userId],
+         ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name, updated_at = now()
+         RETURNING id`,
+        [
+          uuidv5(`role:${input.slug}:${template.key}`),
+          tenantId,
+          template.key,
+          template.name,
+          input.owner.userId,
+        ],
       );
-      // Id role yang benar-benar tersimpan (baris lama dari slug yang sama).
-      const { rows: stored } = await client.query<{ id: string }>(
-        `SELECT id FROM roles WHERE tenant_id = $1 AND key = $2`,
-        [tenantId, template.key],
-      );
-      const storedRoleId = stored[0]?.id ?? roleId;
-      roleIds[template.key] = storedRoleId;
+      const roleId = stored[0]?.id;
+      if (roleId === undefined) {
+        throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', input.correlationId);
+      }
+      roleIds[template.key] = roleId;
       await client.query(
         `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
          SELECT gen_random_uuid(), $1, $2, g.permission_key, g.scope, $5
@@ -254,7 +263,7 @@ export async function provisionTenant(
          ON CONFLICT (role_id, permission_key, scope) DO NOTHING`,
         [
           tenantId,
-          storedRoleId,
+          roleId,
           template.permissions.map((p) => p.permissionKey),
           template.permissions.map((p) => p.scope),
           input.owner.userId,
