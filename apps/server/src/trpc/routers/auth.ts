@@ -128,13 +128,18 @@ export const authRouter = router({
   /** Mencabut session saat ini (bukan menghapus baris) dan menghapus cookie. */
   logout: publicProcedure.mutation(async ({ ctx }) => {
     const token = readCookie(ctx.req, SESSION_COOKIE);
-    if (token !== null && token !== '') {
-      const session = await resolveSession(ctx.deps.authDeps, token);
-      if (session !== null && session.tenantId !== null) {
-        await logout(ctx.deps.authDeps, session.id, session.tenantId);
+    try {
+      if (token !== null && token !== '') {
+        const session = await resolveSession(ctx.deps.authDeps, token);
+        if (session !== null && session.tenantId !== null) {
+          await logout(ctx.deps.authDeps, session.id, session.tenantId);
+        }
       }
+    } finally {
+      // Cookie dihapus walau pencabutan gagal: browser tidak menyimpan token
+      // yang mungkin masih sah lebih lama dari perlu.
+      clearSessionCookie(ctx);
     }
-    clearSessionCookie(ctx);
     return { ok: true as const };
   }),
 });
@@ -186,7 +191,9 @@ export const contextRouter = router({
            FROM role_assignments ra
            JOIN roles r ON r.tenant_id = ra.tenant_id AND r.id = ra.role_id
            JOIN tenant_memberships tm ON tm.tenant_id = ra.tenant_id AND tm.user_id = ra.user_id
-          WHERE r.key = 'OWNER' AND ra.revoked_at IS NULL AND tm.status = 'ACTIVE'`,
+          WHERE ra.tenant_id = $1 AND r.key = 'OWNER' AND ra.revoked_at IS NULL
+            AND tm.status = 'ACTIVE'`,
+        [request.tenantId],
       );
       const u = user.rows[0];
       const tn = tenant.rows[0];
@@ -217,9 +224,9 @@ export const contextRouter = router({
    * anggota". Pilihan disimpan di baris session sebagai preferensi.
    */
   switchCompany: tenantProcedure
-    .input((raw: unknown) => raw as { companyId?: unknown })
+    .input(objectInput<{ companyId?: unknown }>(true))
     .mutation(async ({ ctx, input }) => {
-      const companyId = input?.companyId;
+      const companyId = input.companyId;
       if (typeof companyId !== 'string' || !isUuid(companyId)) {
         throw toTrpcError(
           new AppError('FORBIDDEN', 'Tidak memiliki akses ke company ini', ctx.correlationId),
@@ -235,10 +242,13 @@ export const contextRouter = router({
           requestedCompanyId: companyId,
           correlationId: ctx.correlationId,
         });
-        await client.query(
+        const updated = await client.query(
           `UPDATE sessions SET company_id = $2, updated_at = now() WHERE token_hash = $1`,
           [hashToken(token), companyId],
         );
+        if (updated.rowCount !== 1) {
+          throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', ctx.correlationId);
+        }
         await client.query('COMMIT');
         return { companyId, permissions: plainPermissionKeys(verified.permissions) };
       } catch (error) {

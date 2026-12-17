@@ -12,7 +12,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { SOLVA_RELEASE, SOLVA_VERSION } from '@solva/shared';
-import { createTrpcHandler, isJsonRequest, loadServerDeps, rejectNonJson } from './trpc/app.js';
+import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
 
 export interface ApiConfig {
@@ -74,10 +74,7 @@ function handleRequest(
   const path = (request.url ?? '/').split('?')[0] ?? '/';
 
   if (trpc !== null && path.startsWith('/trpc/')) {
-    if (method === 'POST' && !isJsonRequest(request)) {
-      rejectNonJson(response);
-      return;
-    }
+    // Gerbang metode/JSON/no-store ada di dalam handler tRPC (app.ts).
     trpc(request, response);
     return;
   }

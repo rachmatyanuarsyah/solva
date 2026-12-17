@@ -7,6 +7,10 @@
  *   (termasuk query) supaya input tidak masuk URL/log akses.
  * - Batching dimatikan: klien tidak memakainya, dan satu request = satu
  *   correlation id lebih mudah diaudit.
+ * - Gerbang HTTP ada DI handler (bukan di pemanggilnya), supaya setiap mount
+ *   mewarisinya: hanya POST (input tidak pernah masuk URL/log akses), hanya
+ *   `application/json` (mitigasi CSRF), badan ≤ 64 KiB, `Cache-Control: no-store`
+ *   (cookie session, otpauth URI, recovery code tidak boleh di-cache).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Pool } from 'pg';
@@ -37,8 +41,15 @@ export type AppRouter = typeof appRouter;
  */
 export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps {
   const max = Number.parseInt(env['DATABASE_POOL_MAX'] ?? '10', 10) || 10;
-  const appPool = new Pool({ connectionString: env['APP_DATABASE_URL'], max });
-  const authPool = new Pool({ connectionString: env['AUTH_DATABASE_URL'], max: 4 });
+  const appUrl = env['APP_DATABASE_URL'];
+  const authUrl = env['AUTH_DATABASE_URL'];
+  // Tanpa URL, `pg` diam-diam memakai PG* env / localhost: koneksi ke database
+  // yang salah lebih buruk daripada gagal start.
+  if (env['NODE_ENV'] === 'production' && (!appUrl || !authUrl)) {
+    throw new Error('APP_DATABASE_URL dan AUTH_DATABASE_URL wajib disetel');
+  }
+  const appPool = new Pool({ connectionString: appUrl, max });
+  const authPool = new Pool({ connectionString: authUrl, max: 4 });
   const mfaSecretKey = parseMfaSecretKey(env['MFA_SECRET_KEY']);
   return {
     appPool,
@@ -53,12 +64,17 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
   };
 }
 
-export function createTrpcHandler(deps: ServerDeps) {
-  return createHTTPHandler({
+export const TRPC_MAX_BODY_BYTES = 64 * 1024;
+
+export function createTrpcHandler(
+  deps: ServerDeps,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  const handler = createHTTPHandler({
     router: appRouter,
     basePath: '/trpc/',
     allowMethodOverride: true,
     allowBatching: false,
+    maxBodySize: TRPC_MAX_BODY_BYTES,
     createContext: ({ req, res }): ServerContext => ({
       req,
       res,
@@ -66,6 +82,18 @@ export function createTrpcHandler(deps: ServerDeps) {
       deps,
     }),
   });
+  return (req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    if (req.method !== 'POST') {
+      rejectRequest(res, 405, 'METHOD_NOT_ALLOWED', 'Gunakan POST', { allow: 'POST' });
+      return;
+    }
+    if (!isJsonRequest(req)) {
+      rejectNonJson(res);
+      return;
+    }
+    handler(req, res);
+  };
 }
 
 /**
@@ -79,11 +107,20 @@ export function isJsonRequest(req: IncomingMessage): boolean {
 }
 
 export function rejectNonJson(res: ServerResponse): void {
-  const body = JSON.stringify({
-    error: 'UNSUPPORTED_MEDIA_TYPE',
-    message: 'Gunakan application/json',
-  });
-  res.writeHead(415, {
+  rejectRequest(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Gunakan application/json');
+}
+
+function rejectRequest(
+  res: ServerResponse,
+  status: number,
+  error: string,
+  message: string,
+  headers: Record<string, string> = {},
+): void {
+  const body = JSON.stringify({ error, message });
+  res.writeHead(status, {
+    ...headers,
+    'cache-control': 'no-store',
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
   });

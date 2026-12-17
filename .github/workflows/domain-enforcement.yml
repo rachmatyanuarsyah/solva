@@ -237,9 +237,10 @@ jobs:
 
       # R1a: router tRPC ujung ke ujung lewat HTTP nyata (apps/server):
       # cookie session, context.me, switchCompany [K], katalog & pricing,
-      # validasi, CSRF 415, X-Company-Id, MFA (ADR-0044). RTR-01…09.
+      # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
+      # error internal tanpa bocor. RTR-01…13. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 8/8
+      - name: Integrasi router tRPC (apps/server) — WAJIB 12/12
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

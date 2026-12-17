@@ -17,7 +17,7 @@ import {
   type AuthDeps,
   type RequestContext,
 } from '@solva/domain';
-import { AppError } from '@solva/shared';
+import { AppError, isUuid } from '@solva/shared';
 
 export const SESSION_COOKIE = 'solva_session';
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
@@ -97,6 +97,10 @@ export async function resolveRequestContext(
   let requestedCompanyId: string | null = null;
   if (kind === 'company') {
     requestedCompanyId = headerValue(ctx.req, 'x-company-id');
+    if (requestedCompanyId !== null && !isUuid(requestedCompanyId)) {
+      // Pesan sama dengan company asing (kontrak §5.3): tidak membocorkan apa pun.
+      throw new AppError('FORBIDDEN', 'Tidak memiliki akses ke company ini', ctx.correlationId);
+    }
     if (requestedCompanyId === null) {
       const session = await resolveSession(ctx.deps.authDeps, token);
       requestedCompanyId = session?.companyId ?? null;

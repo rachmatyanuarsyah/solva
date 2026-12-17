@@ -99,8 +99,18 @@ const errorBoundary = t.middleware(async ({ ctx, next, path }) => {
     const cause = result.error.cause;
     if (cause instanceof AppError) throw toTrpcError(cause);
     if (result.error.code === 'INTERNAL_SERVER_ERROR') {
+      // Pesan/stack error pg dapat memuat nilai baris (mis. email). Default:
+      // hanya nama error + kode SQLSTATE. Stack penuh hanya bila LOG_LEVEL=debug.
+      const sqlState =
+        typeof cause === 'object' && cause !== null && 'code' in cause
+          ? String((cause as { code: unknown }).code)
+          : '-';
+      const detail =
+        process.env['LOG_LEVEL'] === 'debug' && cause instanceof Error
+          ? `\n${String(cause.stack)}`
+          : '';
       process.stderr.write(
-        `[${ctx.correlationId}] ${path}: ${String(cause instanceof Error ? cause.stack : result.error.message)}\n`,
+        `[${ctx.correlationId}] ${path}: ${cause instanceof Error ? cause.name : 'Error'} sqlstate=${sqlState}${detail}\n`,
       );
     }
   }
@@ -133,14 +143,16 @@ export const companyProcedure = publicProcedure.use(contextMiddleware('company')
  * kontrak §1.1). Validasi bentuk field dilakukan handler domain setelah
  * permission (kontrak §2.1 langkah 9).
  */
-export function objectInput<T extends object>() {
+export function objectInput<T extends object>(keepCompanyIdAsData = false) {
   return (raw: unknown): T => {
     if (raw === undefined || raw === null) return {} as T;
     if (typeof raw !== 'object' || Array.isArray(raw)) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Input harus berupa objek' });
     }
-    const { tenantId: _tenantId, companyId: _companyId, ...rest } = raw as Record<string, unknown>;
-    return rest as T;
+    const { tenantId: _tenantId, companyId, ...rest } = raw as Record<string, unknown>;
+    // `context.switchCompany` satu-satunya procedure yang menerima companyId
+    // sebagai DATA (company tujuan), lalu memverifikasinya lewat resolveContext.
+    return (keepCompanyIdAsData ? { ...rest, companyId } : rest) as T;
   };
 }
 

@@ -19,7 +19,13 @@
  *   RTR-09  MFA lewat router (ADR-0044): enroll → confirm → login minta MFA →
  *           verify membuat session mfaSatisfied; kode yang sama ditolak; enrol
  *           ulang tanpa kode saat ini ditolak.
- */
+ *   RTR-10  Gerbang HTTP: GET → 405, text/plain & tanpa content-type → 415,
+ *           semua balasan /trpc `Cache-Control: no-store`.
+ *   RTR-11  IDOR lintas tenant: id produk tenant B lewat sesi tenant A → 404.
+ *   RTR-12  Anggota tenant tanpa membership company → companyProcedure 403,
+ *           tenantProcedure tetap jalan (T-03).
+ *   RTR-13  Error tak terduga (database tak terjangkau) → 500 INTERNAL_ERROR
+ *           tanpa detail teknis di badan respons.
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -321,5 +327,81 @@ describe('Router tRPC', () => {
       totpCode: code,
     });
     assert.equal(replay.status, 401);
+  });
+  it('RTR-10: GET 405, text/plain/tanpa content-type 415, no-store di semua balasan', async () => {
+    const get = await fetch(`${base}/trpc/context.me`, { headers: { cookie: ca.cookie ?? '' } });
+    assert.equal(get.status, 405);
+    assert.equal(get.headers.get('cache-control'), 'no-store');
+    for (const headers of [{ 'content-type': 'text/plain' }, {}]) {
+      const res = await fetch(`${base}/trpc/auth.logout`, { method: 'POST', headers, body: '{}' });
+      assert.equal(res.status, 415);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
+    const ok = await fetch(`${base}/trpc/auth.login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { email: 'x@example.com', password: 'salah' } }),
+    });
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+  });
+
+  it('RTR-11: id produk tenant lain lewat sesi sendiri → 404, tidak dapat diaktifkan', async () => {
+    const cb = client();
+    await cb.call('auth.login', { email: b.email, password: PASSWORD });
+    const theirs = await cb.call('catalog.product.create', {
+      name: 'Milik B',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(theirs.status, 200, JSON.stringify(theirs.error));
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const get = await ownA.call('catalog.product.get', { productId: theirs.data.id });
+    assert.equal(get.status, 404);
+    const act = await ownA.call('catalog.product.activate', {
+      productId: theirs.data.id,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(act.status, 404);
+  });
+
+  it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {
+    const d = await makeOwner('nocomp');
+    await admin.query(`UPDATE company_memberships SET status = 'SUSPENDED' WHERE user_id = $1`, [
+      d.userId,
+    ]);
+    const cd = client();
+    const login = await cd.call('auth.login', { email: d.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const me = await cd.call('context.me', {});
+    assert.equal(me.status, 200);
+    assert.equal(me.data.activeCompanyId, null);
+    const list = await cd.call('catalog.uom.list', {});
+    assert.equal(list.status, 403);
+    assert.equal(list.error.code, 'FORBIDDEN');
+  });
+
+  it('RTR-13: database tak terjangkau → 500 INTERNAL_ERROR tanpa detail teknis', async () => {
+    const brokenDeps = loadServerDeps({
+      APP_DATABASE_URL: 'postgres://app_rw:app_rw@127.0.0.1:1/solva',
+      AUTH_DATABASE_URL: 'postgres://app_auth:app_auth@127.0.0.1:1/solva',
+      NODE_ENV: 'test',
+    });
+    const broken = createApiServer({ host: '127.0.0.1', port: 0 }, brokenDeps);
+    await new Promise((resolve) => broken.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${broken.address().port}/trpc/catalog.uom.list`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: 'solva_session=abc' },
+        body: JSON.stringify({ json: {} }),
+      });
+      const text = await res.text();
+      assert.equal(res.status, 500);
+      assert.equal(JSON.parse(text).error.json.code, 'INTERNAL_ERROR');
+      assert.doesNotMatch(text, /ECONNREFUSED|127\.0\.0\.1|stack|at \w+ \(/i);
+    } finally {
+      await new Promise((resolve) => broken.close(resolve));
+      await brokenDeps.appPool.end();
+      await brokenDeps.authDeps.authPool.end();
+    }
   });
 });
