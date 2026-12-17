@@ -48,6 +48,9 @@ import {
   setUomConversion,
   updateProduct,
   updateSku,
+  archiveProduct,
+  resolvePricesInTx,
+  withResolvedContext,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -263,7 +266,20 @@ describe('Resolusi harga', () => {
     });
     assert.equal((await resolvePrices(c, { skuIds: [s2.id] }))[0].reason, 'PRODUCT_INACTIVE');
     assert.equal((await resolvePrices(c, { skuIds: [randomUUID()] }))[0].reason, 'SKU_INACTIVE');
-    assert.ok(product.id);
+
+    // SKU aktif kembali → dapat dijual; produk diarsipkan → tidak lagi.
+    const skuNow = (await getProduct(c, { productId: product.id })).skus.find(
+      (x) => x.id === sku.id,
+    );
+    await updateSku(c, {
+      skuId: sku.id,
+      expectedUpdatedAt: skuNow.updatedAt,
+      status: 'ACTIVE',
+      idempotencyKey: key(),
+    });
+    assert.equal((await resolvePrices(c, { skuIds: [sku.id] }))[0].sellable, true);
+    await archiveProduct(c, { productId: product.id, idempotencyKey: key() });
+    assert.equal((await resolvePrices(c, { skuIds: [sku.id] }))[0].reason, 'PRODUCT_INACTIVE');
   });
 });
 
@@ -286,14 +302,24 @@ describe('Price list', () => {
       activatePriceList(call(co), { priceListId: lists[2].id, idempotencyKey: key() }),
       activatePriceList(call(co), { priceListId: lists[3].id, idempotencyKey: key() }),
     ]);
+    // Bila keduanya kebetulan berjalan berurutan, yang kedua mengarsipkan yang
+    // pertama (keduanya berhasil). Bila benar-benar tumpang tindih, yang kalah
+    // CONFLICT. Invariant: minimal satu berhasil, tepat satu ACTIVE, dan itu
+    // salah satu yang berhasil.
+    const succeeded = results
+      .map((r, i) => (r.status === 'fulfilled' ? [lists[2].id, lists[3].id][i] : null))
+      .filter((id) => id !== null);
+    assert.ok(succeeded.length >= 1, 'minimal satu aktivasi paralel harus berhasil');
     for (const r of results) {
       if (r.status === 'rejected') assert.equal(r.reason.code, 'CONFLICT');
     }
     const { rows } = await admin.query(
-      `SELECT count(*)::int AS n FROM price_lists WHERE company_id = $1 AND status = 'ACTIVE' AND channel_id IS NULL`,
+      `SELECT id FROM price_lists WHERE company_id = $1 AND status = 'ACTIVE' AND channel_id IS NULL`,
       [co.companyId],
     );
-    assert.equal(rows[0].n, 1, 'harus tepat satu default ACTIVE');
+    assert.equal(rows.length, 1, 'harus tepat satu default ACTIVE');
+    assert.ok(succeeded.includes(rows[0].id), 'list ACTIVE bukan yang berhasil diaktifkan');
+    assert.equal((await getPriceList(c, { priceListId: lists[1].id })).status, 'ARCHIVED');
     const archived = await archivePriceList(c, {
       priceListId: lists[0].id,
       idempotencyKey: key(),
@@ -538,6 +564,217 @@ describe('Idempotency dan outbox', () => {
       await outboxCount(co.tenantId, 'product.updated'),
       updatedBefore,
       'event tertulis walau gagal',
+    );
+
+    const activatedBefore = await outboxCount(co.tenantId, 'price_list.activated');
+    const pl = await createPriceList(c, { name: 'Evt', idempotencyKey: key() });
+    const ak = key();
+    await activatePriceList(c, { priceListId: pl.id, idempotencyKey: ak });
+    await activatePriceList(c, { priceListId: pl.id, idempotencyKey: ak }); // replay
+    assert.equal(await outboxCount(co.tenantId, 'price_list.activated'), activatedBefore + 1);
+  });
+});
+
+describe('Temuan review independen (PR #78)', () => {
+  it('B1/INV-C5: pemindahan kategori bersamaan tidak pernah membentuk siklus', async () => {
+    const c = call(A1);
+    const tag = () => randomUUID().slice(0, 8);
+    for (let round = 0; round < 10; round += 1) {
+      const x = await createCategory(c, { name: 'X', slug: `x-${tag()}`, idempotencyKey: key() });
+      const y = await createCategory(c, {
+        name: 'Y',
+        slug: `y-${tag()}`,
+        parentId: x.id,
+        idempotencyKey: key(),
+      });
+      const z = await createCategory(c, { name: 'Z', slug: `z-${tag()}`, idempotencyKey: key() });
+      const results = await Promise.allSettled([
+        moveCategory(call(A1), { categoryId: x.id, parentId: z.id, idempotencyKey: key() }),
+        moveCategory(call(A1), { categoryId: z.id, parentId: y.id, idempotencyKey: key() }),
+      ]);
+      assert.equal(
+        results.filter((r) => r.status === 'fulfilled').length,
+        1,
+        `putaran ${round}: tepat satu pemindahan boleh berhasil`,
+      );
+      for (const r of results) {
+        if (r.status === 'rejected') assert.equal(r.reason.code, 'VALIDATION_FAILED');
+      }
+      const { rows } = await admin.query(
+        `WITH RECURSIVE walk(id, parent_id, depth) AS (
+           SELECT id, parent_id, 0 FROM categories WHERE id = $1
+           UNION ALL
+           SELECT c.id, c.parent_id, w.depth + 1 FROM categories c JOIN walk w ON c.id = w.parent_id
+            WHERE w.depth < 10)
+         SELECT max(depth)::int AS d FROM walk`,
+        [x.id],
+      );
+      assert.ok(rows[0].d < 10, `siklus terbentuk pada putaran ${round}`);
+    }
+  });
+
+  it('B1: pindah ke induk yang tidak ada/terhapus ditolak NOT_FOUND', async () => {
+    const c = call(A1);
+    const cat = await createCategory(c, {
+      name: 'Anak',
+      slug: `anak-${randomUUID().slice(0, 8)}`,
+      idempotencyKey: key(),
+    });
+    await rejectsCode(
+      moveCategory(c, { categoryId: cat.id, parentId: randomUUID(), idempotencyKey: key() }),
+      'NOT_FOUND',
+      'induk tidak ada',
+    );
+  });
+
+  it('S1: kunci idempotency yang sama di company lain → IDEMPOTENCY_CONFLICT', async () => {
+    const k = key();
+    await createProduct(call(A1), { name: 'Kunci', idempotencyKey: k });
+    await rejectsCode(
+      createProduct(call(A2), { name: 'Kunci', idempotencyKey: k }),
+      'IDEMPOTENCY_CONFLICT',
+      'kunci company lain',
+    );
+  });
+
+  it('S2: resolusi di konteks tenant tanpa company memakai list company SKU', async () => {
+    const { sku: s1 } = await activeSku(A1, 'TEN-1', '111');
+    const { sku: s2 } = await activeSku(A2, 'TEN-2', '222');
+    // A1 dan A2 sudah punya default list ACTIVE dari uji sebelumnya: sebelum
+    // perbaikan, konteks tanpa company gagal 21000 (dua list dalam subquery).
+    const ctx = { ...call(A1).ctx, companyId: null };
+    const res = await withResolvedContext(pool, ctx, (tx) =>
+      resolvePricesInTx(tx, { skuIds: [s1.id, s2.id], channelId: null, at: new Date() }),
+    );
+    assert.deepEqual(
+      res.map((r) => [r.sellable, r.price]),
+      [
+        [true, '111.0000'],
+        [true, '222.0000'],
+      ],
+    );
+  });
+
+  it('S3: pemanggil tanpa hak mendapat FORBIDDEN, bukan aturan field', async () => {
+    await rejectsCode(
+      createProduct(call(A1, []), { name: '', idempotencyKey: key() }),
+      'FORBIDDEN',
+      'validasi bocor sebelum permission',
+    );
+    await rejectsCode(
+      createUom(call(A1, []), { code: 'salah', name: '', idempotencyKey: key() }),
+      'FORBIDDEN',
+      'validasi bocor sebelum permission',
+    );
+    await rejectsCode(
+      getProduct(call(A1, []), { productId: 'bukan-uuid' }),
+      'FORBIDDEN',
+      'validasi baca bocor sebelum permission',
+    );
+  });
+
+  it('S4/S5/S8: id rusak, tanggal tanpa zona waktu, kunci asing', async () => {
+    const c = call(A1);
+    await rejectsCode(
+      getProduct(c, { productId: 'bukan-uuid' }),
+      'VALIDATION_FAILED',
+      'uuid rusak',
+    );
+    const p = await createProduct(c, { name: 'Zona', idempotencyKey: key() });
+    await rejectsCode(
+      updateProduct(c, {
+        productId: p.id,
+        expectedUpdatedAt: '2026-01-01T00:00:00',
+        name: 'x',
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      'tanggal tanpa zona waktu',
+    );
+    // Kunci tak dikenal tidak pernah sampai ke SQL (sebelumnya 42703/42601).
+    const same = await updateProduct(c, {
+      productId: p.id,
+      expectedUpdatedAt: p.updatedAt,
+      constructor: 'x',
+      foo: 1,
+      idempotencyKey: key(),
+    });
+    assert.equal(same.id, p.id);
+    const pl = await createPriceList(c, { name: 'Zona', idempotencyKey: key() });
+    await rejectsCode(
+      setPriceListItems(c, {
+        priceListId: pl.id,
+        items: [{ skuId: randomUUID(), price: '1', effectiveFrom: '2026-01-01T00:00:00' }],
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      'effectiveFrom tanpa zona waktu',
+    );
+  });
+
+  it('S6: harga berbatas waktu pada list ACTIVE ditolak; harga reguler tetap', async () => {
+    const co = await makeCompanyFixture(tenants[0]);
+    const c = call(co);
+    const { sku } = await activeSku(co, 'PROMO-1');
+    const pl = await createPriceList(c, { name: 'Default', idempotencyKey: key() });
+    await setPriceListItems(c, {
+      priceListId: pl.id,
+      items: [{ skuId: sku.id, price: '10', effectiveFrom: '2026-01-01T00:00:00Z' }],
+      idempotencyKey: key(),
+    });
+    await activatePriceList(c, { priceListId: pl.id, idempotencyKey: key() });
+    const t3 = new Date(Date.now() + 3_600_000).toISOString();
+    const t4 = new Date(Date.now() + 7_200_000).toISOString();
+    await rejectsCode(
+      setPriceListItems(c, {
+        priceListId: pl.id,
+        items: [{ skuId: sku.id, price: '5', effectiveFrom: t3, effectiveUntil: t4 }],
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      'promo berbatas waktu di list ACTIVE',
+    );
+    const later = new Date(Date.now() + 10_800_000).toISOString();
+    assert.equal((await resolvePrices(c, { skuIds: [sku.id], at: later }))[0].price, '10.0000');
+  });
+
+  it('AT-CAT-09: SKU, price list, dan resolusi lintas company ditolak/tersembunyi', async () => {
+    const { sku: skuA2, product: prodA2 } = await activeSku(A2, 'X-CO-1', '100');
+    const c1 = call(A1);
+    const { uom } = await activeSku(A1, 'X-CO-0');
+    await rejectsCode(
+      createSku(c1, {
+        productId: prodA2.id,
+        skuCode: 'X-CO-2',
+        name: 'x',
+        baseUomId: uom.id,
+        idempotencyKey: key(),
+      }),
+      'NOT_FOUND',
+      'SKU untuk produk company lain',
+    );
+    const plA2 = await createPriceList(call(A2), { name: 'A2', idempotencyKey: key() });
+    await rejectsCode(
+      getPriceList(c1, { priceListId: plA2.id }),
+      'NOT_FOUND',
+      'membaca price list company lain',
+    );
+    const item = { skuId: skuA2.id, price: '1', effectiveFrom: '2026-01-01T00:00:00Z' };
+    await rejectsCode(
+      setPriceListItems(c1, { priceListId: plA2.id, items: [item], idempotencyKey: key() }),
+      'NOT_FOUND',
+      'mengisi price list company lain',
+    );
+    const plA1 = await createPriceList(c1, { name: 'A1 draft', idempotencyKey: key() });
+    await rejectsCode(
+      setPriceListItems(c1, { priceListId: plA1.id, items: [item], idempotencyKey: key() }),
+      'NOT_FOUND',
+      'SKU company lain di price list sendiri',
+    );
+    assert.equal(
+      (await resolvePrices(c1, { skuIds: [skuA2.id] }))[0].reason,
+      'SKU_INACTIVE',
+      'harga SKU company lain terlihat',
     );
   });
 });

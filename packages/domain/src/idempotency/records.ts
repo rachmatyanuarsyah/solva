@@ -124,6 +124,18 @@ export async function claimIdempotencyKey(
   );
 
   const existing = rows[0];
+  if (existing === undefined && claim.companyId !== undefined && claim.companyId !== null) {
+    // Kunci unik per (tenant, operasi, kunci), tetapi RLS company-scoped
+    // menyembunyikan baris milik company lain: kunci ini sudah dipakai di
+    // company lain dalam tenant yang sama. Itu konflik pemakaian kunci, bukan
+    // kerusakan data.
+    throw new AppError(
+      'IDEMPOTENCY_CONFLICT',
+      'Kunci idempotency sudah dipakai untuk permintaan lain',
+      correlationId,
+      { operation: claim.operation },
+    );
+  }
   if (existing === undefined) {
     // Baris hilang di antara INSERT dan SELECT: hanya mungkin bila ada yang
     // memangkasnya. Gagal tertutup — jangan jalankan operasi dua kali.

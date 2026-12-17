@@ -11,9 +11,12 @@
 import type { PoolClient } from 'pg';
 import { AppError, conflict, isMoneyAmount, uuidv7 } from '@solva/shared';
 import {
+  checkInstant,
+  checkUuid,
   FieldErrors,
   isSlug,
   iso,
+  knownKeys,
   runMutation,
   runQuery,
   slugify,
@@ -186,11 +189,6 @@ export function createUom(
   call: DomainCall,
   input: { code: string; name: string; idempotencyKey: string },
 ): Promise<Uom> {
-  const errors = new FieldErrors();
-  if (!UOM_CODE_RE.test(input.code)) errors.add('code', 'Huruf besar, angka, garis bawah (1–16)');
-  if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
-  errors.throwIfAny(call.ctx.correlationId);
-
   return runMutation(
     call,
     {
@@ -198,6 +196,12 @@ export function createUom(
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { code: input.code, name: input.name },
+      validate: (errors) => {
+        if (!UOM_CODE_RE.test(input.code)) {
+          errors.add('code', 'Huruf besar, angka, garis bawah (1–16)');
+        }
+        if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
+      },
     },
     async (tx, scope) => {
       const { rows } = await tx.query(
@@ -236,15 +240,15 @@ export function createCategory(
   },
 ): Promise<Category> {
   const slug = input.slug ?? slugify(input.name);
-  const errors = new FieldErrors();
-  if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
-  if (!isSlug(slug)) errors.add('slug', 'Huruf kecil, angka, tanda hubung');
-  errors.throwIfAny(call.ctx.correlationId);
-
   return runMutation(
     call,
     {
       operation: 'catalog.category.create',
+      validate: (errors) => {
+        if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
+        if (!isSlug(slug)) errors.add('slug', 'Huruf kecil, angka, tanda hubung');
+        checkUuid(errors, 'parentId', input.parentId, true);
+      },
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: {
@@ -291,14 +295,31 @@ export function moveCategory(
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { categoryId: input.categoryId, parentId: input.parentId },
+      validate: (errors) => {
+        checkUuid(errors, 'categoryId', input.categoryId);
+        checkUuid(errors, 'parentId', input.parentId, true);
+      },
     },
     async (tx, scope) => {
+      // INV-C5 di bawah konkurensi: penelusuran leluhur hanya benar bila tidak
+      // ada pemindahan lain yang berjalan bersamaan di pohon yang sama. Lock
+      // advisory per company menyerialkan semua pemindahan kategori company ini
+      // (pemindahan jarang; pembuatan kategori baru tidak perlu lock karena
+      // node baru tidak dapat membentuk siklus).
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended('category-tree:' || $1, 0))`, [
+        scope.companyId,
+      ]);
       const locked = await tx.query(
         `SELECT id FROM categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
         [input.categoryId],
       );
       if (locked.rowCount === 0) throw notFound(scope.correlationId, 'Kategori');
       if (input.parentId !== null) {
+        const parent = await tx.query(
+          `SELECT 1 FROM categories WHERE id = $1 AND deleted_at IS NULL`,
+          [input.parentId],
+        );
+        if (parent.rowCount === 0) throw notFound(scope.correlationId, 'Kategori induk');
         const { rows } = await tx.query<{ cyclic: boolean }>(
           `WITH RECURSIVE ancestors(id, parent_id) AS (
              SELECT id, parent_id FROM categories WHERE id = $1
@@ -338,15 +359,14 @@ export function createBrand(
   input: { name: string; slug?: string; idempotencyKey: string },
 ): Promise<Brand> {
   const slug = input.slug ?? slugify(input.name);
-  const errors = new FieldErrors();
-  if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
-  if (!isSlug(slug)) errors.add('slug', 'Huruf kecil, angka, tanda hubung');
-  errors.throwIfAny(call.ctx.correlationId);
-
   return runMutation(
     call,
     {
       operation: 'catalog.brand.create',
+      validate: (errors) => {
+        if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
+        if (!isSlug(slug)) errors.add('slug', 'Huruf kecil, angka, tanda hubung');
+      },
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { name: input.name, slug },
@@ -376,8 +396,7 @@ export interface ProductFields {
   seoDescription?: string | null;
 }
 
-function validateProductFields(fields: ProductFields, correlationId: string): void {
-  const errors = new FieldErrors();
+function validateProductFields(fields: ProductFields, errors: FieldErrors): void {
   if (fields.name !== undefined && fields.name.trim() === '') errors.add('name', 'Wajib diisi');
   if (fields.slug !== undefined && !isSlug(fields.slug)) {
     errors.add('slug', 'Huruf kecil, angka, tanda hubung');
@@ -390,7 +409,8 @@ function validateProductFields(fields: ProductFields, correlationId: string): vo
   ) {
     errors.add('attributes', 'Harus objek');
   }
-  errors.throwIfAny(correlationId);
+  checkUuid(errors, 'primaryCategoryId', fields.primaryCategoryId, true);
+  checkUuid(errors, 'brandId', fields.brandId, true);
 }
 
 export function listProducts(
@@ -398,9 +418,12 @@ export function listProducts(
   input: { status?: Product['status']; categoryId?: string; cursor?: string; limit?: number } = {},
 ): Promise<{ items: Product[]; nextCursor: string | null }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-  return runQuery(call, 'catalog.read', async (tx) => {
-    const { rows } = await tx.query(
-      `SELECT ${PRODUCT_COLUMNS} FROM products
+  return runQuery(
+    call,
+    'catalog.read',
+    async (tx) => {
+      const { rows } = await tx.query(
+        `SELECT ${PRODUCT_COLUMNS} FROM products
         WHERE deleted_at IS NULL
           AND ($1::text IS NULL OR status = $1)
           AND ($2::uuid IS NULL OR primary_category_id = $2
@@ -408,35 +431,45 @@ export function listProducts(
           AND ($3::uuid IS NULL OR id > $3)
         ORDER BY id
         LIMIT $4`,
-      [input.status ?? null, input.categoryId ?? null, input.cursor ?? null, limit + 1],
-    );
-    const items = rows.slice(0, limit).map(toProduct);
-    return {
-      items,
-      nextCursor: rows.length > limit ? (items[items.length - 1]?.id ?? null) : null,
-    };
-  });
+        [input.status ?? null, input.categoryId ?? null, input.cursor ?? null, limit + 1],
+      );
+      const items = rows.slice(0, limit).map(toProduct);
+      return {
+        items,
+        nextCursor: rows.length > limit ? (items[items.length - 1]?.id ?? null) : null,
+      };
+    },
+    (errors) => {
+      checkUuid(errors, 'categoryId', input.categoryId, true);
+      checkUuid(errors, 'cursor', input.cursor, true);
+    },
+  );
 }
 
 export function getProduct(call: DomainCall, input: { productId: string }): Promise<ProductDetail> {
-  return runQuery(call, 'catalog.read', async (tx, scope) => {
-    const product = await loadProduct(tx, input.productId);
-    if (product === null) throw notFound(scope.correlationId, 'Produk');
-    const skus = await tx.query(
-      `SELECT ${SKU_COLUMNS} FROM skus s
+  return runQuery(
+    call,
+    'catalog.read',
+    async (tx, scope) => {
+      const product = await loadProduct(tx, input.productId);
+      if (product === null) throw notFound(scope.correlationId, 'Produk');
+      const skus = await tx.query(
+        `SELECT ${SKU_COLUMNS} FROM skus s
         WHERE s.product_id = $1 AND s.deleted_at IS NULL ORDER BY s.sku_code`,
-      [input.productId],
-    );
-    const cats = await tx.query<{ category_id: string }>(
-      `SELECT category_id FROM product_categories WHERE product_id = $1 ORDER BY category_id`,
-      [input.productId],
-    );
-    return {
-      ...product,
-      skus: skus.rows.map(toSku),
-      categoryIds: cats.rows.map((r) => r.category_id),
-    };
-  });
+        [input.productId],
+      );
+      const cats = await tx.query<{ category_id: string }>(
+        `SELECT category_id FROM product_categories WHERE product_id = $1 ORDER BY category_id`,
+        [input.productId],
+      );
+      return {
+        ...product,
+        skus: skus.rows.map(toSku),
+        categoryIds: cats.rows.map((r) => r.category_id),
+      };
+    },
+    (errors) => checkUuid(errors, 'productId', input.productId),
+  );
 }
 
 export function createProduct(
@@ -444,8 +477,12 @@ export function createProduct(
   input: ProductFields & { name: string; idempotencyKey: string },
 ): Promise<Product> {
   const slug = input.slug ?? slugify(input.name);
-  validateProductFields({ ...input, slug }, call.ctx.correlationId);
-  const { idempotencyKey, ...fields } = input;
+  const { idempotencyKey, ...rest } = input;
+  // Hanya field yang dikenal masuk hash dan SQL (S5).
+  const fields: ProductFields = {};
+  for (const k of knownKeys(rest, PRODUCT_FIELD_COLUMNS)) {
+    (fields as Record<string, unknown>)[k] = rest[k];
+  }
 
   return runMutation(
     call,
@@ -454,6 +491,10 @@ export function createProduct(
       permission: 'catalog.manage',
       idempotencyKey,
       payload: { ...fields, slug },
+      validate: (errors) => {
+        if (typeof input.name !== 'string') errors.add('name', 'Wajib diisi');
+        else validateProductFields({ ...fields, slug }, errors);
+      },
     },
     async (tx, scope) => {
       const { rows } = await tx.query(
@@ -511,11 +552,10 @@ export function updateProduct(
   call: DomainCall,
   input: ProductFields & { productId: string; expectedUpdatedAt: string; idempotencyKey: string },
 ): Promise<Product> {
-  validateProductFields(input, call.ctx.correlationId);
-  const { idempotencyKey, productId, expectedUpdatedAt, ...fields } = input;
-  const changed = (Object.keys(fields) as (keyof ProductFields)[]).filter(
-    (k) => fields[k] !== undefined,
-  );
+  const { idempotencyKey, productId, expectedUpdatedAt, ...rest } = input;
+  const changed = knownKeys<keyof ProductFields>(rest, PRODUCT_FIELD_COLUMNS);
+  const fields: ProductFields = {};
+  for (const k of changed) (fields as Record<string, unknown>)[k] = rest[k];
 
   return runMutation(
     call,
@@ -524,6 +564,11 @@ export function updateProduct(
       permission: 'catalog.manage',
       idempotencyKey,
       payload: { productId, expectedUpdatedAt, ...fields },
+      validate: (errors) => {
+        checkUuid(errors, 'productId', productId);
+        checkInstant(errors, 'expectedUpdatedAt', expectedUpdatedAt);
+        validateProductFields(fields, errors);
+      },
     },
     async (tx, scope) => {
       const current = await loadProduct(tx, productId, true);
@@ -586,6 +631,7 @@ async function transitionProduct(
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { productId: input.productId },
+      validate: (errors) => checkUuid(errors, 'productId', input.productId),
     },
     async (tx, scope) => {
       const current = await loadProduct(tx, input.productId, true);
@@ -688,18 +734,29 @@ export function createSku(
     idempotencyKey: string;
   },
 ): Promise<Sku> {
-  const errors = new FieldErrors();
-  if (!SKU_CODE_RE.test(input.skuCode)) errors.add('skuCode', 'Huruf, angka, . _ - (1–64)');
-  validateSkuFields(input, errors);
-  for (const barcode of input.barcodes ?? []) {
-    if (!BARCODE_RE.test(barcode)) errors.add('barcodes', `Barcode tidak sah: ${barcode}`);
-  }
-  errors.throwIfAny(call.ctx.correlationId);
   const { idempotencyKey, ...payload } = input;
 
   return runMutation(
     call,
-    { operation: 'catalog.sku.create', permission: 'catalog.manage', idempotencyKey, payload },
+    {
+      operation: 'catalog.sku.create',
+      permission: 'catalog.manage',
+      idempotencyKey,
+      payload,
+      validate: (errors) => {
+        if (typeof input.skuCode !== 'string' || !SKU_CODE_RE.test(input.skuCode)) {
+          errors.add('skuCode', 'Huruf, angka, . _ - (1–64)');
+        }
+        if (typeof input.name !== 'string') errors.add('name', 'Wajib diisi');
+        checkUuid(errors, 'productId', input.productId);
+        checkUuid(errors, 'variantId', input.variantId, true);
+        checkUuid(errors, 'baseUomId', input.baseUomId);
+        validateSkuFields(input, errors);
+        (input.barcodes ?? []).forEach((barcode, i) => {
+          if (!BARCODE_RE.test(barcode)) errors.add(`barcodes.${i}`, 'Barcode tidak sah');
+        });
+      },
+    },
     async (tx, scope) => {
       const product = await loadProduct(tx, input.productId, true);
       if (product === null) throw notFound(scope.correlationId, 'Produk');
@@ -774,13 +831,10 @@ export function updateSku(
   call: DomainCall,
   input: SkuFields & { skuId: string; expectedUpdatedAt: string; idempotencyKey: string },
 ): Promise<Sku> {
-  const errors = new FieldErrors();
-  const { idempotencyKey, skuId, expectedUpdatedAt, ...fields } = input;
-  validateSkuFields(fields, errors);
-  errors.throwIfAny(call.ctx.correlationId);
-  const changed = (Object.keys(fields) as (keyof SkuFields)[]).filter(
-    (k) => fields[k] !== undefined,
-  );
+  const { idempotencyKey, skuId, expectedUpdatedAt, ...rest } = input;
+  const changed = knownKeys<keyof SkuFields>(rest, SKU_FIELD_COLUMNS);
+  const fields: SkuFields = {};
+  for (const k of changed) (fields as Record<string, unknown>)[k] = rest[k];
 
   return runMutation(
     call,
@@ -789,6 +843,11 @@ export function updateSku(
       permission: 'catalog.manage',
       idempotencyKey,
       payload: { skuId, expectedUpdatedAt, ...fields },
+      validate: (errors) => {
+        checkUuid(errors, 'skuId', skuId);
+        checkInstant(errors, 'expectedUpdatedAt', expectedUpdatedAt);
+        validateSkuFields(fields, errors);
+      },
     },
     async (tx, scope) => {
       const locked = await tx.query(
@@ -838,12 +897,6 @@ export function setUomConversion(
   call: DomainCall,
   input: { skuId: string; uomId: string; conversionToBase: string; idempotencyKey: string },
 ): Promise<{ skuId: string; uomId: string; conversionToBase: string }> {
-  const errors = new FieldErrors();
-  if (!QTY_RE.test(input.conversionToBase) || Number(input.conversionToBase) === 0) {
-    errors.add('conversionToBase', 'Desimal > 0, maksimal 6 angka di belakang koma');
-  }
-  errors.throwIfAny(call.ctx.correlationId);
-
   return runMutation(
     call,
     {
@@ -851,6 +904,14 @@ export function setUomConversion(
       permission: 'catalog.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { skuId: input.skuId, uomId: input.uomId, conversionToBase: input.conversionToBase },
+      validate: (errors) => {
+        checkUuid(errors, 'skuId', input.skuId);
+        checkUuid(errors, 'uomId', input.uomId);
+        // Tanpa konversi ke number (ADR-011): nol dikenali dari teksnya.
+        if (!QTY_RE.test(input.conversionToBase) || /^0+(?:\.0+)?$/.test(input.conversionToBase)) {
+          errors.add('conversionToBase', 'Desimal > 0, maksimal 6 angka di belakang koma');
+        }
+      },
     },
     async (tx, scope) => {
       const sku = await loadSku(tx, input.skuId);

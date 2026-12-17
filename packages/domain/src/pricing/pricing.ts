@@ -12,10 +12,24 @@
  *    ditutup (`effective_until = effectiveFrom`) lalu item baru disisipkan.
  *    Harga mundur (backdated) pada list ACTIVE ditolak karena akan mengubah
  *    harga yang mungkin sudah dipakai order.
+ *  - List ACTIVE: `effectiveUntil` DITOLAK sementara. Menutup item lama lalu
+ *    menyisipkan harga berbatas waktu akan membuat SKU tanpa harga list setelah
+ *    batas itu (jatuh ke base_price atau tidak dapat dijual). Perilaku harga
+ *    promo berbatas waktu menunggu keputusan pemilik produk (issue
+ *    decision-needed R1a-03 S6); sampai itu, harga berbatas waktu dibuat di
+ *    list DRAFT lalu diaktifkan.
  */
 import type { PoolClient } from 'pg';
 import { AppError, isMoneyAmount, uuidv7 } from '@solva/shared';
-import { FieldErrors, iso, runMutation, runQuery, type DomainCall } from '../catalog/mutation.js';
+import {
+  checkInstant,
+  checkUuid,
+  FieldErrors,
+  iso,
+  runMutation,
+  runQuery,
+  type DomainCall,
+} from '../catalog/mutation.js';
 
 export type RoundingRule = 'NONE' | 'CEIL_100' | 'CEIL_500' | 'CEIL_1000' | 'CHARM_900';
 const ROUNDING_RULES: readonly RoundingRule[] = [
@@ -129,18 +143,23 @@ export function getPriceList(
   call: DomainCall,
   input: { priceListId: string },
 ): Promise<PriceListDetail> {
-  return runQuery(call, 'pricing.read', async (tx, scope) => {
-    const { rows } = await tx.query(`SELECT ${LIST_COLUMNS} FROM price_lists WHERE id = $1`, [
-      input.priceListId,
-    ]);
-    if (rows[0] === undefined) throw notFound(scope.correlationId);
-    const items = await tx.query(
-      `SELECT id, sku_id, price, effective_from, effective_until FROM price_list_items
+  return runQuery(
+    call,
+    'pricing.read',
+    async (tx, scope) => {
+      const { rows } = await tx.query(`SELECT ${LIST_COLUMNS} FROM price_lists WHERE id = $1`, [
+        input.priceListId,
+      ]);
+      if (rows[0] === undefined) throw notFound(scope.correlationId);
+      const items = await tx.query(
+        `SELECT id, sku_id, price, effective_from, effective_until FROM price_list_items
         WHERE price_list_id = $1 ORDER BY sku_id, effective_from`,
-      [input.priceListId],
-    );
-    return { ...toPriceList(rows[0]), items: items.rows.map(toItem) };
-  });
+        [input.priceListId],
+      );
+      return { ...toPriceList(rows[0]), items: items.rows.map(toItem) };
+    },
+    (errors) => checkUuid(errors, 'priceListId', input.priceListId),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -155,13 +174,6 @@ export function createPriceList(
     idempotencyKey: string;
   },
 ): Promise<PriceList> {
-  const errors = new FieldErrors();
-  if (input.name.trim() === '') errors.add('name', 'Wajib diisi');
-  if (input.roundingRule !== undefined && !ROUNDING_RULES.includes(input.roundingRule)) {
-    errors.add('roundingRule', `Salah satu dari ${ROUNDING_RULES.join(', ')}`);
-  }
-  errors.throwIfAny(call.ctx.correlationId);
-
   return runMutation(
     call,
     {
@@ -172,6 +184,15 @@ export function createPriceList(
         name: input.name,
         channelId: input.channelId ?? null,
         roundingRule: input.roundingRule ?? 'CEIL_100',
+      },
+      validate: (errors) => {
+        if (typeof input.name !== 'string' || input.name.trim() === '') {
+          errors.add('name', 'Wajib diisi');
+        }
+        if (input.roundingRule !== undefined && !ROUNDING_RULES.includes(input.roundingRule)) {
+          errors.add('roundingRule', `Salah satu dari ${ROUNDING_RULES.join(', ')}`);
+        }
+        checkUuid(errors, 'channelId', input.channelId, true);
       },
     },
     async (tx, scope) => {
@@ -203,24 +224,26 @@ export interface PriceItemInput {
   readonly effectiveUntil?: string | null;
 }
 
-function validateItems(items: readonly PriceItemInput[], correlationId: string): void {
-  const errors = new FieldErrors();
+function validateItems(items: readonly PriceItemInput[], errors: FieldErrors): void {
+  if (!Array.isArray(items)) {
+    errors.add('items', 'Wajib berupa daftar');
+    return;
+  }
   if (items.length === 0) errors.add('items', 'Minimal satu item');
   if (items.length > 1000) errors.add('items', 'Maksimal 1000 item per panggilan');
   items.forEach((item, i) => {
     if (!isMoneyAmount(item.price) || item.price.startsWith('-')) {
       errors.add(`items.${i}.price`, 'Nominal desimal ≥ 0, maksimal 4 angka di belakang koma');
     }
-    const from = Date.parse(item.effectiveFrom);
-    if (Number.isNaN(from)) errors.add(`items.${i}.effectiveFrom`, 'Tanggal-waktu ISO 8601');
+    checkUuid(errors, `items.${i}.skuId`, item.skuId);
+    checkInstant(errors, `items.${i}.effectiveFrom`, item.effectiveFrom);
     if (item.effectiveUntil !== undefined && item.effectiveUntil !== null) {
-      const until = Date.parse(item.effectiveUntil);
-      if (Number.isNaN(until) || until <= from) {
+      checkInstant(errors, `items.${i}.effectiveUntil`, item.effectiveUntil);
+      if (Date.parse(item.effectiveUntil) <= Date.parse(item.effectiveFrom)) {
         errors.add(`items.${i}.effectiveUntil`, 'Harus setelah effectiveFrom');
       }
     }
   });
-  errors.throwIfAny(correlationId);
 }
 
 function priceListActivatedEvent(list: PriceList, archivedPriceListId: string | null) {
@@ -236,8 +259,6 @@ export function setPriceListItems(
   call: DomainCall,
   input: { priceListId: string; items: readonly PriceItemInput[]; idempotencyKey: string },
 ): Promise<{ upserted: number; closed: number }> {
-  validateItems(input.items, call.ctx.correlationId);
-
   return runMutation(
     call,
     {
@@ -245,6 +266,10 @@ export function setPriceListItems(
       permission: 'pricing.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { priceListId: input.priceListId, items: input.items },
+      validate: (errors) => {
+        checkUuid(errors, 'priceListId', input.priceListId);
+        validateItems(input.items, errors);
+      },
     },
     async (tx, scope) => {
       const list = await lockList(tx, input.priceListId, scope.correlationId);
@@ -278,6 +303,14 @@ export function setPriceListItems(
         }
 
         // ACTIVE — INV-P2.
+        if (until !== null) {
+          const errors = new FieldErrors();
+          errors.add(
+            `items.${i}.effectiveUntil`,
+            'Harga berbatas waktu pada price list aktif belum didukung; buat di list DRAFT',
+          );
+          errors.throwIfAny(scope.correlationId);
+        }
         if (from.getTime() < now.getTime()) {
           const errors = new FieldErrors();
           errors.add(
@@ -362,6 +395,7 @@ export function activatePriceList(
       permission: 'pricing.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { priceListId: input.priceListId },
+      validate: (errors) => checkUuid(errors, 'priceListId', input.priceListId),
     },
     async (tx, scope) => {
       const list = await lockList(tx, input.priceListId, scope.correlationId);
@@ -404,6 +438,7 @@ export function archivePriceList(
       permission: 'pricing.manage',
       idempotencyKey: input.idempotencyKey,
       payload: { priceListId: input.priceListId },
+      validate: (errors) => checkUuid(errors, 'priceListId', input.priceListId),
     },
     async (tx, scope) => {
       const list = await lockList(tx, input.priceListId, scope.correlationId);
@@ -430,8 +465,9 @@ export function archivePriceList(
 /**
  * Resolusi deterministik terhadap `at` (kontrak §3). Dipanggil di dalam
  * transaksi pemanggil supaya checkout memakai snapshot yang konsisten.
- * RLS sudah membatasi ke company aktif; tidak ada filter company eksplisit
- * yang bisa dilupakan.
+ * Price list diambil dari company milik SKU (bukan dari konteks), sehingga
+ * benar di konteks company maupun tenant; RLS tetap membatasi SKU yang
+ * terlihat ke tenant/company pemanggil.
  *
  * Tambahan atas kontrak §3: produk yang tidak ACTIVE juga tidak dapat dijual
  * (`PRODUCT_INACTIVE`) — konsisten dengan K-7, lihat catatan PR R1a-03.
@@ -454,32 +490,34 @@ export async function resolvePricesInTx(
     def_item_id: string | null;
     def_price: string | null;
   }>(
-    `WITH req AS (SELECT unnest($1::uuid[]) AS sku_id),
-     lists AS (
-       SELECT
-         (SELECT id FROM price_lists WHERE status = 'ACTIVE' AND $2::uuid IS NOT NULL
-             AND channel_id = $2) AS ch_list,
-         (SELECT id FROM price_lists WHERE status = 'ACTIVE' AND channel_id IS NULL) AS def_list
-     )
+    `WITH req AS (SELECT unnest($1::uuid[]) AS sku_id)
      SELECT req.sku_id,
             s.status AS sku_status, (s.deleted_at IS NOT NULL) AS sku_deleted,
             CASE WHEN p.deleted_at IS NULL THEN p.status END AS product_status,
             s.base_price,
-            lists.ch_list AS ch_list_id, ch.id AS ch_item_id, ch.price AS ch_price,
-            lists.def_list AS def_list_id, df.id AS def_item_id, df.price AS def_price
+            chl.id AS ch_list_id, ch.id AS ch_item_id, ch.price AS ch_price,
+            dfl.id AS def_list_id, df.id AS def_item_id, df.price AS def_price
        FROM req
-       CROSS JOIN lists
        LEFT JOIN skus s ON s.id = req.sku_id
        LEFT JOIN products p ON p.tenant_id = s.tenant_id AND p.company_id = s.company_id
                            AND p.id = s.product_id
+       -- Price list dicari per company SKU, bukan dari konteks: resolusi tetap
+       -- benar walau dipanggil di konteks tenant tanpa company (S2/S4).
+       LEFT JOIN price_lists chl ON $2::uuid IS NOT NULL
+                                AND chl.tenant_id = s.tenant_id AND chl.company_id = s.company_id
+                                AND chl.status = 'ACTIVE' AND chl.channel_id = $2
+       LEFT JOIN price_lists dfl ON dfl.tenant_id = s.tenant_id AND dfl.company_id = s.company_id
+                                AND dfl.status = 'ACTIVE' AND dfl.channel_id IS NULL
        LEFT JOIN LATERAL (
          SELECT id, price FROM price_list_items
-          WHERE price_list_id = lists.ch_list AND sku_id = req.sku_id AND min_qty <= 1
+          WHERE tenant_id = s.tenant_id AND company_id = s.company_id
+            AND price_list_id = chl.id AND sku_id = req.sku_id AND min_qty <= 1
             AND effective_from <= $3 AND (effective_until IS NULL OR effective_until > $3)
           ORDER BY min_qty DESC LIMIT 1) ch ON true
        LEFT JOIN LATERAL (
          SELECT id, price FROM price_list_items
-          WHERE price_list_id = lists.def_list AND sku_id = req.sku_id AND min_qty <= 1
+          WHERE tenant_id = s.tenant_id AND company_id = s.company_id
+            AND price_list_id = dfl.id AND sku_id = req.sku_id AND min_qty <= 1
             AND effective_from <= $3 AND (effective_until IS NULL OR effective_until > $3)
           ORDER BY min_qty DESC LIMIT 1) df ON true`,
     [input.skuIds, input.channelId ?? null, input.at],
@@ -538,14 +576,23 @@ export function resolvePrices(
   call: DomainCall,
   input: { skuIds: readonly string[]; channelId?: string | null; at?: string },
 ): Promise<ResolvedPrice[]> {
-  const errors = new FieldErrors();
-  if (input.skuIds.length === 0 || input.skuIds.length > 500) {
-    errors.add('skuIds', 'Antara 1 dan 500 SKU');
-  }
-  const at = input.at === undefined ? new Date() : new Date(input.at);
-  if (Number.isNaN(at.getTime())) errors.add('at', 'Tanggal-waktu ISO 8601');
-  errors.throwIfAny(call.ctx.correlationId);
-  return runQuery(call, 'pricing.read', (tx) =>
-    resolvePricesInTx(tx, { skuIds: input.skuIds, channelId: input.channelId ?? null, at }),
+  return runQuery(
+    call,
+    'pricing.read',
+    (tx) =>
+      resolvePricesInTx(tx, {
+        skuIds: input.skuIds,
+        channelId: input.channelId ?? null,
+        at: input.at === undefined ? new Date() : new Date(input.at),
+      }),
+    (errors) => {
+      if (!Array.isArray(input.skuIds) || input.skuIds.length === 0 || input.skuIds.length > 500) {
+        errors.add('skuIds', 'Antara 1 dan 500 SKU');
+      } else {
+        input.skuIds.forEach((id, i) => checkUuid(errors, `skuIds.${i}`, id));
+      }
+      checkUuid(errors, 'channelId', input.channelId, true);
+      if (input.at !== undefined) checkInstant(errors, 'at', input.at);
+    },
   );
 }

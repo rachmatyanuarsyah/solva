@@ -83,29 +83,29 @@ export function requirePermission(
 }
 
 /**
- * Terjemahkan pelanggaran constraint PostgreSQL ke kode kontrak (§5).
- * Pesan TIDAK menyebut keberadaan data company lain.
+ * Terjemahkan error PostgreSQL ke kode kontrak (§5). Pesan dan `details` TIDAK
+ * memuat nama constraint/kolom (skema internal) maupun nilai input mentah.
  */
 export function mapDatabaseError(error: unknown, correlationId: string, onDelete = false): never {
   if (error instanceof AppError) throw error;
-  const pgError = error as { code?: string; constraint?: string };
+  const pgError = error as { code?: string };
   switch (pgError.code) {
     case '23505':
     case '23P01':
-      throw new AppError('CONFLICT', 'Data bentrok dengan data yang sudah ada', correlationId, {
-        reason: pgError.constraint ?? pgError.code,
-      });
+      throw new AppError('CONFLICT', 'Data bentrok dengan data yang sudah ada', correlationId);
     case '23514':
-      throw new AppError('VALIDATION_FAILED', 'Data tidak memenuhi aturan', correlationId, {
-        reason: pgError.constraint ?? pgError.code,
-      });
+    case '22P02': // format uuid/angka tidak sah
+    case '22007': // format tanggal tidak sah
+    case '22008': // tanggal di luar jangkauan
+    case '22003': // angka di luar jangkauan NUMERIC
+      throw new AppError('VALIDATION_FAILED', 'Data tidak memenuhi aturan', correlationId);
     case '23503':
-      if (onDelete) {
-        throw new AppError('CONFLICT', 'Data masih dipakai', correlationId, {
-          reason: pgError.constraint ?? pgError.code,
-        });
-      }
+      if (onDelete) throw new AppError('CONFLICT', 'Data masih dipakai', correlationId);
       throw new AppError('NOT_FOUND', 'Data rujukan tidak ditemukan', correlationId);
+    case '40P01': // deadlock
+    case '40001': // serialization failure
+    case '55P03': // lock timeout
+      throw new AppError('CONFLICT', 'Bentrok dengan perubahan lain; ulangi', correlationId);
     case '42501':
       throw forbidden(correlationId, 'Tidak berhak melakukan tindakan ini');
     default:
@@ -118,9 +118,14 @@ export async function runQuery<T>(
   call: DomainCall,
   permission: string,
   fn: (tx: PoolClient, scope: CompanyScope) => Promise<T>,
+  validate?: (errors: FieldErrors) => void,
 ): Promise<T> {
+  // Urutan kontrak R0 `03` §2.1: konteks & permission (langkah 1–7) SEBELUM
+  // validasi input (langkah 9) — pemanggil tanpa hak tidak boleh belajar
+  // aturan field dari pesan VALIDATION_FAILED.
   const scope = requireCompanyScope(call.ctx);
   requirePermission(call.ctx, permission);
+  runValidation(validate, scope.correlationId);
   try {
     return await withResolvedContext(call.pool, call.ctx, (tx) => fn(tx, scope));
   } catch (error) {
@@ -135,6 +140,18 @@ export interface MutationSpec {
   readonly idempotencyKey: string;
   /** Payload yang di-hash (tanpa idempotencyKey). */
   readonly payload: unknown;
+  /** Validasi input; dijalankan SETELAH konteks dan permission. */
+  readonly validate?: (errors: FieldErrors) => void;
+}
+
+function runValidation(
+  validate: ((errors: FieldErrors) => void) | undefined,
+  correlationId: string,
+): void {
+  if (validate === undefined) return;
+  const errors = new FieldErrors();
+  validate(errors);
+  errors.throwIfAny(correlationId);
 }
 
 /**
@@ -149,6 +166,7 @@ export async function runMutation<T>(
 ): Promise<T> {
   const scope = requireCompanyScope(call.ctx);
   requirePermission(call.ctx, spec.permission);
+  runValidation(spec.validate, scope.correlationId);
   const claim = {
     tenantId: scope.tenantId,
     companyId: scope.companyId,
@@ -226,4 +244,39 @@ export function isSlug(value: string): boolean {
 export function iso(value: Date | string | null): string | null {
   if (value === null) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+/** ISO 8601 dengan zona waktu eksplisit (`Z` atau `±hh:mm`). */
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Waktu dari klien WAJIB membawa zona waktu: tanpa itu `Date.parse` membaca
+ * jam lokal server, dan harga berlaku pada jam yang berbeda per mesin.
+ */
+export function checkInstant(errors: FieldErrors, field: string, value: unknown): void {
+  if (typeof value !== 'string' || !INSTANT_RE.test(value) || Number.isNaN(Date.parse(value))) {
+    errors.add(field, 'Tanggal-waktu ISO 8601 dengan zona waktu (Z atau ±hh:mm)');
+  }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function checkUuid(
+  errors: FieldErrors,
+  field: string,
+  value: unknown,
+  optional = false,
+): void {
+  if (optional && (value === undefined || value === null)) return;
+  if (typeof value !== 'string' || !UUID_RE.test(value)) errors.add(field, 'UUID tidak sah');
+}
+
+/** Hanya kunci yang dikenal peta kolom (S5): kunci asing diabaikan, tidak pernah ke SQL. */
+export function knownKeys<K extends string>(
+  fields: Partial<Record<K, unknown>>,
+  columns: Readonly<Record<K, string>>,
+): K[] {
+  return (Object.keys(fields) as K[]).filter(
+    (k) => Object.hasOwn(columns, k) && fields[k] !== undefined,
+  );
 }
