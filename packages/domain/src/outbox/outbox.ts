@@ -47,6 +47,11 @@ export const EVENT_CATALOG = [
   'module.disabled',
   'config.changed',
   'session.revoked',
+  // R1a slice 1 — docs/contracts/r1a/02-kontrak-trpc-katalog-pricing.md §4.
+  'product.created',
+  'product.updated',
+  'product.slug_changed',
+  'price_list.activated',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];
@@ -116,7 +121,7 @@ export async function appendEvent(tx: PoolClient, input: AppendEventInput): Prom
     // untuk nama event, jadi ini satu-satunya penegak.
     throw new AppError(
       'VALIDATION_FAILED',
-      'Nama event tidak ada di katalog R0',
+      'Nama event tidak ada di katalog event',
       input.correlationId,
       { fieldErrors: { event_name: [`tidak terdaftar: ${input.eventName}`] } },
     );

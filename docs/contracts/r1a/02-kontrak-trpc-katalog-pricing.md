@@ -49,7 +49,7 @@ Semua nilai uang dan quantity pada input/output adalah **string desimal** (ADR-0
 |---|---|---|---|---|
 | `pricing.priceList.list` / `.get` | `pricing.read` | `{ status?, channelId? }` / `{ priceListId }` | `PriceList[]` / `PriceListDetail` | |
 | `pricing.priceList.create` | `pricing.manage` | `{ name, channelId?, roundingRule?, idempotencyKey }` | `PriceList` (`DRAFT`) | `currency` selalu base currency company |
-| `pricing.priceList.setItems` | `pricing.manage` | `{ priceListId, items: [{ skuId, price, effectiveFrom, effectiveUntil? }], idempotencyKey }` | `{ upserted, closed }` | Pada list `DRAFT`: ganti bebas. Pada list `ACTIVE`: INV-P2 — item yang berlaku ditutup pada `effectiveFrom` baru, item baru disisipkan; tumpang tindih → `CONFLICT` |
+| `pricing.priceList.setItems` | `pricing.manage` | `{ priceListId, items: [{ skuId, price, effectiveFrom, effectiveUntil? }], idempotencyKey }` | `{ upserted, closed }` | List `DRAFT`: item dengan `(skuId, effectiveFrom)` sama diganti di tempat, selain itu disisipkan. List `ACTIVE` (INV-P2): `effectiveFrom` wajib ≥ waktu server (harga mundur ditolak `VALIDATION_FAILED`); item yang berlaku pada saat itu ditutup, item baru disisipkan; mulai di waktu yang sama dengan item yang ada → `CONFLICT`. List `ARCHIVED` → `INVALID_STATE_TRANSITION`. Tumpang tindih → `CONFLICT` |
 | `pricing.priceList.activate` | `pricing.manage` | `{ priceListId, idempotencyKey }` | `PriceList` | INV-P1: list ACTIVE lama di slot yang sama → `ARCHIVED` dalam transaksi yang sama. Event `price_list.activated` |
 | `pricing.priceList.archive` | `pricing.manage` | `{ priceListId, idempotencyKey }` | `PriceList` | `DRAFT`/`ACTIVE` → `ARCHIVED` |
 | `pricing.resolve` | `pricing.read` | `{ skuIds[], channelId?, at? }` | `[{ skuId, price, source: 'CHANNEL'\|'DEFAULT'\|'SKU_BASE', priceListId?, priceListItemId? } \| { skuId, sellable: false, reason }]` | Untuk admin dan uji. Storefront/checkout memanggil application service yang sama, bukan procedure ini |
@@ -61,6 +61,7 @@ Fungsi murni di application service Pricing, dipanggil oleh checkout (S4) dan st
 ```text
 resolvePrice(skuId, channelId, at, qty = 1):
   sku := SKU company aktif; bila tidak ada / INACTIVE / deleted → NOT_SELLABLE('SKU_INACTIVE')
+  bila produk SKU bukan ACTIVE (DRAFT/ARCHIVED/deleted) → NOT_SELLABLE('PRODUCT_INACTIVE')
   untuk list di [price list ACTIVE channelId (bila ada), price list ACTIVE default]:
      item := item list untuk skuId dengan effective_from ≤ at < coalesce(effective_until, ∞)
              dan min_qty terbesar ≤ qty          -- R1a: min_qty selalu 1

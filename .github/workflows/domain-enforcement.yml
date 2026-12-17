@@ -210,3 +210,11 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
           AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:integration
+
+      # R1a-03: handler katalog & pricing lewat `app_rw` (RLS berlaku).
+      # AT-PRC-04…07, AT-CAT-07…11, INV-C3/C5. Kredensial LOKAL service container.
+      - name: Integrasi katalog & pricing (R1a-03) — WAJIB 13/13
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:catalog

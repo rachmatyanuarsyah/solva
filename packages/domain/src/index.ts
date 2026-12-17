@@ -16,3 +16,6 @@ export * from './outbox/outbox.js';
 export * from './rbac/catalog.generated.js';
 export * from './rbac/enforce.js';
 export * from './rbac/scope.js';
+export * from './catalog/mutation.js';
+export * from './catalog/catalog.js';
+export * from './pricing/pricing.js';

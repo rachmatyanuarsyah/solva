@@ -25,7 +25,8 @@
     "test:unit": "node --test tests/unit/enforcement.test.mjs tests/unit/*.test.mjs",
     "test:enforcement": "node --test tests/unit/*.test.mjs tests/integration/enforcement.test.mjs",
     "test:enforcement:integration": "node --import tsx --test tests/integration/enforcement.test.mjs",
-    "test:def19": "node --import tsx --test tests/integration/def19-context-repository.test.mjs"
+    "test:def19": "node --import tsx --test tests/integration/def19-context-repository.test.mjs",
+    "test:catalog": "node --import tsx --test tests/integration/catalog-pricing.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
