@@ -205,7 +205,7 @@ jobs:
       # `APP_DATABASE_URL` = `app_rw` (NOSUPERUSER + NOBYPASSRLS).
       # `AUTH_DATABASE_URL` = `app_auth` (NOSUPERUSER + NOBYPASSRLS).
       # Ketiganya kredensial database LOKAL service container CI — bukan secret.
-      - name: Suite acceptance R0 (6 kriteria [K] 17.3) — WAJIB 19/19
+      - name: Suite acceptance R0 (6 kriteria [K] 17.3) — WAJIB 20/20
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -221,10 +221,21 @@ jobs:
         run: pnpm --filter @solva/domain test:catalog
 
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
-      # AUTH-01…07 lewat app_rw / app_auth. Kredensial LOKAL service container.
-      - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 7/7
+      # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
+      - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
           AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:auth
+
+      # R1a: router tRPC ujung ke ujung lewat HTTP nyata (apps/server):
+      # cookie session, context.me, switchCompany [K], katalog & pricing,
+      # validasi, CSRF 415, X-Company-Id, MFA (ADR-0044). RTR-01…09.
+      # Kredensial LOKAL service container CI — bukan secret.
+      - name: Integrasi router tRPC (apps/server) — WAJIB 8/8
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+          AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/server test:integration

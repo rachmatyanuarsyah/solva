@@ -16,19 +16,30 @@
  *           terduga tidak membocorkan pesan internal.
  *   RTR-07  POST bukan JSON → 415 (mitigasi CSRF); logout mencabut session.
  *   RTR-08  Header `X-Company-Id` company lain → 403, walau session sah.
+ *   RTR-09  MFA lewat router (ADR-0044): enroll → confirm → login minta MFA →
+ *           verify membuat session mfaSatisfied; kode yang sama ditolak; enrol
+ *           ulang tanpa kode saat ini ditolak.
  */
-/* global process, fetch */
+/* global process, fetch, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { hashPassword, provisionTenant, seedRegistry } from '@solva/domain';
+import {
+  TOTP_PERIOD_SECONDS,
+  TotpSecret,
+  hashPassword,
+  provisionTenant,
+  seedRegistry,
+  totpCodeAt,
+} from '@solva/domain';
 import { createApiServer } from '../../dist/index.js';
 import { loadServerDeps } from '../../dist/trpc/app.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
-const AUTH_URL = process.env.AUTH_DATABASE_URL ?? 'postgres://app_auth:app_auth@127.0.0.1:5432/solva';
+const AUTH_URL =
+  process.env.AUTH_DATABASE_URL ?? 'postgres://app_auth:app_auth@127.0.0.1:5432/solva';
 const PASSWORD = 'KataSandiBenar123!';
 
 let admin;
@@ -60,10 +71,9 @@ async function makeOwner(label) {
     correlationId: randomUUID(),
   });
   // Owner butuh membership company ACTIVE untuk companyProcedure (langkah 6).
-  await admin.query(
-    `UPDATE company_memberships SET status = 'ACTIVE' WHERE user_id = $1`,
-    [userId],
-  );
+  await admin.query(`UPDATE company_memberships SET status = 'ACTIVE' WHERE user_id = $1`, [
+    userId,
+  ]);
   await admin.query(`UPDATE tenant_memberships SET status = 'ACTIVE' WHERE user_id = $1`, [userId]);
   return { userId, email, ...provisioned };
 }
@@ -110,6 +120,7 @@ before(async () => {
   deps = loadServerDeps({
     APP_DATABASE_URL: APP_URL,
     AUTH_DATABASE_URL: AUTH_URL,
+    MFA_SECRET_KEY: randomBytes(32).toString('base64'),
     NODE_ENV: 'test',
   });
   server = createApiServer({ host: '127.0.0.1', port: 0 }, deps);
@@ -153,7 +164,10 @@ describe('Router tRPC', () => {
     assert.equal(me.data.user.id, a.userId);
     assert.equal(me.data.tenant.id, a.tenantId);
     assert.ok(me.data.companies.some((c) => c.id === a.companyId));
-    assert.ok(me.data.permissions.includes('catalog.manage'), 'Owner harus memegang catalog.manage');
+    assert.ok(
+      me.data.permissions.includes('catalog.manage'),
+      'Owner harus memegang catalog.manage',
+    );
     assert.equal(me.data.singleOwnerWarning, true);
   });
 
@@ -172,7 +186,11 @@ describe('Router tRPC', () => {
   });
 
   it('RTR-04/05: katalog & pricing lewat router; tenantId/companyId input dibuang', async () => {
-    const uom = await ca.call('catalog.uom.create', { code: 'PCS', name: 'Pcs', idempotencyKey: randomUUID() });
+    const uom = await ca.call('catalog.uom.create', {
+      code: 'PCS',
+      name: 'Pcs',
+      idempotencyKey: randomUUID(),
+    });
     assert.equal(uom.status, 200, JSON.stringify(uom.error));
     const product = await ca.call('catalog.product.create', {
       name: 'Kopi Robusta 250 g',
@@ -181,7 +199,9 @@ describe('Router tRPC', () => {
       companyId: b.companyId,
     });
     assert.equal(product.status, 200, JSON.stringify(product.error));
-    const { rows } = await admin.query(`SELECT tenant_id, company_id FROM products WHERE id = $1`, [product.data.id]);
+    const { rows } = await admin.query(`SELECT tenant_id, company_id FROM products WHERE id = $1`, [
+      product.data.id,
+    ]);
     assert.equal(rows[0].company_id, a.companyId, 'companyId dari input dipakai');
 
     const sku = await ca.call('catalog.sku.create', {
@@ -192,16 +212,25 @@ describe('Router tRPC', () => {
       idempotencyKey: randomUUID(),
     });
     assert.equal(sku.status, 200, JSON.stringify(sku.error));
-    const act = await ca.call('catalog.product.activate', { productId: product.data.id, idempotencyKey: randomUUID() });
+    const act = await ca.call('catalog.product.activate', {
+      productId: product.data.id,
+      idempotencyKey: randomUUID(),
+    });
     assert.equal(act.data.status, 'ACTIVE');
 
-    const pl = await ca.call('pricing.priceList.create', { name: 'Default', idempotencyKey: randomUUID() });
+    const pl = await ca.call('pricing.priceList.create', {
+      name: 'Default',
+      idempotencyKey: randomUUID(),
+    });
     await ca.call('pricing.priceList.setItems', {
       priceListId: pl.data.id,
       items: [{ skuId: sku.data.id, price: '116700', effectiveFrom: '2026-01-01T00:00:00+07:00' }],
       idempotencyKey: randomUUID(),
     });
-    await ca.call('pricing.priceList.activate', { priceListId: pl.data.id, idempotencyKey: randomUUID() });
+    await ca.call('pricing.priceList.activate', {
+      priceListId: pl.data.id,
+      idempotencyKey: randomUUID(),
+    });
     const resolved = await ca.call('pricing.resolve', { skuIds: [sku.data.id] });
     assert.equal(resolved.status, 200, JSON.stringify(resolved.error));
     assert.equal(resolved.data[0].price, '116700.0000');
@@ -212,7 +241,11 @@ describe('Router tRPC', () => {
   });
 
   it('RTR-06: validasi → 422 VALIDATION_FAILED dengan fieldErrors; prosedur tak dikenal → NOT_FOUND', async () => {
-    const bad = await ca.call('catalog.uom.create', { code: 'huruf kecil', name: '', idempotencyKey: randomUUID() });
+    const bad = await ca.call('catalog.uom.create', {
+      code: 'huruf kecil',
+      name: '',
+      idempotencyKey: randomUUID(),
+    });
     assert.equal(bad.status, 422);
     assert.equal(bad.error.code, 'VALIDATION_FAILED');
     assert.ok(bad.error.data.details.fieldErrors.code);
@@ -245,5 +278,48 @@ describe('Router tRPC', () => {
       body: JSON.stringify({ json: {} }),
     });
     assert.equal(after.status, 401, 'cookie lama masih berlaku setelah logout');
+  });
+  it('RTR-09: MFA lewat router — enroll, confirm, verify, anti-replay, step-up', async () => {
+    const c = await makeOwner('mfa');
+    const cc = client();
+    const first = await cc.call('auth.login', { email: c.email, password: PASSWORD });
+    assert.deepEqual(first.data, { mfaRequired: false });
+
+    const enrolled = await cc.call('auth.mfa.enroll', {});
+    assert.equal(enrolled.status, 200);
+    assert.equal(enrolled.data.recoveryCodes.length, 10);
+    const secret = TotpSecret.fromBase32(
+      new URL(enrolled.data.otpauthUri).searchParams.get('secret'),
+    );
+    const now = () => Math.floor(Date.now() / 1000);
+    const confirmed = await cc.call('auth.mfa.confirm', {
+      totpCode: totpCodeAt(secret, now() - TOTP_PERIOD_SECONDS),
+    });
+    assert.deepEqual(confirmed.data, { confirmed: true });
+
+    const noStepUp = await cc.call('auth.mfa.enroll', {});
+    assert.equal(noStepUp.status, 401);
+    assert.equal(noStepUp.error.code, 'UNAUTHORIZED');
+
+    const fresh = client();
+    const challenge = await fresh.call('auth.login', { email: c.email, password: PASSWORD });
+    assert.equal(challenge.data.mfaRequired, true);
+    const code = totpCodeAt(secret, now());
+    const verified = await fresh.call('auth.mfa.verify', {
+      challengeToken: challenge.data.challengeToken,
+      totpCode: code,
+    });
+    assert.equal(verified.status, 200);
+    assert.match(verified.setCookie ?? '', /HttpOnly/i);
+    const me = await fresh.call('context.me', {});
+    assert.equal(me.data.mfaSatisfied, true);
+
+    const replayClient = client();
+    const again = await replayClient.call('auth.login', { email: c.email, password: PASSWORD });
+    const replay = await replayClient.call('auth.mfa.verify', {
+      challengeToken: again.data.challengeToken,
+      totpCode: code,
+    });
+    assert.equal(replay.status, 401);
   });
 });
