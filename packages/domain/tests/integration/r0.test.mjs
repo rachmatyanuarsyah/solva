@@ -26,6 +26,7 @@ import {
   seedRegistry,
   setModuleState,
   setParameter,
+  TENANT_ROLE_TEMPLATES,
   useRecoveryCode,
   verifyProvisionedTenant,
   allocateDocumentNumbers,
@@ -612,6 +613,46 @@ describe('R0-15 — provisioning idempotent', () => {
     } finally {
       client.release();
     }
+  });
+
+  it('P-01: 10 template role dengan set permission sama dengan matriks; ulang provisioning idempoten', async () => {
+    const owner = await createUser(`p01-${randomUUID()}@example.com`, 'KataSandiBenar123!');
+    const slug = `p01-${randomUUID().slice(0, 8)}`;
+    const input = {
+      idempotencyKey: randomUUID(),
+      slug,
+      tenantName: 'P01',
+      planCode: 'R0_TEST',
+      company: { legalName: 'PT P01', displayName: 'P01' },
+      owner: { userId: owner },
+      storefront: { name: 'Toko P01', subdomain: slug },
+      correlationId: 'c',
+    };
+    const result = await provisionTenant(admin, input);
+    createdTenants.push(result.tenantId);
+    await provisionTenant(admin, { ...input, idempotencyKey: randomUUID() }).catch(() => {});
+
+    const { rows } = await admin.query(
+      `SELECT r.key, rp.permission_key, rp.scope
+         FROM roles r
+         JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.id
+        WHERE r.tenant_id = $1`,
+      [result.tenantId],
+    );
+    const actual = new Map();
+    for (const row of rows) {
+      const set = actual.get(row.key) ?? new Set();
+      set.add(`${row.permission_key}@${row.scope}`);
+      actual.set(row.key, set);
+    }
+    assert.equal(TENANT_ROLE_TEMPLATES.length, 10);
+    for (const template of TENANT_ROLE_TEMPLATES) {
+      const expected = new Set(template.permissions.map((p) => `${p.permissionKey}@${p.scope}`));
+      assert.deepEqual(actual.get(template.key), expected, `role ${template.key}`);
+    }
+    assert.equal(actual.size, TENANT_ROLE_TEMPLATES.length, 'role di luar matriks');
+    // Owner wajib bisa mengelola katalog R1a (ditemukan saat e2e router).
+    assert.ok([...actual.get('OWNER')].some((k) => k.startsWith('catalog.manage@')));
   });
 
   it('DEF-05: nomor dokumen tidak pernah dipakai ulang', async () => {

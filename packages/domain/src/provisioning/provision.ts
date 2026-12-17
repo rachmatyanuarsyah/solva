@@ -28,6 +28,7 @@ import type { Pool, PoolClient } from 'pg';
 import { AppError, conflict, idempotencyConflict, requestHash } from '@solva/shared';
 import { MODULE_DEFINITIONS } from '../registry/modules.js';
 import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
+import { TENANT_ROLE_TEMPLATES } from '../rbac/catalog.generated.js';
 import { ensureDocumentSequence } from './sequence.js';
 
 export interface ProvisionTenantInput {
@@ -79,17 +80,6 @@ export function uuidv5(name: string, namespace = SOLVA_NAMESPACE): string {
   const hex = bytes.toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-
-/** Role template yang dibuat untuk setiap tenant baru (3.1.2.2). */
-const TENANT_ROLE_TEMPLATES: readonly { key: string; name: string }[] = [
-  { key: 'OWNER', name: 'Owner' },
-  { key: 'TENANT_ADMIN', name: 'Tenant Administrator' },
-  { key: 'FINANCE', name: 'Finance' },
-  { key: 'SALES', name: 'Sales' },
-  { key: 'WAREHOUSE', name: 'Warehouse' },
-  { key: 'PURCHASING', name: 'Purchasing' },
-  { key: 'READ_ONLY_AUDITOR', name: 'Read-only Auditor' },
-];
 
 /** Dokumen yang butuh sequence di R0 (yang tabelnya ada). */
 const DOCUMENT_SEQUENCES: readonly { docType: string; prefix: string }[] = [
@@ -237,16 +227,38 @@ export async function provisionTenant(
       [tenantId, companyId, input.owner.userId, input.owner.userId],
     );
 
-    // 6. Role template + assignment OWNER.
+    // 6. Role template + permission-nya + assignment OWNER.
+    // Template dan permission-nya berasal dari matriks (05-matriks-permission.md,
+    // dihasilkan ke `catalog.generated.ts`) — uji P-01. `ON CONFLICT DO NOTHING`
+    // membuat provisioning ulang idempoten; permission yang hilang ditambahkan.
     const roleIds: Record<string, string> = {};
     for (const template of TENANT_ROLE_TEMPLATES) {
       const roleId = uuidv5(`role:${input.slug}:${template.key}`);
-      roleIds[template.key] = roleId;
       await client.query(
         `INSERT INTO roles (id, tenant_id, key, name, is_template, is_system, created_by)
          VALUES ($1, $2, $3, $4, true, true, $5)
          ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
         [roleId, tenantId, template.key, template.name, input.owner.userId],
+      );
+      // Id role yang benar-benar tersimpan (baris lama dari slug yang sama).
+      const { rows: stored } = await client.query<{ id: string }>(
+        `SELECT id FROM roles WHERE tenant_id = $1 AND key = $2`,
+        [tenantId, template.key],
+      );
+      const storedRoleId = stored[0]?.id ?? roleId;
+      roleIds[template.key] = storedRoleId;
+      await client.query(
+        `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+         SELECT gen_random_uuid(), $1, $2, g.permission_key, g.scope, $5
+           FROM unnest($3::text[], $4::text[]) AS g(permission_key, scope)
+         ON CONFLICT (role_id, permission_key, scope) DO NOTHING`,
+        [
+          tenantId,
+          storedRoleId,
+          template.permissions.map((p) => p.permissionKey),
+          template.permissions.map((p) => p.scope),
+          input.owner.userId,
+        ],
       );
     }
 
