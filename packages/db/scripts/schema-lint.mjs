@@ -182,6 +182,18 @@ const MONEY_COLUMNS = new Set([
 const RESOLVER_ROLE = 'solva_resolver';
 const APP_ROLE = 'app_rw';
 
+/**
+ * S5 — inventaris TERTUTUP fungsi SECURITY DEFINER (ADR-0034, ADR-0044).
+ * Menambah fungsi = menambah baris di sini lewat PR yang disetujui pemilik
+ * produk (AGENTS.md §6). `appRw`: apakah koneksi aplikasi BOLEH EXECUTE.
+ */
+const SECDEF_ALLOWLIST = new Map([
+  ['resolve_storefront_by_host(text)', { appRw: true }],
+  ['auth_find_session(text)', { appRw: true }],
+  ['auth_resolve_staff_memberships(uuid)', { appRw: false }],
+]);
+const SECDEF_SEARCH_PATH = 'search_path=pg_catalog, public, pg_temp';
+
 /** Hak tulis yang tidak boleh dipegang `app_rw` pada tabel baca-saja. */
 const WRITE_PRIVS = [
   ['INSERT', 'can_insert'],
@@ -301,6 +313,20 @@ const Q = {
            m.admin_option
       FROM pg_auth_members m
      WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'solva_resolver')`,
+
+  secdefFunctions: `
+    SELECT p.oid::regprocedure::text AS signature,
+           pg_get_userbyid(p.proowner) AS owner,
+           coalesce(p.proconfig, '{}') AS proconfig,
+           EXISTS (
+             SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+              WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+           ) AS public_execute,
+           CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw')
+                THEN has_function_privilege('app_rw', p.oid, 'EXECUTE') END AS app_rw_execute
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public' AND p.prosecdef`,
 
   tablePrivs: `
     SELECT c.relname AS table_name,
@@ -643,6 +669,39 @@ function runLint(cat) {
     add('S2', APP_ROLE, 'rolbypassrls = true — koneksi aplikasi tidak boleh melewati RLS');
   }
 
+  // S5 — fungsi SECURITY DEFINER: daftar tertutup, milik resolver,
+  // search_path terkunci (pg_temp terakhir), tanpa EXECUTE untuk PUBLIC.
+  const seenSecdef = new Set();
+  for (const f of cat.secdefFunctions ?? []) {
+    seenSecdef.add(f.signature);
+    const allowed = SECDEF_ALLOWLIST.get(f.signature);
+    if (!allowed) {
+      add(
+        'S5',
+        f.signature,
+        'fungsi SECURITY DEFINER di luar daftar tertutup (butuh approval pemilik)',
+      );
+      continue;
+    }
+    if (f.owner !== RESOLVER_ROLE) {
+      add('S5', f.signature, `dimiliki ${f.owner} — wajib ${RESOLVER_ROLE}`);
+    }
+    if (!(f.proconfig ?? []).includes(SECDEF_SEARCH_PATH)) {
+      add('S5', f.signature, `search_path tidak terkunci — wajib "${SECDEF_SEARCH_PATH}"`);
+    }
+    if (f.public_execute) {
+      add('S5', f.signature, 'EXECUTE untuk PUBLIC — wajib dicabut');
+    }
+    if (f.app_rw_execute === true && !allowed.appRw) {
+      add('S5', f.signature, `${APP_ROLE} dapat EXECUTE — fungsi ini hanya untuk jalur auth`);
+    }
+  }
+  for (const sig of SECDEF_ALLOWLIST.keys()) {
+    if (!seenSecdef.has(sig)) {
+      add('S5', sig, 'fungsi SECURITY DEFINER dalam daftar tidak ada / bukan SECURITY DEFINER');
+    }
+  }
+
   if (!appRw) {
     add('S3', APP_ROLE, `role ${APP_ROLE} tidak ada — hak tulis tidak bisa diverifikasi`);
     add('S4', APP_ROLE, `role ${APP_ROLE} tidak ada — tabel writable tidak bisa diverifikasi`);
@@ -741,7 +800,7 @@ try {
     }
     if (!violations.length) {
       console.log(
-        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S4 lolos',
+        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S5 lolos',
       );
     }
   }

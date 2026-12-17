@@ -11,9 +11,15 @@
  *            resolveContext (repository nyata) → konteks company terverifikasi.
  *   AUTH-05  Session dicabut / kedaluwarsa → null / UNAUTHORIZED.
  *   AUTH-06  Secret TOTP: tersimpan terenkripsi, dapat dibaca kembali, terikat
- *            user (AAD), tanpa kunci gagal eksplisit; app_rw tidak dapat membaca tabel.
- *   AUTH-07  Alur MFA: enrol → login minta MFA → verifyMfa dengan kode TOTP benar
- *            menghasilkan session; kode salah UNAUTHORIZED.
+ *            user (AAD), tanpa kunci / kunci salah gagal bertipe; app_rw tidak
+ *            dapat membaca tabel.
+ *   AUTH-07  Alur MFA: enrol tertunda tidak mengaktifkan MFA → confirm → login
+ *            minta MFA → kode benar menghasilkan session; kode salah UNAUTHORIZED.
+ *   AUTH-08  Anti-replay: kode TOTP yang sama ditolak pada login berikutnya.
+ *   AUTH-09  Brute force: challenge gugur setelah 3 kegagalan; user terkunci
+ *            setelah 5 kegagalan berturut-turut, kode benar pun ditolak.
+ *   AUTH-10  Enrol ulang wajib kode saat ini (step-up); secret & recovery code
+ *            lama berlaku sampai confirm; setelah confirm batch lama dicabut.
  *
  * PostgreSQL nyata, data sintetis.
  */
@@ -28,15 +34,18 @@ import {
   createInMemoryRateLimiter,
   createSqlContextRepository,
   createSqlMembershipResolver,
+  MfaSecretUndecryptableError,
+  TOTP_PERIOD_SECONDS,
+  confirmMfaEnrollment,
   enrollMfa,
   hashPassword,
   hashToken,
-  loadStoredTotpSecret,
+  loadActiveTotpSecret,
   login,
   resolveContext,
   resolveSession,
-  storeTotpSecret,
   totpCodeAt,
+  useRecoveryCode,
   verifyMfa,
 } from '../../dist/index.js';
 
@@ -234,84 +243,216 @@ describe('Session dari cookie (ADR-0044)', () => {
   });
 });
 
+async function enrollAndConfirm(userId, email) {
+  const enrolled = await enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' });
+  const secret = TotpSecret.fromBase32(new URL(enrolled.otpauthUri).searchParams.get('secret'));
+  // Konfirmasi memakai langkah SEBELUMNYA supaya langkah sekarang tetap bebas
+  // untuk login di test (anti-replay hanya menerima langkah yang lebih baru).
+  const prev = Math.floor(Date.now() / 1000) - TOTP_PERIOD_SECONDS;
+  await confirmMfaEnrollment(deps(), {
+    userId,
+    totpCode: totpCodeAt(secret, prev),
+    correlationId: 'c',
+  });
+  return { secret, recoveryCodes: enrolled.recoveryCodes };
+}
+
+async function challengeFor(email, d = deps()) {
+  const r = await login(d, { email, password: PASSWORD, audience: 'STAFF', correlationId: 'c' });
+  assert.equal(r.mfaRequired, true);
+  return r.challengeToken;
+}
+
+const nowCode = (secret) => totpCodeAt(secret, Math.floor(Date.now() / 1000));
+
 describe('Secret TOTP (ADR-0044, DEF-41)', () => {
-  it('AUTH-06: terenkripsi, dapat dibaca kembali, terikat user, tanpa kunci gagal eksplisit', async () => {
+  it('AUTH-06: terenkripsi, terikat user (AAD), tanpa kunci gagal eksplisit, kunci salah gagal bertipe', async () => {
     const t = await makeTenant();
-    const { userId } = await makeUser(t);
+    const { userId, email } = await makeUser(t);
     const { userId: other } = await makeUser(t);
-    const secret = TotpSecret.generate();
+    const { secret } = await enrollAndConfirm(userId, email);
+    const stored = await admin.query(
+      `SELECT active_ciphertext FROM user_mfa_totp_secrets WHERE user_id = $1`,
+      [userId],
+    );
+    assert.notDeepEqual(
+      stored.rows[0].active_ciphertext,
+      secret.reveal(),
+      'secret tersimpan polos',
+    );
+
     const client = await authPool.connect();
     try {
-      await storeTotpSecret(client, KEY, userId, secret);
-      const stored = await admin.query(
-        `SELECT secret_ciphertext FROM user_mfa_totp_secrets WHERE user_id = $1`,
-        [userId],
-      );
-      assert.notDeepEqual(
-        stored.rows[0].secret_ciphertext,
-        secret.reveal(),
-        'secret tersimpan polos',
-      );
-      const loaded = await loadStoredTotpSecret(client, KEY, userId);
+      const loaded = await loadActiveTotpSecret(client, KEY, userId);
       assert.equal(loaded.toBase32(), secret.toBase32());
 
       // Ciphertext user A dipindah ke user B → gagal dekripsi (AAD).
       await admin.query(
-        `INSERT INTO user_mfa_totp_secrets (user_id, secret_ciphertext, nonce, auth_tag)
-         SELECT $2, secret_ciphertext, nonce, auth_tag FROM user_mfa_totp_secrets WHERE user_id = $1`,
+        `INSERT INTO user_mfa_totp_secrets
+           (user_id, active_ciphertext, active_nonce, active_auth_tag, active_key_version, confirmed_at)
+         SELECT $2, active_ciphertext, active_nonce, active_auth_tag, active_key_version, now()
+           FROM user_mfa_totp_secrets WHERE user_id = $1`,
         [userId, other],
       );
-      await assert.rejects(loadStoredTotpSecret(client, KEY, other));
-      await assert.rejects(loadStoredTotpSecret(client, undefined, userId), MfaKeyUnavailableError);
-      await assert.rejects(loadStoredTotpSecret(client, randomBytes(32), userId));
+      await assert.rejects(loadActiveTotpSecret(client, KEY, other), MfaSecretUndecryptableError);
+      await assert.rejects(loadActiveTotpSecret(client, undefined, userId), MfaKeyUnavailableError);
+      await assert.rejects(
+        loadActiveTotpSecret(client, randomBytes(32), userId),
+        MfaSecretUndecryptableError,
+      );
     } finally {
       client.release();
     }
     await assert.rejects(appPool.query(`SELECT * FROM user_mfa_totp_secrets`), { code: '42501' });
   });
 
-  it('AUTH-07: enrol → login minta MFA → verifyMfa kode benar membuat session; kode salah ditolak', async () => {
+  it('AUTH-07: enrol tertunda tidak mengaktifkan MFA; setelah confirm login minta MFA; kode benar → session', async () => {
     const t = await makeTenant();
     const { userId, email } = await makeUser(t);
-    const enrolled = await enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' });
-    const secretParam = new URL(enrolled.otpauthUri).searchParams.get('secret');
-    const secret = TotpSecret.fromBase32(secretParam);
-
-    const first = await login(deps(), {
+    await enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' });
+    const before = await login(deps(), {
       email,
       password: PASSWORD,
       audience: 'STAFF',
       correlationId: 'c',
     });
-    assert.equal(first.mfaRequired, true);
+    assert.equal(before.mfaRequired, false, 'enrolment tertunda tidak boleh mengaktifkan MFA');
+
+    const { secret } = await enrollAndConfirm(userId, email);
+    const first = await challengeFor(email);
     await assert.rejects(
-      verifyMfa(deps(), {
-        challengeToken: first.challengeToken,
-        totpCode: '000000',
-        correlationId: 'c',
-      }),
+      verifyMfa(deps(), { challengeToken: first, totpCode: '000000', correlationId: 'c' }),
       { code: 'UNAUTHORIZED' },
     );
-
-    const second = await login(deps(), {
-      email,
-      password: PASSWORD,
-      audience: 'STAFF',
-      correlationId: 'c',
-    });
-    const code = totpCodeAt(secret, Math.floor(Date.now() / 1000));
+    const second = await challengeFor(email);
     const verified = await verifyMfa(deps(), {
-      challengeToken: second.challengeToken,
-      totpCode: code,
+      challengeToken: second,
+      totpCode: nowCode(secret),
       correlationId: 'c',
     });
     const session = await resolveSession(deps(), verified.sessionToken);
     assert.equal(session.mfaSatisfied, true);
     assert.equal(session.tenantId, t.tenantId);
-    const confirmed = await admin.query(
-      `SELECT confirmed_at FROM user_mfa_totp_secrets WHERE user_id = $1`,
+  });
+
+  it('AUTH-08: kode TOTP yang sama tidak dapat dipakai dua kali (anti-replay, review #81 S1)', async () => {
+    const t = await makeTenant();
+    const { userId, email } = await makeUser(t);
+    const { secret } = await enrollAndConfirm(userId, email);
+    const code = nowCode(secret);
+    await verifyMfa(deps(), {
+      challengeToken: await challengeFor(email),
+      totpCode: code,
+      correlationId: 'c',
+    });
+    await assert.rejects(
+      verifyMfa(deps(), {
+        challengeToken: await challengeFor(email),
+        totpCode: code,
+        correlationId: 'c',
+      }),
+      { code: 'UNAUTHORIZED' },
+    );
+  });
+
+  it('AUTH-09: challenge gugur setelah 3 kegagalan; user terkunci setelah 5 kegagalan (review #81 S2)', async () => {
+    const t = await makeTenant();
+    const { userId, email } = await makeUser(t);
+    const { secret } = await enrollAndConfirm(userId, email);
+    const d = deps();
+    const token = await challengeFor(email, d);
+    for (let i = 0; i < 3; i += 1) {
+      await assert.rejects(
+        verifyMfa(d, { challengeToken: token, totpCode: '000000', correlationId: 'c' }),
+        { code: 'UNAUTHORIZED' },
+      );
+    }
+    // Challenge sudah gugur: kode benar pun ditolak.
+    await assert.rejects(
+      verifyMfa(d, { challengeToken: token, totpCode: nowCode(secret), correlationId: 'c' }),
+      { code: 'UNAUTHORIZED' },
+    );
+    const token2 = await challengeFor(email, d);
+    for (let i = 0; i < 2; i += 1) {
+      await assert.rejects(
+        verifyMfa(d, { challengeToken: token2, totpCode: '000000', correlationId: 'c' }),
+        { code: 'UNAUTHORIZED' },
+      );
+    }
+    const locked = await admin.query(
+      `SELECT failed_attempts, locked_until > now() AS locked FROM user_mfa_totp_secrets WHERE user_id = $1`,
       [userId],
     );
-    assert.notEqual(confirmed.rows[0].confirmed_at, null);
+    assert.equal(locked.rows[0].failed_attempts, 5);
+    assert.equal(locked.rows[0].locked, true);
+    // Terkunci: kode benar ditolak dengan jawaban yang sama.
+    await assert.rejects(
+      verifyMfa(deps(), {
+        challengeToken: await challengeFor(email),
+        totpCode: nowCode(secret),
+        correlationId: 'c',
+      }),
+      { code: 'UNAUTHORIZED' },
+    );
+  });
+
+  it('AUTH-10: enrol ulang wajib kode saat ini; secret lama tetap berlaku sampai confirm (review #81 S4)', async () => {
+    const t = await makeTenant();
+    const { userId, email } = await makeUser(t);
+    const { secret: oldSecret, recoveryCodes: oldCodes } = await enrollAndConfirm(userId, email);
+
+    await assert.rejects(enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' }), {
+      code: 'UNAUTHORIZED',
+    });
+    const re = await enrollMfa(deps(), {
+      userId,
+      accountName: email,
+      correlationId: 'c',
+      currentTotpCode: nowCode(oldSecret),
+    });
+    const newSecret = TotpSecret.fromBase32(new URL(re.otpauthUri).searchParams.get('secret'));
+
+    // Belum dikonfirmasi: recovery code lama masih berlaku, kode baru belum.
+    const remainingOld = await admin.query(
+      `SELECT count(*)::int AS n FROM mfa_recovery_codes WHERE user_id = $1 AND used_at IS NULL`,
+      [userId],
+    );
+    assert.equal(remainingOld.rows[0].n, oldCodes.length);
+    await assert.rejects(
+      useRecoveryCode(deps(), {
+        challengeToken: await challengeFor(email),
+        recoveryCode: re.recoveryCodes[0],
+        correlationId: 'c',
+      }),
+      { code: 'UNAUTHORIZED' },
+    );
+
+    await confirmMfaEnrollment(deps(), {
+      userId,
+      totpCode: nowCode(newSecret),
+      correlationId: 'c',
+    });
+    const client = await authPool.connect();
+    try {
+      const active = await loadActiveTotpSecret(client, KEY, userId);
+      assert.equal(active.toBase32(), newSecret.toBase32());
+    } finally {
+      client.release();
+    }
+    // Batch lama dicabut, batch baru berlaku.
+    await assert.rejects(
+      useRecoveryCode(deps(), {
+        challengeToken: await challengeFor(email),
+        recoveryCode: oldCodes[0],
+        correlationId: 'c',
+      }),
+      { code: 'UNAUTHORIZED' },
+    );
+    const used = await useRecoveryCode(deps(), {
+      challengeToken: await challengeFor(email),
+      recoveryCode: re.recoveryCodes[0],
+      correlationId: 'c',
+    });
+    assert.equal(used.remainingCodes, re.recoveryCodes.length - 1);
   });
 });

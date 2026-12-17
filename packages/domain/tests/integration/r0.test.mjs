@@ -11,12 +11,14 @@
  *  - R0-15: provisioning idempotent (replay), payload beda → IDEMPOTENCY_CONFLICT,
  *           rollback penuh saat gagal, nomor dokumen tidak dipakai ulang.
  */
-/* global process */
+/* global process, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
+  TotpSecret,
+  confirmMfaEnrollment,
   createInMemoryRateLimiter,
   enrollMfa,
   hashPassword,
@@ -26,6 +28,7 @@ import {
   seedRegistry,
   setModuleState,
   setParameter,
+  totpCodeAt,
   useRecoveryCode,
   verifyProvisionedTenant,
   allocateDocumentNumbers,
@@ -287,6 +290,15 @@ describe('R0-09 — identity & session', () => {
     });
     assert.equal(enrollment.recoveryCodes.length, 10);
     assert.ok(enrollment.otpauthUri.startsWith('otpauth://'));
+    // ADR-0044 (review #81 S4): enrolment berlaku setelah dikonfirmasi.
+    const enrolledSecret = TotpSecret.fromBase32(
+      new URL(enrollment.otpauthUri).searchParams.get('secret'),
+    );
+    await confirmMfaEnrollment(deps, {
+      userId,
+      totpCode: totpCodeAt(enrolledSecret, Math.floor(Date.now() / 1000)),
+      correlationId: 'c',
+    });
 
     const first = await login(deps, {
       email,

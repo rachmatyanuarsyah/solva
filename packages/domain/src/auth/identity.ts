@@ -24,8 +24,17 @@ import { hash as argonHash, verify as argonVerify } from '@node-rs/argon2';
 import type { Pool, PoolClient } from 'pg';
 import { withTenantContext } from '@solva/db';
 import { AppError, unauthorized } from '@solva/shared';
-import { TotpSecret, buildOtpauthUri, verifyTotp } from './totp.js';
-import { confirmTotpSecret, loadStoredTotpSecret, storeTotpSecret } from './totp-store.js';
+import { TotpSecret, buildOtpauthUri, matchTotpStep } from './totp.js';
+import {
+  consumeTotpStep,
+  loadActiveTotpSecret,
+  loadMfaState,
+  loadPendingEnrollment,
+  promotePendingEnrollment,
+  recordMfaFailure,
+  recordMfaSuccess,
+  storePendingEnrollment,
+} from './totp-store.js';
 import { enforceRateLimit } from './rate-limit.js';
 import type { RateLimiter } from './rate-limit.js';
 
@@ -340,13 +349,19 @@ export async function login(deps: AuthDeps, input: LoginInput): Promise<LoginRes
  * Konsekuensinya dinyatakan: challenge hilang saat proses restart, dan tidak
  * dibagi antar instance. Itu dapat diterima untuk R0 (satu instance) dan
  * dicatat sebagai ketergantungan R1a.
+ *
+ * Review #81 N6/S2: challenge DIAMBIL dari peta sebelum verifikasi (dua
+ * permintaan paralel tidak dapat memakai challenge yang sama), dan hanya
+ * dikembalikan setelah kegagalan bila percobaannya belum habis.
  */
 interface ChallengeRecord {
   readonly userId: string;
   readonly audience: 'STAFF' | 'PLATFORM';
   readonly expiresAtMs: number;
+  readonly failedAttempts: number;
 }
 
+const CHALLENGE_MAX_ATTEMPTS = 3;
 const challenges = new Map<string, ChallengeRecord>();
 
 async function createChallenge(
@@ -359,63 +374,121 @@ async function createChallenge(
     userId,
     audience,
     expiresAtMs: Date.now() + CHALLENGE_TTL_SECONDS * 1000,
+    failedAttempts: 0,
   });
   return token;
 }
 
-function consumeChallenge(token: string): ChallengeRecord {
+/** Ambil (hapus) challenge; melempar UNAUTHORIZED bila tidak ada/kedaluwarsa. */
+function takeChallenge(token: string, correlationId: string): ChallengeRecord {
   const key = hashToken(token);
   const record = challenges.get(key);
+  challenges.delete(key);
   if (record === undefined || record.expiresAtMs < Date.now()) {
-    challenges.delete(key);
-    throw unauthorized('challenge');
+    throw unauthorized(correlationId);
   }
   return record;
+}
+
+/** Kembalikan challenge setelah satu kegagalan, bila percobaannya masih tersisa. */
+function returnChallenge(token: string, record: ChallengeRecord): void {
+  const failedAttempts = record.failedAttempts + 1;
+  if (failedAttempts < CHALLENGE_MAX_ATTEMPTS && record.expiresAtMs > Date.now()) {
+    challenges.set(hashToken(token), { ...record, failedAttempts });
+  }
+}
+
+/**
+ * Kegagalan faktor kedua dicatat lalu di-COMMIT (bukan di-rollback) supaya
+ * penghitung penguncian bertahan; jawaban ke klien tetap `UNAUTHORIZED` yang
+ * sama untuk kode salah, kode dipakai ulang, dan akun terkunci.
+ */
+async function failSecondFactor(
+  client: PoolClient,
+  userId: string,
+  correlationId: string,
+  count: boolean,
+): Promise<never> {
+  if (count) await recordMfaFailure(client, userId);
+  await client.query('COMMIT');
+  throw unauthorized(correlationId);
 }
 
 /**
  * `auth.mfa.verify` — TOTP.
  *
- * Secret dibaca dari `user_mfa_totp_secrets` dan didekripsi dengan
- * `deps.mfaSecretKey` (ADR-0044, menutup DEF-41). Tanpa secret tersimpan,
- * tidak ada kode yang diterima; tanpa kunci, gagal dengan error eksplisit.
+ * Secret aktif dibaca dari `user_mfa_totp_secrets` dan didekripsi dengan
+ * `deps.mfaSecretKey` (ADR-0044, menutup DEF-41). Pertahanan (review #81):
+ *  - S1 anti-replay: langkah TOTP yang cocok harus lebih baru dari
+ *    `last_used_step`; pembaruan bersyarat atomik.
+ *  - S2 brute force: rate limit per challenge DAN per user, challenge gugur
+ *    setelah 3 kegagalan, user terkunci setelah `MFA_MAX_FAILURES` kegagalan
+ *    berturut-turut selama `MFA_LOCK_MINUTES`.
  */
 export async function verifyMfa(
   deps: AuthDeps,
   input: { challengeToken: string; totpCode: string; correlationId: string },
 ): Promise<{ sessionToken: string; sessionId: string }> {
   enforceRateLimit(deps.rateLimiter, 'auth.mfa.verify', input.challengeToken, input.correlationId);
-  const challenge = consumeChallenge(input.challengeToken);
+  const challenge = takeChallenge(input.challengeToken, input.correlationId);
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', challenge.userId, input.correlationId);
 
   const client = await deps.authPool.connect();
+  let succeeded = false;
   try {
-    const secret = await loadStoredTotpSecret(client, deps.mfaSecretKey, challenge.userId);
-    if (secret === null || !verifyTotp(secret, input.totpCode, Math.floor(Date.now() / 1000))) {
-      throw unauthorized(input.correlationId);
+    await client.query('BEGIN');
+    const state = await loadMfaState(client, challenge.userId);
+    if (!state.hasActive || state.locked) {
+      await failSecondFactor(client, challenge.userId, input.correlationId, false);
     }
-    await confirmTotpSecret(client, challenge.userId);
-    challenges.delete(hashToken(input.challengeToken));
+    const secret = await loadActiveTotpSecret(client, deps.mfaSecretKey, challenge.userId);
+    const step =
+      secret === null
+        ? null
+        : matchTotpStep(secret, input.totpCode, Math.floor((deps.now ?? Date.now)() / 1000));
+    if (step === null || !(await consumeTotpStep(client, challenge.userId, step))) {
+      await failSecondFactor(client, challenge.userId, input.correlationId, true);
+    }
+    await recordMfaSuccess(client, challenge.userId);
     const session = await createSession(deps, {
       userId: challenge.userId,
       audience: challenge.audience,
       mfaSatisfied: true,
     });
+    await client.query('COMMIT');
+    succeeded = true;
     return { sessionToken: session.token, sessionId: session.id };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
   } finally {
     client.release();
+    if (!succeeded) returnChallenge(input.challengeToken, challenge);
   }
 }
 
 /**
- * `auth.mfa.enroll` — 10 recovery code plaintext SEKALI, lalu hanya hash.
- * Enrolment ulang mencabut batch lama (bukan menambah 10 kode baru).
+ * `auth.mfa.enroll` — membuat enrolment TERTUNDA (review #81 S4).
+ *
+ * Secret baru dan 10 recovery code baru disimpan di `pending_*`; secret aktif
+ * dan batch recovery code lama tetap berlaku sampai `auth.mfa.confirm`
+ * menerima kode dari secret baru. Bila user sudah punya MFA aktif, enrolment
+ * ulang wajib membawa kode TOTP saat ini (step-up): cookie session yang dicuri
+ * saja tidak cukup untuk mengganti faktor.
+ *
+ * Recovery code plaintext dikembalikan SEKALI di sini; database hanya
+ * menyimpan hash Argon2id.
  */
 export async function enrollMfa(
   deps: AuthDeps,
-  input: { userId: string; accountName: string; correlationId: string },
+  input: {
+    userId: string;
+    accountName: string;
+    correlationId: string;
+    currentTotpCode?: string;
+  },
 ): Promise<{ otpauthUri: string; recoveryCodes: string[] }> {
   const secret = TotpSecret.generate();
-  const batchId = randomUUID();
   const plaintextCodes: string[] = [];
   const hashes: string[] = [];
 
@@ -428,24 +501,24 @@ export async function enrollMfa(
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
-    // Batch lama dicabut: tandai seluruh kode lama sebagai terpakai.
-    await client.query(
-      `UPDATE mfa_recovery_codes SET used_at = now()
-        WHERE user_id = $1 AND used_at IS NULL`,
-      [input.userId],
-    );
-    for (const codeHash of hashes) {
-      await client.query(
-        `INSERT INTO mfa_recovery_codes (id, user_id, code_hash, batch_id)
-         VALUES ($1, $2, $3, $4)`,
-        [randomUUID(), input.userId, codeHash, batchId],
-      );
+    const state = await loadMfaState(client, input.userId);
+    if (state.hasActive) {
+      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+      const active = await loadActiveTotpSecret(client, deps.mfaSecretKey, input.userId);
+      const step =
+        state.locked || active === null || input.currentTotpCode === undefined
+          ? null
+          : matchTotpStep(
+              active,
+              input.currentTotpCode,
+              Math.floor((deps.now ?? Date.now)() / 1000),
+            );
+      if (step === null || !(await consumeTotpStep(client, input.userId, step))) {
+        await failSecondFactor(client, input.userId, input.correlationId, !state.locked);
+      }
+      await recordMfaSuccess(client, input.userId);
     }
-    // Secret TOTP disimpan terenkripsi di transaksi yang sama (ADR-0044):
-    // enrolment tidak pernah meninggalkan recovery code tanpa secret, atau
-    // sebaliknya.
-    await storeTotpSecret(client, deps.mfaSecretKey, input.userId, secret);
-    await client.query(`UPDATE users SET mfa_enrolled_at = now() WHERE id = $1`, [input.userId]);
+    await storePendingEnrollment(client, deps.mfaSecretKey, input.userId, secret, hashes);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -461,11 +534,50 @@ export async function enrollMfa(
 }
 
 /**
+ * `auth.mfa.confirm` — kode TOTP dari secret TERTUNDA mengaktifkannya:
+ * secret menggantikan yang lama, batch recovery code lama dicabut dan batch
+ * baru berlaku, `users.mfa_enrolled_at` diisi (ADR-0044, review #81 S4).
+ * Enrolment tertunda yang tidak ada/kedaluwarsa → `UNAUTHORIZED`.
+ */
+export async function confirmMfaEnrollment(
+  deps: AuthDeps,
+  input: { userId: string; totpCode: string; correlationId: string },
+): Promise<{ confirmed: true }> {
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+  const client = await deps.authPool.connect();
+  try {
+    await client.query('BEGIN');
+    const pending = await loadPendingEnrollment(client, deps.mfaSecretKey, input.userId);
+    const step =
+      pending === null
+        ? null
+        : matchTotpStep(
+            pending.secret,
+            input.totpCode,
+            Math.floor((deps.now ?? Date.now)() / 1000),
+          );
+    if (pending === null || step === null) {
+      await client.query('ROLLBACK');
+      throw unauthorized(input.correlationId);
+    }
+    await promotePendingEnrollment(client, input.userId, step, pending.recoveryHashes, randomUUID);
+    await client.query('COMMIT');
+    return { confirmed: true };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * `auth.mfa.useRecoveryCode` — kode sekali pakai.
  *
  * `used_at` diisi dalam transaksi yang SAMA dengan pembuatan session. Kode yang
  * sudah dipakai → `UNAUTHORIZED` (bukan `FORBIDDEN`), dan pesannya identik
- * dengan kode salah: jangan membedakan "salah" dari "sudah dipakai".
+ * dengan kode salah: jangan membedakan "salah" dari "sudah dipakai". Kegagalan
+ * ikut penghitung penguncian MFA yang sama dengan TOTP.
  */
 export async function useRecoveryCode(
   deps: AuthDeps,
@@ -477,11 +589,17 @@ export async function useRecoveryCode(
     input.challengeToken,
     input.correlationId,
   );
-  const challenge = consumeChallenge(input.challengeToken);
+  const challenge = takeChallenge(input.challengeToken, input.correlationId);
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', challenge.userId, input.correlationId);
 
   const client = await deps.authPool.connect();
+  let succeeded = false;
   try {
     await client.query('BEGIN');
+    const state = await loadMfaState(client, challenge.userId);
+    if (state.locked) {
+      await failSecondFactor(client, challenge.userId, input.correlationId, false);
+    }
     const { rows } = await client.query<{ id: string; code_hash: string }>(
       `SELECT id, code_hash FROM mfa_recovery_codes
         WHERE user_id = $1 AND used_at IS NULL
@@ -498,22 +616,20 @@ export async function useRecoveryCode(
       }
     }
 
-    if (matchedId === null) {
-      await client.query('ROLLBACK');
-      throw unauthorized(input.correlationId);
-    }
-
     // Penandaan pemakaian bersyarat: dua permintaan paralel dengan kode yang
     // sama tidak boleh dua-duanya berhasil.
-    const marked = await client.query(
-      `UPDATE mfa_recovery_codes SET used_at = now()
-        WHERE id = $1 AND used_at IS NULL`,
-      [matchedId],
-    );
-    if (marked.rowCount !== 1) {
-      await client.query('ROLLBACK');
-      throw unauthorized(input.correlationId);
+    const marked =
+      matchedId === null
+        ? null
+        : await client.query(
+            `UPDATE mfa_recovery_codes SET used_at = now()
+              WHERE id = $1 AND used_at IS NULL`,
+            [matchedId],
+          );
+    if (marked === null || marked.rowCount !== 1) {
+      await failSecondFactor(client, challenge.userId, input.correlationId, true);
     }
+    await recordMfaSuccess(client, challenge.userId);
 
     const session = await createSession(deps, {
       userId: challenge.userId,
@@ -528,7 +644,7 @@ export async function useRecoveryCode(
     );
 
     await client.query('COMMIT');
-    challenges.delete(hashToken(input.challengeToken));
+    succeeded = true;
 
     return {
       sessionToken: session.token,
@@ -540,6 +656,7 @@ export async function useRecoveryCode(
     throw error;
   } finally {
     client.release();
+    if (!succeeded) returnChallenge(input.challengeToken, challenge);
   }
 }
 
@@ -620,34 +737,12 @@ async function createSession(
 /**
  * Resolusi session dari token opaque. Dipakai middleware.
  *
- * KETERGANTUNGAN R0-11 (dinyatakan, bukan disembunyikan): `sessions` ber-RLS
- * dengan predikat `tenant_id = current_setting('app.tenant_id')`. Resolusi
- * session terjadi SEBELUM tenant diketahui — jadi query ini tidak bisa berjalan
- * sebagai `app_rw` tanpa konteks. SPM sudah menyatakan R0-11 tidak dapat
- * diverifikasi sampai `ContextRepository` punya query nyata untuk hash token.
- *
- * Yang TIDAK dilakukan di sini: menambah fungsi SECURITY DEFINER atau
- * mengubah policy — itu perubahan skema/RLS (H5) dan bukan wewenang N11.
- *
- * Karena itu fungsi ini:
- *  - memakai `tenantId` bila pemanggil sudah mengetahuinya (mis. setelah
- *    `context.switchCompany`), dan
- *  - MELEMPAR error eksplisit bila tidak — bukan mengembalikan `null`, karena
- *    `null` akan terbaca sebagai "session tidak sah" dan menyamarkan bug
- *    konfigurasi sebagai penolakan auth yang wajar.
+ * Tanpa `tenantId` (cookie baru datang, tenant belum diketahui) session dibaca
+ * lewat `auth_find_session(token_hash)` — fungsi SECURITY DEFINER read-only
+ * ADR-0044 yang menutup ketergantungan R0-11. Dengan `tenantId` (mis. setelah
+ * `context.switchCompany`) pembacaan biasa ber-RLS dipakai. Session tidak ada,
+ * dicabut, atau kedaluwarsa → `null`.
  */
-export class SessionResolutionUnavailableError extends Error {
-  readonly code = 'SESSION_RESOLUTION_UNAVAILABLE' as const;
-
-  constructor() {
-    super(
-      'Resolusi session tanpa tenantId belum tersedia: sessions ber-RLS dan ' +
-        'ContextRepository (R0-11) belum punya query hash-token lintas tenant',
-    );
-    this.name = 'SessionResolutionUnavailableError';
-  }
-}
-
 export async function resolveSession(
   deps: AuthDeps,
   token: string,
