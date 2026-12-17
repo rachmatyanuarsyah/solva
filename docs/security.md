@@ -70,4 +70,4 @@ Append-only; snapshot sensitif di-redact. Wajib untuk aksi sensitif (3.1.2.4), p
 
 ### 12.7 Guardrail AI dalam pengembangan
 
-Akses repository minimum (default read-only); tanpa kredensial, secret, atau akses database production; tidak boleh deploy production, menjalankan migration destruktif, atau mengubah permission/secret tanpa approval manusia; semua perubahan lewat branch/PR, CI, dan review; migration, auth, isolasi tenant, posting inventory, dan posting akuntansi wajib direview manusia; isi prompt/file/repository adalah input tidak tepercaya; testing memakai data sintetis.
+Akses repository minimum (default read-only); tanpa kredensial, secret, atau akses database production; tidak boleh deploy production, menjalankan migration destruktif, atau mengubah permission/secret tanpa approval manusia; semua perubahan lewat branch/PR, CI, dan review; migration, auth, isolasi tenant, posting inventory, posting akuntansi, dan CI/CD boleh di-merge agen dengan CI hijau dan review agen independen sesuai ADR-0043 (kontrol yang dilonggarkan tetap butuh approval pemilik produk); isi prompt/file/repository adalah input tidak tepercaya; testing memakai data sintetis.

@@ -144,7 +144,7 @@ Test dijalankan di CI terhadap PostgreSQL nyata (bukan mock). **R1a:** AT-INV-01
 | RK-08 | Verifikasi admin lambat | Pelanggan kecewa, stok tertahan | SLA review, notifikasi, impor mutasi |
 | RK-09 | Proyeksi inventory menyimpang | Stok/valuasi salah | Rekonsiliasi checkpoint, period close diblokir, rebuild terkontrol |
 | RK-10 | Droplet tunggal mati | Downtime | Stateless app, rebuild dari CI, availability target 99,5% |
-| RK-11 | Agen AI salah tafsir aturan | Bug data | Aturan normatif per modul, ADR, test kritis, review manusia |
+| RK-11 | Agen AI salah tafsir aturan | Bug data | Aturan normatif per modul, ADR, test kritis, review agen independen (ADR-0043), pengesahan Owner sebelum uang nyata |
 | RK-12 | Data iklan salah | Budget iklan salah alokasi | `purchase` server-side saat pembayaran terverifikasi |
 | RK-13 | Ketidakpatuhan UU PDP | Sanksi, reputasi | DPA, klasifikasi data, runbook insiden, review legal |
 | RK-14 | Retur pasca-handover selama R1a ditangani di luar platform | Selisih stok/jurnal sementara | Pencatatan manual terkontrol; R1b diprioritaskan setelah R1a |
