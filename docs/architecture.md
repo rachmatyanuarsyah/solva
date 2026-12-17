@@ -8,7 +8,7 @@
 | ID | Asumsi | Dampak jika salah |
 |---|---|---|
 | A-01 | Tenant pertama adalah bisnis pemilik produk, berjalan di deployment SaaS shared | Bila bisnis sendiri butuh deployment terpisah, ADR-020/021 ditinjau |
-| A-02 | Pembangun adalah tim agen AI dengan review manusia untuk migration, auth, isolasi, dan posting | Bila tim manusia, urutan dan granularitas tugas dapat dilonggarkan |
+| A-02 | Pembangun adalah tim agen AI; area kritis (migration, auth, isolasi, posting, CI/CD) diperiksa agen reviewer independen dan test [K], dengan titik manusia sebelum uang nyata (ADR-0043) | Bila tim manusia, urutan dan granularitas tugas dapat dilonggarkan |
 | A-03 | Volume tahun pertama: ≤ 300 order/hari, ≤ 5.000 SKU, ≤ 5 warehouse per company, ≤ 20 tenant | Lebih besar → naikkan ukuran droplet/database lebih awal (13.7) |
 | A-04 | Bahasa Indonesia saja dan mata uang IDR saja | Multi-bahasa memerlukan hreflang dan struktur URL baru; multi-currency R6 |
 | A-05 | Mayoritas pembeli memakai perangkat seluler di Indonesia | Region deployment dan target CWV mobile mengikuti asumsi ini |

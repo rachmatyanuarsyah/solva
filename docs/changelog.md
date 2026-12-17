@@ -80,3 +80,9 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 
 - #36: penyesuaian ID di `packages/db/scripts/schema-lint.mjs` agar cocok dengan penomoran kanonik — pekerjaan Senior Developer, dilacak terpisah.
 - #35: tidak ada. Implementasi sudah sesuai keputusan.
+
+### A.7 Izin merge area kritis oleh agen (2026-12-17)
+
+| Keputusan | Bagian |
+|---|---|
+| Pemilik produk memberi izin agen AI me-merge PR area kritis (migration, auth, isolasi tenant, posting stok dan akuntansi, CI/CD) tanpa approval manusia per PR, dengan syarat CI hijau, review agen independen, dan ringkasan dampak di PR. Kontrol yang dilonggarkan tetap butuh approval pemilik; larangan production tidak berubah; pengesahan Owner sebelum uang nyata tetap wajib | ADR-0043, AGENTS.md §5–§6, security.md 12.7, A-02, RK-11 |
