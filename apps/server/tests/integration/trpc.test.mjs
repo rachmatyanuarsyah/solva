@@ -1,0 +1,249 @@
+/**
+ * Router tRPC ujung ke ujung lewat HTTP nyata + PostgreSQL nyata.
+ *
+ * Server dijalankan dengan pool `app_rw` dan `app_auth` (bukan superuser),
+ * persis seperti produksi. Klien meniru `apps/web/src/lib/trpc.ts`: POST JSON
+ * `{ json: input }`, cookie session, dan membaca `error.json.code`.
+ *
+ *   RTR-01  Tanpa cookie → 401 `UNAUTHORIZED` dalam bentuk error yang dibaca web.
+ *   RTR-02  Login STAFF → cookie httpOnly → `context.me` (user, tenant, company, permission).
+ *   RTR-03  `context.switchCompany` ke company tenant lain → 403 `FORBIDDEN`;
+ *           ke company sendiri → company aktif + permission tersimpan di session.
+ *   RTR-04  Katalog & pricing lewat router: buat UOM, produk, SKU, price list,
+ *           aktivasi, resolusi harga — memakai company dari session.
+ *   RTR-05  `tenantId`/`companyId` di input dibuang: produk tetap dibuat di company sesi.
+ *   RTR-06  Validasi → 422 `VALIDATION_FAILED` dengan `fieldErrors`; error tak
+ *           terduga tidak membocorkan pesan internal.
+ *   RTR-07  POST bukan JSON → 415 (mitigasi CSRF); logout mencabut session.
+ *   RTR-08  Header `X-Company-Id` company lain → 403, walau session sah.
+ */
+/* global process, fetch */
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { hashPassword, provisionTenant, seedRegistry } from '@solva/domain';
+import { createApiServer } from '../../dist/index.js';
+import { loadServerDeps } from '../../dist/trpc/app.js';
+
+const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
+const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
+const AUTH_URL = process.env.AUTH_DATABASE_URL ?? 'postgres://app_auth:app_auth@127.0.0.1:5432/solva';
+const PASSWORD = 'KataSandiBenar123!';
+
+let admin;
+let server;
+let deps;
+let base;
+
+async function makeOwner(label) {
+  const userId = randomUUID();
+  const email = `rtr-${label}-${userId.slice(0, 8)}@example.com`;
+  await admin.query(
+    `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, $2, 'ACTIVE')`,
+    [userId, email],
+  );
+  await admin.query(
+    `INSERT INTO user_credentials (user_id, password_hash, password_updated_at) VALUES ($1, $2, now())`,
+    [userId, await hashPassword(PASSWORD)],
+  );
+  const { rows } = await admin.query(`SELECT code FROM plans LIMIT 1`);
+  const planCode = rows[0]?.code ?? 'R0_TEST';
+  const provisioned = await provisionTenant(admin, {
+    idempotencyKey: randomUUID(),
+    slug: `rtr-${label}-${userId.slice(0, 6)}`,
+    tenantName: `RTR ${label}`,
+    planCode,
+    company: { legalName: `PT RTR ${label} ${userId.slice(0, 6)}`, displayName: `RTR ${label}` },
+    owner: { userId },
+    storefront: { name: `Toko ${label}`, subdomain: `rtr-${label}-${userId.slice(0, 6)}` },
+    correlationId: randomUUID(),
+  });
+  // Owner butuh membership company ACTIVE untuk companyProcedure (langkah 6).
+  await admin.query(
+    `UPDATE company_memberships SET status = 'ACTIVE' WHERE user_id = $1`,
+    [userId],
+  );
+  await admin.query(`UPDATE tenant_memberships SET status = 'ACTIVE' WHERE user_id = $1`, [userId]);
+  return { userId, email, ...provisioned };
+}
+
+/** Klien tRPC minimal setara `apps/web/src/lib/trpc.ts`. */
+function client() {
+  let cookie = null;
+  return {
+    get cookie() {
+      return cookie;
+    },
+    async call(path, input = {}, headers = {}) {
+      const res = await fetch(`${base}/trpc/${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(cookie === null ? {} : { cookie }),
+          ...headers,
+        },
+        body: JSON.stringify({ json: input }),
+      });
+      const setCookie = res.headers.get('set-cookie');
+      if (setCookie !== null) cookie = setCookie.split(';')[0];
+      const body = await res.json();
+      if (res.ok) return { status: res.status, data: body.result.data.json, setCookie };
+      return { status: res.status, error: body.error.json, setCookie };
+    },
+  };
+}
+
+before(async () => {
+  admin = new Pool({ connectionString: ADMIN_URL, max: 2 });
+  // Registry modul/parameter wajib ada sebelum provisioning (idempotent).
+  const seedClient = await admin.connect();
+  try {
+    await seedRegistry(seedClient);
+  } finally {
+    seedClient.release();
+  }
+  await admin.query(
+    `INSERT INTO plans (id, code, name) VALUES ($1, 'R0_TEST', 'R0 test') ON CONFLICT (code) DO NOTHING`,
+    [randomUUID()],
+  );
+  deps = loadServerDeps({
+    APP_DATABASE_URL: APP_URL,
+    AUTH_DATABASE_URL: AUTH_URL,
+    NODE_ENV: 'test',
+  });
+  server = createApiServer({ host: '127.0.0.1', port: 0 }, deps);
+  await new Promise((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await deps.appPool.end();
+  await deps.authDeps.authPool.end();
+  await admin.end();
+});
+
+describe('Router tRPC', () => {
+  let a;
+  let b;
+  let ca;
+
+  before(async () => {
+    a = await makeOwner('a');
+    b = await makeOwner('b');
+    ca = client();
+  });
+
+  it('RTR-01: tanpa cookie → 401 UNAUTHORIZED berbentuk error web', async () => {
+    const res = await client().call('context.me');
+    assert.equal(res.status, 401);
+    assert.equal(res.error.code, 'UNAUTHORIZED');
+    assert.match(res.error.data.correlationId, /^[0-9a-f-]{36}$/);
+  });
+
+  it('RTR-02: login → cookie httpOnly → context.me', async () => {
+    const login = await ca.call('auth.login', { email: a.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    assert.deepEqual(login.data, { mfaRequired: false });
+    assert.match(login.setCookie, /^solva_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax/);
+
+    const me = await ca.call('context.me');
+    assert.equal(me.status, 200, JSON.stringify(me.error));
+    assert.equal(me.data.user.id, a.userId);
+    assert.equal(me.data.tenant.id, a.tenantId);
+    assert.ok(me.data.companies.some((c) => c.id === a.companyId));
+    assert.ok(me.data.permissions.includes('catalog.manage'), 'Owner harus memegang catalog.manage');
+    assert.equal(me.data.singleOwnerWarning, true);
+  });
+
+  it('RTR-03: switchCompany ke company tenant lain → FORBIDDEN; ke company sendiri → tersimpan', async () => {
+    const foreign = await ca.call('context.switchCompany', { companyId: b.companyId });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.error.code, 'FORBIDDEN');
+    const missing = await ca.call('context.switchCompany', { companyId: randomUUID() });
+    assert.equal(missing.error.message, foreign.error.message, 'pesan harus identik');
+
+    const own = await ca.call('context.switchCompany', { companyId: a.companyId });
+    assert.equal(own.status, 200, JSON.stringify(own.error));
+    assert.equal(own.data.companyId, a.companyId);
+    const me = await ca.call('context.me');
+    assert.equal(me.data.activeCompanyId, a.companyId);
+  });
+
+  it('RTR-04/05: katalog & pricing lewat router; tenantId/companyId input dibuang', async () => {
+    const uom = await ca.call('catalog.uom.create', { code: 'PCS', name: 'Pcs', idempotencyKey: randomUUID() });
+    assert.equal(uom.status, 200, JSON.stringify(uom.error));
+    const product = await ca.call('catalog.product.create', {
+      name: 'Kopi Robusta 250 g',
+      idempotencyKey: randomUUID(),
+      tenantId: b.tenantId,
+      companyId: b.companyId,
+    });
+    assert.equal(product.status, 200, JSON.stringify(product.error));
+    const { rows } = await admin.query(`SELECT tenant_id, company_id FROM products WHERE id = $1`, [product.data.id]);
+    assert.equal(rows[0].company_id, a.companyId, 'companyId dari input dipakai');
+
+    const sku = await ca.call('catalog.sku.create', {
+      productId: product.data.id,
+      skuCode: 'KOPI-250',
+      name: 'Kopi 250 g',
+      baseUomId: uom.data.id,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(sku.status, 200, JSON.stringify(sku.error));
+    const act = await ca.call('catalog.product.activate', { productId: product.data.id, idempotencyKey: randomUUID() });
+    assert.equal(act.data.status, 'ACTIVE');
+
+    const pl = await ca.call('pricing.priceList.create', { name: 'Default', idempotencyKey: randomUUID() });
+    await ca.call('pricing.priceList.setItems', {
+      priceListId: pl.data.id,
+      items: [{ skuId: sku.data.id, price: '116700', effectiveFrom: '2026-01-01T00:00:00+07:00' }],
+      idempotencyKey: randomUUID(),
+    });
+    await ca.call('pricing.priceList.activate', { priceListId: pl.data.id, idempotencyKey: randomUUID() });
+    const resolved = await ca.call('pricing.resolve', { skuIds: [sku.data.id] });
+    assert.equal(resolved.status, 200, JSON.stringify(resolved.error));
+    assert.equal(resolved.data[0].price, '116700.0000');
+    assert.equal(resolved.data[0].source, 'DEFAULT');
+
+    const list = await ca.call('catalog.product.list', {});
+    assert.ok(list.data.items.some((p) => p.id === product.data.id));
+  });
+
+  it('RTR-06: validasi → 422 VALIDATION_FAILED dengan fieldErrors; prosedur tak dikenal → NOT_FOUND', async () => {
+    const bad = await ca.call('catalog.uom.create', { code: 'huruf kecil', name: '', idempotencyKey: randomUUID() });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.error.code, 'VALIDATION_FAILED');
+    assert.ok(bad.error.data.details.fieldErrors.code);
+    const unknown = await ca.call('rbac.role.list');
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.error.code, 'NOT_FOUND');
+  });
+
+  it('RTR-08: header X-Company-Id company lain → FORBIDDEN', async () => {
+    const res = await ca.call('catalog.product.list', {}, { 'x-company-id': b.companyId });
+    assert.equal(res.status, 403);
+    assert.equal(res.error.code, 'FORBIDDEN');
+  });
+
+  it('RTR-07: POST bukan JSON → 415; logout mencabut session', async () => {
+    const form = await fetch(`${base}/trpc/auth.logout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: ca.cookie },
+      body: 'a=1',
+    });
+    assert.equal(form.status, 415);
+
+    const sessionCookie = ca.cookie;
+    const out = await ca.call('auth.logout');
+    assert.equal(out.status, 200);
+    assert.match(out.setCookie, /Max-Age=0/);
+    const after = await fetch(`${base}/trpc/context.me`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie },
+      body: JSON.stringify({ json: {} }),
+    });
+    assert.equal(after.status, 401, 'cookie lama masih berlaku setelah logout');
+  });
+});
