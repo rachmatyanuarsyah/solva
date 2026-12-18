@@ -106,6 +106,8 @@ export interface Movement {
   readonly warehouseId: string;
   readonly locationId: string;
   readonly skuId: string;
+  readonly skuCode: string;
+  readonly skuName: string;
   readonly movementType: string;
   readonly quantityDelta: string;
   readonly sourceType: string;
@@ -119,6 +121,8 @@ export interface Reservation {
   readonly id: string;
   readonly warehouseId: string;
   readonly skuId: string;
+  readonly skuCode: string;
+  readonly skuName: string;
   readonly sourceType: string;
   readonly sourceId: string;
   readonly quantity: string;
@@ -701,6 +705,10 @@ export function listInventoryMovements(
     );
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const labels = await skuLabelsForInventory(
+      tx,
+      page.map((r) => r.sku_id),
+    );
     return {
       items: page.map((r) => ({
         id: r.id,
@@ -709,6 +717,8 @@ export function listInventoryMovements(
         warehouseId: r.warehouse_id,
         locationId: r.location_id,
         skuId: r.sku_id,
+        skuCode: labels.get(r.sku_id)?.skuCode ?? '',
+        skuName: labels.get(r.sku_id)?.name ?? '',
         movementType: r.movement_type,
         quantityDelta: qty(r.quantity_delta),
         sourceType: r.source_type,
@@ -789,11 +799,17 @@ export function listInventoryReservations(
     );
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const labels = await skuLabelsForInventory(
+      tx,
+      page.map((r) => r.sku_id),
+    );
     return {
       items: page.map((r) => ({
         id: r.id,
         warehouseId: r.warehouse_id,
         skuId: r.sku_id,
+        skuCode: labels.get(r.sku_id)?.skuCode ?? '',
+        skuName: labels.get(r.sku_id)?.name ?? '',
         sourceType: r.source_type,
         sourceId: r.source_id,
         quantity: qty(r.quantity),

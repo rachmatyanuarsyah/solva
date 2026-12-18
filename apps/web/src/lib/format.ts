@@ -121,3 +121,14 @@ export function newIdempotencyKey(): string {
   const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
+
+/** Kuantitas string desimal → `1.234,5` (tanpa satuan, tanpa `Number()`). */
+export function formatQuantity(value: string | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  const match = DECIMAL_RE.exec(value.trim());
+  if (match === null) return value;
+  const [, sign = '', whole = '0', fraction = ''] = match;
+  const grouped = whole.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const trimmed = fraction.replace(/0+$/, '');
+  return `${sign}${grouped}${trimmed === '' ? '' : `,${trimmed}`}`;
+}

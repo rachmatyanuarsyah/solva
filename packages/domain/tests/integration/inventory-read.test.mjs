@@ -454,10 +454,13 @@ describe('S3a procedure baca inventory', () => {
     const w2only = await listInventoryMovements(c, { warehouseId: A.w2, skuId: A.skus[0] });
     assert.equal(w2only.items.length, 1);
     assert.equal(w2only.items[0].quantityDelta, '3');
+    assert.equal(w2only.items[0].skuCode, 'TEH-HIJAU');
+    assert.equal(w2only.items[0].skuName, 'Teh Hijau');
 
     const rsv = await listInventoryReservations(c, { status: 'ACTIVE' });
     assert.equal(rsv.items.length, 1);
     assert.equal(rsv.items[0].quantityRemaining, '2');
+    assert.equal(rsv.items[0].skuCode, 'TEH-HIJAU');
     assert.equal((await listInventoryReservations(c, { status: 'CLOSED' })).items.length, 0);
 
     await rejectsCode(listInventoryBalances(c, { limit: 101 }), 'VALIDATION_FAILED', 'limit 101');
