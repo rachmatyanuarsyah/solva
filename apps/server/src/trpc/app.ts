@@ -23,6 +23,7 @@ import {
 import type { ServerContext, ServerDeps } from './context.js';
 import { correlationIdFrom, router } from './trpc.js';
 import { authRouter, contextRouter } from './routers/auth.js';
+import { parseTrustedProxies } from './client-ip.js';
 import { catalogRouter, pricingRouter } from './routers/catalog.js';
 
 export const appRouter = router({
@@ -51,6 +52,12 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
   const appPool = new Pool({ connectionString: appUrl, max });
   const authPool = new Pool({ connectionString: authUrl, max: 4 });
   const mfaSecretKey = parseMfaSecretKey(env['MFA_SECRET_KEY']);
+  const trustedProxies = parseTrustedProxies(env['TRUSTED_PROXY_CIDRS']);
+  // ADR-0045: tanpa daftar proxy, semua klien terlihat sebagai alamat Caddy dan
+  // satu sumber dapat mengunci login seluruh platform (bucket auth.ip bersama).
+  if (env['NODE_ENV'] === 'production' && trustedProxies.size === 0) {
+    throw new Error('TRUSTED_PROXY_CIDRS wajib disetel di production (alamat Caddy, ADR-0045)');
+  }
   return {
     appPool,
     authDeps: {
@@ -61,6 +68,7 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
       ...(mfaSecretKey === undefined ? {} : { mfaSecretKey }),
     },
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
+    trustedProxies,
   };
 }
 

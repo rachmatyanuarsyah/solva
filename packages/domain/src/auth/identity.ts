@@ -474,7 +474,8 @@ export async function verifyMfa(
  * dan batch recovery code lama tetap berlaku sampai `auth.mfa.confirm`
  * menerima kode dari secret baru. Bila user sudah punya MFA aktif, enrolment
  * ulang wajib membawa kode TOTP saat ini (step-up): cookie session yang dicuri
- * saja tidak cukup untuk mengganti faktor.
+ * saja tidak cukup untuk mengganti faktor. Enrolment PERTAMA (MFA belum aktif)
+ * wajib password ulang (`currentPassword`, ADR-0045) dengan alasan yang sama.
  *
  * Recovery code plaintext dikembalikan SEKALI di sini; database hanya
  * menyimpan hash Argon2id.
@@ -486,17 +487,12 @@ export async function enrollMfa(
     accountName: string;
     correlationId: string;
     currentTotpCode?: string;
+    currentPassword?: string;
   },
 ): Promise<{ otpauthUri: string; recoveryCodes: string[] }> {
   const secret = TotpSecret.generate();
   const plaintextCodes: string[] = [];
   const hashes: string[] = [];
-
-  for (let i = 0; i < RECOVERY_CODE_COUNT; i += 1) {
-    const code = randomBytes(10).toString('hex').toUpperCase();
-    plaintextCodes.push(code);
-    hashes.push(await argonHash(code, ARGON2_OPTIONS));
-  }
 
   const client = await deps.authPool.connect();
   try {
@@ -517,6 +513,29 @@ export async function enrollMfa(
         await failSecondFactor(client, input.userId, input.correlationId, !state.locked);
       }
       await recordMfaSuccess(client, input.userId);
+    } else {
+      // ADR-0045: enrolment pertama wajib password ulang. Dihitung per user
+      // supaya endpoint ini tidak menjadi jalan menebak password.
+      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+      const { rows: cred } = await client.query<{ password_hash: string }>(
+        `SELECT password_hash FROM user_credentials WHERE user_id = $1`,
+        [input.userId],
+      );
+      // Argon2 selalu dijalankan (juga tanpa baris kredensial) supaya waktu sama.
+      const hash = cred[0]?.password_hash ?? (await dummyHash());
+      const verified = await argonVerify(hash, input.currentPassword ?? '').catch(() => false);
+      const ok = input.currentPassword !== undefined && cred[0] !== undefined && verified;
+      if (!ok) {
+        await client.query('ROLLBACK');
+        throw unauthorized(input.correlationId);
+      }
+    }
+    // Hash recovery code (10× Argon2) baru dibuat SETELAH rate limit dan
+    // pemeriksaan password/kode: permintaan yang ditolak tidak membakar CPU.
+    for (let i = 0; i < RECOVERY_CODE_COUNT; i += 1) {
+      const code = randomBytes(10).toString('hex').toUpperCase();
+      plaintextCodes.push(code);
+      hashes.push(await argonHash(code, ARGON2_OPTIONS));
     }
     await storePendingEnrollment(client, deps.mfaSecretKey, input.userId, secret, hashes);
     await client.query('COMMIT');

@@ -20,6 +20,7 @@
  *            setelah 5 kegagalan berturut-turut, kode benar pun ditolak.
  *   AUTH-10  Enrol ulang wajib kode saat ini (step-up); secret & recovery code
  *            lama berlaku sampai confirm; setelah confirm batch lama dicabut.
+ *   AUTH-11  Enrolment pertama tanpa/dengan password salah ditolak (ADR-0045).
  *
  * PostgreSQL nyata, data sintetis.
  */
@@ -244,7 +245,12 @@ describe('Session dari cookie (ADR-0044)', () => {
 });
 
 async function enrollAndConfirm(userId, email) {
-  const enrolled = await enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' });
+  const enrolled = await enrollMfa(deps(), {
+    userId,
+    accountName: email,
+    correlationId: 'c',
+    currentPassword: PASSWORD,
+  });
   const secret = TotpSecret.fromBase32(new URL(enrolled.otpauthUri).searchParams.get('secret'));
   // Konfirmasi memakai langkah SEBELUMNYA supaya langkah sekarang tetap bebas
   // untuk login di test (anti-replay hanya menerima langkah yang lebih baru).
@@ -309,7 +315,12 @@ describe('Secret TOTP (ADR-0044, DEF-41)', () => {
   it('AUTH-07: enrol tertunda tidak mengaktifkan MFA; setelah confirm login minta MFA; kode benar → session', async () => {
     const t = await makeTenant();
     const { userId, email } = await makeUser(t);
-    await enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' });
+    await enrollMfa(deps(), {
+      userId,
+      accountName: email,
+      correlationId: 'c',
+      currentPassword: PASSWORD,
+    });
     const before = await login(deps(), {
       email,
       password: PASSWORD,
@@ -454,5 +465,34 @@ describe('Secret TOTP (ADR-0044, DEF-41)', () => {
       correlationId: 'c',
     });
     assert.equal(used.remainingCodes, re.recoveryCodes.length - 1);
+  });
+
+  it('AUTH-11: enrolment pertama wajib password ulang (ADR-0045)', async () => {
+    const t = await makeTenant();
+    const { userId, email } = await makeUser(t);
+    await assert.rejects(enrollMfa(deps(), { userId, accountName: email, correlationId: 'c' }), {
+      code: 'UNAUTHORIZED',
+    });
+    await assert.rejects(
+      enrollMfa(deps(), {
+        userId,
+        accountName: email,
+        correlationId: 'c',
+        currentPassword: 'KataSandiSalah1!',
+      }),
+      { code: 'UNAUTHORIZED' },
+    );
+    const pending = await admin.query(
+      `SELECT count(*)::int AS n FROM user_mfa_totp_secrets WHERE user_id = $1`,
+      [userId],
+    );
+    assert.equal(pending.rows[0].n, 0, 'enrolment gagal tidak boleh menyimpan secret');
+    const ok = await enrollMfa(deps(), {
+      userId,
+      accountName: email,
+      correlationId: 'c',
+      currentPassword: PASSWORD,
+    });
+    assert.equal(ok.recoveryCodes.length, 10);
   });
 });

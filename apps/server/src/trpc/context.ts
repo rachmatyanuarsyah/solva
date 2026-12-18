@@ -22,11 +22,15 @@ import { AppError, isUuid } from '@solva/shared';
 export const SESSION_COOKIE = 'solva_session';
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
 
+import type { TrustedProxies } from './client-ip.js';
+
 export interface ServerDeps {
   readonly appPool: Pool;
   readonly authDeps: AuthDeps;
   /** `Secure` pada cookie; true di luar development. */
   readonly secureCookies: boolean;
+  /** Proxy yang boleh menyetel `X-Forwarded-For` (ADR-0045). */
+  readonly trustedProxies: TrustedProxies;
 }
 
 export interface ServerContext {
