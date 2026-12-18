@@ -32,6 +32,7 @@ import { withResolvedContext } from '../context/resolve.js';
 import type { RequestContext } from '../context/resolve.js';
 import {
   FieldErrors,
+  checkInstant,
   iso,
   mapDatabaseError,
   requireCompanyScope,
@@ -39,13 +40,12 @@ import {
   type DomainCall,
 } from '../catalog/mutation.js';
 import { findSkuIdsForInventory, skuLabelsForInventory } from '../catalog/inventory-lock.js';
+import { loadActorWarehouseScopes } from '../rbac/enforce.js';
 import { normalizeDecimal } from './decimal.js';
 
 const READ = 'inventory.read';
 const COST_READ = 'inventory.cost.read';
 const MAX_LIMIT = 100;
-/** Batas SKU hasil pencarian yang dipakai sebagai filter saldo. */
-const SEARCH_SKU_LIMIT = 1000;
 const DEFAULT_LIMIT = 50;
 
 /** `null` = semua gudang company; selain itu himpunan id (huruf kecil). */
@@ -139,50 +139,16 @@ const qty = (v: string): string => normalizeDecimal(v, 6) ?? v;
 const money = (v: string): string => normalizeDecimal(v, 4) ?? v;
 const cost = (v: string): string => normalizeDecimal(v, 8) ?? v;
 
-/** Grant TENANT/COMPANY dari `resolveContext` (selain OWN_RECORD). */
-function hasCompanyWideGrant(ctx: RequestContext, key: string): boolean {
-  for (const grant of ctx.permissions) {
-    const at = grant.lastIndexOf('@');
-    if (at < 0 || grant.slice(0, at) !== key) continue;
-    if (grant.slice(at + 1) !== 'OWN_RECORD') return true;
-  }
-  return false;
-}
-
 /**
- * Himpunan gudang dari assignment BRANCH/WAREHOUSE aktor untuk `key`.
- * `undefined` = tidak ada assignment seperti itu.
+ * Grant ber-scope `TENANT`/`COMPANY` dari `resolveContext` (assignment tenant atau
+ * company konteks) → semua gudang company. Gagal tertutup: grant `BRANCH`/
+ * `WAREHOUSE`/`OWN_RECORD` yang terpasang lewat assignment COMPANY/TENANT TIDAK
+ * dibaca sebagai akses seluruh company (matriks R0 `05` §3.3 butir 6: Warehouse
+ * Operator hanya melihat stok gudangnya). Pertentangan dengan rumus §1 dicatat
+ * sebagai doc-defect.
  */
-async function scopedWarehouses(
-  tx: PoolClient,
-  scope: CompanyScope,
-  key: string,
-): Promise<ReadonlySet<string> | undefined> {
-  const { rows } = await tx.query<{ assignments: number; warehouse_ids: string[] | null }>(
-    `WITH a AS (
-       SELECT ra.scope_type, ra.branch_id, ra.warehouse_id
-         FROM role_assignments ra
-         JOIN role_permissions rp
-           ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
-        WHERE ra.tenant_id = $1
-          AND ra.company_id = $2
-          AND ra.user_id = $3
-          AND ra.revoked_at IS NULL
-          AND ra.scope_type IN ('BRANCH', 'WAREHOUSE')
-          AND rp.permission_key = $4
-          AND rp.scope <> 'OWN_RECORD'
-     )
-     SELECT (SELECT count(*)::int FROM a) AS assignments,
-            (SELECT array_agg(DISTINCT w.id::text)
-               FROM warehouses w
-               JOIN a ON (a.scope_type = 'BRANCH' AND w.branch_id = a.branch_id)
-                      OR (a.scope_type = 'WAREHOUSE' AND w.id = a.warehouse_id)
-              WHERE w.company_id = $2) AS warehouse_ids`,
-    [scope.tenantId, scope.companyId, scope.userId, key],
-  );
-  const row = rows[0];
-  if (row === undefined || row.assignments === 0) return undefined;
-  return new Set(row.warehouse_ids ?? []);
+function hasCompanyWideGrant(ctx: RequestContext, key: string): boolean {
+  return ctx.permissions.has(`${key}@TENANT`) || ctx.permissions.has(`${key}@COMPANY`);
 }
 
 async function warehouseSet(
@@ -192,7 +158,12 @@ async function warehouseSet(
   key: string,
 ): Promise<WarehouseSet | undefined> {
   if (hasCompanyWideGrant(ctx, key)) return null;
-  return scopedWarehouses(tx, scope, key);
+  return loadActorWarehouseScopes(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    userId: scope.userId,
+    permissionKey: key,
+  });
 }
 
 async function loadAccess(
@@ -221,6 +192,12 @@ async function requireWarehouse(
   access: WarehouseSet,
   raw: unknown,
 ): Promise<string> {
+  if (raw === undefined || raw === null) {
+    const errors = new FieldErrors();
+    errors.add('warehouseId', 'Wajib diisi');
+    errors.throwIfAny(scope.correlationId);
+  }
+  // Bukan UUID = tidak mungkin ada di company ini: sama dengan id asing.
   if (typeof raw !== 'string' || !isUuid(raw)) {
     throw new AppError('NOT_FOUND', 'Gudang tidak ditemukan', scope.correlationId);
   }
@@ -294,13 +271,14 @@ function limitOf(errors: FieldErrors, value: unknown): number {
   return value;
 }
 
+/** Waktu WAJIB berzona (sama dengan katalog); string asli diteruskan ke SQL (presisi µs). */
 function optInstant(errors: FieldErrors, field: string, value: unknown): string | null {
   if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
-    errors.add(field, 'Harus waktu ISO-8601');
-    return null;
-  }
-  return new Date(value).toISOString();
+  const own = new FieldErrors();
+  checkInstant(own, field, value);
+  if (!own.hasAny()) return value as string;
+  checkInstant(errors, field, value);
+  return null;
 }
 
 /** Cursor = JSON base64url dari kunci urut terakhir; isinya divalidasi ulang. */
@@ -575,8 +553,9 @@ export function listInventoryBalances(
     errors.throwIfAny(scope.correlationId);
 
     if (search !== null) {
-      const matched = await findSkuIdsForInventory(tx, search, SEARCH_SKU_LIMIT);
-      skuIds = skuIds === null ? matched : skuIds.filter((id) => matched.includes(id));
+      const matched = await findSkuIdsForInventory(tx, search);
+      const hit = new Set(matched);
+      skuIds = skuIds === null ? matched : skuIds.filter((id) => hit.has(id));
       if (skuIds.length === 0) return { items: [], nextCursor: null };
     }
 

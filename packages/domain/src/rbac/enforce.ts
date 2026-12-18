@@ -236,3 +236,46 @@ export function assertNotPlatformRoleInTenant(
 export function onActorPermissionRevoked(): void {
   // Sengaja kosong. Lihat komentar di atas.
 }
+
+/**
+ * Gudang yang dicakup assignment `BRANCH`/`WAREHOUSE` aktif aktor untuk satu
+ * permission di company konteks (kontrak R1a `04` §6 butir 1, P-05). Milik modul
+ * Identity/RBAC; dipakai modul inventory tanpa meng-query tabel role langsung
+ * (architecture 7.4).
+ *
+ * Assignment selalu ber-`company_id` (check `role_assignments_company_required_ck`),
+ * sehingga hanya company konteks yang terbaca. Grant `OWN_RECORD` tidak memberi
+ * akses gudang. Hasil `undefined` = aktor tidak punya assignment seperti itu.
+ * Assignment TENANT/COMPANY TIDAK dibaca di sini: grant-nya sudah dirakit
+ * `loadActorGrants` ke konteks permintaan.
+ */
+export async function loadActorWarehouseScopes(
+  tx: PoolClient,
+  input: { tenantId: string; companyId: string; userId: string; permissionKey: string },
+): Promise<ReadonlySet<string> | undefined> {
+  const { rows } = await tx.query<{ assignments: number; warehouse_ids: string[] | null }>(
+    `WITH a AS (
+       SELECT ra.scope_type, ra.branch_id, ra.warehouse_id
+         FROM role_assignments ra
+         JOIN role_permissions rp
+           ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
+        WHERE ra.tenant_id = $1
+          AND ra.company_id = $2
+          AND ra.user_id = $3
+          AND ra.revoked_at IS NULL
+          AND ra.scope_type IN ('BRANCH', 'WAREHOUSE')
+          AND rp.permission_key = $4
+          AND rp.scope <> 'OWN_RECORD'
+     )
+     SELECT (SELECT count(*)::int FROM a) AS assignments,
+            (SELECT array_agg(DISTINCT w.id::text)
+               FROM warehouses w
+               JOIN a ON (a.scope_type = 'BRANCH' AND w.branch_id = a.branch_id)
+                      OR (a.scope_type = 'WAREHOUSE' AND w.id = a.warehouse_id)
+              WHERE w.company_id = $2) AS warehouse_ids`,
+    [input.tenantId, input.companyId, input.userId, input.permissionKey],
+  );
+  const row = rows[0];
+  if (row === undefined || row.assignments === 0) return undefined;
+  return new Set(row.warehouse_ids ?? []);
+}

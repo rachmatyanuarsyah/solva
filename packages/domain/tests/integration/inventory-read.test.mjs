@@ -15,6 +15,12 @@
  *   RD-02        Paginasi cursor saldo, movement (posted_at turun), reservasi;
  *                limit > 100 dan cursor rusak → VALIDATION_FAILED.
  *   RD-03        Pencarian saldo per kode/nama SKU; onlyNonZero; IN_TRANSIT bertanda.
+ *   RD-04        Gagal tertutup (review #101): grant @WAREHOUSE/@BRANCH lewat
+ *                assignment COMPANY (dirakit loadActorGrants nyata) tidak memberi
+ *                akses seluruh company; grant @COMPANY lewat jalur yang sama memberi.
+ *   RD-05        Escape LIKE (A_B vs AXB); paginasi reservasi > 1 baris; movement
+ *                dengan posted_at kembar; from/to tanpa zona dan warehouseId kosong
+ *                → VALIDATION_FAILED.
  *
  * PostgreSQL nyata, data sintetis.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva_it \
@@ -35,6 +41,7 @@ import {
   listInventoryReservations,
   listLocations,
   listWarehouses,
+  loadActorGrants,
   reserve,
   runInventoryUnit,
   seedRegistry,
@@ -487,5 +494,128 @@ describe('S3a procedure baca inventory', () => {
     const locs = await listLocations(c, { warehouseId: A.w1 });
     assert.equal(locs.length, 1);
     assert.equal(locs[0].isDefault, true);
+  });
+
+  it('RD-04: gagal tertutup untuk grant @WAREHOUSE lewat assignment COMPANY', async () => {
+    const realPerms = async (co, userId) => {
+      const client = await admin.connect();
+      try {
+        const g = await loadActorGrants(client, co.tenantId, userId, { companyId: co.companyId });
+        return g.grants.map((x) => `${x.permissionKey}@${x.scope}`);
+      } finally {
+        client.release();
+      }
+    };
+    const u = await makeUser();
+    await assign(A, u, ['inventory.read@WAREHOUSE', 'inventory.cost.read@WAREHOUSE'], 'COMPANY');
+    const perms = await realPerms(A, u);
+    assert.deepEqual(perms.sort(), ['inventory.cost.read@WAREHOUSE', 'inventory.read@WAREHOUSE']);
+    await rejectsCode(listWarehouses(call(A, perms, u), {}), 'FORBIDDEN', '@WAREHOUSE via COMPANY');
+    await rejectsCode(
+      getInventoryBalance(call(A, perms, u), { warehouseId: A.w1, skuId: A.skus[0] }),
+      'FORBIDDEN',
+      'getBalance @WAREHOUSE via COMPANY',
+    );
+    // Assignment WAREHOUSE tambahan: hanya gudang itu, tanpa nilai di gudang lain.
+    await assign(A, u, ['inventory.read@WAREHOUSE'], 'WAREHOUSE', { warehouseId: A.w2 });
+    assert.deepEqual(
+      (await listWarehouses(call(A, perms, u), {})).map((w) => w.id),
+      [A.w2],
+    );
+
+    const uc = await makeUser();
+    await assign(A, uc, ['inventory.read@COMPANY'], 'COMPANY');
+    const permsC = await realPerms(A, uc);
+    assert.deepEqual(permsC, ['inventory.read@COMPANY']);
+    assert.equal((await listWarehouses(call(A, permsC, uc), {})).length, 3);
+  });
+
+  it('RD-05: escape LIKE, paginasi reservasi dan movement kembar, validasi waktu', async () => {
+    const co = await companyFixture();
+    const c = call(co, READ_ALL);
+    const extra = {};
+    for (const code of ['A_B', 'AXB']) {
+      const id = randomUUID();
+      const { rows } = await admin.query(`SELECT product_id, base_uom_id FROM skus WHERE id = $1`, [
+        co.skus[0],
+      ]);
+      await admin.query(
+        `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, $5, $6, 'ACTIVE', $7)`,
+        [id, co.tenantId, co.companyId, rows[0].product_id, code, rows[0].base_uom_id, co.userId],
+      );
+      extra[code] = id;
+    }
+    // Satu posting 4 baris → 4 movement dengan posted_at sama.
+    await unit(co, (tx, scope) =>
+      post(tx, scope, {
+        postingType: 'RECEIPT',
+        sourceType: 'TEST',
+        sourceId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        documentDate: new Date().toISOString().slice(0, 10),
+        occurredAt: new Date().toISOString(),
+        lines: [extra.A_B, extra.AXB, co.skus[0], co.skus[1]].map((skuId) => ({
+          warehouseId: co.w1,
+          skuId,
+          movementType: 'RECEIPT_IN',
+          quantity: '5',
+          inValue: '5',
+        })),
+      }),
+    );
+    const found = await listInventoryBalances(c, { search: 'A_B' });
+    assert.deepEqual(
+      found.items.map((r) => r.skuCode),
+      ['A_B'],
+    );
+
+    const all = (await listInventoryMovements(c, { limit: 100 })).items;
+    assert.equal(all.length, 4);
+    assert.equal(new Set(all.map((m) => m.postedAt)).size, 1, 'posted_at kembar');
+    const seen = [];
+    let cursor;
+    do {
+      const page = await listInventoryMovements(c, { limit: 1, cursor });
+      seen.push(...page.items.map((m) => m.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.deepEqual(
+      seen,
+      all.map((m) => m.id),
+    );
+
+    for (let i = 0; i < 3; i += 1) {
+      await unit(co, (tx, scope) =>
+        reserve(tx, scope, {
+          sourceType: 'ORDER_LINE',
+          lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '1' }],
+        }),
+      );
+    }
+    const rs = [];
+    cursor = undefined;
+    do {
+      const page = await listInventoryReservations(c, { limit: 1, cursor });
+      rs.push(...page.items.map((r) => r.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.equal(rs.length, 3);
+    assert.equal(new Set(rs).size, 3);
+    assert.deepEqual(rs, [...rs].sort().reverse());
+
+    await rejectsCode(
+      listInventoryMovements(c, { from: '2026-12-18T00:00:00' }),
+      'VALIDATION_FAILED',
+      'from tanpa zona',
+    );
+    await rejectsCode(listInventoryMovements(c, { to: '1' }), 'VALIDATION_FAILED', 'to "1"');
+    const future = await listInventoryMovements(c, { from: '2999-01-01T00:00:00Z' });
+    assert.equal(future.items.length, 0);
+    await rejectsCode(
+      getInventoryBalance(c, { skuId: co.skus[0] }),
+      'VALIDATION_FAILED',
+      'warehouseId kosong',
+    );
   });
 });

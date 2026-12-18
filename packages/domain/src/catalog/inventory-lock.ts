@@ -76,22 +76,17 @@ export async function skuLabelsForInventory(
 }
 
 /**
- * Id SKU company konteks yang kode atau namanya cocok dengan `pattern` (ILIKE,
- * wildcard sudah di-escape pemanggil). Dibatasi `limit` agar filter pencarian
- * inventory tidak tumbuh tanpa batas.
+ * Semua id SKU company konteks yang kode atau namanya cocok dengan `pattern`
+ * (ILIKE, wildcard sudah di-escape pemanggil). Tanpa batas jumlah: hasil dipakai
+ * sebagai filter, dan memotongnya akan menyembunyikan saldo tanpa tanda
+ * (review PR #101). Ukuran halaman dibatasi paginasi pemanggil.
  */
-export async function findSkuIdsForInventory(
-  tx: PoolClient,
-  pattern: string,
-  limit: number,
-): Promise<string[]> {
+export async function findSkuIdsForInventory(tx: PoolClient, pattern: string): Promise<string[]> {
   const { rows } = await tx.query<{ id: string }>(
     `SELECT id FROM skus
       WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
-        AND (sku_code ILIKE $1 OR name ILIKE $1)
-      ORDER BY id
-      LIMIT $2`,
-    [pattern, limit],
+        AND (sku_code ILIKE $1 OR name ILIKE $1)`,
+    [pattern],
   );
   return rows.map((r) => r.id);
 }

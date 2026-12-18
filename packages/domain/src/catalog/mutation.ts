@@ -215,6 +215,10 @@ export class FieldErrors {
     (this.errors[field] ??= []).push(message);
   }
 
+  hasAny(): boolean {
+    return Object.keys(this.errors).length > 0;
+  }
+
   throwIfAny(correlationId: string): void {
     if (Object.keys(this.errors).length > 0) {
       throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', correlationId, {
