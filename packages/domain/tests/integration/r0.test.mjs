@@ -289,6 +289,7 @@ describe('R0-09 — identity & session', () => {
       userId,
       accountName: email,
       correlationId: 'c',
+      currentPassword: 'KataSandiBenar123!',
     });
     assert.equal(enrollment.recoveryCodes.length, 10);
     assert.ok(enrollment.otpauthUri.startsWith('otpauth://'));

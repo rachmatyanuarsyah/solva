@@ -23,6 +23,7 @@ import {
 import type { ServerContext, ServerDeps } from './context.js';
 import { correlationIdFrom, router } from './trpc.js';
 import { authRouter, contextRouter } from './routers/auth.js';
+import { parseTrustedProxies } from './client-ip.js';
 import { catalogRouter, pricingRouter } from './routers/catalog.js';
 
 export const appRouter = router({
@@ -61,6 +62,7 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
       ...(mfaSecretKey === undefined ? {} : { mfaSecretKey }),
     },
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
+    trustedProxies: parseTrustedProxies(env['TRUSTED_PROXY_CIDRS']),
   };
 }
 

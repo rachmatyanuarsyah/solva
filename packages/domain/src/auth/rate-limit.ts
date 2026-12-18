@@ -22,7 +22,9 @@ export type RateLimitedOperation =
   | 'auth.mfa.verify'
   | 'auth.mfa.useRecoveryCode'
   /** Semua percobaan faktor kedua per USER (bukan per challenge) — review #81 S2. */
-  | 'auth.mfa.user';
+  | 'auth.mfa.user'
+  /** Login + faktor kedua per ALAMAT KLIEN (ADR-0045). */
+  | 'auth.ip';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -42,6 +44,9 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   // Challenge baru tiap login; tanpa kunci per user, penyerang yang tahu
   // password bisa memutar challenge untuk menebak TOTP tanpa batas.
   'auth.mfa.user': { maxAttempts: 10, windowSeconds: 900 },
+  // ADR-0045: satu alamat tidak boleh menyemprot banyak akun. Longgar karena
+  // satu kantor di belakang NAT berbagi bucket ini.
+  'auth.ip': { maxAttempts: 30, windowSeconds: 300 },
 };
 
 export interface RateLimitDecision {

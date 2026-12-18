@@ -474,7 +474,8 @@ export async function verifyMfa(
  * dan batch recovery code lama tetap berlaku sampai `auth.mfa.confirm`
  * menerima kode dari secret baru. Bila user sudah punya MFA aktif, enrolment
  * ulang wajib membawa kode TOTP saat ini (step-up): cookie session yang dicuri
- * saja tidak cukup untuk mengganti faktor.
+ * saja tidak cukup untuk mengganti faktor. Enrolment PERTAMA (MFA belum aktif)
+ * wajib password ulang (`currentPassword`, ADR-0045) dengan alasan yang sama.
  *
  * Recovery code plaintext dikembalikan SEKALI di sini; database hanya
  * menyimpan hash Argon2id.
@@ -486,6 +487,7 @@ export async function enrollMfa(
     accountName: string;
     correlationId: string;
     currentTotpCode?: string;
+    currentPassword?: string;
   },
 ): Promise<{ otpauthUri: string; recoveryCodes: string[] }> {
   const secret = TotpSecret.generate();
@@ -517,6 +519,23 @@ export async function enrollMfa(
         await failSecondFactor(client, input.userId, input.correlationId, !state.locked);
       }
       await recordMfaSuccess(client, input.userId);
+    } else {
+      // ADR-0045: enrolment pertama wajib password ulang. Dihitung per user
+      // supaya endpoint ini tidak menjadi jalan menebak password.
+      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+      const { rows: cred } = await client.query<{ password_hash: string }>(
+        `SELECT password_hash FROM user_credentials WHERE user_id = $1`,
+        [input.userId],
+      );
+      const hash = cred[0]?.password_hash ?? (await dummyHash());
+      const ok =
+        input.currentPassword !== undefined &&
+        cred[0] !== undefined &&
+        (await argonVerify(hash, input.currentPassword).catch(() => false));
+      if (!ok) {
+        await client.query('ROLLBACK');
+        throw unauthorized(input.correlationId);
+      }
     }
     await storePendingEnrollment(client, deps.mfaSecretKey, input.userId, secret, hashes);
     await client.query('COMMIT');

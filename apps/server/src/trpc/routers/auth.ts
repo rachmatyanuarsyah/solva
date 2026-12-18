@@ -8,6 +8,7 @@ import { TRPCError } from '@trpc/server';
 import {
   confirmMfaEnrollment,
   createSqlContextRepository,
+  enforceRateLimit,
   enrollMfa,
   hashToken,
   loadActorGrants,
@@ -21,7 +22,19 @@ import {
 } from '@solva/domain';
 import { AppError, isUuid } from '@solva/shared';
 import { SESSION_COOKIE, clearSessionCookie, readCookie, setSessionCookie } from '../context.js';
+import { clientAddress } from '../client-ip.js';
+import type { ServerContext } from '../context.js';
 import { objectInput, publicProcedure, router, tenantProcedure, toTrpcError } from '../trpc.js';
+
+/** ADR-0045: satu bucket per alamat klien untuk login dan faktor kedua. */
+function throttleByAddress(ctx: ServerContext): void {
+  enforceRateLimit(
+    ctx.deps.authDeps.rateLimiter,
+    'auth.ip',
+    clientAddress(ctx.req, ctx.deps.trustedProxies),
+    ctx.correlationId,
+  );
+}
 
 function requireString(value: unknown, field: string, correlationId: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -48,6 +61,7 @@ export const authRouter = router({
   login: publicProcedure
     .input(objectInput<{ email?: unknown; password?: unknown; audience?: unknown }>())
     .mutation(async ({ ctx, input }) => {
+      throttleByAddress(ctx);
       const email = requireString(input.email, 'email', ctx.correlationId);
       const password = requireString(input.password, 'password', ctx.correlationId);
       // Admin SPA hanya untuk staf. Login PLATFORM menyusul bersama platform console.
@@ -71,6 +85,7 @@ export const authRouter = router({
     verify: publicProcedure
       .input(objectInput<{ challengeToken?: unknown; totpCode?: unknown }>())
       .mutation(async ({ ctx, input }) => {
+        throttleByAddress(ctx);
         const result = await verifyMfa(ctx.deps.authDeps, {
           challengeToken: requireString(input.challengeToken, 'challengeToken', ctx.correlationId),
           totpCode: requireString(input.totpCode, 'totpCode', ctx.correlationId),
@@ -83,6 +98,7 @@ export const authRouter = router({
     useRecoveryCode: publicProcedure
       .input(objectInput<{ challengeToken?: unknown; recoveryCode?: unknown }>())
       .mutation(async ({ ctx, input }) => {
+        throttleByAddress(ctx);
         const result = await useRecoveryCode(ctx.deps.authDeps, {
           challengeToken: requireString(input.challengeToken, 'challengeToken', ctx.correlationId),
           recoveryCode: requireString(input.recoveryCode, 'recoveryCode', ctx.correlationId),
@@ -94,10 +110,11 @@ export const authRouter = router({
 
     /**
      * Enrolment TERTUNDA (ADR-0044): berlaku setelah `auth.mfa.confirm`. Bila
-     * MFA sudah aktif, `currentTotpCode` wajib (step-up).
+     * MFA sudah aktif, `currentTotpCode` wajib (step-up); bila belum,
+     * `currentPassword` wajib (ADR-0045).
      */
     enroll: tenantProcedure
-      .input(objectInput<{ currentTotpCode?: unknown }>())
+      .input(objectInput<{ currentTotpCode?: unknown; currentPassword?: unknown }>())
       .mutation(async ({ ctx, input }) => {
         const userId = ctx.request.userId as string;
         const { rows } = await ctx.deps.appPool.query<{ email_normalized: string }>(
@@ -110,6 +127,9 @@ export const authRouter = router({
           correlationId: ctx.correlationId,
           ...(typeof input.currentTotpCode === 'string'
             ? { currentTotpCode: input.currentTotpCode }
+            : {}),
+          ...(typeof input.currentPassword === 'string'
+            ? { currentPassword: input.currentPassword }
             : {}),
         });
       }),

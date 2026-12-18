@@ -26,6 +26,10 @@
  *           tenantProcedure tetap jalan (T-03).
  *   RTR-13  Error tak terduga (database tak terjangkau) → 500 INTERNAL_ERROR
  *           tanpa detail teknis di badan respons.
+ *   RTR-14  Throttle per IP tanpa proxy tepercaya: percobaan ke-31 → 429,
+ *           `X-Forwarded-For` palsu tidak membuka bucket baru (ADR-0045).
+ *   RTR-15  Dengan proxy tepercaya: bucket per entri paling kanan; entri kiri
+ *           (ditulis klien) tidak dipercaya; konfigurasi CIDR rusak gagal start.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -86,8 +90,16 @@ async function makeOwner(label) {
 }
 
 /** Klien tRPC minimal setara `apps/web/src/lib/trpc.ts`. */
+let ipSeq = 0;
+/**
+ * Setiap klien uji tampil sebagai alamat berbeda (server uji mempercayai
+ * 127.0.0.1 sebagai proxy, ADR-0045), supaya bucket `auth.ip` tidak
+ * tercampur antar test.
+ */
 function client() {
   let cookie = null;
+  ipSeq += 1;
+  const forwardedFor = `198.51.100.${String(ipSeq % 250)}, 203.0.113.${String(ipSeq % 250)}`;
   return {
     get cookie() {
       return cookie;
@@ -97,6 +109,7 @@ function client() {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          'x-forwarded-for': forwardedFor,
           ...(cookie === null ? {} : { cookie }),
           ...headers,
         },
@@ -128,6 +141,7 @@ before(async () => {
     APP_DATABASE_URL: APP_URL,
     AUTH_DATABASE_URL: AUTH_URL,
     MFA_SECRET_KEY: randomBytes(32).toString('base64'),
+    TRUSTED_PROXY_CIDRS: '127.0.0.1, ::1',
     NODE_ENV: 'test',
   });
   server = createApiServer({ host: '127.0.0.1', port: 0 }, deps);
@@ -292,7 +306,9 @@ describe('Router tRPC', () => {
     const first = await cc.call('auth.login', { email: c.email, password: PASSWORD });
     assert.deepEqual(first.data, { mfaRequired: false });
 
-    const enrolled = await cc.call('auth.mfa.enroll', {});
+    const noPassword = await cc.call('auth.mfa.enroll', {});
+    assert.equal(noPassword.status, 401, 'enrolment pertama wajib password (ADR-0045)');
+    const enrolled = await cc.call('auth.mfa.enroll', { currentPassword: PASSWORD });
     assert.equal(enrolled.status, 200);
     assert.equal(enrolled.data.recoveryCodes.length, 10);
     const secret = TotpSecret.fromBase32(
@@ -404,5 +420,64 @@ describe('Router tRPC', () => {
       await brokenDeps.appPool.end();
       await brokenDeps.authDeps.authPool.end();
     }
+  });
+  async function spray(url, times, xffFor) {
+    const statuses = [];
+    for (let i = 0; i < times; i += 1) {
+      const res = await fetch(`${url}/trpc/auth.login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': xffFor(i) },
+        body: JSON.stringify({
+          json: { email: `spray-${randomUUID()}@example.com`, password: 'salah-salah' },
+        }),
+      });
+      statuses.push(res.status);
+    }
+    return statuses;
+  }
+
+  async function withServer(env, fn) {
+    const d = loadServerDeps({
+      APP_DATABASE_URL: APP_URL,
+      AUTH_DATABASE_URL: AUTH_URL,
+      NODE_ENV: 'test',
+      ...env,
+    });
+    const srv = createApiServer({ host: '127.0.0.1', port: 0 }, d);
+    await new Promise((resolve) => srv.once('listening', resolve));
+    try {
+      await fn(`http://127.0.0.1:${srv.address().port}`);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+      await d.appPool.end();
+      await d.authDeps.authPool.end();
+    }
+  }
+
+  it('RTR-14: tanpa proxy tepercaya, percobaan ke-31 dari satu alamat → 429 walau XFF dipalsukan', async () => {
+    await withServer({}, async (url) => {
+      const statuses = await spray(url, 31, (i) => `10.9.9.${String(i)}`);
+      assert.deepEqual(statuses.slice(0, 30), Array(30).fill(401));
+      assert.equal(statuses[30], 429);
+    });
+  });
+
+  it('RTR-15: proxy tepercaya — bucket per entri paling kanan, entri kiri tidak dipercaya', async () => {
+    await withServer({ TRUSTED_PROXY_CIDRS: '127.0.0.1/32' }, async (url) => {
+      // Klien mengganti entri kiri tiap kali; entri kanan (dari proxy) tetap.
+      const same = await spray(url, 31, (i) => `10.0.0.${String(i)}, 192.0.2.10`);
+      assert.equal(same[30], 429, 'entri kiri palsu tidak boleh membuka bucket baru');
+      // Alamat klien lain (entri kanan berbeda) punya bucket sendiri.
+      const other = await spray(url, 1, () => '192.0.2.11');
+      assert.equal(other[0], 401);
+    });
+    assert.throws(
+      () => loadServerDeps({ TRUSTED_PROXY_CIDRS: '10.0.0.0/99', NODE_ENV: 'test' }),
+      /prefix tidak sah/,
+    );
+    assert.throws(
+      () => loadServerDeps({ TRUSTED_PROXY_CIDRS: 'bukan-ip', NODE_ENV: 'test' }),
+      /alamat tidak sah/,
+    );
   });
 });
