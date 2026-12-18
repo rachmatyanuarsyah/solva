@@ -169,7 +169,8 @@ Aturan yang mengikat:
 |---|---|---|---|---|
 | `auth.login` | publik (rate-limited) | — | `{ email, password, audience: 'STAFF'\|'PLATFORM' }` | `{ mfaRequired: boolean, challengeToken? }` atau session cookie |
 | `auth.mfa.verify` | publik + `challengeToken` | — | `{ challengeToken, totpCode }` | session cookie |
-| `auth.mfa.enroll` | `tenantProcedure` | — (semua staf) | `{}` | `{ otpauthUri, recoveryCodes: string[] }` — **sekali tampil** |
+| `auth.mfa.enroll` | `tenantProcedure` | — (semua staf) | `{ currentTotpCode? }` — wajib bila MFA sudah aktif (ADR-0044) | `{ otpauthUri, recoveryCodes: string[] }` — **sekali tampil** |
+| `auth.mfa.confirm` | `tenantProcedure` | — (semua staf) | `{ totpCode }` — kode dari secret **baru** | `{ confirmed: true }` (ADR-0044) |
 | `auth.mfa.useRecoveryCode` | publik + `challengeToken` | — | `{ challengeToken, recoveryCode }` | session cookie + `{ remainingCodes }` |
 | `auth.logout` | semua | — | `{}` | `{ ok: true }` |
 | `auth.session.list` | `tenantProcedure` | — | `{}` | `{ sessions: [{ id, audience, issuedAt, lastSeenAt, current }] }` |
@@ -188,6 +189,8 @@ Aturan yang mengikat:
 
 - Mengembalikan 10 recovery code **plaintext sekali**, lalu hanya hash yang disimpan. Tidak ada procedure yang bisa membacanya kembali.
 - Enrolment ulang **mencabut** batch lama (`mfa_recovery_codes` batch sebelumnya ditandai tidak berlaku) — bukan menambah 10 kode baru di samping yang lama.
+- **ADR-0044:** `auth.mfa.enroll` hanya membuat enrolment **tertunda**. Secret baru dan batch recovery code baru berlaku setelah `auth.mfa.confirm` menerima kode dari secret baru (berlaku 15 menit); sampai itu, secret dan batch lama tetap berlaku dan `users.mfa_enrolled_at` tidak berubah. Bila MFA sudah aktif, `auth.mfa.enroll` wajib membawa `currentTotpCode` yang sah (step-up) — cookie session saja tidak cukup untuk mengganti faktor.
+- **ADR-0044:** kode TOTP yang sudah dipakai ditolak (anti-replay). Kegagalan faktor kedua berturut-turut (TOTP atau recovery code) mengunci MFA user sementara; jawaban tetap `UNAUTHORIZED` yang sama.
 - `auth.mfa.useRecoveryCode` menandai `used_at` pada kode yang cocok, dalam transaksi yang sama dengan pembuatan session. Kode yang sudah dipakai → `UNAUTHORIZED` (bukan `FORBIDDEN`; jangan membedakan "salah" dari "sudah dipakai").
 - `context.me` mengembalikan `singleOwnerWarning: true` bila tenant hanya punya satu `users` aktif dengan role `OWNER` (FR-014). Ini peringatan, bukan blokir.
 

@@ -153,3 +153,9 @@ ALTER TABLE outbox_events DROP CONSTRAINT outbox_events_tenant_company_id_uq;
 
 -- L-10: cabut NOT NULL created_by dari tabel daftar tertutup
 ALTER TABLE companies ALTER COLUMN created_by DROP NOT NULL;
+
+-- S5: fungsi SECURITY DEFINER di luar daftar tertutup, search_path tidak
+-- terkunci, EXECUTE untuk PUBLIC (default) — tiga pelanggaran sekaligus.
+CREATE FUNCTION rogue_secdef() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;
+-- S5: app_rw diberi EXECUTE pada resolver membership (hanya untuk jalur auth).
+GRANT EXECUTE ON FUNCTION auth_resolve_staff_memberships(uuid) TO app_rw;
