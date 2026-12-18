@@ -48,3 +48,50 @@ export async function lockSkusForInventory(
     ]),
   );
 }
+
+export interface SkuLabel {
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly name: string;
+}
+
+/**
+ * Label SKU untuk layar inventory (tanpa lock). Berjalan di transaksi pemanggil
+ * di bawah RLS company konteks; SKU terhapus tetap dikembalikan karena saldo dan
+ * riwayat movement tetap merujuknya.
+ */
+export async function skuLabelsForInventory(
+  tx: PoolClient,
+  skuIds: readonly string[],
+): Promise<Map<string, SkuLabel>> {
+  const ids = [...new Set(skuIds)];
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; sku_code: string; name: string }>(
+    `SELECT id, sku_code, name FROM skus
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, { skuId: r.id, skuCode: r.sku_code, name: r.name }]));
+}
+
+/**
+ * Id SKU company konteks yang kode atau namanya cocok dengan `pattern` (ILIKE,
+ * wildcard sudah di-escape pemanggil). Dibatasi `limit` agar filter pencarian
+ * inventory tidak tumbuh tanpa batas.
+ */
+export async function findSkuIdsForInventory(
+  tx: PoolClient,
+  pattern: string,
+  limit: number,
+): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM skus
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND (sku_code ILIKE $1 OR name ILIKE $1)
+      ORDER BY id
+      LIMIT $2`,
+    [pattern, limit],
+  );
+  return rows.map((r) => r.id);
+}
