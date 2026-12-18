@@ -116,7 +116,7 @@ Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun. Tidak ada `SECU
 
 ### 4.2 `warehouse_locations`
 
-`id`, `tenant_id`, `company_id`, `warehouse_id`, `code`, `name`, `is_default`, `is_system`, `status` (`ACTIVE`, `INACTIVE`), `created_by`, `created_at`, `updated_at`. Gudang fisik baru otomatis mendapat lokasi default `MAIN`.
+`id`, `tenant_id`, `company_id`, `warehouse_id`, `code`, `name`, `is_default`, `is_system`, `status` (`ACTIVE`, `INACTIVE`), `created_by`, `created_at`, `updated_at`. Gudang fisik baru otomatis mendapat lokasi default `MAIN`. Lokasi sistem `IN_TRANSIT` dibuat dengan `is_default = true` dan `is_system = true` (wajib, karena `location_default_required` memeriksa semua gudang).
 
 ### 4.3 Ledger dan proyeksi
 
@@ -248,7 +248,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 - Provisioning company (3.1.1.5) membuat gudang `IN_TRANSIT` (`code = 'IN-TRANSIT'`) + lokasi sistem, dan gudang fisik default `MAIN` + lokasi `MAIN`, dalam transaksi provisioning yang sama. Gudang `MAIN` adalah **perilaku baru** di luar 3.1.1.5 (DEF-R1A-17, changelog A.11): tanpa gudang default, reservasi S4 tidak punya gudang tujuan.
 - `verifyProvisionedTenant` (`packages/domain/src/provisioning/provision.ts`) diperluas memeriksa kedua gudang + lokasinya; `provisionTenant` yang dijalankan ulang tidak menduplikasi (uji idempotensi ADR-0042).
 - Migration `0009` mem-backfill company yang sudah ada dalam blok `DO`: untuk setiap company, `set_config('app.tenant_id', …, true)` dan `set_config('app.company_id', …, true)` lalu insert `ON CONFLICT DO NOTHING` (tabel `FORCE RLS` berlaku juga untuk owner migration). `created_by = SYSTEM_ACTOR_ID`. Tidak ada event untuk backfill.
-- **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Blok backfill memverifikasi di akhir bahwa jumlah company = jumlah gudang `IN_TRANSIT` dan `RAISE EXCEPTION` bila tidak, agar migrator tanpa akses lintas tenant gagal keras, bukan diam-diam tidak mem-backfill.
+- **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Blok backfill diawali `RAISE EXCEPTION` kecuali `current_user` punya `rolsuper` atau `rolbypassrls` (di bawah `FORCE RLS`, migrator biasa melihat 0 company sehingga assert jumlah saja akan lolos 0 = 0), lalu di akhir memverifikasi jumlah company = jumlah gudang `IN_TRANSIT`.
 - Sebelum menambah FK `role_assignments.warehouse_id`, migration `RAISE EXCEPTION` bila sudah ada baris scope `WAREHOUSE` (tidak mungkin valid tanpa tabel gudang).
 
 ## 8. Migration S3b
