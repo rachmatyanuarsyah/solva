@@ -97,14 +97,14 @@ RLS: pola company-scoped dengan `WITH CHECK` = `USING` (migration `0008`, gate W
 | Tabel | `app_rw` | Trigger (nama constraint pada `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = …`) |
 |---|---|---|
 | `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links` | `SELECT, INSERT` | `inventory_append_only`: tolak `UPDATE`/`DELETE` dari role mana pun (AT-INV-03). `inventory_posting_gl_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` pada `inventory_postings` yang menolak commit bila posting tidak punya minimal satu baris `inventory_posting_gl_links` — penjaga database bahwa tidak ada posting tanpa hasil langkah 8, apa pun port yang dipakai kode |
-| `inventory_balances`, `inventory_balance_details`, `inventory_cost_balances` | `SELECT, INSERT, UPDATE` | `inventory_in_transit_reserved`: tolak `quantity_reserved > 0` pada gudang `IN_TRANSIT` |
+| `inventory_balances`, `inventory_balance_details`, `inventory_cost_balances` | `SELECT, INSERT, UPDATE` | `inventory_in_transit_reserved`: tolak `quantity_reserved > 0` pada gudang `IN_TRANSIT` (setiap INSERT/UPDATE). `inventory_projection_key_immutable`: kolom kunci (tenant, company, gudang, lokasi, SKU, lot, transfer, id) tidak dapat diubah — proyeksi diperbarui di tempat, tidak dipindah pool |
 | `inventory_reservations` | `SELECT, INSERT, UPDATE` | `inventory_reservation_warehouse`: tolak gudang `IN_TRANSIT`, non-sellable, atau `INACTIVE`. `inventory_reservation_immutable`: tolak perubahan `quantity`, sumber, gudang, SKU; `quantity_consumed`/`quantity_released` hanya naik |
-| `inventory_movements` | — | `inventory_in_transit_movement`: tolak `movement_type` di luar 3.1.12.6 butir 6 untuk `IN_TRANSIT`; `stock_transfer_id` wajib terisi untuk `IN_TRANSIT` dan NULL untuk fisik |
+| `inventory_movements` | — | Satu trigger BEFORE INSERT yang mengambil `FOR SHARE` pada gudang, lokasi, dan SKU (lapisan kedua penutup race, K-S3-6): `inventory_movement_target_active` (gudang dan lokasi wajib `ACTIVE`), `inventory_movement_sku_tracked` (SKU wajib `track_inventory`), `inventory_in_transit_movement` (jenis movement 3.1.12.6 butir 6 untuk `IN_TRANSIT`; `stock_transfer_id` wajib terisi untuk `IN_TRANSIT` dan NULL untuk fisik). Check `inventory_movements_sign_ck`: `*_IN` positif, `*_OUT` negatif, `REVERSAL` bebas |
 | `warehouses` | `SELECT, INSERT, UPDATE` | `warehouse_type_immutable`; `warehouse_in_transit_locked` (hanya `name` boleh berubah); `warehouse_inactive_with_stock` (tolak `INACTIVE` bila ada on-hand > 0 atau reservasi `ACTIVE`); `warehouse_unsellable_with_reservations` (tolak `is_sellable → false` bila ada reservasi `ACTIVE`, 3.1.12.5 butir 8) |
-| `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked`; `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` yang saat commit memeriksa setiap gudang yang tersentuh punya **tepat satu** lokasi default `ACTIVE`. Service memindahkan default dengan dua statement (lepas lama, set baru) dalam satu transaksi; partial unique tetap mencegah dua default |
+| `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked` (lokasi sistem tidak dapat diubah; `is_system` ⇔ gudang `IN_TRANSIT` saat insert); `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` yang saat commit memeriksa setiap gudang yang tersentuh punya **tepat satu** lokasi default `ACTIVE`. Service memindahkan default dengan dua statement (lepas lama, set baru) dalam satu transaksi; partial unique tetap mencegah dua default |
 | `skus` (**INV-C1/INV-C2 → trigger**, DEF-R1A-05) | — | `sku_inventory_fields_locked`: tolak ubah `track_inventory` atau `base_uom_id` bila SKU punya baris `inventory_movements` |
 
-Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
+Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun; trigger tidak memblokir `DELETE` gudang/lokasi/reservasi untuk role privileged (cleanup uji dan penghapusan company kelak, OD-12), sedangkan ledger tetap append-only untuk semua role. `warehouse_location_required` (deferred, pada `warehouses`) menolak commit gudang baru tanpa lokasi default. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
 
 **Race yang ditutup dengan lock, bukan hanya trigger:** trigger yang membaca saldo/reservasi tidak memegang lock. Karena itu mesin posting dan `reserve` mengambil `SELECT … FOR SHARE` pada baris `warehouses` (dan `warehouse_locations` yang dipakai) serta `skus` sebelum mengunci pool. `UPDATE` pada baris yang sama (nonaktifkan gudang/lokasi, ubah `is_sellable`, ubah `track_inventory`/`base_uom_id`) mengambil lock yang bentrok dengan `FOR SHARE`, sehingga menunggu transaksi posting/reservasi selesai lalu melihat saldo terbaru.
 
@@ -247,8 +247,8 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 
 - Provisioning company (3.1.1.5) membuat gudang `IN_TRANSIT` (`code = 'IN-TRANSIT'`) + lokasi sistem, dan gudang fisik default `MAIN` + lokasi `MAIN`, dalam transaksi provisioning yang sama. Gudang `MAIN` adalah **perilaku baru** di luar 3.1.1.5 (DEF-R1A-17, changelog A.11): tanpa gudang default, reservasi S4 tidak punya gudang tujuan.
 - `verifyProvisionedTenant` (`packages/domain/src/provisioning/provision.ts`) diperluas memeriksa kedua gudang + lokasinya; `provisionTenant` yang dijalankan ulang tidak menduplikasi (uji idempotensi ADR-0042).
-- Migration `0009` mem-backfill company yang sudah ada dalam blok `DO`: untuk setiap company, `set_config('app.tenant_id', …, true)` dan `set_config('app.company_id', …, true)` lalu insert `ON CONFLICT DO NOTHING` (tabel `FORCE RLS` berlaku juga untuk owner migration). `created_by = SYSTEM_ACTOR_ID`. Tidak ada event untuk backfill.
-- **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Blok backfill diawali `RAISE EXCEPTION` kecuali `current_user` punya `rolsuper` atau `rolbypassrls` (di bawah `FORCE RLS`, migrator biasa melihat 0 company sehingga assert jumlah saja akan lolos 0 = 0), lalu di akhir memverifikasi jumlah company = jumlah gudang `IN_TRANSIT`.
+- Migration `0009` (satu transaksi) mem-backfill company yang sudah ada: migrator wajib superuser/`BYPASSRLS` sehingga RLS tidak berlaku; per company, gudang `IN_TRANSIT` dibuat bila belum ada dan gudang `MAIN` bila company belum punya gudang fisik (`IF NOT EXISTS`, idempoten). `created_by = SYSTEM_ACTOR_ID`. Tidak ada event untuk backfill. Dibuktikan `tests/0009_backfill.test.mjs` (AT-WH-05) pada DB sekali pakai yang berisi company.
+- **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Migration diawali `RAISE EXCEPTION` kecuali `current_user` punya `rolsuper` atau `rolbypassrls` (di bawah `FORCE RLS`, migrator biasa melihat 0 company sehingga assert jumlah saja akan lolos 0 = 0), lalu di akhir memverifikasi jumlah company = jumlah gudang `IN_TRANSIT`.
 - Sebelum menambah FK `role_assignments.warehouse_id`, migration `RAISE EXCEPTION` bila sudah ada baris scope `WAREHOUSE` (tidak mungkin valid tanpa tabel gudang).
 
 ## 8. Migration S3b
@@ -290,13 +290,16 @@ ID baru kecuali AT-INV. Berkas: `packages/db/tests/0009_inventory_core.test.mjs`
 | AT-WH-02 | Satu gudang default per company; default wajib sellable dan `ACTIVE` |
 | AT-WH-03 | Gudang/lokasi bersaldo atau bereservasi tidak dapat dinonaktifkan; `is_sellable → false` dengan reservasi aktif ditolak |
 | AT-WH-04 | Lokasi milik gudang lain ditolak FK komposit pada movement dan detail |
-| AT-WH-05 | Backfill `0009`: setiap company punya `IN_TRANSIT` + `MAIN`; migration dijalankan dua kali tanpa duplikasi |
+| AT-WH-05 | Backfill `0009` pada DB sekali pakai berisi company: tepat satu `IN_TRANSIT` + `MAIN` per company, dijalankan dua kali tanpa duplikasi; migrator tanpa bypass ditolak (`tests/0009_backfill.test.mjs`) |
 | AT-WH-08 | `role_assignments` scope `WAREHOUSE` ke gudang company lain/tenant lain ditolak FK komposit |
 | AT-RSV-01 | Reservasi pada `IN_TRANSIT`, gudang non-sellable, atau `INACTIVE` ditolak trigger |
 | AT-RSV-02 | `quantity_reserved > quantity_on_hand`, saldo negatif, `quantity_remaining < 0` ditolak constraint |
 | AT-RSV-03 | Satu reservasi `ACTIVE` per sumber + gudang; setelah `CLOSED`, reservasi baru diterima |
 | AT-SKU-01 | `track_inventory`/`base_uom_id` SKU yang punya movement tidak dapat diubah (trigger, menggantikan INV-C1/C2) |
 | AT-MOV-01 | Satu posting dengan SKU sama di dua lokasi, arah sama, diterima (DEF-R1A-16) |
+| AT-MOV-02 | Movement ke gudang/lokasi `INACTIVE`, SKU tanpa tracking, jenis biasa ke `IN_TRANSIT`, arah salah, dan `lot_id` di R1a ditolak |
+| AT-PRJ-01 | Kolom kunci proyeksi tidak dapat diubah (termasuk memindah saldo ber-reserved ke gudang lain); check detail/nilai; `app_rw` tanpa `DELETE` |
+| AT-POST-08 | Commit posting tanpa `inventory_posting_gl_links` ditolak |
 | AT-INV-RLS | RLS di semua tabel baru: tenant/company lain tidak terlihat dan tidak dapat ditulis; W-01 tetap lulus |
 
 Acceptance tingkat aplikasi ada di [`05-kontrak-trpc-inventory.md`](05-kontrak-trpc-inventory.md) §6.

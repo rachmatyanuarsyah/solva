@@ -161,6 +161,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';

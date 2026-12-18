@@ -106,6 +106,17 @@ const TRANSACTION_TABLES = new Set([
   'idempotency_records',
   'audit_logs',
   'job_runs',
+  // R1a S3a: tabel inventory wajib company_id (company-scoped, ADR-008).
+  'warehouses',
+  'warehouse_locations',
+  'inventory_postings',
+  'inventory_movements',
+  'inventory_balances',
+  'inventory_balance_details',
+  'inventory_cost_ledger',
+  'inventory_cost_balances',
+  'inventory_posting_gl_links',
+  'inventory_reservations',
 ]);
 
 /**
@@ -140,6 +151,14 @@ const CREATED_BY_REQUIRED = new Set([
   'product_media',
   'price_lists',
   'price_list_items',
+  // R1a S3a (docs/contracts/r1a/04-erd-inventory.md §9): gudang, ledger, reservasi.
+  'warehouses',
+  'warehouse_locations',
+  'inventory_postings',
+  'inventory_movements',
+  'inventory_cost_ledger',
+  'inventory_posting_gl_links',
+  'inventory_reservations',
 ]);
 
 /**
@@ -161,7 +180,16 @@ const CREATED_BY_EXEMPT = new Set([
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
-const APPEND_ONLY_TABLES = new Set(['audit_logs', 'outbox_events', 'mfa_recovery_codes']);
+const APPEND_ONLY_TABLES = new Set([
+  'audit_logs',
+  'outbox_events',
+  'mfa_recovery_codes',
+  // R1a S3a: ledger inventory (3.1.12.2, AT-INV-03).
+  'inventory_postings',
+  'inventory_movements',
+  'inventory_cost_ledger',
+  'inventory_posting_gl_links',
+]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
 const MONEY_COLUMNS = new Set([
@@ -176,6 +204,7 @@ const MONEY_COLUMNS = new Set([
   'unit_cost',
   'balance_value_after',
   'value_delta',
+  'average_cost_after',
 ]);
 
 /** Role yang wajib ada dan diperiksa S1/S2. */

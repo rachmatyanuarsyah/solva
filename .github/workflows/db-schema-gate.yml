@@ -96,6 +96,9 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0008_r0_with_check_company.sql
           # idempotensi 0008: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
+          # idempotensi 0009: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -111,6 +114,9 @@ jobs:
 
       - name: Gate WITH CHECK company 0008 (DEF-R1A-08) — WAJIB 9/9
         run: node --test packages/db/tests/0008_r0_with_check_company.test.mjs
+
+      - name: Gate inventory inti 0009 (S3a) — WAJIB 19/19
+        run: node --test packages/db/tests/0009_inventory_core.test.mjs packages/db/tests/0009_backfill.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

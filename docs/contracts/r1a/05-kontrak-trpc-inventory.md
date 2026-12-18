@@ -82,10 +82,11 @@ Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tid
 |---|---|
 | `inventory_balances_on_hand_ck`, `inventory_balances_reserved_ck`, `inventory_balance_details_on_hand_ck` | `INSUFFICIENT_STOCK` |
 | `inventory_cost_balances_value_ck` | `INTERNAL_ERROR` (nilai negatif = bug WAC) |
+| `inventory_movement_target_active`, `inventory_movement_sku_tracked` | `VALIDATION_FAILED` (gudang/lokasi/SKU tidak dapat menerima movement; mesin memeriksa lebih dulu di bawah lock) |
 | `warehouse_inactive_with_stock`, `warehouse_unsellable_with_reservations`, `location_inactive_with_stock`, `location_default_required`, `warehouse_in_transit_locked`, `location_system_locked`, `warehouse_type_immutable` | `INVALID_STATE_TRANSITION` |
 | `inventory_reservation_warehouse` | `VALIDATION_FAILED` (field `warehouseId`) |
 | `sku_inventory_fields_locked` | `INVALID_STATE_TRANSITION` |
-| `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved`, `inventory_posting_gl_required` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
+| `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved`, `inventory_posting_gl_required`, `inventory_projection_key_immutable`, `inventory_movements_sign_ck`, `*_r1a_null_ck` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
 | Unique idempotency `inventory_postings` | Ditangani mesin (replay), tidak pernah ke klien |
 
 Trigger memakai `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = '<nama>'` sehingga pemetaan di atas dapat membaca `err.constraint`.
