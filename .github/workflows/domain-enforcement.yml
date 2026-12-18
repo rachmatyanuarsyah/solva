@@ -159,6 +159,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0004_outbox_retention.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0005_created_by.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0006_catalog_pricing.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -224,3 +225,12 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:catalog
+
+      # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
+      # AUTH-01…07 lewat app_rw / app_auth. Kredensial LOKAL service container.
+      - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 7/7
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+          AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:auth

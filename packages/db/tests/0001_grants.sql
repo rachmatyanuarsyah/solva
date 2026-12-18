@@ -152,7 +152,7 @@ BEGIN
   END LOOP;
 
   -- B4: app_rw tidak boleh punya akses apa pun ke hash kredensial.
-  FOREACH t IN ARRAY ARRAY['user_credentials', 'mfa_recovery_codes'] LOOP
+  FOREACH t IN ARRAY ARRAY['user_credentials', 'mfa_recovery_codes', 'user_mfa_totp_secrets'] LOOP
     IF has_table_privilege('app_rw', format('public.%I', t), 'SELECT')
        OR has_table_privilege('app_rw', format('public.%I', t), 'INSERT')
        OR has_table_privilege('app_rw', format('public.%I', t), 'UPDATE')
@@ -160,6 +160,25 @@ BEGIN
       RAISE EXCEPTION 'B4 GAGAL: app_rw masih punya akses ke %', t;
     END IF;
   END LOOP;
+
+  -- ADR-0044: resolver membership hanya untuk jalur auth; tidak ada fungsi
+  -- SECURITY DEFINER yang EXECUTE-nya terbuka untuk PUBLIC.
+  IF has_function_privilege('app_rw', 'public.auth_resolve_staff_memberships(uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'ADR-0044 GAGAL: app_rw dapat EXECUTE auth_resolve_staff_memberships';
+  END IF;
+  IF NOT has_function_privilege('app_rw', 'public.auth_find_session(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'ADR-0044 GAGAL: app_rw kehilangan EXECUTE auth_find_session (resolusi cookie)';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     WHERE n.nspname = 'public' AND p.prosecdef
+       AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+  ) THEN
+    RAISE EXCEPTION 'ADR-0044 GAGAL: ada fungsi SECURITY DEFINER dengan EXECUTE untuk PUBLIC';
+  END IF;
 
   -- B3: tabel platform hanya SELECT.
   FOREACH t IN ARRAY ARRAY['platform_roles', 'platform_role_assignments', 'permissions', 'plans'] LOOP

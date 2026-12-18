@@ -17,7 +17,12 @@ import { createHash } from 'node:crypto';
 import { rateLimited } from '@solva/shared';
 import type { AppError } from '@solva/shared';
 
-export type RateLimitedOperation = 'auth.login' | 'auth.mfa.verify' | 'auth.mfa.useRecoveryCode';
+export type RateLimitedOperation =
+  | 'auth.login'
+  | 'auth.mfa.verify'
+  | 'auth.mfa.useRecoveryCode'
+  /** Semua percobaan faktor kedua per USER (bukan per challenge) — review #81 S2. */
+  | 'auth.mfa.user';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -34,6 +39,9 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'auth.login': { maxAttempts: 10, windowSeconds: 300 },
   'auth.mfa.verify': { maxAttempts: 10, windowSeconds: 300 },
   'auth.mfa.useRecoveryCode': { maxAttempts: 5, windowSeconds: 900 },
+  // Challenge baru tiap login; tanpa kunci per user, penyerang yang tahu
+  // password bisa memutar challenge untuk menebak TOTP tanpa batas.
+  'auth.mfa.user': { maxAttempts: 10, windowSeconds: 900 },
 };
 
 export interface RateLimitDecision {

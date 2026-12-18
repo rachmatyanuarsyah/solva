@@ -86,3 +86,10 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | Pemilik produk memberi izin agen AI me-merge PR area kritis (migration, auth, isolasi tenant, posting stok dan akuntansi, CI/CD) tanpa approval manusia per PR, dengan syarat CI hijau, review agen independen, dan ringkasan dampak di PR. Kontrol yang dilonggarkan tetap butuh approval pemilik; larangan production tidak berubah; pengesahan Owner sebelum uang nyata tetap wajib | ADR-0043, AGENTS.md §5–§6, security.md 12.7, A-02, RK-11 |
+
+### A.8 Login staf dan MFA TOTP (2026-12-18)
+
+| Keputusan | Bagian |
+|---|---|
+| Login STAFF dan pembacaan session dari cookie memakai dua fungsi database khusus read-only `SECURITY DEFINER` (`auth_resolve_staff_memberships`, `auth_find_session`), pola sama dengan resolver domain ADR-0034 | ADR-0044, migration `0007` |
+| Secret TOTP disimpan di tabel baru `user_mfa_totp_secrets`, terenkripsi AES-256-GCM dengan kunci `MFA_SECRET_KEY` di server (menutup DEF-41) | ADR-0044 |

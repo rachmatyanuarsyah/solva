@@ -36,6 +36,11 @@ export class TotpSecret {
     return new TotpSecret(base32Decode(encoded));
   }
 
+  /** Dari byte mentah hasil dekripsi penyimpanan (ADR-0044). Buffer disalin. */
+  static fromBytes(bytes: Buffer): TotpSecret {
+    return new TotpSecret(Buffer.from(bytes));
+  }
+
   /** Satu-satunya jalan keluar secret. Jangan diteruskan ke logger. */
   reveal(): Buffer {
     return Buffer.from(this.#bytes);
@@ -118,20 +123,41 @@ export function verifyTotp(
   unixSeconds: number,
   windowSteps = TOTP_WINDOW_STEPS,
 ): boolean {
+  return matchTotpStep(secret, code, unixSeconds, windowSteps) !== null;
+}
+
+/**
+ * Seperti `verifyTotp`, tetapi mengembalikan nomor langkah (counter RFC 6238)
+ * yang cocok, atau `null`. Dipakai penyimpanan untuk anti-replay (ADR-0044):
+ * langkah yang sudah dipakai tidak boleh diterima lagi. Semua langkah di
+ * jendela selalu dibandingkan supaya waktu tidak membocorkan langkah mana.
+ */
+export function matchTotpStep(
+  secret: TotpSecret,
+  code: string,
+  unixSeconds: number,
+  windowSteps = TOTP_WINDOW_STEPS,
+): number | null {
   if (!/^\d{6}$/.test(code)) {
-    return false;
+    return null;
   }
   const expected = Buffer.from(code, 'utf8');
-  for (let step = -windowSteps; step <= windowSteps; step += 1) {
+  const baseStep = Math.floor(unixSeconds / TOTP_PERIOD_SECONDS);
+  let matched: number | null = null;
+  for (let offset = -windowSteps; offset <= windowSteps; offset += 1) {
     const candidate = Buffer.from(
-      totpCodeAt(secret, unixSeconds + step * TOTP_PERIOD_SECONDS),
+      totpCodeAt(secret, unixSeconds + offset * TOTP_PERIOD_SECONDS),
       'utf8',
     );
-    if (candidate.length === expected.length && timingSafeEqual(candidate, expected)) {
-      return true;
+    if (
+      matched === null &&
+      candidate.length === expected.length &&
+      timingSafeEqual(candidate, expected)
+    ) {
+      matched = baseStep + offset;
     }
   }
-  return false;
+  return matched;
 }
 
 /** `otpauth://` URI untuk aplikasi authenticator. */
