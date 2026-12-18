@@ -98,5 +98,5 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 
 | Keputusan | Bagian |
 |---|---|
-| Throttle login & faktor kedua per alamat klien (30 / 5 menit), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya (`platform.trusted_proxy_cidrs`) | ADR-0045, parameters.md |
+| Throttle login & faktor kedua per alamat klien (100 / 5 menit; production gagal start tanpa daftar proxy), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya (`platform.trusted_proxy_cidrs`) | ADR-0045, parameters.md |
 | Enrolment MFA pertama wajib password ulang (`currentPassword`) | ADR-0045, kontrak R0 `03` §5.3 |
