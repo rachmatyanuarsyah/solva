@@ -2,7 +2,7 @@
 
 > Bagian dari [R1a Technical Contract Pack](README.md) · Kontrak R1a-05 · Status: DRAFT
 > Sumber: requirements [3.1.12](../../requirements/12-inventory.md), [3.1.14](../../requirements/14-costing.md) (WAC, presisi, periode), [3.1.15](../../requirements/15-akuntansi.md) (P-12/P-13, invariant jurnal), [3.1.10.2](../../requirements/10-fulfillment-pengiriman.md) (alokasi gudang), [3.1.1.5](../../requirements/01-platform-tenancy.md) (provisioning), [3.1.2.4](../../requirements/02-identity-akses.md) (maker-checker); data-model 9.3, 9.6; ADR-008/009/010/011/017; kontrak R0 `01` (role_assignments), `04` (event), `05` (matriks, P-05); roadmap 17.4 (AT-INV).
-> Materialisasi: S3a migration `0009_inventory_core.sql`; S3b migration (setelah S6) untuk adjustment, stock opname, dan FK periode.
+> Materialisasi: S3a migration `0009_inventory_core.sql` dan `0010_inventory_reversal_unique.sql`; S3b migration (setelah S6) untuk adjustment, stock opname, dan FK periode.
 
 ## 0. Pembagian slice (DEC-R1A-03, diputuskan pemilik produk 2026-12-18)
 
@@ -124,6 +124,7 @@ Kolom mengikuti 9.6, dengan perubahan berikut:
 
 - **`inventory_postings`:** `posting_type`, `source_type`, `source_id`, `idempotency_key`, `request_hash`, `occurred_at timestamptz NOT NULL` (3.1.14.8; tidak ada di 9.6, DEF-R1A-19), `document_date date NOT NULL`, `posted_at timestamptz NOT NULL DEFAULT now()`, `effective_period_id uuid NOT NULL` (**tanpa FK di S3a**), `created_by`, `correlation_id`. **Tidak** ada `journal_entry_id`/`journal_skip_reason` (pindah ke `inventory_posting_gl_links`, DEF-R1A-20) karena header ditulis di langkah 1 sedangkan jurnal di langkah 8, dan header insert-only.
 - **`inventory_posting_gl_links`:** `id`, `tenant_id`, `company_id`, `inventory_posting_id`, `posting_purpose`, `journal_entry_id` NULL, `skip_reason` NULL (`NO_GL_IMPACT`), `created_by`, `created_at`. FK `journal_entry_id` ditambahkan S3b.
+- **Satu reversal per posting asal (DEF-R1A-24):** index unik parsial `inventory_postings_reversal_uq` pada `(tenant_id, company_id, reversal_of_posting_id) WHERE reversal_of_posting_id IS NOT NULL` (migration `0010`). Lapis kedua setelah advisory lock mesin (§5). Migration `0010` gagal dengan pesan jelas bila data lama sudah memuat reversal ganda; baris ledger tidak dihapus.
 - **Proyeksi** (`inventory_balances`, `inventory_balance_details`, `inventory_cost_balances`) diberi `id uuid` PK (K-S3-1).
 - **`inventory_cost_balances.last_cost_ledger_id IS NULL`** = pool belum pernah punya average cost (penanda untuk `inventory.cost.set`, 3.1.14.2).
 - **`posting_type`** `CHECK` memuat seluruh nilai 9.6 sejak awal. Mesin S3a menerima `ADJUSTMENT`, `STOCK_COUNT`, `ISSUE`, `RECEIPT`, `OPENING_BALANCE`, `REVERSAL`; nilai transfer/retur ditolak `VALIDATION_FAILED` sampai slicenya.
@@ -300,6 +301,7 @@ ID baru kecuali AT-INV. Berkas: `packages/db/tests/0009_inventory_core.test.mjs`
 | AT-MOV-02 | Movement ke gudang/lokasi `INACTIVE`, SKU tanpa tracking, jenis biasa ke `IN_TRANSIT`, arah salah, dan `lot_id` di R1a ditolak |
 | AT-PRJ-01 | Kolom kunci proyeksi tidak dapat diubah (termasuk memindah saldo ber-reserved ke gudang lain); check detail/nilai; `app_rw` tanpa `DELETE` |
 | AT-POST-08 | Commit posting tanpa `inventory_posting_gl_links` ditolak |
+| AT-POST-09 | Reversal kedua atas posting asal yang sama ditolak `inventory_postings_reversal_uq` (migration `0010`, DEF-R1A-24) |
 | AT-INV-RLS | RLS di semua tabel baru: tenant/company lain tidak terlihat dan tidak dapat ditulis; W-01 tetap lulus |
 
 Acceptance tingkat aplikasi ada di [`05-kontrak-trpc-inventory.md`](05-kontrak-trpc-inventory.md) §6.
