@@ -93,6 +93,9 @@ jobs:
           # idempotensi 0006: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0007_auth_resolvers_totp.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0008_r0_with_check_company.sql
+          # idempotensi 0008: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0008_r0_with_check_company.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -105,6 +108,9 @@ jobs:
 
       - name: Gate katalog & pricing 0006 (R1a-02) — WAJIB 20/20
         run: node --test packages/db/tests/0006_catalog_pricing.test.mjs
+
+      - name: Gate WITH CHECK company 0008 (DEF-R1A-08) — WAJIB 9/9
+        run: node --test packages/db/tests/0008_r0_with_check_company.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

@@ -45,13 +45,13 @@ Pekerjaan pendukung yang masuk bersama S1:
 | #81 | Resolver login/session `SECURITY DEFINER`, secret TOTP terenkripsi, anti-replay, penguncian MFA, enrolment ulang tertunda | ADR-0044, changelog A.8 |
 | #82 | Provisioning: 10 role template dari matriks + `role_permissions`; seed katalog permission (sebelumnya Owner tanpa permission) | kontrak R0 `05` (P-01) |
 | #88, #89 | Throttle login per alamat klien (100 / 5 menit, `TRUSTED_PROXY_CIDRS`), password ulang untuk enrolment MFA pertama | ADR-0045, changelog A.9 |
+| (PR ini) | DEF-R1A-08 (#77): `WITH CHECK` RLS 14 tabel R0 kini membatasi company, migration `0008` | `03-doc-defects-r1a.md` |
 
 Masih terbuka untuk S1:
 
 | Issue | Isi |
 |---|---|
 | #80 | `decision-needed` — harga promo berbatas waktu pada price list ACTIVE (DEC-R1A-01; default saat ini: ditolak) |
-| #77 | DEF-R1A-08 — perketat `WITH CHECK` RLS tabel R0 agar membatasi company |
 
 Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
 

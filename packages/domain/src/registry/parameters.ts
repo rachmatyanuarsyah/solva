@@ -428,6 +428,11 @@ export async function listParameters(
  *
  * Key tak terdaftar → `VALIDATION_FAILED`; nilai tidak lolos → `VALIDATION_FAILED`
  * dengan `fieldErrors`. Tidak ada jalur yang menulis key di luar registry.
+ *
+ * RLS (DEF-R1A-08, migration 0008): bila `app.company_id` di-set, `companyId`
+ * WAJIB sama dengan company konteks. Parameter scope TENANT/PLATFORM
+ * (`companyId: null`) hanya dapat ditulis dari konteks tenant (company kosong);
+ * dari `companyProcedure` penulisannya ditolak 42501.
  */
 export async function setParameter(
   client: PoolClient,
