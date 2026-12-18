@@ -107,7 +107,7 @@ Aturan pembentukan:
 | `TAX_ACTIVATION_INCOMPLETE` | 409 | Tampilkan syarat kurang | R1b |
 | `PROOF_REQUIRED` | 409 | Minta bukti | R1a |
 | `INTERNAL_ERROR` | 500 | Tampilkan "terjadi kesalahan", sertakan `correlationId` | **R0** — catch-all untuk exception tak tertangani |
-| `RATE_LIMITED` | 429 | Hormati `Retry-After`, backoff | **R0** — `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` |
+| `RATE_LIMITED` | 429 | Hormati `Retry-After`, backoff | **R0** — `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` (per email/challenge/user; plus per alamat klien `auth.ip`, ADR-0045); `auth.mfa.enroll`, `auth.mfa.confirm` (per user) |
 
 **Mengapa dua kode ini wajib ada (M1):** tanpa `INTERNAL_ERROR`, setiap exception tak tertangani harus dipetakan ke kode yang salah makna — dan kode yang salah makna akan ditangani klien dengan cara yang salah. Tanpa `RATE_LIMITED`, rate limit pada endpoint login (yang sudah dinyatakan di arsitektur) tidak punya cara memberi tahu klien untuk menunggu. Keduanya adalah kode R0, bukan R1a.
 
@@ -190,7 +190,7 @@ Aturan yang mengikat:
 - Mengembalikan 10 recovery code **plaintext sekali**, lalu hanya hash yang disimpan. Tidak ada procedure yang bisa membacanya kembali.
 - Enrolment ulang **mencabut** batch lama (`mfa_recovery_codes` batch sebelumnya ditandai tidak berlaku) — bukan menambah 10 kode baru di samping yang lama.
 - **ADR-0044:** `auth.mfa.enroll` hanya membuat enrolment **tertunda**. Secret baru dan batch recovery code baru berlaku setelah `auth.mfa.confirm` menerima kode dari secret baru (berlaku 15 menit); sampai itu, secret dan batch lama tetap berlaku dan `users.mfa_enrolled_at` tidak berubah. Bila MFA sudah aktif, `auth.mfa.enroll` wajib membawa `currentTotpCode` yang sah (step-up) — cookie session saja tidak cukup untuk mengganti faktor.
-- **ADR-0045:** enrolment MFA pertama wajib `currentPassword`; `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` juga dibatasi per alamat klien (30 / 5 menit), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya.
+- **ADR-0045:** enrolment MFA pertama wajib `currentPassword`; `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` juga dibatasi per alamat klien (100 / 5 menit), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya.
 - **ADR-0044:** kode TOTP yang sudah dipakai ditolak (anti-replay). Kegagalan faktor kedua berturut-turut (TOTP atau recovery code) mengunci MFA user sementara; jawaban tetap `UNAUTHORIZED` yang sama.
 - `auth.mfa.useRecoveryCode` menandai `used_at` pada kode yang cocok, dalam transaksi yang sama dengan pembuatan session. Kode yang sudah dipakai → `UNAUTHORIZED` (bukan `FORBIDDEN`; jangan membedakan "salah" dari "sudah dipakai").
 - `context.me` mengembalikan `singleOwnerWarning: true` bila tenant hanya punya satu `users` aktif dengan role `OWNER` (FR-014). Ini peringatan, bukan blokir.
