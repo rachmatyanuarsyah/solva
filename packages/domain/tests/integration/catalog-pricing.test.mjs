@@ -434,6 +434,36 @@ describe('Katalog', () => {
     assert.equal(moved.parentId, root.id);
   });
 
+  it('Pencarian produk: nama/slug/kode SKU tanpa beda huruf; wildcard LIKE diperlakukan teks', async () => {
+    const c = call(A1);
+    const tag = randomUUID().slice(0, 8);
+    const { product } = await activeSku(A1, `CARI-${tag}`);
+    const byName = await listProducts(c, { search: `produk cari-${tag}`, limit: 200 });
+    assert.deepEqual(
+      byName.items.map((p) => p.id),
+      [product.id],
+    );
+    const bySku = await listProducts(c, { search: `cari-${tag}`.toLowerCase(), limit: 200 });
+    assert.ok(bySku.items.some((p) => p.id === product.id));
+    const wildcard = await listProducts(c, { search: '%', limit: 200 });
+    assert.equal(
+      wildcard.items.some((p) => p.id === product.id),
+      false,
+      '% harus dicocokkan sebagai teks, bukan wildcard',
+    );
+    const underscore = await listProducts(c, { search: '_', limit: 200 });
+    assert.equal(
+      underscore.items.some((p) => p.id === product.id),
+      false,
+      '_ harus dicocokkan sebagai teks, bukan wildcard',
+    );
+    const bySlug = await listProducts(c, { search: `produk-cari-${tag}`, limit: 200 });
+    assert.ok(
+      bySlug.items.some((p) => p.id === product.id),
+      'cocok lewat slug',
+    );
+  });
+
   it('Konversi UOM: base UOM ditolak, valid tersimpan; brand dibuat', async () => {
     const c = call(A1);
     const { sku } = await activeSku(A1, 'UOM-1');

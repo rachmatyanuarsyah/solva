@@ -13,8 +13,10 @@ import { Badge, Banner, ErrorState, LoadingState, PermissionState, Spinner } fro
 import { LoginScreen } from '../screens/login.js';
 import { DashboardScreen } from '../screens/dashboard.js';
 import { UsersScreen } from '../screens/users.js';
+import { CatalogScreen } from '../screens/catalog.js';
+import { PricingScreen } from '../screens/pricing.js';
 
-type ScreenKey = 'dashboard' | 'users';
+type ScreenKey = 'dashboard' | 'users' | 'catalog' | 'pricing';
 
 interface NavItem {
   readonly key: ScreenKey;
@@ -25,6 +27,8 @@ interface NavItem {
 const NAV_ITEMS: readonly NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', permission: null },
   { key: 'users', label: 'Pengguna & role', permission: 'membership.read' },
+  { key: 'catalog', label: 'Katalog & SKU', permission: 'catalog.read' },
+  { key: 'pricing', label: 'Price list', permission: 'pricing.read' },
 ];
 
 export function AppShell(): JSX.Element {
@@ -164,7 +168,8 @@ export function AppShell(): JSX.Element {
             </div>
           )}
 
-          <ScreenBoundary screen={screen} />
+          {/* key: ganti company memuat ulang layar dari nol (data company lama tidak tersisa). */}
+          <ScreenBoundary key={me.activeCompanyId ?? 'none'} screen={screen} />
         </main>
       </div>
     </div>
@@ -177,6 +182,10 @@ function ScreenBoundary({ screen }: { readonly screen: ScreenKey }): ReactNode {
       return <DashboardScreen />;
     case 'users':
       return <UsersScreen />;
+    case 'catalog':
+      return <CatalogScreen />;
+    case 'pricing':
+      return <PricingScreen />;
     default:
       return null;
   }
