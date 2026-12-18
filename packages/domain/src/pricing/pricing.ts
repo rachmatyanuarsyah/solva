@@ -12,12 +12,12 @@
  *    ditutup (`effective_until = effectiveFrom`) lalu item baru disisipkan.
  *    Harga mundur (backdated) pada list ACTIVE ditolak karena akan mengubah
  *    harga yang mungkin sudah dipakai order.
- *  - List ACTIVE: `effectiveUntil` DITOLAK sementara. Menutup item lama lalu
- *    menyisipkan harga berbatas waktu akan membuat SKU tanpa harga list setelah
- *    batas itu (jatuh ke base_price atau tidak dapat dijual). Perilaku harga
- *    promo berbatas waktu menunggu keputusan pemilik produk (issue
- *    decision-needed R1a-03 S6); sampai itu, harga berbatas waktu dibuat di
- *    list DRAFT lalu diaktifkan.
+ *  - List ACTIVE + `effectiveUntil` (DEC-R1A-01 opsi A, #80): setelah item lama
+ *    ditutup dan harga berbatas waktu disisipkan, item LANJUTAN dengan harga
+ *    lama disisipkan mulai `effectiveUntil` sampai batas asli item lama. Tanpa
+ *    ini SKU kehilangan harga list setelah promo (jatuh ke base_price atau
+ *    tidak dapat dijual). Tidak ada lanjutan bila item lama berakhir pada atau
+ *    sebelum `effectiveUntil`, atau bila tidak ada item yang berlaku.
  */
 import type { PoolClient } from 'pg';
 import { AppError, isMoneyAmount, uuidv7 } from '@solva/shared';
@@ -258,7 +258,7 @@ function priceListActivatedEvent(list: PriceList, archivedPriceListId: string | 
 export function setPriceListItems(
   call: DomainCall,
   input: { priceListId: string; items: readonly PriceItemInput[]; idempotencyKey: string },
-): Promise<{ upserted: number; closed: number }> {
+): Promise<{ upserted: number; closed: number; resumed: number }> {
   return runMutation(
     call,
     {
@@ -282,6 +282,7 @@ export function setPriceListItems(
       }
       let upserted = 0;
       let closed = 0;
+      let resumed = 0;
       const { rows: clock } = await tx.query<{ now: Date }>('SELECT now() AS now');
       const now = (clock[0] as { now: Date }).now;
 
@@ -303,14 +304,6 @@ export function setPriceListItems(
         }
 
         // ACTIVE — INV-P2.
-        if (until !== null) {
-          const errors = new FieldErrors();
-          errors.add(
-            `items.${i}.effectiveUntil`,
-            'Harga berbatas waktu pada price list aktif belum didukung; buat di list DRAFT',
-          );
-          errors.throwIfAny(scope.correlationId);
-        }
         if (from.getTime() < now.getTime()) {
           const errors = new FieldErrors();
           errors.add(
@@ -319,8 +312,13 @@ export function setPriceListItems(
           );
           errors.throwIfAny(scope.correlationId);
         }
-        const covering = await tx.query<{ id: string; effective_from: Date }>(
-          `SELECT id, effective_from FROM price_list_items
+        const covering = await tx.query<{
+          id: string;
+          price: string;
+          effective_from: Date;
+          effective_until: Date | null;
+        }>(
+          `SELECT id, price, effective_from, effective_until FROM price_list_items
             WHERE price_list_id = $1 AND sku_id = $2
               AND effective_from <= $3 AND (effective_until IS NULL OR effective_until > $3)
             FOR UPDATE`,
@@ -343,9 +341,26 @@ export function setPriceListItems(
         }
         await insertItem(tx, scope, list.id, item.skuId, item.price, from, until);
         upserted += 1;
+        // DEC-R1A-01: harga lama berlaku lagi setelah harga berbatas waktu.
+        if (
+          current !== undefined &&
+          until !== null &&
+          (current.effective_until === null || current.effective_until.getTime() > until.getTime())
+        ) {
+          await insertItem(
+            tx,
+            scope,
+            list.id,
+            item.skuId,
+            current.price,
+            until,
+            current.effective_until,
+          );
+          resumed += 1;
+        }
       }
       return {
-        result: { upserted, closed },
+        result: { upserted, closed, resumed },
         events: list.status === 'ACTIVE' ? [priceListActivatedEvent(list, null)] : [],
       };
     },

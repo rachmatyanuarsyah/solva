@@ -9,9 +9,8 @@
  *    R1b. Bagian "Cek harga" di sini hanya menampilkan hasil resolusi FR-041.
  *  - Price list per channel belum dapat dipilih: belum ada procedure daftar
  *    channel. List baru selalu slot DEFAULT.
- *  - Harga promo berbatas waktu pada list ACTIVE ditolak server sampai
- *    DEC-R1A-01 diputuskan (#80); field "Berlaku sampai" dinonaktifkan untuk
- *    list ACTIVE.
+ *  - Harga promo berbatas waktu pada list ACTIVE (DEC-R1A-01 opsi A, #80):
+ *    setelah batasnya, server menyisipkan item lanjutan dengan harga lama.
  *
  * Uang = string desimal; waktu dibaca dan ditulis di zona waktu company.
  */
@@ -547,7 +546,7 @@ function SetItemForm({
   const isActive = list.status === 'ACTIVE';
   const mutation = useMutationProcedure<
     Record<string, unknown>,
-    { upserted: number; closed: number }
+    { upserted: number; closed: number; resumed: number }
   >(R1A_PROCEDURES.priceListSetItems, { idempotent: true });
   const defaultFrom = (): string =>
     isoToZonedLocal(new Date(Date.now() + (isActive ? 5 * 60_000 : 0)).toISOString(), tz);
@@ -604,7 +603,7 @@ function SetItemForm({
     });
     if (result !== null) {
       setSaved(
-        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}.`,
+        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}${result.resumed > 0 ? `, harga lama berlaku lagi setelah batas (${String(result.resumed)} item)` : ''}.`,
       );
       setPrice('');
       setUntil('');
@@ -670,7 +669,9 @@ function SetItemForm({
             id="item-effectiveUntil"
             label="Berlaku sampai (opsional)"
             hint={
-              isActive ? 'Tidak tersedia untuk list ACTIVE (DEC-R1A-01).' : 'Kosong = tanpa batas.'
+              isActive
+                ? 'Kosong = tanpa batas. Bila diisi, harga yang berlaku sekarang otomatis berlaku lagi setelah batas ini.'
+                : 'Kosong = tanpa batas.'
             }
             error={mutation.error}
           >
@@ -679,7 +680,6 @@ function SetItemForm({
               type="datetime-local"
               className="input"
               value={until}
-              disabled={isActive}
               onChange={(e) => edit(setUntil)(e.target.value)}
             />
           </Field>
