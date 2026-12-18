@@ -1,0 +1,1091 @@
+/**
+ * Mesin posting inventory — R1a S3a (kontrak R1a `04` §5, 3.1.12.4, 3.1.14).
+ *
+ * `postInventory(tx, scope, request)` berjalan di transaksi PEMANGGIL; ia tidak
+ * membuka, mengulang, atau mengatur timeout transaksi (§5.5 — itu tugas
+ * `runInventoryUnit`). Urutan langkah dikunci di §5.3.
+ *
+ * Port periode dan jurnal milik modul Accounting (S6). Implementasi produksi S3a
+ * SELALU menolak `ACCOUNT_MAPPING_MISSING` sebelum menulis apa pun, sehingga
+ * tidak ada posting tanpa periode dan jurnal (DEC-R1A-03). Factory ber-port
+ * `createInventoryPoster` hanya diekspor lewat `@solva/domain/testing`; database
+ * menegakkan hal yang sama lewat constraint trigger `inventory_posting_gl_required`.
+ */
+import type { PoolClient } from 'pg';
+import { AppError, requestHash, uuidv7 } from '@solva/shared';
+import { lockSkusForInventory } from '../catalog/inventory-lock.js';
+import { appendEvent } from '../outbox/outbox.js';
+import {
+  COST_SCALE,
+  QTY_SCALE,
+  VALUE_SCALE,
+  averageOf,
+  formatScaled,
+  normalizeDecimal,
+  parseScaled,
+  valueOf,
+} from './decimal.js';
+
+// ---------------------------------------------------------------------------
+// Tipe
+// ---------------------------------------------------------------------------
+
+export type InventoryPostingType =
+  'ADJUSTMENT' | 'STOCK_COUNT' | 'ISSUE' | 'RECEIPT' | 'OPENING_BALANCE' | 'REVERSAL';
+
+export type InventoryMovementType =
+  'ADJUSTMENT_IN' | 'ADJUSTMENT_OUT' | 'ISSUE_OUT' | 'RECEIPT_IN' | 'OPENING_IN';
+
+export interface InventoryPostingLine {
+  readonly sourceLineId?: string;
+  readonly warehouseId: string;
+  readonly locationId?: string;
+  readonly skuId: string;
+  readonly movementType: InventoryMovementType;
+  /** > 0; arah dari `movementType`. */
+  readonly quantity: string;
+  /** Wajib untuk RECEIPT_IN/OPENING_IN; dilarang untuk keluar. */
+  readonly inValue?: string;
+  /** ADJUSTMENT_IN ke pool tanpa average cost (3.1.14.2). */
+  readonly unitCost?: string;
+  readonly consumeReservationId?: string;
+}
+
+export interface InventoryPostingRequest {
+  readonly postingType: InventoryPostingType;
+  readonly sourceType: string;
+  readonly sourceId: string;
+  readonly idempotencyKey: string;
+  /** YYYY-MM-DD, zona waktu company. */
+  readonly documentDate: string;
+  /** ISO 8601 dengan zona waktu. */
+  readonly occurredAt: string;
+  readonly lines: readonly InventoryPostingLine[];
+  readonly reversalOfPostingId?: string;
+}
+
+export interface InventoryPostingResultLine {
+  readonly movementId: string;
+  readonly costLedgerId: string;
+  readonly warehouseId: string;
+  readonly locationId: string;
+  readonly skuId: string;
+  readonly quantityDelta: string;
+  readonly valueDelta: string;
+  readonly averageCostAfter: string;
+}
+
+export interface InventoryPostingResult {
+  readonly postingId: string;
+  readonly effectivePeriodId: string;
+  readonly replayed: boolean;
+  readonly lines: readonly InventoryPostingResultLine[];
+}
+
+export interface PostingScope {
+  readonly tenantId: string;
+  readonly companyId: string;
+  readonly userId: string;
+  readonly correlationId: string;
+}
+
+/** Baris yang sudah dihitung, diteruskan ke port jurnal. */
+export interface PostedLine {
+  readonly movementId: string;
+  readonly costLedgerId: string;
+  readonly warehouseId: string;
+  readonly skuId: string;
+  readonly movementType: string;
+  readonly quantityDelta: string;
+  readonly valueDelta: string;
+}
+
+export interface GlOutcome {
+  readonly postingPurpose: string;
+  readonly journalEntryId: string | null;
+  readonly skipReason: 'NO_GL_IMPACT' | null;
+}
+
+export interface InventoryPostingPorts {
+  resolvePostingPeriod(
+    tx: PoolClient,
+    input: {
+      readonly scope: PostingScope;
+      readonly postingType: InventoryPostingType;
+      readonly documentDate: string;
+    },
+  ): Promise<string>;
+  writeInventoryJournal(
+    tx: PoolClient,
+    input: {
+      readonly scope: PostingScope;
+      readonly postingId: string;
+      readonly postingType: InventoryPostingType;
+      readonly effectivePeriodId: string;
+      readonly lines: readonly PostedLine[];
+    },
+  ): Promise<readonly GlOutcome[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Port produksi S3a: Accounting belum ada (S6) → selalu menolak.
+// ---------------------------------------------------------------------------
+
+const accountingNotAvailable = (correlationId: string): AppError =>
+  new AppError(
+    'ACCOUNT_MAPPING_MISSING',
+    'Akuntansi belum tersedia; posting inventory belum dapat dilakukan',
+    correlationId,
+    { reason: 'ACCOUNTING_NOT_AVAILABLE' },
+  );
+
+const PRODUCTION_PORTS: InventoryPostingPorts = {
+  resolvePostingPeriod: (_tx, input) =>
+    Promise.reject(accountingNotAvailable(input.scope.correlationId)),
+  writeInventoryJournal: (_tx, input) =>
+    Promise.reject(accountingNotAvailable(input.scope.correlationId)),
+};
+
+// ---------------------------------------------------------------------------
+// Validasi dan normalisasi
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const POSTING_TYPES: readonly InventoryPostingType[] = [
+  'ADJUSTMENT',
+  'STOCK_COUNT',
+  'ISSUE',
+  'RECEIPT',
+  'OPENING_BALANCE',
+  'REVERSAL',
+];
+const MOVEMENT_TYPES: readonly InventoryMovementType[] = [
+  'ADJUSTMENT_IN',
+  'ADJUSTMENT_OUT',
+  'ISSUE_OUT',
+  'RECEIPT_IN',
+  'OPENING_IN',
+];
+const isInbound = (t: string): boolean => t.endsWith('_IN');
+
+class Errors {
+  private readonly map: Record<string, string[]> = {};
+  add(field: string, message: string): void {
+    (this.map[field] ??= []).push(message);
+  }
+  throwIfAny(correlationId: string): void {
+    if (Object.keys(this.map).length > 0) {
+      throw new AppError('VALIDATION_FAILED', 'Input posting tidak sah', correlationId, {
+        fieldErrors: this.map,
+      });
+    }
+  }
+}
+
+function validateShape(req: InventoryPostingRequest, correlationId: string): void {
+  const e = new Errors();
+  if (!POSTING_TYPES.includes(req.postingType))
+    e.add('postingType', 'Jenis posting tidak didukung');
+  if (
+    typeof req.sourceType !== 'string' ||
+    req.sourceType.length === 0 ||
+    req.sourceType.length > 64
+  ) {
+    e.add('sourceType', 'Wajib, maksimal 64 karakter');
+  }
+  if (!UUID_RE.test(req.sourceId)) e.add('sourceId', 'UUID tidak sah');
+  if (
+    typeof req.idempotencyKey !== 'string' ||
+    req.idempotencyKey.length < 1 ||
+    req.idempotencyKey.length > 200
+  ) {
+    e.add('idempotencyKey', 'Wajib, 1–200 karakter');
+  }
+  if (
+    !DATE_RE.test(req.documentDate) ||
+    Number.isNaN(Date.parse(`${req.documentDate}T00:00:00Z`))
+  ) {
+    e.add('documentDate', 'Format YYYY-MM-DD');
+  }
+  if (!INSTANT_RE.test(req.occurredAt) || Number.isNaN(Date.parse(req.occurredAt))) {
+    e.add('occurredAt', 'ISO 8601 dengan zona waktu');
+  }
+  if (req.postingType === 'REVERSAL') {
+    if (req.reversalOfPostingId === undefined || !UUID_RE.test(req.reversalOfPostingId)) {
+      e.add('reversalOfPostingId', 'Wajib untuk REVERSAL');
+    }
+    if (req.lines.length > 0)
+      e.add('lines', 'REVERSAL menurunkan baris dari posting asal; kosongkan');
+    e.throwIfAny(correlationId);
+    return;
+  }
+  if (req.reversalOfPostingId !== undefined) e.add('reversalOfPostingId', 'Hanya untuk REVERSAL');
+  if (!Array.isArray(req.lines) || req.lines.length === 0) e.add('lines', 'Minimal satu baris');
+  if (req.lines.length > 500) e.add('lines', 'Maksimal 500 baris');
+  req.lines.forEach((l, i) => {
+    const f = (name: string): string => `lines.${i}.${name}`;
+    if (!UUID_RE.test(l.warehouseId)) e.add(f('warehouseId'), 'UUID tidak sah');
+    if (l.locationId !== undefined && !UUID_RE.test(l.locationId))
+      e.add(f('locationId'), 'UUID tidak sah');
+    if (!UUID_RE.test(l.skuId)) e.add(f('skuId'), 'UUID tidak sah');
+    if (l.sourceLineId !== undefined && !UUID_RE.test(l.sourceLineId))
+      e.add(f('sourceLineId'), 'UUID tidak sah');
+    if (!MOVEMENT_TYPES.includes(l.movementType))
+      e.add(f('movementType'), 'Jenis movement tidak didukung');
+    const q = parseScaled(l.quantity, QTY_SCALE);
+    if (q === null || q <= 0n)
+      e.add(f('quantity'), 'Desimal > 0, maksimal 6 angka di belakang koma');
+    const inbound = isInbound(l.movementType);
+    const needsValue = l.movementType === 'RECEIPT_IN' || l.movementType === 'OPENING_IN';
+    if (needsValue) {
+      const v = l.inValue === undefined ? null : parseScaled(l.inValue, VALUE_SCALE);
+      if (v === null || v < 0n)
+        e.add(f('inValue'), 'Wajib, desimal ≥ 0, maksimal 4 angka di belakang koma');
+    } else if (l.inValue !== undefined) {
+      e.add(f('inValue'), 'Hanya untuk RECEIPT_IN/OPENING_IN');
+    }
+    if (l.unitCost !== undefined) {
+      if (l.movementType !== 'ADJUSTMENT_IN') e.add(f('unitCost'), 'Hanya untuk ADJUSTMENT_IN');
+      const c = parseScaled(l.unitCost, COST_SCALE);
+      if (c === null || c < 0n)
+        e.add(f('unitCost'), 'Desimal ≥ 0, maksimal 8 angka di belakang koma');
+    }
+    if (l.consumeReservationId !== undefined) {
+      if (l.movementType !== 'ISSUE_OUT') e.add(f('consumeReservationId'), 'Hanya untuk ISSUE_OUT');
+      if (!UUID_RE.test(l.consumeReservationId)) e.add(f('consumeReservationId'), 'UUID tidak sah');
+    }
+    if (inbound && l.consumeReservationId !== undefined)
+      e.add(f('consumeReservationId'), 'Tidak untuk masuk');
+  });
+  e.throwIfAny(correlationId);
+}
+
+/** Instan kanonik UTC dengan presisi mikrodetik (regex menerima ≤ 6 digit). */
+function canonicalInstant(value: string): string {
+  const fraction = /T\d{2}:\d{2}:\d{2}\.(\d{1,6})/.exec(value)?.[1] ?? '';
+  return new Date(value).toISOString().replace(/\.\d{3}Z$/, `.${fraction.padEnd(6, '0')}Z`);
+}
+
+interface NormalLine extends InventoryPostingLine {
+  readonly locationId: string;
+}
+
+/** Isi lokasi default, lalu hash kanonik (§5.1). */
+async function normalize(
+  tx: PoolClient,
+  req: InventoryPostingRequest,
+): Promise<{ lines: NormalLine[]; hash: string }> {
+  const missing = [
+    ...new Set(req.lines.filter((l) => l.locationId === undefined).map((l) => l.warehouseId)),
+  ];
+  const defaults = new Map<string, string>();
+  if (missing.length > 0) {
+    const { rows } = await tx.query<{ warehouse_id: string; id: string }>(
+      `SELECT warehouse_id, id FROM warehouse_locations
+        WHERE warehouse_id = ANY($1::uuid[]) AND is_default AND status = 'ACTIVE'`,
+      [missing],
+    );
+    for (const r of rows) defaults.set(r.warehouse_id, r.id);
+  }
+  const lines: NormalLine[] = req.lines.map((l) => ({
+    ...l,
+    locationId: l.locationId ?? defaults.get(l.warehouseId) ?? '',
+  }));
+  const canonicalLines = lines
+    .map((l) => ({
+      sourceLineId: l.sourceLineId?.toLowerCase() ?? null,
+      warehouseId: l.warehouseId.toLowerCase(),
+      locationId: l.locationId.toLowerCase(),
+      skuId: l.skuId.toLowerCase(),
+      movementType: l.movementType,
+      quantity: normalizeDecimal(l.quantity, QTY_SCALE),
+      inValue: l.inValue === undefined ? null : normalizeDecimal(l.inValue, VALUE_SCALE),
+      unitCost: l.unitCost === undefined ? null : normalizeDecimal(l.unitCost, COST_SCALE),
+      consumeReservationId: l.consumeReservationId?.toLowerCase() ?? null,
+    }))
+    // Urut berdasarkan seluruh isi baris: hasil tidak bergantung urutan input.
+    .map((l) => ({ l, key: JSON.stringify(l) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((x) => x.l);
+  const hash = requestHash({
+    postingType: req.postingType,
+    sourceType: req.sourceType,
+    sourceId: req.sourceId.toLowerCase(),
+    documentDate: req.documentDate,
+    occurredAt: canonicalInstant(req.occurredAt),
+    lines: canonicalLines,
+    reversalOfPostingId: req.reversalOfPostingId?.toLowerCase() ?? null,
+  });
+  return { lines, hash };
+}
+
+// ---------------------------------------------------------------------------
+// Replay
+// ---------------------------------------------------------------------------
+
+async function findExisting(
+  tx: PoolClient,
+  req: InventoryPostingRequest,
+  companyId: string,
+): Promise<{ id: string; request_hash: string; effective_period_id: string } | undefined> {
+  const { rows } = await tx.query<{
+    id: string;
+    request_hash: string;
+    effective_period_id: string;
+  }>(
+    `SELECT id, request_hash, effective_period_id FROM inventory_postings
+      WHERE company_id = $3 AND posting_type = $1 AND idempotency_key = $2`,
+    [req.postingType, req.idempotencyKey, companyId],
+  );
+  return rows[0];
+}
+
+/** Bangun ulang hasil dari ledger (deterministik; ledger insert-only). §5.4. */
+async function rebuildResult(
+  tx: PoolClient,
+  companyId: string,
+  postingId: string,
+  effectivePeriodId: string,
+): Promise<InventoryPostingResult> {
+  const { rows } = await tx.query<{
+    movement_id: string;
+    cost_ledger_id: string;
+    warehouse_id: string;
+    location_id: string;
+    sku_id: string;
+    quantity_delta: string;
+    value_delta: string;
+    average_cost_after: string;
+  }>(
+    `SELECT m.id AS movement_id, c.id::text AS cost_ledger_id, m.warehouse_id, m.location_id, m.sku_id,
+            m.quantity_delta::text, c.value_delta::text, c.average_cost_after::text
+       FROM inventory_movements m
+       JOIN inventory_cost_ledger c ON c.inventory_movement_id = m.id
+      WHERE m.inventory_posting_id = $1 AND m.company_id = $2
+      ORDER BY c.id`,
+    [postingId, companyId],
+  );
+  return {
+    postingId,
+    effectivePeriodId,
+    replayed: true,
+    lines: rows.map((r) => ({
+      movementId: r.movement_id,
+      costLedgerId: r.cost_ledger_id,
+      warehouseId: r.warehouse_id,
+      locationId: r.location_id,
+      skuId: r.sku_id,
+      quantityDelta: r.quantity_delta,
+      valueDelta: r.value_delta,
+      averageCostAfter: r.average_cost_after,
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Mesin
+// ---------------------------------------------------------------------------
+
+interface Pool6 {
+  key: string;
+  warehouseId: string;
+  skuId: string;
+  onHand: bigint;
+  reserved: bigint;
+  value: bigint;
+  avg: bigint;
+  avgBefore: bigint;
+  hasCostHistory: boolean;
+  isTransit: boolean;
+  costBalanceId: string;
+}
+
+interface PlannedLine {
+  line: NormalLine;
+  movementType: string;
+  qtyDelta: bigint;
+  valueDelta: bigint;
+  unitCost: bigint | null;
+  reversalOfMovementId: string | null;
+  reversalOfCostLedgerId: string | null;
+  /** Keadaan pool SETELAH baris ini (per langkah, catatan 1 review #97). */
+  qtyAfter: bigint;
+  valueAfter: bigint;
+  avgAfter: bigint;
+}
+
+const poolKey = (w: string, s: string): string => `${w}|${s}`;
+
+function insufficient(correlationId: string, warehouseId: string, skuId: string): AppError {
+  return new AppError('INSUFFICIENT_STOCK', 'Stok tidak mencukupi', correlationId, {
+    warehouseId,
+    skuId,
+  });
+}
+
+const lower = (v: string | undefined): string | undefined => v?.toLowerCase();
+
+function normalizeIds(req: InventoryPostingRequest): InventoryPostingRequest {
+  return {
+    ...req,
+    sourceId: req.sourceId.toLowerCase(),
+    ...(req.reversalOfPostingId === undefined
+      ? {}
+      : { reversalOfPostingId: req.reversalOfPostingId.toLowerCase() }),
+    lines: req.lines.map((l) => ({
+      ...l,
+      warehouseId: l.warehouseId.toLowerCase(),
+      skuId: l.skuId.toLowerCase(),
+      ...(l.locationId === undefined ? {} : { locationId: lower(l.locationId) as string }),
+      ...(l.sourceLineId === undefined ? {} : { sourceLineId: lower(l.sourceLineId) as string }),
+      ...(l.consumeReservationId === undefined
+        ? {}
+        : { consumeReservationId: lower(l.consumeReservationId) as string }),
+    })),
+  };
+}
+
+/** Factory ber-port. HANYA untuk `@solva/domain/testing` dan wiring produksi di bawah. */
+export function createInventoryPoster(ports: InventoryPostingPorts) {
+  return async function postInventoryWith(
+    tx: PoolClient,
+    scope: PostingScope,
+    rawReq: InventoryPostingRequest,
+  ): Promise<InventoryPostingResult> {
+    validateShape(rawReq, scope.correlationId);
+    // Semua id dinormalkan sekali di sini (B2 review #97): Map/Set/pembandingan
+    // string di bawah konsisten dengan id dari database (selalu huruf kecil).
+    const req = normalizeIds(rawReq);
+
+    // Baris REVERSAL diturunkan dari posting asal (di bawah lock, langkah 6).
+    let lines: NormalLine[] = [];
+    let hash: string;
+    if (req.postingType === 'REVERSAL') {
+      hash = requestHash({
+        postingType: req.postingType,
+        sourceType: req.sourceType,
+        sourceId: req.sourceId.toLowerCase(),
+        documentDate: req.documentDate,
+        occurredAt: canonicalInstant(req.occurredAt),
+        lines: [],
+        reversalOfPostingId: req.reversalOfPostingId?.toLowerCase() ?? null,
+      });
+    } else {
+      ({ lines, hash } = await normalize(tx, req));
+    }
+
+    // 1. Replay lebih dulu — tanpa memanggil port apa pun.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const existing = await findExisting(tx, req, scope.companyId);
+      if (existing !== undefined) {
+        if (existing.request_hash !== hash) {
+          throw new AppError(
+            'IDEMPOTENCY_CONFLICT',
+            'Kunci idempotency dipakai untuk permintaan berbeda',
+            scope.correlationId,
+          );
+        }
+        return rebuildResult(tx, scope.companyId, existing.id, existing.effective_period_id);
+      }
+
+      // 2. Validasi lokasi default terisi (baris non-reversal).
+      const e = new Errors();
+      const seen = new Set<string>();
+      lines.forEach((l, i) => {
+        if (l.locationId === '')
+          e.add(`lines.${i}.locationId`, 'Gudang tanpa lokasi default ACTIVE');
+        // Satu movement per (gudang, lokasi, SKU, jenis) per posting (unique key 9.6).
+        const k = `${l.warehouseId}|${l.locationId}|${l.skuId}|${l.movementType}`.toLowerCase();
+        if (seen.has(k))
+          e.add(`lines.${i}`, 'Baris ganda untuk gudang, lokasi, SKU, dan jenis yang sama');
+        seen.add(k);
+      });
+      e.throwIfAny(scope.correlationId);
+
+      // 3. Periode efektif.
+      const effectivePeriodId = await ports.resolvePostingPeriod(tx, {
+        scope,
+        postingType: req.postingType,
+        documentDate: req.documentDate,
+      });
+
+      // 4. Header (klaim idempotency). Nol baris = request bersamaan menang.
+      const postingId = uuidv7();
+      const inserted = await tx.query(
+        `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
+           idempotency_key, request_hash, occurred_at, document_date, effective_period_id,
+           reversal_of_posting_id, created_by, correlation_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         ON CONFLICT (tenant_id, company_id, posting_type, idempotency_key) DO NOTHING`,
+        [
+          postingId,
+          scope.tenantId,
+          scope.companyId,
+          req.postingType,
+          req.sourceType,
+          req.sourceId,
+          req.idempotencyKey,
+          hash,
+          req.occurredAt,
+          req.documentDate,
+          effectivePeriodId,
+          req.reversalOfPostingId ?? null,
+          scope.userId,
+          scope.correlationId,
+        ],
+      );
+      if (inserted.rowCount === 0) continue;
+
+      return execute(tx, scope, req, postingId, effectivePeriodId, lines, ports);
+    }
+    throw new AppError(
+      'CONFLICT',
+      'Klaim idempotency posting bentrok; ulangi',
+      scope.correlationId,
+    );
+  };
+}
+
+async function execute(
+  tx: PoolClient,
+  scope: PostingScope,
+  req: InventoryPostingRequest,
+  postingId: string,
+  effectivePeriodId: string,
+  requestLines: NormalLine[],
+  ports: InventoryPostingPorts,
+): Promise<InventoryPostingResult> {
+  const cid = scope.correlationId;
+
+  // Reversal: turunkan baris dari posting asal.
+  let lines = requestLines;
+  let reversalSource: Map<
+    string,
+    { movementId: string; costLedgerId: string; qty: bigint; value: bigint }
+  > | null = null;
+  if (req.postingType === 'REVERSAL') {
+    // Serialisasi reversal atas posting asal yang sama (B1 review #97): tanpa ini
+    // dua reversal paralel (key berbeda) sama-sama lolos cek "sudah dibalik".
+    // `app_rw` tidak punya UPDATE di header, jadi FOR UPDATE tidak bisa dipakai.
+    // `::uuid::text` menormalkan huruf besar/kecil (B1-bis review #97).
+    await tx.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('inventory_reversal:' || $1::uuid::text, 0))`,
+      [req.reversalOfPostingId],
+    );
+    const { rows: orig } = await tx.query<{
+      movement_id: string;
+      cost_ledger_id: string;
+      warehouse_id: string;
+      location_id: string;
+      sku_id: string;
+      quantity_delta: string;
+      value_delta: string;
+      posting_type: string;
+    }>(
+      `SELECT m.id AS movement_id, c.id::text AS cost_ledger_id, m.warehouse_id, m.location_id, m.sku_id,
+              m.quantity_delta::text, c.value_delta::text, p.posting_type
+         FROM inventory_postings p
+         JOIN inventory_movements m ON m.inventory_posting_id = p.id
+         JOIN inventory_cost_ledger c ON c.inventory_movement_id = m.id
+        WHERE p.id = $1 AND p.company_id = $2
+        ORDER BY c.id DESC`,
+      [req.reversalOfPostingId, scope.companyId],
+    );
+    if (orig.length === 0) throw new AppError('NOT_FOUND', 'Posting asal tidak ditemukan', cid);
+    if (orig[0]?.posting_type === 'REVERSAL') {
+      throw new AppError('REVERSAL_NOT_ALLOWED', 'Reversal tidak dapat dibalik lagi', cid);
+    }
+    const { rows: already } = await tx.query(
+      `SELECT 1 FROM inventory_postings WHERE reversal_of_posting_id = $1 AND id <> $2`,
+      [req.reversalOfPostingId, postingId],
+    );
+    if (already.length > 0)
+      throw new AppError('REVERSAL_NOT_ALLOWED', 'Posting sudah dibalik', cid);
+    // Unique key movement (9.6) memuat movement_type; semua baris reversal bertipe
+    // REVERSAL, jadi dua movement asal pada gudang+lokasi+SKU yang sama tidak dapat
+    // dibalik per baris (DEF-R1A-22). Ditolak jelas, bukan CONFLICT generik.
+    const grain = new Set<string>();
+    for (const o of orig) {
+      const g = `${o.warehouse_id}|${o.location_id}|${o.sku_id}`;
+      if (grain.has(g)) {
+        throw new AppError(
+          'REVERSAL_NOT_ALLOWED',
+          'Posting berisi masuk dan keluar pada lokasi dan SKU yang sama; balik dengan posting koreksi',
+          cid,
+        );
+      }
+      grain.add(g);
+    }
+    reversalSource = new Map();
+    lines = orig.map((o) => {
+      const qty = parseScaled(o.quantity_delta, QTY_SCALE) ?? 0n;
+      reversalSource?.set(o.movement_id, {
+        movementId: o.movement_id,
+        costLedgerId: o.cost_ledger_id,
+        qty,
+        value: parseScaled(o.value_delta, VALUE_SCALE) ?? 0n,
+      });
+      return {
+        sourceLineId: o.movement_id,
+        warehouseId: o.warehouse_id,
+        locationId: o.location_id,
+        skuId: o.sku_id,
+        movementType: (qty > 0n ? 'ADJUSTMENT_OUT' : 'ADJUSTMENT_IN') as InventoryMovementType,
+        quantity: formatScaled(qty < 0n ? -qty : qty, QTY_SCALE),
+      };
+    });
+  }
+
+  // 5. FOR SHARE gudang/lokasi (+ SKU lewat modul katalog), cek di bawah lock.
+  const warehouseIds = [...new Set(lines.map((l) => l.warehouseId))].sort();
+  const { rows: whs } = await tx.query<{ id: string; status: string; warehouse_type: string }>(
+    `SELECT id, status, warehouse_type FROM warehouses WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE`,
+    [warehouseIds],
+  );
+  const whById = new Map(whs.map((w) => [w.id, w]));
+  const locationIds = [...new Set(lines.map((l) => l.locationId))].sort();
+  const { rows: locs } = await tx.query<{ id: string; warehouse_id: string; status: string }>(
+    `SELECT id, warehouse_id, status FROM warehouse_locations WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE`,
+    [locationIds],
+  );
+  const locById = new Map(locs.map((l) => [l.id, l]));
+  const skus = await lockSkusForInventory(
+    tx,
+    lines.map((l) => l.skuId),
+  );
+  const e = new Errors();
+  lines.forEach((l, i) => {
+    const w = whById.get(l.warehouseId);
+    const loc = locById.get(l.locationId);
+    const sku = skus.get(l.skuId);
+    if (w === undefined) e.add(`lines.${i}.warehouseId`, 'Gudang tidak ditemukan');
+    else if (w.status !== 'ACTIVE') e.add(`lines.${i}.warehouseId`, 'Gudang tidak aktif');
+    else if (w.warehouse_type !== 'PHYSICAL')
+      e.add(`lines.${i}.warehouseId`, 'Posting ke gudang IN_TRANSIT belum didukung');
+    if (loc === undefined || loc.warehouse_id !== l.warehouseId)
+      e.add(`lines.${i}.locationId`, 'Lokasi bukan milik gudang ini');
+    else if (loc.status !== 'ACTIVE') e.add(`lines.${i}.locationId`, 'Lokasi tidak aktif');
+    if (sku === undefined) e.add(`lines.${i}.skuId`, 'SKU tidak ditemukan');
+    else if (!sku.trackInventory) e.add(`lines.${i}.skuId`, 'SKU tidak melacak stok');
+  });
+  e.throwIfAny(cid);
+
+  // 6. Siapkan dan kunci pool, urut (warehouse_id, sku_id) (ADR-010).
+  const pools = new Map<string, Pool6>();
+  const keys = [...new Set(lines.map((l) => poolKey(l.warehouseId, l.skuId)))].sort();
+  for (const k of keys) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    await tx.query(
+      `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id) DO NOTHING`,
+      [uuidv7(), scope.tenantId, scope.companyId, warehouseId, skuId],
+    );
+    await tx.query(
+      `INSERT INTO inventory_cost_balances (id, tenant_id, company_id, warehouse_id, sku_id)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id) DO NOTHING`,
+      [uuidv7(), scope.tenantId, scope.companyId, warehouseId, skuId],
+    );
+  }
+  for (const k of keys) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    const { rows: b } = await tx.query<{ quantity_on_hand: string; quantity_reserved: string }>(
+      `SELECT quantity_on_hand::text, quantity_reserved::text FROM inventory_balances
+        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
+      [warehouseId, skuId],
+    );
+    pools.set(k, {
+      key: k,
+      warehouseId,
+      skuId,
+      onHand: parseScaled(b[0]?.quantity_on_hand ?? '0', QTY_SCALE) ?? 0n,
+      reserved: parseScaled(b[0]?.quantity_reserved ?? '0', QTY_SCALE) ?? 0n,
+      value: 0n,
+      avg: 0n,
+      avgBefore: 0n,
+      hasCostHistory: false,
+      isTransit: whById.get(warehouseId)?.warehouse_type === 'IN_TRANSIT',
+      costBalanceId: '',
+    });
+  }
+  for (const k of keys) {
+    const p = pools.get(k) as Pool6;
+    const { rows: c } = await tx.query<{
+      id: string;
+      inventory_value: string;
+      average_cost: string;
+      last_cost_ledger_id: string | null;
+    }>(
+      `SELECT id, inventory_value::text, average_cost::text, last_cost_ledger_id::text FROM inventory_cost_balances
+        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
+      [p.warehouseId, p.skuId],
+    );
+    p.value = parseScaled(c[0]?.inventory_value ?? '0', VALUE_SCALE) ?? 0n;
+    p.avg = parseScaled(c[0]?.average_cost ?? '0', COST_SCALE) ?? 0n;
+    p.avgBefore = p.avg;
+    p.hasCostHistory = (c[0]?.last_cost_ledger_id ?? null) !== null;
+    p.costBalanceId = c[0]?.id ?? '';
+  }
+
+  // Reversal masuk: tidak boleh ada keluar dari pool sejak posting asal (3.1.14.6).
+  if (reversalSource !== null) {
+    for (const src of reversalSource.values()) {
+      if (src.qty <= 0n) continue;
+      const { rows } = await tx.query(
+        `SELECT 1 FROM inventory_cost_ledger c
+          JOIN inventory_cost_ledger o ON o.id = $1::bigint
+         WHERE c.warehouse_id = o.warehouse_id AND c.sku_id = o.sku_id
+           AND c.id > o.id AND c.quantity_delta < 0
+           AND c.inventory_posting_id <> o.inventory_posting_id
+         LIMIT 1`,
+        [src.costLedgerId],
+      );
+      if (rows.length > 0) {
+        throw new AppError('REVERSAL_NOT_ALLOWED', 'Sudah ada pengeluaran sejak posting asal', cid);
+      }
+    }
+  }
+
+  // 7. Hitung baris (WAC 3.1.14.3) dan validasi stok, berurutan per pool.
+  const planned: PlannedLine[] = [];
+  const consumed = new Map<string, bigint>();
+  for (const line of lines) {
+    const p = pools.get(poolKey(line.warehouseId, line.skuId)) as Pool6;
+    const qty = parseScaled(line.quantity, QTY_SCALE) as bigint;
+    const inbound = isInbound(line.movementType);
+    const src = reversalSource?.get(line.sourceLineId ?? '') ?? null;
+    let valueDelta: bigint;
+    let unitCost: bigint | null;
+    if (inbound) {
+      if (src !== null) {
+        valueDelta = -src.value; // kebalikan persis (src keluar → value negatif)
+      } else if (line.inValue !== undefined) {
+        valueDelta = parseScaled(line.inValue, VALUE_SCALE) as bigint;
+      } else if (line.unitCost !== undefined) {
+        if (p.hasCostHistory) {
+          throw new AppError('VALIDATION_FAILED', 'Input posting tidak sah', cid, {
+            fieldErrors: {
+              unitCost: ['Pool sudah punya average cost; unit cost tidak boleh diisi'],
+            },
+          });
+        }
+        valueDelta = valueOf(qty, parseScaled(line.unitCost, COST_SCALE) as bigint);
+      } else {
+        if (!p.hasCostHistory) {
+          throw new AppError('VALIDATION_FAILED', 'Input posting tidak sah', cid, {
+            fieldErrors: {
+              unitCost: ['Pool belum punya average cost; unit cost wajib (inventory.cost.set)'],
+            },
+          });
+        }
+        valueDelta = valueOf(qty, p.avg);
+      }
+      p.onHand += qty;
+      p.value += valueDelta;
+      p.avg = averageOf(p.value, p.onHand);
+      p.hasCostHistory = true;
+      unitCost = averageOf(valueDelta, qty);
+      planned.push({
+        line,
+        movementType: src !== null ? 'REVERSAL' : line.movementType,
+        qtyDelta: qty,
+        valueDelta,
+        unitCost,
+        reversalOfMovementId: src?.movementId ?? null,
+        reversalOfCostLedgerId: src?.costLedgerId ?? null,
+        qtyAfter: p.onHand,
+        valueAfter: p.value,
+        avgAfter: p.avg,
+      });
+    } else {
+      // Keluar: ≤ available, kecuali bagian yang mengonsumsi reservasinya sendiri.
+      let ownReserved = 0n;
+      if (line.consumeReservationId !== undefined) {
+        const { rows: r } = await tx.query<{
+          warehouse_id: string;
+          sku_id: string;
+          quantity_remaining: string;
+        }>(
+          `SELECT warehouse_id, sku_id, quantity_remaining::text FROM inventory_reservations
+            WHERE id = $1 AND status = 'ACTIVE' AND warehouse_id = $2 AND sku_id = $3 FOR UPDATE`,
+          [line.consumeReservationId, line.warehouseId, line.skuId],
+        );
+        const res = r[0];
+        if (
+          res === undefined ||
+          res.warehouse_id !== line.warehouseId ||
+          res.sku_id !== line.skuId
+        ) {
+          throw new AppError('CONFLICT', 'Reservasi tidak aktif atau bukan milik pool ini', cid);
+        }
+        const remaining =
+          (parseScaled(res.quantity_remaining, QTY_SCALE) ?? 0n) -
+          (consumed.get(line.consumeReservationId) ?? 0n);
+        ownReserved = qty < remaining ? qty : remaining;
+        consumed.set(
+          line.consumeReservationId,
+          (consumed.get(line.consumeReservationId) ?? 0n) + ownReserved,
+        );
+      }
+      if (qty > p.onHand - p.reserved + ownReserved) {
+        // Reversal transaksi masuk yang melebihi available: REVERSAL_NOT_ALLOWED (3.1.14.6).
+        if (src !== null) {
+          throw new AppError(
+            'REVERSAL_NOT_ALLOWED',
+            'Stok tersedia tidak cukup untuk membalik',
+            cid,
+          );
+        }
+        throw insufficient(cid, p.warehouseId, p.skuId);
+      }
+      if (src !== null) {
+        // Reversal masuk: wajib ≤ available (3.1.14.6), nilai persis.
+        valueDelta = -src.value;
+      } else if (qty === p.onHand) {
+        valueDelta = -p.value; // stok habis: seluruh sisa nilai
+      } else {
+        valueDelta = -valueOf(qty, p.avg);
+      }
+      unitCost = p.avg;
+      p.onHand -= qty;
+      p.reserved -= ownReserved;
+      p.value += valueDelta;
+      if (p.onHand > 0n) p.avg = averageOf(p.value, p.onHand);
+      else if (p.value !== 0n) {
+        throw new AppError('INTERNAL_ERROR', 'Nilai persediaan tersisa saat stok nol', cid);
+      }
+      if (p.value < 0n) throw new AppError('INTERNAL_ERROR', 'Nilai persediaan negatif', cid);
+      planned.push({
+        line,
+        movementType: src !== null ? 'REVERSAL' : line.movementType,
+        qtyDelta: -qty,
+        valueDelta,
+        unitCost,
+        reversalOfMovementId: src?.movementId ?? null,
+        reversalOfCostLedgerId: src?.costLedgerId ?? null,
+        qtyAfter: p.onHand,
+        valueAfter: p.value,
+        avgAfter: p.avg,
+      });
+    }
+  }
+
+  // 8. Ledger (keadaan setelah tiap baris sudah dihitung di langkah 7).
+  const posted: PostedLine[] = [];
+  const resultLines: InventoryPostingResultLine[] = [];
+  const lastLedger = new Map<string, string>();
+  for (const pl of planned) {
+    const k = poolKey(pl.line.warehouseId, pl.line.skuId);
+    const avgAfter = pl.avgAfter;
+    const movementId = uuidv7();
+    await tx.query(
+      `INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id, warehouse_id,
+         location_id, sku_id, movement_type, quantity_delta, reversal_of_id, source_type, source_id,
+         source_line_id, document_date, created_by, correlation_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [
+        movementId,
+        scope.tenantId,
+        scope.companyId,
+        postingId,
+        pl.line.warehouseId,
+        pl.line.locationId,
+        pl.line.skuId,
+        pl.movementType,
+        formatScaled(pl.qtyDelta, QTY_SCALE),
+        pl.reversalOfMovementId,
+        req.sourceType,
+        req.sourceId,
+        req.postingType === 'REVERSAL' ? null : (pl.line.sourceLineId ?? null),
+        req.documentDate,
+        scope.userId,
+        scope.correlationId,
+      ],
+    );
+    const { rows: cl } = await tx.query<{ id: string }>(
+      `INSERT INTO inventory_cost_ledger (tenant_id, company_id, warehouse_id, sku_id, inventory_posting_id,
+         inventory_movement_id, quantity_delta, value_delta, unit_cost, balance_quantity_after,
+         balance_value_after, average_cost_after, transaction_type, reversal_of_id, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+       RETURNING id::text`,
+      [
+        scope.tenantId,
+        scope.companyId,
+        pl.line.warehouseId,
+        pl.line.skuId,
+        postingId,
+        movementId,
+        formatScaled(pl.qtyDelta, QTY_SCALE),
+        formatScaled(pl.valueDelta, VALUE_SCALE),
+        pl.unitCost === null ? null : formatScaled(pl.unitCost, COST_SCALE),
+        formatScaled(pl.qtyAfter, QTY_SCALE),
+        formatScaled(pl.valueAfter, VALUE_SCALE),
+        formatScaled(avgAfter, COST_SCALE),
+        req.postingType,
+        pl.reversalOfCostLedgerId,
+        scope.userId,
+      ],
+    );
+    const costLedgerId = (cl[0] as { id: string }).id;
+    lastLedger.set(k, costLedgerId);
+    posted.push({
+      movementId,
+      costLedgerId,
+      warehouseId: pl.line.warehouseId,
+      skuId: pl.line.skuId,
+      movementType: pl.movementType,
+      quantityDelta: formatScaled(pl.qtyDelta, QTY_SCALE),
+      valueDelta: formatScaled(pl.valueDelta, VALUE_SCALE),
+    });
+    resultLines.push({
+      movementId,
+      costLedgerId,
+      warehouseId: pl.line.warehouseId,
+      locationId: pl.line.locationId,
+      skuId: pl.line.skuId,
+      quantityDelta: formatScaled(pl.qtyDelta, QTY_SCALE),
+      valueDelta: formatScaled(pl.valueDelta, VALUE_SCALE),
+      averageCostAfter: formatScaled(avgAfter, COST_SCALE),
+    });
+
+    // 9a. Proyeksi detail per lokasi. Keluar memakai UPDATE: baris INSERT
+    //     ber-qty negatif akan melanggar CHECK sebelum ON CONFLICT dievaluasi.
+    if (pl.qtyDelta > 0n) {
+      await tx.query(
+        `INSERT INTO inventory_balance_details (id, tenant_id, company_id, warehouse_id, location_id, sku_id,
+           quantity_on_hand)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT ON CONSTRAINT inventory_balance_details_grain_uq
+           DO UPDATE SET quantity_on_hand = inventory_balance_details.quantity_on_hand + EXCLUDED.quantity_on_hand,
+                         updated_at = now()`,
+        [
+          uuidv7(),
+          scope.tenantId,
+          scope.companyId,
+          pl.line.warehouseId,
+          pl.line.locationId,
+          pl.line.skuId,
+          formatScaled(pl.qtyDelta, QTY_SCALE),
+        ],
+      );
+    } else {
+      const upd = await tx.query(
+        `UPDATE inventory_balance_details
+            SET quantity_on_hand = quantity_on_hand + $4, updated_at = now()
+          WHERE warehouse_id = $1 AND location_id = $2 AND sku_id = $3
+            AND lot_id IS NULL AND stock_transfer_id IS NULL`,
+        [
+          pl.line.warehouseId,
+          pl.line.locationId,
+          pl.line.skuId,
+          formatScaled(pl.qtyDelta, QTY_SCALE),
+        ],
+      );
+      if (upd.rowCount === 0) throw insufficient(cid, pl.line.warehouseId, pl.line.skuId);
+    }
+  }
+
+  // 9b. Proyeksi pool + konsumsi reservasi.
+  for (const [resId, qty] of consumed) {
+    if (qty === 0n) continue;
+    const upd = await tx.query(
+      `UPDATE inventory_reservations
+          SET quantity_consumed = quantity_consumed + $2,
+              status = CASE WHEN quantity - quantity_consumed - $2 - quantity_released = 0
+                            THEN 'CLOSED' ELSE 'ACTIVE' END,
+              updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE'`,
+      [resId, formatScaled(qty, QTY_SCALE)],
+    );
+    // Wajib tepat satu baris: nol baris = reservasi sudah ditutup (konsumsi ganda).
+    if (upd.rowCount !== 1) {
+      throw new AppError('CONFLICT', 'Reservasi sudah tidak aktif', cid);
+    }
+  }
+  for (const k of keys) {
+    const p = pools.get(k) as Pool6;
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    await tx.query(
+      `UPDATE inventory_balances
+          SET quantity_on_hand = $3, quantity_reserved = $4, version = version + 1, updated_at = now()
+        WHERE warehouse_id = $1 AND sku_id = $2`,
+      [warehouseId, skuId, formatScaled(p.onHand, QTY_SCALE), formatScaled(p.reserved, QTY_SCALE)],
+    );
+    await tx.query(
+      `UPDATE inventory_cost_balances
+          SET inventory_value = $3, average_cost = $4, last_cost_ledger_id = $5::bigint,
+              version = version + 1, updated_at = now()
+        WHERE warehouse_id = $1 AND sku_id = $2`,
+      [
+        warehouseId,
+        skuId,
+        formatScaled(p.value, VALUE_SCALE),
+        formatScaled(p.avg, COST_SCALE),
+        lastLedger.get(k) ?? null,
+      ],
+    );
+  }
+
+  // 10. Jurnal (port) → gl links.
+  const outcomes = await ports.writeInventoryJournal(tx, {
+    scope,
+    postingId,
+    postingType: req.postingType,
+    effectivePeriodId,
+    lines: posted,
+  });
+  if (outcomes.length === 0) {
+    throw new AppError('INTERNAL_ERROR', 'Port jurnal tidak mengembalikan hasil', cid);
+  }
+  for (const o of outcomes) {
+    await tx.query(
+      `INSERT INTO inventory_posting_gl_links (id, tenant_id, company_id, inventory_posting_id,
+         posting_purpose, journal_entry_id, skip_reason, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        uuidv7(),
+        scope.tenantId,
+        scope.companyId,
+        postingId,
+        o.postingPurpose,
+        o.journalEntryId,
+        o.skipReason,
+        scope.userId,
+      ],
+    );
+  }
+
+  // 11. Outbox: average cost pool fisik yang berubah.
+  const occurredAt = new Date();
+  for (const k of keys) {
+    const p = pools.get(k) as Pool6;
+    if (p.isTransit || p.avg === p.avgBefore) continue;
+    await appendEvent(tx, {
+      eventId: uuidv7(),
+      eventName: 'inventory.cost.updated',
+      occurredAt,
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      aggregateType: 'inventory_pool',
+      aggregateId: p.costBalanceId,
+      correlationId: scope.correlationId,
+      idempotencyKey: req.idempotencyKey,
+      actor: { type: 'USER', id: scope.userId },
+      payload: {
+        warehouseId: p.warehouseId,
+        skuId: p.skuId,
+        averageCostBefore: formatScaled(p.avgBefore, COST_SCALE),
+        averageCostAfter: formatScaled(p.avg, COST_SCALE),
+      },
+    });
+  }
+
+  return { postingId, effectivePeriodId, replayed: false, lines: resultLines };
+}
+
+/**
+ * Posting inventory produksi. Sampai S6 (Accounting) ada, selalu ditolak
+ * `ACCOUNT_MAPPING_MISSING` tanpa menulis apa pun (AT-POST-01).
+ */
+export const postInventory = createInventoryPoster(PRODUCTION_PORTS);

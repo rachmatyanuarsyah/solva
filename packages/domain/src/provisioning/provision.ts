@@ -30,6 +30,7 @@ import { MODULE_DEFINITIONS } from '../registry/modules.js';
 import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
 import { TENANT_ROLE_TEMPLATES } from '../rbac/catalog.generated.js';
 import { ensureDocumentSequence } from './sequence.js';
+import { ensureCompanyWarehouses } from '../inventory/warehouses-provision.js';
 
 export interface ProvisionTenantInput {
   readonly idempotencyKey: string;
@@ -316,6 +317,15 @@ export async function provisionTenant(
       [domainId, tenantId, companyId, storefrontId, domain, input.owner.userId],
     );
 
+    // 7b. Gudang struktural: IN_TRANSIT + MAIN default (kontrak R1a `04` §7,
+    //     DEF-R1A-17). Idempotent; constraint trigger lokasi default diperiksa
+    //     saat COMMIT di bawah.
+    await ensureCompanyWarehouses(client, {
+      tenantId,
+      companyId,
+      createdBy: input.owner.userId,
+    });
+
     // 8. Sequence dokumen — idempotent, tidak menurunkan next_value.
     const periodKey = periodKeyFor(new Date());
     for (const sequence of DOCUMENT_SEQUENCES) {
@@ -408,6 +418,28 @@ export async function verifyProvisionedTenant(
     { label: 'document_sequence', sql: 'SELECT 1 FROM document_sequences WHERE tenant_id = $1' },
     { label: 'module_settings', sql: 'SELECT 1 FROM module_settings WHERE tenant_id = $1' },
     { label: 'config_parameters', sql: 'SELECT 1 FROM config_parameters WHERE tenant_id = $1' },
+    // R1a S3a (kontrak R1a `04` §7): setiap company punya IN_TRANSIT dan gudang
+    // fisik default, masing-masing dengan lokasi default ACTIVE.
+    {
+      label: 'warehouse_in_transit',
+      sql: `SELECT 1 WHERE NOT EXISTS (
+              SELECT 1 FROM companies c WHERE c.tenant_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM warehouses w JOIN warehouse_locations l
+                  ON l.tenant_id = w.tenant_id AND l.company_id = w.company_id
+                 AND l.warehouse_id = w.id AND l.is_default AND l.is_system AND l.status = 'ACTIVE'
+               WHERE w.tenant_id = c.tenant_id AND w.company_id = c.id
+                 AND w.warehouse_type = 'IN_TRANSIT'))`,
+    },
+    {
+      label: 'warehouse_default',
+      sql: `SELECT 1 WHERE NOT EXISTS (
+              SELECT 1 FROM companies c WHERE c.tenant_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM warehouses w JOIN warehouse_locations l
+                  ON l.tenant_id = w.tenant_id AND l.company_id = w.company_id
+                 AND l.warehouse_id = w.id AND l.is_default AND l.status = 'ACTIVE'
+               WHERE w.tenant_id = c.tenant_id AND w.company_id = c.id
+                 AND w.warehouse_type = 'PHYSICAL' AND w.is_default))`,
+    },
   ];
 
   for (const check of checks) {

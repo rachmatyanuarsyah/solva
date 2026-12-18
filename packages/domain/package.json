@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "files": [
@@ -27,7 +31,8 @@
     "test:enforcement:integration": "node --import tsx --test tests/integration/enforcement.test.mjs",
     "test:def19": "node --import tsx --test tests/integration/def19-context-repository.test.mjs",
     "test:catalog": "node --import tsx --test tests/integration/catalog-pricing.test.mjs",
-    "test:auth": "node --import tsx --test tests/integration/auth-resolvers.test.mjs"
+    "test:auth": "node --import tsx --test tests/integration/auth-resolvers.test.mjs",
+    "test:inventory": "node --import tsx --test tests/integration/inventory-core.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

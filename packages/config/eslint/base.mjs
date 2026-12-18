@@ -51,4 +51,35 @@ export default tseslint.config(
       'no-console': 'off',
     },
   },
+  {
+    // Kontrak R1a `04` §5.2 (AT-POST-07): factory mesin posting ber-port hanya
+    // untuk uji. Kode aplikasi/paket tidak boleh mengimpornya.
+    name: 'solva/no-domain-testing-in-src',
+    files: [
+      'apps/*/src/**/*.{ts,tsx,mts,cts}',
+      'packages/*/src/**/*.{ts,tsx,mts,cts}',
+      'src/**/*.{ts,tsx,mts,cts}',
+    ],
+    ignores: ['packages/domain/src/testing.ts', 'src/testing.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@solva/domain/testing',
+              message: 'Hanya untuk kode uji (kontrak R1a 04 §5.2).',
+            },
+          ],
+          patterns: [
+            {
+              group: ['**/inventory/posting.js', '**/inventory/posting'],
+              importNames: ['createInventoryPoster'],
+              message: 'createInventoryPoster hanya lewat @solva/domain/testing di kode uji.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

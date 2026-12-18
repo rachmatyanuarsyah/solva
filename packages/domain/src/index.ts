@@ -20,3 +20,17 @@ export * from './catalog/mutation.js';
 export * from './catalog/catalog.js';
 export * from './pricing/pricing.js';
 export * from './auth/totp-store.js';
+export * from './catalog/inventory-lock.js';
+export { postInventory } from './inventory/posting.js';
+export type {
+  InventoryPostingRequest,
+  InventoryPostingLine,
+  InventoryPostingResult,
+  InventoryPostingResultLine,
+  InventoryPostingType,
+  InventoryMovementType,
+  PostingScope,
+} from './inventory/posting.js';
+export * from './inventory/reservations.js';
+export * from './inventory/unit.js';
+export * from './inventory/warehouses-provision.js';
