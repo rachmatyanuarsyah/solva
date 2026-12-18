@@ -44,7 +44,7 @@ Dipanggil di dalam transaksi pemanggil; tidak membuka, mengulang, atau mengatur 
 |---|---|---|
 | `getAvailability(tx, { skuIds, warehouseIds? })` | S2, S4 | Hanya gudang `PHYSICAL`, `is_sellable`, `ACTIVE`; tanpa lock. api 10.6 mendefinisikan `inventory.getAvailability` sebagai procedure dengan `channel`; procedure itu dibuat di S2 di atas fungsi ini (DEF-R1A-18) |
 | `reserve(tx, { sourceType, lines[{ sourceId, skuId, warehouseId, qty }], expiresAt? })` | S4 | Satu reservasi per `(sourceId, warehouseId)`; dua baris dengan pasangan sama digabung sebelum insert. `FOR SHARE` gudang + SKU, lalu lock pool urut `(warehouse_id, sku_id)`; `available < qty` → `INSUFFICIENT_STOCK` untuk seluruh panggilan (atomik); event `inventory.reserved` |
-| `releaseReservations(tx, { reservationIds, reason })` | S4/S5 (batal, expiry) | Lock pool urut `(warehouse_id, sku_id)` seperti `reserve` (mencegah deadlock); update `WHERE status = 'ACTIVE' AND quantity_remaining >= :qty`; nol baris → `CONFLICT` (pelepasan ganda); event `inventory.reservation_released` per reservasi |
+| `releaseReservations(tx, { reservationIds, reason })` | S4/S5 (batal, expiry) | Melepas **seluruh sisa** tiap reservasi. Lock pool urut `(warehouse_id, sku_id)` seperti `reserve` (mencegah deadlock); update `SET quantity_released = quantity_released + quantity_remaining WHERE id = :id AND status = 'ACTIVE'`. Atomik: bila satu saja nol baris (sudah `CLOSED`/tidak ada), seluruh panggilan `CONFLICT` dan transaksi pemanggil di-rollback. Event `inventory.reservation_released` per reservasi |
 | `clearReservationExpiry(tx, { sourceType, sourceIds })` | S5 (order `CONFIRMED`) | `expires_at = NULL` pada reservasi `ACTIVE` (3.1.12.5 butir 6) |
 | `postInventory(tx, request)` | S3b, S7, S8, S10 | Kontrak `04` §5; port produksi menolak `ACCOUNT_MAPPING_MISSING` sampai S6 |
 
@@ -74,7 +74,7 @@ Envelope 7.7.1, ditulis ke outbox dalam transaksi yang sama. Semua nama sudah ad
 
 ## 4. Error
 
-Urutan pemeriksaan kontrak R0 `03` §2.1, ditambah pemeriksaan himpunan gudang (kontrak `04` §6) tepat setelah permission. Kode yang dipakai (semua terdaftar di 10.3): `NOT_FOUND`, `CONFLICT`, `VALIDATION_FAILED`, `INVALID_STATE_TRANSITION`, `FORBIDDEN`, `IDEMPOTENCY_CONFLICT`, `INSUFFICIENT_STOCK`, `REVERSAL_NOT_ALLOWED`, `ACCOUNT_MAPPING_MISSING`, `CONCURRENCY_RETRY_EXHAUSTED`, `PERIOD_CLOSED` (S3b).
+Urutan pemeriksaan kontrak R0 `03` §2.1, ditambah pemeriksaan himpunan gudang (kontrak `04` §6) tepat setelah permission. Kode yang dipakai (semua terdaftar di 10.3): `NOT_FOUND`, `CONFLICT`, `VALIDATION_FAILED`, `INVALID_STATE_TRANSITION`, `FORBIDDEN`, `IDEMPOTENCY_CONFLICT`, `INSUFFICIENT_STOCK`, `REVERSAL_NOT_ALLOWED`, `ACCOUNT_MAPPING_MISSING`, `CONCURRENCY_RETRY_EXHAUSTED`, `INTERNAL_ERROR` (ADR-0033), `PERIOD_CLOSED` (S3b).
 
 Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tidak ada di tabel ini tetap memakai pemetaan umum kontrak `02` §5; `23514` tak dikenal dari mesin posting dicatat sebagai `INTERNAL_ERROR` karena menandakan bug, bukan input.
 
@@ -85,7 +85,7 @@ Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tid
 | `warehouse_inactive_with_stock`, `warehouse_unsellable_with_reservations`, `location_inactive_with_stock`, `location_default_required`, `warehouse_in_transit_locked`, `location_system_locked`, `warehouse_type_immutable` | `INVALID_STATE_TRANSITION` |
 | `inventory_reservation_warehouse` | `VALIDATION_FAILED` (field `warehouseId`) |
 | `sku_inventory_fields_locked` | `INVALID_STATE_TRANSITION` |
-| `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
+| `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved`, `inventory_posting_gl_required` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
 | Unique idempotency `inventory_postings` | Ditangani mesin (replay), tidak pernah ke klien |
 
 Trigger memakai `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = '<nama>'` sehingga pemetaan di atas dapat membaca `err.constraint`.
@@ -118,6 +118,8 @@ Semua state wajib (kosong, memuat, error, tanpa izin) seperti S1. Gudang `IN_TRA
 | AT-RSV-05 | `releaseReservations` ganda: yang kedua `CONFLICT`, saldo tidak berubah; `reserve` + `release` bersamaan pada pool yang sama tanpa deadlock | S3a |
 | AT-RSV-06 | `getAvailability` mengabaikan `IN_TRANSIT`, gudang non-sellable, dan gudang `INACTIVE` | S3a |
 | AT-WH-06 | `warehouse.update`: `IN_TRANSIT` hanya nama; gudang bersaldo tidak dapat dinonaktifkan; `setDefault` memindahkan default secara atomik | S3a |
+| AT-WH-11 | `location.setDefault` memindahkan default lokasi dalam satu transaksi; commit dengan nol atau dua default `ACTIVE` per gudang ditolak `location_default_required` | S3a |
+| AT-POST-08 | Commit posting tanpa baris `inventory_posting_gl_links` ditolak `inventory_posting_gl_required` | S3a |
 | AT-WH-07 | Lintas company: user company A tidak dapat membaca/mengubah gudang, saldo, movement company B (`NOT_FOUND`) | S3a |
 | AT-WH-09 (P-05 inventory) | Pemegang `inventory.read` scope `WAREHOUSE` gudang W1: `getBalance` W2 → `FORBIDDEN`; `balance.list` tanpa filter hanya memuat W1 | S3a |
 | AT-WH-10 | `provisionTenant` membuat `IN_TRANSIT` + `MAIN`; dijalankan ulang tanpa duplikasi; `verifyProvisionedTenant` gagal bila salah satu hilang | S3a |

@@ -96,12 +96,12 @@ RLS: pola company-scoped dengan `WITH CHECK` = `USING` (migration `0008`, gate W
 
 | Tabel | `app_rw` | Trigger (nama constraint pada `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = …`) |
 |---|---|---|
-| `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links` | `SELECT, INSERT` | `inventory_append_only`: tolak `UPDATE`/`DELETE` dari role mana pun (AT-INV-03) |
+| `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links` | `SELECT, INSERT` | `inventory_append_only`: tolak `UPDATE`/`DELETE` dari role mana pun (AT-INV-03). `inventory_posting_gl_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` pada `inventory_postings` yang menolak commit bila posting tidak punya minimal satu baris `inventory_posting_gl_links` — penjaga database bahwa tidak ada posting tanpa hasil langkah 8, apa pun port yang dipakai kode |
 | `inventory_balances`, `inventory_balance_details`, `inventory_cost_balances` | `SELECT, INSERT, UPDATE` | `inventory_in_transit_reserved`: tolak `quantity_reserved > 0` pada gudang `IN_TRANSIT` |
 | `inventory_reservations` | `SELECT, INSERT, UPDATE` | `inventory_reservation_warehouse`: tolak gudang `IN_TRANSIT`, non-sellable, atau `INACTIVE`. `inventory_reservation_immutable`: tolak perubahan `quantity`, sumber, gudang, SKU; `quantity_consumed`/`quantity_released` hanya naik |
 | `inventory_movements` | — | `inventory_in_transit_movement`: tolak `movement_type` di luar 3.1.12.6 butir 6 untuk `IN_TRANSIT`; `stock_transfer_id` wajib terisi untuk `IN_TRANSIT` dan NULL untuk fisik |
 | `warehouses` | `SELECT, INSERT, UPDATE` | `warehouse_type_immutable`; `warehouse_in_transit_locked` (hanya `name` boleh berubah); `warehouse_inactive_with_stock` (tolak `INACTIVE` bila ada on-hand > 0 atau reservasi `ACTIVE`); `warehouse_unsellable_with_reservations` (tolak `is_sellable → false` bila ada reservasi `ACTIVE`, 3.1.12.5 butir 8) |
-| `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked`; `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required` (tolak melepas/menonaktifkan lokasi default kecuali default lain diset dalam statement yang sama — praktiknya service memindahkan default dulu) |
+| `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked`; `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` yang saat commit memeriksa setiap gudang yang tersentuh punya **tepat satu** lokasi default `ACTIVE`. Service memindahkan default dengan dua statement (lepas lama, set baru) dalam satu transaksi; partial unique tetap mencegah dua default |
 | `skus` (**INV-C1/INV-C2 → trigger**, DEF-R1A-05) | — | `sku_inventory_fields_locked`: tolak ubah `track_inventory` atau `base_uom_id` bila SKU punya baris `inventory_movements` |
 
 Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
@@ -192,20 +192,20 @@ interface InventoryPostingRequest {
 
 | Port | Pemilik | Implementasi produksi S3a | S3b |
 |---|---|---|---|
-| `resolvePostingPeriod` | Accounting | Melempar `ACCOUNT_MAPPING_MISSING` dengan `detail.reason = 'ACCOUNTING_NOT_AVAILABLE'` | Periode `OPEN`/`CLOSING` (3.1.14.8); periode tidak ada → `PERIOD_CLOSED` |
+| `resolvePostingPeriod` | Accounting | Melempar `ACCOUNT_MAPPING_MISSING` dengan `detail.reason = 'ACCOUNTING_NOT_AVAILABLE'` | Periode `OPEN`/`CLOSING` (3.1.14.8); kode untuk "periode tidak ada" ditetapkan di kontrak S3b |
 | `writeInventoryJournal` | Accounting | Tidak pernah tercapai (port periode sudah menolak) | Jurnal P-12/P-13 dst. per `posting_purpose`, atau `NO_GL_IMPACT` |
 
 - API publik `@solva/domain`: `postInventory(tx, request)` **tanpa parameter port**; ia memakai port produksi yang di-wire di dalam modul.
-- Factory ber-port `createInventoryPoster(ports)` hanya diekspor dari entry terpisah `@solva/domain/testing`. Uji `tests/no-testing-import.test.mjs` (atau aturan ESLint `no-restricted-imports`) menolak impor `@solva/domain/testing` dari `apps/*/src` dan `packages/*/src`.
+- Factory ber-port `createInventoryPoster(ports)` hanya diekspor dari entry terpisah `@solva/domain/testing`. Aturan ESLint `no-restricted-imports` menolak impor `@solva/domain/testing` dari `apps/*/src`, dan uji menolak modul `packages/domain/src/**` selain entry testing mengimpor berkas factory. Penjaga utamanya tetap di database: `inventory_posting_gl_required` (§3) — port uji wajib menulis link `NO_GL_IMPACT`.
 - AT-POST-01 membuktikan port produksi menolak tanpa baris tertinggal.
 
 ### 5.3 Urutan langkah (3.1.12.4, dikunci)
 
 1. **Replay lebih dulu:** `SELECT` header dengan `(posting_type, idempotency_key)`. Ada + `request_hash` sama → kembalikan hasil asal (§5.4) tanpa memanggil port apa pun (replay tetap berhasil walau periode sudah `CLOSED`). Ada + hash beda → `IDEMPOTENCY_CONFLICT`.
-2. Validasi request (bentuk, SKU `track_inventory`, gudang/lokasi milik company, `ACTIVE`).
+2. Validasi bentuk request (tanpa query tabel modul lain).
 3. `resolvePostingPeriod` → `effective_period_id`.
 4. Insert header (`ON CONFLICT DO NOTHING` pada unique idempotency); nol baris = request bersamaan menang → ulangi langkah 1.
-5. `FOR SHARE` pada `warehouses`, `warehouse_locations`, `skus` yang terlibat; cek ulang status/`track_inventory` di bawah lock.
+5. `FOR SHARE` pada `warehouses`, `warehouse_locations` yang terlibat; baris `skus` dikunci lewat fungsi milik modul katalog `lockSkusForInventory(tx, skuIds)` (mengembalikan `track_inventory`, `base_uom_id`, status) agar inventory tidak meng-query tabel katalog langsung (architecture 7.4). Cek ulang status/`track_inventory` di bawah lock.
 6. Siapkan baris pool `INSERT … ON CONFLICT DO NOTHING`; kunci `FOR UPDATE` urut naik `(warehouse_id, sku_id)`: `inventory_balances` lalu `inventory_cost_balances` (ADR-010).
 7. Validasi stok: keluar ≤ `quantity_available` (kecuali konsumsi reservasi sendiri) → selain itu `INSUFFICIENT_STOCK` (FR-096). Quantity hanya dibaca dari `inventory_balances` di bawah lock (AT-INV-02).
 8. Tulis `inventory_movements`, `inventory_cost_ledger` (WAC dan pembulatan 3.1.14.3–3.1.14.4, `decimal.js` `ROUND_HALF_UP`).
@@ -238,20 +238,22 @@ Replay membangun ulang bentuk ini dari `inventory_movements` + `inventory_cost_l
 
 Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.stockCount.*`) dengan scope `W`. Aturan di slice ini:
 
-1. Untuk procedure inventory, server menghitung **himpunan gudang yang diizinkan**: semua gudang company bila aktor memegang permission itu dengan scope `COMPANY` atau `TENANT`; selain itu gudang-gudang dari `role_assignments` scope `WAREHOUSE` aktif aktor yang memberi permission itu.
-2. Procedure dengan `warehouseId` di input: gudang di luar himpunan → `FORBIDDEN` (P-05), dicek sebelum validasi lain. Gudang company lain → `NOT_FOUND`.
+1. Untuk procedure inventory, server menghitung **himpunan gudang yang diizinkan**: semua gudang company bila aktor memegang permission itu dengan scope `COMPANY` atau `TENANT`; gudang dengan `branch_id` = cabang assignment untuk scope `BRANCH`; gudang dari assignment untuk scope `WAREHOUSE`. Gabungan semua assignment aktif aktor yang memberi permission itu.
+2. Procedure dengan `warehouseId` di input, urutan tetap: (a) cari gudang di bawah RLS company konteks — tidak ditemukan (termasuk milik company/tenant lain) → `NOT_FOUND`; (b) gudang ada tetapi di luar himpunan → `FORBIDDEN` (P-05). Keduanya sebelum validasi input lain.
 3. Procedure daftar tanpa `warehouseId` (`warehouse.list`, `balance.list`, `movement.list`, `reservation.list`): hasil difilter ke himpunan. Tanpa satu pun gudang → daftar kosong, bukan error.
-4. Mutation gudang/lokasi memakai `company.manage` scope `COMPANY` saja.
+4. Mutation gudang/lokasi mensyaratkan `company.manage` dengan scope minimal `COMPANY` (`TENANT` mencakupnya); scope `BRANCH`/`WAREHOUSE` tidak cukup.
 
 ## 7. Provisioning dan backfill
 
 - Provisioning company (3.1.1.5) membuat gudang `IN_TRANSIT` (`code = 'IN-TRANSIT'`) + lokasi sistem, dan gudang fisik default `MAIN` + lokasi `MAIN`, dalam transaksi provisioning yang sama. Gudang `MAIN` adalah **perilaku baru** di luar 3.1.1.5 (DEF-R1A-17, changelog A.11): tanpa gudang default, reservasi S4 tidak punya gudang tujuan.
 - `verifyProvisionedTenant` (`packages/domain/src/provisioning/provision.ts`) diperluas memeriksa kedua gudang + lokasinya; `provisionTenant` yang dijalankan ulang tidak menduplikasi (uji idempotensi ADR-0042).
 - Migration `0009` mem-backfill company yang sudah ada dalam blok `DO`: untuk setiap company, `set_config('app.tenant_id', …, true)` dan `set_config('app.company_id', …, true)` lalu insert `ON CONFLICT DO NOTHING` (tabel `FORCE RLS` berlaku juga untuk owner migration). `created_by = SYSTEM_ACTOR_ID`. Tidak ada event untuk backfill.
+- **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Blok backfill memverifikasi di akhir bahwa jumlah company = jumlah gudang `IN_TRANSIT` dan `RAISE EXCEPTION` bila tidak, agar migrator tanpa akses lintas tenant gagal keras, bukan diam-diam tidak mem-backfill.
+- Sebelum menambah FK `role_assignments.warehouse_id`, migration `RAISE EXCEPTION` bila sudah ada baris scope `WAREHOUSE` (tidak mungkin valid tanpa tabel gudang).
 
 ## 8. Migration S3b
 
-- Menambah FK `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries` (komposit).
+- Menambah FK `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries` (komposit), serta `CHECK` daftar nilai `posting_purpose` (P-12, P-13, …).
 - **Gagal bila `inventory_postings` berisi baris** (`count > 0`), tanpa pengecualian. Konsekuensinya: uji yang meng-commit posting (AT-POST-02/04, AT-RSV-04, AT-INV-07/24) hanya boleh berjalan di database sekali pakai yang dibuat ulang per job CI, bukan di database pengembangan/staging persisten.
 
 ## 9. Lint dan katalog yang diperluas
@@ -260,7 +262,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 |---|---|
 | `CREATED_BY_REQUIRED` (L-10) | `warehouses`, `warehouse_locations`, `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links`, `inventory_reservations`; S3b: `inventory_adjustments`, `inventory_adjustment_lines`, `stock_counts`, `stock_count_lines` |
 | `APPEND_ONLY_TABLES` (A-1) | `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links` |
-| `MONEY_COLUMNS` | `inventory_value`, `value_delta`, `balance_value_after`, `in_value`; cost: `average_cost`, `unit_cost`, `average_cost_after` (`NUMERIC(24,8)`) |
+| `MONEY_COLUMNS` | `inventory_value`, `value_delta`, `balance_value_after`; cost: `average_cost`, `unit_cost`, `average_cost_after` (`NUMERIC(24,8)`) |
 | `EVENT_CATALOG` (`packages/domain/src/outbox/outbox.ts`) | S3a: `inventory.reserved`, `inventory.reservation_released`, `inventory.cost.updated`; S3b: `inventory.adjustment.posted`, `inventory.stock_count.posted` — semuanya sudah ada di katalog modul architecture 7.7 dan 7.7.5; tidak ada event baru |
 
 ## 10. Keputusan desain
