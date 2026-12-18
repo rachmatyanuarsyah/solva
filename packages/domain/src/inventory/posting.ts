@@ -544,8 +544,9 @@ async function execute(
     // Serialisasi reversal atas posting asal yang sama (B1 review #97): tanpa ini
     // dua reversal paralel (key berbeda) sama-sama lolos cek "sudah dibalik".
     // `app_rw` tidak punya UPDATE di header, jadi FOR UPDATE tidak bisa dipakai.
+    // `::uuid::text` menormalkan huruf besar/kecil (B1-bis review #97).
     await tx.query(
-      `SELECT pg_advisory_xact_lock(hashtextextended('inventory_reversal:' || $1::text, 0))`,
+      `SELECT pg_advisory_xact_lock(hashtextextended('inventory_reversal:' || $1::uuid::text, 0))`,
       [req.reversalOfPostingId],
     );
     const { rows: orig } = await tx.query<{

@@ -659,9 +659,17 @@ describe('S3a mesin posting', () => {
     await receipt(co, '4', '400');
     const out = await issue(co, '1');
     const settled = await Promise.allSettled(
-      Array.from({ length: 6 }, () =>
-        runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: out.postingId })),
-      ),
+      // Variasi huruf UUID: kunci lock wajib sama (B1-bis review #97).
+      Array.from({ length: 6 }, (_, i) => {
+        const id = out.postingId;
+        const variant =
+          i % 3 === 0
+            ? id
+            : i % 3 === 1
+              ? id.toUpperCase()
+              : id.replace(/[a-f]/g, (c, k) => (k % 2 ? c.toUpperCase() : c));
+        return runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: variant }));
+      }),
     );
     assert.equal(settled.filter((x) => x.status === 'fulfilled').length, 1);
     for (const f of settled.filter((x) => x.status === 'rejected'))
