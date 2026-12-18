@@ -27,8 +27,8 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | Slice 1 | PR | Isi |
 |---|---|---|
 | R1a-02 | migration `0006_catalog_pricing.sql` | Schema + 13 uji database (AT-CAT-01…06, AT-PRC-01…03) |
-| R1a-03 | (berikutnya) | Drizzle schema, application service katalog/pricing, procedure tRPC |
-| R1a-04 | (berikutnya) | Layar SCR-016, SCR-017 |
+| R1a-03 | #78 (domain), #83 (router tRPC) | Application service katalog/pricing; procedure tRPC lewat HTTP (RTR-01…13) |
+| R1a-04 | PR layar #76 | Layar SCR-016 (katalog & SKU), SCR-017 (price list & cek harga); `search` di `catalog.product.list` |
 
 ## Aturan repo yang dipatuhi
 

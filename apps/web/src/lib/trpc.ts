@@ -133,10 +133,15 @@ export async function callProcedure<TResult>(
       typeof wire.message === 'string' && wire.message.length > 0
         ? wire.message
         : 'Permintaan ditolak server.';
-    const details =
+    // Server menaruh rincian error (mis. `fieldErrors`) di `data.details`,
+    // bersebelahan dengan `correlationId` (apps/server/src/trpc/trpc.ts).
+    const data =
       typeof wire.data === 'object' && wire.data !== null
         ? (wire.data as Record<string, unknown>)
         : undefined;
+    const inner = data?.['details'];
+    const details =
+      typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : data;
     throw new ApiError(
       {
         code: wire.code,
