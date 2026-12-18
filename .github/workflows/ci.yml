@@ -715,6 +715,16 @@ jobs:
           set -eu
           pnpm --filter @solva/db test:catalog
 
+      # DEF-R1A-08: WITH CHECK company di semua tabel company-scoped (migration
+      # 0008). Di job wajib ini, bukan hanya di db-schema-gate, supaya W-01
+      # (penjaga struktural untuk tabel baru) memblokir merge bila merah.
+      - name: Gate WITH CHECK company 0008 (DEF-R1A-08) — WAJIB 9/9
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+        run: |
+          set -eu
+          pnpm --filter @solva/db test:with-check
+
   # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
   # required status check di GitHub Settings -> Branches. Ia hijau hanya bila

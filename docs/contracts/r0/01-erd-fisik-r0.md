@@ -647,8 +647,16 @@ CREATE POLICY storefronts_scope ON storefronts
       OR company_id = nullif(current_setting('app.company_id', true), '')::uuid
     )
   )
-  WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+  WITH CHECK (
+    tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+    AND (
+      coalesce(nullif(current_setting('app.company_id', true), ''), '') = ''
+      OR company_id = nullif(current_setting('app.company_id', true), '')::uuid
+    )
+  );
 ```
+
+`WITH CHECK` WAJIB identik dengan `USING` (DEF-R1A-08, migration `0008`): dengan konteks company di-set, baris company lain dan baris ber-`company_id` NULL ditolak saat ditulis. Gate W-01 (`packages/db/tests/0008_r0_with_check_company.test.mjs`) menolak tabel baru yang menyimpang.
 
 ### 7.1 Temuan yang diverifikasi di PostgreSQL 15.20 (bukan asumsi)
 

@@ -12,6 +12,10 @@
  *   W-06  Konteks tenant saja (company kosong): INSERT company mana pun dalam
  *         tenant diterima — perilaku provisioning/seed tidak berubah (DEF-03).
  *   W-07  Konteks tenant A: INSERT baris tenant B tetap ditolak.
+ *   W-08  Konteks company A1: UPDATE TANPA predikat kolom yang memindahkan baris
+ *         ke company A2 ditolak (lolos sebelum 0008 — W-04 tidak membuktikannya).
+ *   W-09  Konteks company di-set string kosong (pola `withResolvedContext`)
+ *         = seluruh tenant: INSERT company lain dan company NULL diterima.
  *
  * Prasyarat: bootstrap-roles + migration 0001…0008 sudah diterapkan.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
@@ -216,4 +220,27 @@ test('W-07: konteks tenant A tetap tidak dapat menulis tenant B', async () => {
       'branches tenant B dari konteks A DITERIMA',
     );
   });
+});
+
+test('W-08: UPDATE tanpa predikat kolom tidak dapat memindahkan baris ke company A2', async () => {
+  await asApp({ tenant: TENANT_A, company: CO_A1 }, async () => {
+    // Tanpa WHERE, hanya WITH CHECK yang menguji baris baru: sebelum 0008 lolos.
+    await rejectedByRls(
+      q(`UPDATE branches SET company_id = $1`, [CO_A2]),
+      'UPDATE tanpa WHERE ke A2 dari konteks A1 DITERIMA',
+    );
+  });
+});
+
+test('W-09: konteks company string kosong berarti seluruh tenant', async () => {
+  await q('BEGIN');
+  try {
+    await q('SET LOCAL ROLE app_rw');
+    await q(`SELECT set_config('app.tenant_id', $1, true)`, [TENANT_A]);
+    await q(`SELECT set_config('app.company_id', '', true)`);
+    await insertBranch(id(60), TENANT_A, CO_A2, 'C08-E2');
+    await insertAudit(id(61), TENANT_A, null);
+  } finally {
+    await q('ROLLBACK');
+  }
 });

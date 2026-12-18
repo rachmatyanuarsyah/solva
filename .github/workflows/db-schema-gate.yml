@@ -109,7 +109,7 @@ jobs:
       - name: Gate katalog & pricing 0006 (R1a-02) — WAJIB 20/20
         run: node --test packages/db/tests/0006_catalog_pricing.test.mjs
 
-      - name: Gate WITH CHECK company 0008 (DEF-R1A-08) — WAJIB 7/7
+      - name: Gate WITH CHECK company 0008 (DEF-R1A-08) — WAJIB 9/9
         run: node --test packages/db/tests/0008_r0_with_check_company.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
