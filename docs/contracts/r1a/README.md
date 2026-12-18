@@ -57,7 +57,7 @@ Masih terbuka untuk S1:
 
 Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
 
-**Berikutnya:** S2 (storefront SSR) dan S3 (inventory dasar) bergantung pada S1; S6 (akuntansi dasar) hanya bergantung pada R0. Ketiganya dapat dimulai; kontraknya belum ditulis ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
+**Berikutnya:** S3a (inventory inti) dengan kontrak [`04`](04-erd-inventory.md) dan [`05`](05-kontrak-trpc-inventory.md), lalu S6 (akuntansi dasar), lalu S3b (adjustment dan opname) — DEC-R1A-03. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
 
 **Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 

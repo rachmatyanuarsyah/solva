@@ -112,3 +112,4 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | DEC-R1A-03: slice S3 dipecah menjadi S3a (gudang, ledger, proyeksi, mesin posting, reservasi, layar baca) dan S3b (adjustment, stock opname dengan jurnal). Urutan kerja S3a → S6 → S3b, karena posting inventory wajib menulis jurnal dan periode efektif dalam transaksi yang sama (3.1.12.4) | kontrak R1a `00`, `04` §0, `05` |
+| Provisioning company juga membuat gudang fisik default `MAIN` + lokasi `MAIN` (selain `IN_TRANSIT`), dengan backfill untuk company yang sudah ada (DEF-R1A-17) | kontrak R1a `04` §7 |
