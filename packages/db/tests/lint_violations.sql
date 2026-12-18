@@ -73,16 +73,27 @@ CREATE TABLE bad_l4 (
 -- ---------------------------------------------------------------------------
 -- L-5 — inventory_cost_balances dengan kolom quantity*
 -- ---------------------------------------------------------------------------
-CREATE TABLE inventory_cost_balances (
-  tenant_id uuid NOT NULL,
-  company_id uuid NOT NULL,
-  warehouse_id uuid NOT NULL,
-  sku_id uuid NOT NULL,
-  quantity_on_hand numeric(20,6) NOT NULL DEFAULT 0,
-  inventory_value numeric(19,4) NOT NULL DEFAULT 0,
-  average_cost numeric(24,8) NOT NULL DEFAULT 0,
-  PRIMARY KEY (tenant_id, company_id, warehouse_id, sku_id)
-);
+-- Sejak 0009 tabel ini ada: fixture menambah kolom quantity ke tabel asli
+-- (AT-INV-01: lint gagal bila kolom quantity ditambahkan). Pada DB tanpa 0009
+-- tabel dibuat seperti sebelumnya.
+DO $$
+BEGIN
+  IF to_regclass('public.inventory_cost_balances') IS NOT NULL THEN
+    ALTER TABLE inventory_cost_balances ADD COLUMN IF NOT EXISTS quantity_cache numeric(20,6);
+  ELSE
+    CREATE TABLE inventory_cost_balances (
+      tenant_id uuid NOT NULL,
+      company_id uuid NOT NULL,
+      warehouse_id uuid NOT NULL,
+      sku_id uuid NOT NULL,
+      quantity_on_hand numeric(20,6) NOT NULL DEFAULT 0,
+      inventory_value numeric(19,4) NOT NULL DEFAULT 0,
+      average_cost numeric(24,8) NOT NULL DEFAULT 0,
+      PRIMARY KEY (tenant_id, company_id, warehouse_id, sku_id)
+    );
+  END IF;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- L-6 — float untuk uang

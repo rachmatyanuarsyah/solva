@@ -414,6 +414,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -d solva_grants -f packages/db/tests/0001_grants.sql
 
       - name: Gate uji negatif (0001_negative.sql)
@@ -426,6 +427,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -d solva_negative -f packages/db/tests/0001_negative.sql
 
       - name: Gate isolasi RLS (0001_rls.sql)
@@ -438,6 +440,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
 
   # ---------------------------------------------------------------------------
@@ -522,6 +525,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0009_inventory_core.sql
           DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
             node packages/db/scripts/schema-lint.mjs
 
@@ -546,6 +550,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/tests/lint_violations.sql
 
           set +e
@@ -648,6 +653,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0006_catalog_pricing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0007_auth_resolvers_totp.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0008_r0_with_check_company.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_test') THEN
@@ -724,6 +730,15 @@ jobs:
         run: |
           set -eu
           pnpm --filter @solva/db test:with-check
+
+      # R1a S3a: inventory inti (migration 0009). Di job wajib, bukan hanya
+      # db-schema-gate, agar perubahan di luar packages/db tetap tertangkap.
+      - name: Gate inventory inti 0009 (S3a) — WAJIB 16/16
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+        run: |
+          set -eu
+          pnpm --filter @solva/db test:inventory
 
   # ---------------------------------------------------------------------------
   # Gerbang akhir untuk required check: cukup satu nama yang dipasang sebagai
