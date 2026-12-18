@@ -12,7 +12,9 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 0 | [`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md) | Urutan slice R1a, FR per slice, dependensi, ID issue | DRAFT |
 | 1 | [`01-erd-katalog-pricing.md`](01-erd-katalog-pricing.md) | ERD fisik slice 1: 12 tabel, FK komposit, RLS, invariant, keputusan desain | DRAFT |
 | 2 | [`02-kontrak-trpc-katalog-pricing.md`](02-kontrak-trpc-katalog-pricing.md) | Procedure, algoritme resolusi harga, event, permission, error | DRAFT |
-| 3 | [`03-doc-defects-r1a.md`](03-doc-defects-r1a.md) | Celah dokumen yang ditemukan saat menyusun slice 1, dengan keputusan default | DRAFT |
+| 3 | [`03-doc-defects-r1a.md`](03-doc-defects-r1a.md) | Celah dokumen yang ditemukan saat menyusun slice, dengan keputusan default | DRAFT |
+| 4 | [`04-erd-inventory.md`](04-erd-inventory.md) | ERD fisik slice 3 (S3a/S3b): gudang, ledger, proyeksi, reservasi, adjustment, opname, mesin posting | DRAFT |
+| 5 | [`05-kontrak-trpc-inventory.md`](05-kontrak-trpc-inventory.md) | Procedure, layanan internal, event, error, layar, acceptance slice 3 | DRAFT |
 
 ## Yang dikunci slice 1
 
@@ -52,7 +54,7 @@ Masih terbuka untuk S1: tidak ada issue. Catatan tersisa: contoh pola RLS di ADR
 
 Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
 
-**Berikutnya:** S2 (storefront SSR) dan S3 (inventory dasar) bergantung pada S1; S6 (akuntansi dasar) hanya bergantung pada R0. Ketiganya dapat dimulai; kontraknya belum ditulis ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
+**Berikutnya:** S3a (inventory inti) dengan kontrak [`04`](04-erd-inventory.md) dan [`05`](05-kontrak-trpc-inventory.md), lalu S6 (akuntansi dasar), lalu S3b (adjustment dan opname) — DEC-R1A-03. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
 
 **Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 
