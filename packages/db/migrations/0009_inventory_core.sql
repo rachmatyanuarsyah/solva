@@ -25,6 +25,22 @@
 
 \set ON_ERROR_STOP on
 
+BEGIN;
+
+-- Assert migrator lebih dulu: tanpa bypass RLS, backfill §8 dan assert §7 akan
+-- membaca 0 baris di bawah FORCE RLS dan lolos kosong. Satu transaksi: gagal di
+-- mana pun = tidak ada yang ter-commit.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION '0009: migrator % wajib superuser atau BYPASSRLS (backfill gudang di bawah FORCE RLS)',
+      current_user;
+  END IF;
+END;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 1. Gudang dan lokasi
 -- ---------------------------------------------------------------------------
@@ -49,7 +65,7 @@ CREATE TABLE IF NOT EXISTS warehouses (
   CONSTRAINT warehouses_code_uq UNIQUE (tenant_id, company_id, code),
   CONSTRAINT warehouses_branch_fk FOREIGN KEY (tenant_id, company_id, branch_id)
     REFERENCES branches (tenant_id, company_id, id),
-  CONSTRAINT warehouses_code_ck CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,31}$'),
+  CONSTRAINT warehouses_code_ck CHECK (btrim(code) <> ''),
   CONSTRAINT warehouses_type_ck CHECK (warehouse_type IN ('PHYSICAL', 'IN_TRANSIT')),
   CONSTRAINT warehouses_status_ck CHECK (status IN ('ACTIVE', 'INACTIVE')),
   CONSTRAINT warehouses_address_ck CHECK (address IS NULL OR jsonb_typeof(address) = 'object'),
@@ -82,7 +98,7 @@ CREATE TABLE IF NOT EXISTS warehouse_locations (
   CONSTRAINT warehouse_locations_code_uq UNIQUE (tenant_id, company_id, warehouse_id, code),
   CONSTRAINT warehouse_locations_warehouse_fk FOREIGN KEY (tenant_id, company_id, warehouse_id)
     REFERENCES warehouses (tenant_id, company_id, id),
-  CONSTRAINT warehouse_locations_code_ck CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,31}$'),
+  CONSTRAINT warehouse_locations_code_ck CHECK (btrim(code) <> ''),
   CONSTRAINT warehouse_locations_status_ck CHECK (status IN ('ACTIVE', 'INACTIVE')),
   CONSTRAINT warehouse_locations_default_ck CHECK (NOT is_default OR status = 'ACTIVE')
 );
@@ -169,6 +185,12 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
     'TRANSFER_RECALL_OUT', 'TRANSFER_RECALL_IN', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT',
     'RETURN_IN', 'SUPPLIER_RETURN_OUT', 'REVERSAL'
   )),
+  -- Arah dari movement_type: *_IN positif, *_OUT negatif; REVERSAL bebas (kebalikan asal).
+  CONSTRAINT inventory_movements_sign_ck CHECK (
+    movement_type = 'REVERSAL'
+    OR (movement_type LIKE '%\_IN' AND quantity_delta > 0)
+    OR (movement_type LIKE '%\_OUT' AND quantity_delta < 0)
+  ),
   CONSTRAINT inventory_movements_r1a_null_ck CHECK (
     lot_id IS NULL AND stock_transfer_id IS NULL AND stock_transfer_line_id IS NULL
   )
@@ -414,9 +436,30 @@ CREATE OR REPLACE FUNCTION inventory_in_transit_movement() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   w_type text;
+  w_status text;
+  l_status text;
+  s_track boolean;
 BEGIN
-  SELECT warehouse_type INTO w_type FROM warehouses
-   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.warehouse_id;
+  -- FOR SHARE: lapisan kedua penutup race dengan nonaktifkan gudang/lokasi dan
+  -- ubah track_inventory (kontrak 04 §3; lapisan pertama di mesin posting).
+  SELECT warehouse_type, status INTO w_type, w_status FROM warehouses
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.warehouse_id
+   FOR SHARE;
+  SELECT status INTO l_status FROM warehouse_locations
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id
+     AND warehouse_id = NEW.warehouse_id AND id = NEW.location_id
+   FOR SHARE;
+  SELECT track_inventory INTO s_track FROM skus
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.sku_id
+   FOR SHARE;
+  IF w_status IS DISTINCT FROM 'ACTIVE' OR l_status IS DISTINCT FROM 'ACTIVE' THEN
+    RAISE EXCEPTION 'movement ke gudang/lokasi yang tidak ACTIVE ditolak'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'inventory_movement_target_active';
+  END IF;
+  IF s_track IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'movement untuk SKU tanpa track_inventory ditolak'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'inventory_movement_sku_tracked';
+  END IF;
   IF w_type = 'IN_TRANSIT' THEN
     IF NEW.movement_type NOT IN (
          'TRANSFER_DISPATCH_IN', 'TRANSFER_RECEIPT_OUT', 'TRANSFER_DISCREPANCY_OUT',
@@ -454,8 +497,39 @@ END;
 $$;
 DROP TRIGGER IF EXISTS inventory_balances_in_transit_reserved ON inventory_balances;
 CREATE TRIGGER inventory_balances_in_transit_reserved
-  BEFORE INSERT OR UPDATE OF quantity_reserved ON inventory_balances
+  BEFORE INSERT OR UPDATE ON inventory_balances
   FOR EACH ROW EXECUTE FUNCTION inventory_in_transit_reserved();
+
+-- 5d'. Kunci grain proyeksi tidak dapat diubah: proyeksi diperbarui di tempat,
+-- tidak dipindah ke pool lain (mencegah reserved dipindah ke IN_TRANSIT, dsb.).
+CREATE OR REPLACE FUNCTION inventory_projection_key_immutable() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF (to_jsonb(NEW) - ARRAY['quantity_on_hand', 'quantity_reserved', 'quantity_available',
+        'inventory_value', 'average_cost', 'last_cost_ledger_id', 'version', 'updated_at'])
+     IS DISTINCT FROM
+     (to_jsonb(OLD) - ARRAY['quantity_on_hand', 'quantity_reserved', 'quantity_available',
+        'inventory_value', 'average_cost', 'last_cost_ledger_id', 'version', 'updated_at']) THEN
+    RAISE EXCEPTION '%: kolom kunci proyeksi tidak dapat diubah', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'inventory_projection_key_immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['inventory_balances', 'inventory_balance_details', 'inventory_cost_balances'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', t || '_key_immutable', t);
+    EXECUTE format(
+      'CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION inventory_projection_key_immutable()',
+      t || '_key_immutable', t
+    );
+  END LOOP;
+END;
+$$;
 
 -- 5e. Reservasi: gudang wajib PHYSICAL, sellable, ACTIVE (3.1.12.5 butir 8, K-S3-6).
 CREATE OR REPLACE FUNCTION inventory_reservation_warehouse() RETURNS trigger
@@ -481,10 +555,6 @@ CREATE TRIGGER inventory_reservations_warehouse
 CREATE OR REPLACE FUNCTION inventory_reservation_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'DELETE' THEN
-    RAISE EXCEPTION 'inventory_reservations: DELETE ditolak'
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'inventory_reservation_immutable';
-  END IF;
   IF NEW.id IS DISTINCT FROM OLD.id
      OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.company_id IS DISTINCT FROM OLD.company_id
@@ -506,17 +576,13 @@ END;
 $$;
 DROP TRIGGER IF EXISTS inventory_reservations_immutable ON inventory_reservations;
 CREATE TRIGGER inventory_reservations_immutable
-  BEFORE UPDATE OR DELETE ON inventory_reservations
+  BEFORE UPDATE ON inventory_reservations
   FOR EACH ROW EXECUTE FUNCTION inventory_reservation_immutable();
 
 -- 5g. Gudang.
 CREATE OR REPLACE FUNCTION warehouses_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'DELETE' THEN
-    RAISE EXCEPTION 'warehouses: DELETE ditolak'
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'warehouse_type_immutable';
-  END IF;
   IF NEW.warehouse_type IS DISTINCT FROM OLD.warehouse_type
      OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.company_id IS DISTINCT FROM OLD.company_id THEN
@@ -555,17 +621,13 @@ END;
 $$;
 DROP TRIGGER IF EXISTS warehouses_guard ON warehouses;
 CREATE TRIGGER warehouses_guard
-  BEFORE UPDATE OR DELETE ON warehouses
+  BEFORE UPDATE ON warehouses
   FOR EACH ROW EXECUTE FUNCTION warehouses_guard();
 
 -- 5h. Lokasi.
 CREATE OR REPLACE FUNCTION warehouse_locations_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'DELETE' THEN
-    RAISE EXCEPTION 'warehouse_locations: DELETE ditolak'
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'location_system_locked';
-  END IF;
   IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.company_id IS DISTINCT FROM OLD.company_id
      OR NEW.warehouse_id IS DISTINCT FROM OLD.warehouse_id
@@ -581,7 +643,8 @@ BEGIN
   IF OLD.status = 'ACTIVE' AND NEW.status = 'INACTIVE' AND EXISTS (
        SELECT 1 FROM inventory_balance_details d
         WHERE d.tenant_id = NEW.tenant_id AND d.company_id = NEW.company_id
-          AND d.location_id = NEW.id AND d.quantity_on_hand > 0) THEN
+          AND d.warehouse_id = NEW.warehouse_id AND d.location_id = NEW.id
+          AND d.quantity_on_hand > 0) THEN
     RAISE EXCEPTION 'warehouse_locations: lokasi bersaldo tidak dapat dinonaktifkan'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'location_inactive_with_stock';
   END IF;
@@ -590,8 +653,28 @@ END;
 $$;
 DROP TRIGGER IF EXISTS warehouse_locations_guard ON warehouse_locations;
 CREATE TRIGGER warehouse_locations_guard
-  BEFORE UPDATE OR DELETE ON warehouse_locations
+  BEFORE UPDATE ON warehouse_locations
   FOR EACH ROW EXECUTE FUNCTION warehouse_locations_guard();
+
+-- Lokasi sistem ⇔ gudang IN_TRANSIT (3.1.12.3: satu lokasi sistem IN_TRANSIT).
+CREATE OR REPLACE FUNCTION warehouse_locations_system_match() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  w_type text;
+BEGIN
+  SELECT warehouse_type INTO w_type FROM warehouses
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.warehouse_id;
+  IF (w_type = 'IN_TRANSIT') IS DISTINCT FROM NEW.is_system THEN
+    RAISE EXCEPTION 'lokasi sistem hanya dan wajib untuk gudang IN_TRANSIT'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'location_system_locked';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS warehouse_locations_system_match ON warehouse_locations;
+CREATE TRIGGER warehouse_locations_system_match
+  BEFORE INSERT ON warehouse_locations
+  FOR EACH ROW EXECUTE FUNCTION warehouse_locations_system_match();
 
 -- 5i. Tepat satu lokasi default ACTIVE per gudang, diperiksa saat commit (N-1).
 CREATE OR REPLACE FUNCTION location_default_required() RETURNS trigger
@@ -721,6 +804,8 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 8. Backfill: IN_TRANSIT + MAIN per company (kontrak 04 §7, DEF-R1A-17)
 -- ---------------------------------------------------------------------------
+-- Migrator sudah dipastikan superuser/BYPASSRLS di awal, jadi RLS tidak berlaku dan
+-- set_config per company tidak diperlukan; idempotensi lewat IF NOT EXISTS per gudang.
 -- id memakai gen_random_uuid() (v4): PostgreSQL tidak punya UUIDv7 bawaan; P-1 hanya
 -- mensyaratkan tipe uuid. Baris baru dari aplikasi tetap UUIDv7.
 DO $$
@@ -731,13 +816,6 @@ DECLARE
   n_company integer;
   n_transit integer;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)
-  ) THEN
-    RAISE EXCEPTION '0009: migrator % wajib superuser atau BYPASSRLS untuk backfill gudang (FORCE RLS)',
-      current_user;
-  END IF;
-
   FOR c IN SELECT tenant_id, id FROM companies LOOP
     IF NOT EXISTS (
       SELECT 1 FROM warehouses
@@ -775,3 +853,5 @@ BEGIN
   END IF;
 END;
 $$;
+
+COMMIT;

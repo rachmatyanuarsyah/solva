@@ -10,7 +10,7 @@
  *   AT-WH-03   Gudang/lokasi bersaldo atau bereservasi tidak dapat dinonaktifkan;
  *              is_sellable → false dengan reservasi aktif ditolak.
  *   AT-WH-04   Lokasi milik gudang lain ditolak FK komposit (movement, detail).
- *   AT-WH-05   Backfill: setiap company punya IN_TRANSIT + MAIN (lihat juga gate idempotensi CI).
+ *   AT-WH-05   → tests/0009_backfill.test.mjs (DB sekali pakai berisi company).
  *   AT-WH-08   role_assignments scope WAREHOUSE ke gudang company/tenant lain ditolak FK.
  *   AT-WH-11*  Tepat satu lokasi default ACTIVE per gudang saat commit (bagian database).
  *   AT-RSV-01  Reservasi pada IN_TRANSIT, non-sellable, INACTIVE ditolak.
@@ -173,6 +173,36 @@ async function insertLocation(locId, tenant, co, whId, code, opts = {}) {
   );
 }
 
+/**
+ * Company sekali pakai di dalam transaksi uji (di-ROLLBACK): tidak terpengaruh
+ * backfill 0009 bila migration dijalankan ulang di DB persisten.
+ */
+async function freshCompany(tenant) {
+  const co = nextId();
+  const uom = nextId();
+  const prod = nextId();
+  const sku = nextId();
+  await q(
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+     VALUES ($1, $2, $3, $3, 'ACTIVE', $4)`,
+    [co, tenant, `PT C09 F${co.slice(-4)}`, ACTOR],
+  );
+  await q(
+    `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by) VALUES ($1, $2, $3, 'PCS', 'PCS', $4)`,
+    [uom, tenant, co, ACTOR],
+  );
+  await q(
+    `INSERT INTO products (id, tenant_id, company_id, name, slug, created_by) VALUES ($1, $2, $3, 'X', 'x', $4)`,
+    [prod, tenant, co, ACTOR],
+  );
+  await q(
+    `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id, created_by)
+     VALUES ($1, $2, $3, $4, 'X-1', 'X', $5, $6)`,
+    [sku, tenant, co, prod, uom, ACTOR],
+  );
+  return { co, sku };
+}
+
 /** Transaksi yang selalu ROLLBACK. */
 async function inTx(fn) {
   await q('BEGIN');
@@ -318,15 +348,18 @@ test('AT-INV-03: UPDATE/DELETE ledger ditolak dari app_rw dan superuser', async 
         ['inventory_posting_gl_links', `inventory_posting_id = '${postingId}'`],
       ]) {
         const expected = asRole === 'app_rw' ? '42501' : '23514';
+        const constraint = asRole === 'app_rw' ? undefined : 'inventory_append_only';
         await rejectsSp(
           () => q(`UPDATE ${table} SET created_by = created_by WHERE ${where}`),
           expected,
           `${asRole} UPDATE ${table}`,
+          constraint,
         );
         await rejectsSp(
           () => q(`DELETE FROM ${table} WHERE ${where}`),
           expected,
           `${asRole} DELETE ${table}`,
+          constraint,
         );
       }
     });
@@ -335,33 +368,25 @@ test('AT-INV-03: UPDATE/DELETE ledger ditolak dari app_rw dan superuser', async 
 
 test('AT-WH-01: IN_TRANSIT tunggal, tipe tetap, tidak sellable/default/beralamat', async () => {
   await inTx(async () => {
-    await insertWarehouse(WH_A1_TRANSIT, TENANT_A, CO_A2, 'C09-IT', { type: 'IN_TRANSIT' });
-    await insertLocation(LOC_A1_TRANSIT, TENANT_A, CO_A2, WH_A1_TRANSIT, 'IN-TRANSIT', {
+    const { co } = await freshCompany(TENANT_A);
+    await insertWarehouse(WH_A1_TRANSIT, TENANT_A, co, 'C09-IT', { type: 'IN_TRANSIT' });
+    await insertLocation(LOC_A1_TRANSIT, TENANT_A, co, WH_A1_TRANSIT, 'IN-TRANSIT', {
       isDefault: true,
       isSystem: true,
     });
-    // Backfill/provisioning mungkin sudah membuat IN_TRANSIT; yang kedua wajib ditolak.
-    const { rows } = await q(
-      `SELECT count(*)::int AS n FROM warehouses WHERE company_id = $1 AND warehouse_type = 'IN_TRANSIT'`,
-      [CO_A2],
-    );
-    assert.equal(rows[0].n, 1);
     await rejectsSp(
-      () => insertWarehouse(nextId(), TENANT_A, CO_A2, 'C09-IT2', { type: 'IN_TRANSIT' }),
+      () => insertWarehouse(nextId(), TENANT_A, co, 'C09-IT2', { type: 'IN_TRANSIT' }),
       '23505',
       'IN_TRANSIT kedua',
     );
     for (const [opts, label] of [
-      [{ isSellable: true }, 'sellable'],
-      [{ isDefault: true, isSellable: true }, 'default'],
-      [{ address: { kota: 'Bandung' } }, 'beralamat'],
+      [{ isSellable: true }, 'SELL'],
+      [{ isDefault: true, isSellable: true }, 'DEF'],
+      [{ address: { kota: 'Bandung' } }, 'ADDR'],
     ]) {
       await rejectsSp(
         () =>
-          insertWarehouse(nextId(), TENANT_A, CO_B1, `C09-X${label}`.slice(0, 32).toUpperCase(), {
-            type: 'IN_TRANSIT',
-            ...opts,
-          }),
+          insertWarehouse(nextId(), TENANT_A, co, `C09-X${label}`, { type: 'IN_TRANSIT', ...opts }),
         '23514',
         `IN_TRANSIT ${label}`,
         'warehouses_in_transit_ck',
@@ -378,6 +403,25 @@ test('AT-WH-01: IN_TRANSIT tunggal, tipe tetap, tidak sellable/default/beralamat
       '23514',
       'nonaktifkan IN_TRANSIT',
       'warehouse_in_transit_locked',
+    );
+    // Lokasi sistem: tetap; hanya untuk IN_TRANSIT; IN_TRANSIT hanya punya lokasi sistem.
+    await rejectsSp(
+      () => q(`UPDATE warehouse_locations SET name = 'X' WHERE id = $1`, [LOC_A1_TRANSIT]),
+      '23514',
+      'ubah lokasi sistem',
+      'location_system_locked',
+    );
+    await rejectsSp(
+      () => insertLocation(nextId(), TENANT_A, co, WH_A1_TRANSIT, 'RAK-X'),
+      '23514',
+      'lokasi non-sistem di IN_TRANSIT',
+      'location_system_locked',
+    );
+    await rejectsSp(
+      () => insertLocation(nextId(), TENANT_A, CO_A1, WH[CO_A1], 'SYS-X', { isSystem: true }),
+      '23514',
+      'lokasi sistem di gudang fisik',
+      'location_system_locked',
     );
     await q(`UPDATE warehouses SET name = 'Transit' WHERE id = $1`, [WH_A1_TRANSIT]);
   });
@@ -436,6 +480,21 @@ test('AT-WH-03: gudang/lokasi bersaldo atau bereservasi tidak dapat dinonaktifka
     );
   });
   await inTx(async () => {
+    // Cabang reservasi: proyeksi saldo dibuat nol (simulasi), reservasi ACTIVE tetap menahan.
+    await seedPosting(CO_A1, { warehouseId: WH_A1_SECOND, locationId: LOC_A1_W2 });
+    await insertReservation(CO_A1, { warehouseId: WH_A1_SECOND });
+    await q(
+      `UPDATE inventory_balances SET quantity_reserved = 0, quantity_on_hand = 0 WHERE warehouse_id = $1`,
+      [WH_A1_SECOND],
+    );
+    await rejectsSp(
+      () => q(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [WH_A1_SECOND]),
+      '23514',
+      'nonaktifkan gudang bereservasi',
+      'warehouse_inactive_with_stock',
+    );
+  });
+  await inTx(async () => {
     // Tanpa saldo dan reservasi: boleh dinonaktifkan.
     await q(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [WH_A1_SECOND]);
   });
@@ -443,12 +502,19 @@ test('AT-WH-03: gudang/lokasi bersaldo atau bereservasi tidak dapat dinonaktifka
 
 test('AT-WH-04: lokasi milik gudang lain ditolak FK komposit', async () => {
   await inTx(async () => {
+    // Movement: trigger BEFORE INSERT tidak menemukan lokasi itu di gudang ini lebih
+    // dulu (status NULL ≠ ACTIVE); FK komposit tetap ada sebagai lapisan kedua dan
+    // dibuktikan langsung pada inventory_balance_details di bawah.
     await rejectsSp(
       () => seedPosting(CO_A1, { warehouseId: WH[CO_A1], locationId: LOC_A1_W2 }),
-      '23503',
+      '23514',
       'movement dengan lokasi gudang lain',
-      'inventory_movements_location_fk',
+      'inventory_movement_target_active',
     );
+    const { rows: fk } = await q(
+      `SELECT 1 FROM pg_constraint WHERE conname = 'inventory_movements_location_fk' AND contype = 'f'`,
+    );
+    assert.equal(fk.length, 1, 'FK komposit lokasi movement ada');
     await rejectsSp(
       () =>
         q(
@@ -459,25 +525,19 @@ test('AT-WH-04: lokasi milik gudang lain ditolak FK komposit', async () => {
       '23503',
       'saldo dengan gudang company lain',
     );
+    await seedPosting(CO_A1);
+    await rejectsSp(
+      () =>
+        q(
+          `INSERT INTO inventory_balance_details (id, tenant_id, company_id, warehouse_id, location_id, sku_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [nextId(), TENANT_A, CO_A1, WH[CO_A1], LOC_A1_W2, SKU[CO_A1]],
+        ),
+      '23503',
+      'detail dengan lokasi gudang lain',
+      'inventory_balance_details_location_fk',
+    );
   });
-});
-
-test('AT-WH-05: setiap company punya IN_TRANSIT dan gudang fisik default', async () => {
-  // Hanya company yang ada saat migration dijalankan yang di-backfill; uji ini
-  // memeriksa company lama (dibuat sebelum 0009) bila ada. Gate idempotensi CI
-  // menjalankan 0009 dua kali.
-  const { rows } = await q(`
-    SELECT c.id,
-           count(*) FILTER (WHERE w.warehouse_type = 'IN_TRANSIT')::int AS transit,
-           count(*) FILTER (WHERE w.is_default)::int AS defaults
-      FROM companies c
-      JOIN warehouses w ON w.tenant_id = c.tenant_id AND w.company_id = c.id
-     WHERE w.created_by = '00000000-0000-7000-8000-000000000000'
-     GROUP BY c.id`);
-  for (const r of rows) {
-    assert.equal(r.transit, 1, `company ${r.id}: IN_TRANSIT`);
-    assert.ok(r.defaults <= 1, `company ${r.id}: default`);
-  }
 });
 
 test('AT-WH-08: role_assignments WAREHOUSE ke gudang company/tenant lain ditolak FK', async () => {
@@ -533,26 +593,34 @@ test('AT-WH-11 (database): commit tanpa tepat satu lokasi default ACTIVE ditolak
 
 test('AT-RSV-01: reservasi pada IN_TRANSIT, non-sellable, atau INACTIVE ditolak', async () => {
   await inTx(async () => {
+    const { co, sku } = await freshCompany(TENANT_B);
     const transit = nextId();
-    await insertWarehouse(transit, TENANT_B, CO_B1, 'C09-TRX', { type: 'IN_TRANSIT' });
-    await insertLocation(nextId(), TENANT_B, CO_B1, transit, 'IN-TRANSIT', {
+    await insertWarehouse(transit, TENANT_B, co, 'C09-TRX', { type: 'IN_TRANSIT' });
+    await insertLocation(nextId(), TENANT_B, co, transit, 'IN-TRANSIT', {
       isDefault: true,
       isSystem: true,
     });
     const unsellable = nextId();
-    await insertWarehouse(unsellable, TENANT_B, CO_B1, 'C09-QRT', { isSellable: false });
-    await insertLocation(nextId(), TENANT_B, CO_B1, unsellable, 'MAIN', { isDefault: true });
+    await insertWarehouse(unsellable, TENANT_B, co, 'C09-QRT', { isSellable: false });
+    await insertLocation(nextId(), TENANT_B, co, unsellable, 'MAIN', { isDefault: true });
     const inactive = nextId();
-    await insertWarehouse(inactive, TENANT_B, CO_B1, 'C09-OFF', { status: 'INACTIVE' });
-    await insertLocation(nextId(), TENANT_B, CO_B1, inactive, 'MAIN', { isDefault: true });
+    await insertWarehouse(inactive, TENANT_B, co, 'C09-OFF', { status: 'INACTIVE' });
+    await insertLocation(nextId(), TENANT_B, co, inactive, 'MAIN', { isDefault: true });
     for (const wh of [transit, unsellable, inactive]) {
       await q(
         `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id, quantity_on_hand)
          VALUES ($1, $2, $3, $4, $5, 5)`,
-        [nextId(), TENANT_B, CO_B1, wh, SKU[CO_B1]],
+        [nextId(), TENANT_B, co, wh, sku],
       );
+      const resId = nextId();
       await rejectsSp(
-        () => insertReservation(CO_B1, { warehouseId: wh }),
+        () =>
+          q(
+            `INSERT INTO inventory_reservations (id, tenant_id, company_id, warehouse_id, sku_id, source_type,
+               source_id, quantity, created_by)
+             VALUES ($1, $2, $3, $4, $5, 'ORDER_LINE', $1, 1, $6)`,
+            [resId, TENANT_B, co, wh, sku, ACTOR],
+          ),
         '23514',
         `reservasi di ${wh}`,
         'inventory_reservation_warehouse',
@@ -682,6 +750,173 @@ test('AT-MOV-01: SKU sama di dua lokasi, arah sama, dalam satu posting diterima'
   });
 });
 
+test('AT-MOV-02: movement ke gudang/lokasi INACTIVE, SKU tanpa tracking, IN_TRANSIT, arah salah ditolak', async () => {
+  await inTx(async () => {
+    await q(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [WH_A1_SECOND]);
+    await rejectsSp(
+      () => seedPosting(CO_A1, { warehouseId: WH_A1_SECOND, locationId: LOC_A1_W2 }),
+      '23514',
+      'movement ke gudang INACTIVE',
+      'inventory_movement_target_active',
+    );
+    await q(`UPDATE warehouse_locations SET status = 'INACTIVE' WHERE id = $1`, [LOC_A1_SECOND]);
+    await rejectsSp(
+      () => seedPosting(CO_A1, { locationId: LOC_A1_SECOND }),
+      '23514',
+      'movement ke lokasi INACTIVE',
+      'inventory_movement_target_active',
+    );
+    await q(`UPDATE skus SET track_inventory = false WHERE id = $1`, [SKU_A1_LOCKED]);
+    await rejectsSp(
+      () => seedPosting(CO_A1, { skuId: SKU_A1_LOCKED }),
+      '23514',
+      'movement SKU tanpa tracking',
+      'inventory_movement_sku_tracked',
+    );
+  });
+  await inTx(async () => {
+    const { postingId } = await seedPosting(CO_A1);
+    const mov = (co, type, qty, extra = {}) =>
+      q(
+        `INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id, warehouse_id,
+           location_id, sku_id, movement_type, quantity_delta, source_type, source_id, document_date,
+           created_by, correlation_id, lot_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'TEST', $4, current_date, $10, $4, $11)`,
+        [
+          nextId(),
+          extra.tenant ?? TENANT_A,
+          co,
+          extra.posting ?? postingId,
+          extra.wh ?? WH[CO_A1],
+          extra.loc ?? LOC[CO_A1],
+          extra.sku ?? SKU[CO_A1],
+          type,
+          qty,
+          ACTOR,
+          extra.lot ?? null,
+        ],
+      );
+    await rejectsSp(
+      () => mov(CO_A1, 'ADJUSTMENT_OUT', '5'),
+      '23514',
+      'OUT positif',
+      'inventory_movements_sign_ck',
+    );
+    await rejectsSp(
+      () => mov(CO_A1, 'RECEIPT_IN', '-5'),
+      '23514',
+      'IN negatif',
+      'inventory_movements_sign_ck',
+    );
+    await rejectsSp(
+      () => mov(CO_A1, 'ADJUSTMENT_IN', '1', { lot: nextId() }),
+      '23514',
+      'lot_id di R1a',
+      'inventory_movements_r1a_null_ck',
+    );
+    // IN_TRANSIT: movement biasa ditolak trigger (jenis + stock_transfer_id).
+    const { co, sku } = await freshCompany(TENANT_A);
+    const transit = nextId();
+    const transitLoc = nextId();
+    await insertWarehouse(transit, TENANT_A, co, 'C09-TR2', { type: 'IN_TRANSIT' });
+    await insertLocation(transitLoc, TENANT_A, co, transit, 'IN-TRANSIT', {
+      isDefault: true,
+      isSystem: true,
+    });
+    const coPosting = nextId();
+    await q(
+      `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
+         idempotency_key, request_hash, occurred_at, document_date, effective_period_id, created_by, correlation_id)
+       VALUES ($1::uuid, $2, $3, 'ADJUSTMENT', 'TEST', $1::uuid, $1::text, repeat('a', 64), now(), current_date,
+               $4, $5, $1::uuid)`,
+      [coPosting, TENANT_A, co, id(999), ACTOR],
+    );
+    await rejectsSp(
+      () =>
+        mov(co, 'ADJUSTMENT_IN', '1', { posting: coPosting, wh: transit, loc: transitLoc, sku }),
+      '23514',
+      'ADJUSTMENT_IN ke IN_TRANSIT',
+      'inventory_in_transit_movement',
+    );
+  });
+});
+
+test('AT-PRJ-01: kunci proyeksi tidak dapat diubah; check saldo detail dan nilai; tanpa DELETE', async () => {
+  await inTx(async () => {
+    await seedPosting(CO_A1, { qty: '5' });
+    await insertReservation(CO_A1, { qty: '3' });
+    await q(
+      `UPDATE inventory_balances SET quantity_reserved = 3 WHERE warehouse_id = $1 AND sku_id = $2`,
+      [WH[CO_A1], SKU[CO_A1]],
+    );
+    await q(
+      `INSERT INTO inventory_cost_balances (id, tenant_id, company_id, warehouse_id, sku_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [nextId(), TENANT_A, CO_A1, WH[CO_A1], SKU[CO_A1]],
+    );
+    await asApp({ tenant: TENANT_A, company: CO_A1 });
+    // Celah review #96: memindah baris saldo ber-reserved ke pool lain.
+    await rejectsSp(
+      () =>
+        q(`UPDATE inventory_balances SET warehouse_id = $1 WHERE warehouse_id = $2`, [
+          WH_A1_SECOND,
+          WH[CO_A1],
+        ]),
+      '23514',
+      'pindah pool saldo',
+      'inventory_projection_key_immutable',
+    );
+    await rejectsSp(
+      () =>
+        q(`UPDATE inventory_balance_details SET location_id = $1 WHERE location_id = $2`, [
+          LOC_A1_SECOND,
+          LOC[CO_A1],
+        ]),
+      '23514',
+      'pindah lokasi detail',
+      'inventory_projection_key_immutable',
+    );
+    await rejectsSp(
+      () =>
+        q(`UPDATE inventory_cost_balances SET sku_id = $1 WHERE sku_id = $2`, [
+          SKU_A1_LOCKED,
+          SKU[CO_A1],
+        ]),
+      '23514',
+      'pindah SKU cost balance',
+      'inventory_projection_key_immutable',
+    );
+    await rejectsSp(
+      () =>
+        q(`UPDATE inventory_balance_details SET quantity_on_hand = -1 WHERE location_id = $1`, [
+          LOC[CO_A1],
+        ]),
+      '23514',
+      'detail negatif',
+      'inventory_balance_details_on_hand_ck',
+    );
+    await rejectsSp(
+      () =>
+        q(`UPDATE inventory_cost_balances SET inventory_value = -1 WHERE sku_id = $1`, [
+          SKU[CO_A1],
+        ]),
+      '23514',
+      'nilai negatif',
+      'inventory_cost_balances_value_ck',
+    );
+    await rejectsSp(
+      () => q(`DELETE FROM inventory_reservations`),
+      '42501',
+      'app_rw DELETE reservasi',
+    );
+    await rejectsSp(
+      () => q(`DELETE FROM warehouses WHERE id = $1`, [WH_A1_SECOND]),
+      '42501',
+      'app_rw DELETE gudang',
+    );
+  });
+});
+
 test('AT-POST-08: commit posting tanpa gl link ditolak', async () => {
   await q('BEGIN');
   await seedPosting(CO_A1, { glLink: false });
@@ -706,30 +941,89 @@ test('AT-INV-RLS: tenant/company lain tidak terlihat dan tidak dapat ditulis', a
     'inventory_posting_gl_links',
     'inventory_reservations',
   ];
-  await inTx(async () => {
-    for (const co of [CO_A1, CO_A2, CO_B1]) await seedPosting(co);
-    await asApp({ tenant: TENANT_A, company: CO_A1 });
+  // Contoh baris milik company target, disiapkan sebagai superuser, lalu dicoba
+  // disisipkan ulang (id baru) dari konteks lain sebagai app_rw.
+  async function rowsFor(co) {
+    const { postingId, movementId } = await seedPosting(co);
+    await insertReservation(co);
+    await q(
+      `INSERT INTO inventory_cost_ledger (tenant_id, company_id, warehouse_id, sku_id, inventory_posting_id,
+         inventory_movement_id, quantity_delta, value_delta, balance_quantity_after, balance_value_after,
+         average_cost_after, transaction_type, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 10, 100, 10, 100, 10, 'ADJUSTMENT', $7)`,
+      [tenantOf(co), co, WH[co], SKU[co], postingId, movementId, ACTOR],
+    );
+    await q(
+      `INSERT INTO inventory_cost_balances (id, tenant_id, company_id, warehouse_id, sku_id)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+      [nextId(), tenantOf(co), co, WH[co], SKU[co]],
+    );
+    const out = {};
     for (const t of tables) {
-      const { rows } = await q(`SELECT count(*)::int AS n FROM ${t} WHERE company_id <> $1`, [
-        CO_A1,
-      ]);
-      assert.equal(rows[0].n, 0, `${t}: baris company lain terlihat`);
+      const { rows } = await q(
+        `SELECT to_jsonb(x) AS j FROM ${t} x WHERE company_id = $1 LIMIT 1`,
+        [co],
+      );
+      out[t] = rows[0].j;
     }
+    return out;
+  }
+  const GENERATED = ['quantity_available', 'quantity_remaining'];
+  async function tryInsert(t, row) {
+    const r = { ...row };
+    for (const g of GENERATED) delete r[g];
+    if (t === 'inventory_cost_ledger') delete r.id;
+    else r.id = nextId();
+    if ('idempotency_key' in r) r.idempotency_key = nextId();
+    if ('code' in r) r.code = `RLS-${nextId().slice(-4)}`;
+    if ('posting_purpose' in r) r.posting_purpose = `RLS-${nextId().slice(-4)}`;
+    if ('is_default' in r) r.is_default = false;
+    const cols = Object.keys(r);
+    await q(
+      `INSERT INTO ${t} (${cols.join(', ')})
+       SELECT ${cols.join(', ')} FROM jsonb_populate_record(NULL::${t}, $1)`,
+      [JSON.stringify(r)],
+    );
+  }
+
+  for (const [ctx, target, label] of [
+    [{ tenant: TENANT_A, company: CO_A1 }, CO_A2, 'company lain, tenant sama'],
+    [{ tenant: TENANT_A }, CO_B1, 'tenant lain dari konteks tenant'],
+  ]) {
+    await inTx(async () => {
+      const targetRows = await rowsFor(target);
+      await seedPosting(CO_A1);
+      await asApp(ctx);
+      for (const t of tables) {
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${t} WHERE company_id = $1`, [
+          target,
+        ]);
+        assert.equal(rows[0].n, 0, `${label}: ${t} terlihat`);
+      }
+      for (const t of tables) {
+        await q('SAVEPOINT w');
+        let rejected = null;
+        try {
+          await tryInsert(t, targetRows[t]);
+        } catch (err) {
+          rejected = err;
+        } finally {
+          await q('ROLLBACK TO SAVEPOINT w');
+        }
+        assert.ok(rejected, `${label}: INSERT ${t} DITERIMA`);
+        // RLS (42501), atau trigger BEFORE INSERT yang tidak dapat melihat baris induk
+        // di bawah RLS (23514) — keduanya menolak tanpa membocorkan data.
+        assert.ok(
+          ['42501', '23514'].includes(rejected.code),
+          `${label}: ${t} ditolak dengan ${rejected.code} (${rejected.message})`,
+        );
+      }
+    });
+  }
+  await inTx(async () => {
+    await asApp({ tenant: TENANT_A, company: CO_A1 });
     const { rows } = await q(`SELECT count(*)::int AS n FROM warehouses`);
     assert.ok(rows[0].n > 0, 'company A1 melihat gudangnya sendiri');
-    await rejectsSp(
-      () => insertWarehouse(nextId(), TENANT_A, CO_A2, 'C09-RLS'),
-      '42501',
-      'tulis gudang company lain',
-    );
-    // Trigger BEFORE INSERT berjalan sebelum WITH CHECK RLS dan tidak dapat melihat
-    // gudang tenant lain, jadi penolakannya 23514 (pesan generik, tanpa bocor data).
-    await rejectsSp(
-      () => insertReservation(CO_B1),
-      '23514',
-      'tulis reservasi tenant lain',
-      'inventory_reservation_warehouse',
-    );
   });
   await inTx(async () => {
     await asApp({});

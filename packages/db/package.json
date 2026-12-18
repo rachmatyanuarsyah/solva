@@ -33,7 +33,7 @@
     "test:scope-guard": "node --test tests/0003_module_scope_guard.test.mjs",
     "test:catalog": "node --test tests/0006_catalog_pricing.test.mjs",
     "test:with-check": "node --test tests/0008_r0_with_check_company.test.mjs",
-    "test:inventory": "node --test tests/0009_inventory_core.test.mjs",
+    "test:inventory": "node --test tests/0009_inventory_core.test.mjs tests/0009_backfill.test.mjs",
     "test:retention": "pnpm --filter @solva/shared build && node --import tsx --test tests/0004_outbox_retention.test.mjs",
     "clean": "rm -rf dist .turbo"
   },

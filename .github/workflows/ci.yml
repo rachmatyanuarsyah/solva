@@ -733,7 +733,7 @@ jobs:
 
       # R1a S3a: inventory inti (migration 0009). Di job wajib, bukan hanya
       # db-schema-gate, agar perubahan di luar packages/db tetap tertangkap.
-      - name: Gate inventory inti 0009 (S3a) — WAJIB 16/16
+      - name: Gate inventory inti 0009 (S3a) — WAJIB 19/19
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
         run: |
