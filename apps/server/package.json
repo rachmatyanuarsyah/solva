@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Server Solva: HTTP + tRPC (procedure menyusul R0-09/R0-13)",
+  "description": "Server Solva: HTTP + router tRPC (kontrak R0 03, R1a 02)",
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -12,14 +12,20 @@
     "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
     "dev": "tsc -p tsconfig.json && node --watch --env-file=../../.env dist/index.js",
     "start": "node --env-file=../../.env dist/index.js",
-    "clean": "rm -rf dist .test-dist .turbo"
+    "clean": "rm -rf dist .test-dist .turbo",
+    "test:integration": "node --test tests/integration/trpc.test.mjs"
   },
   "dependencies": {
     "@solva/db": "workspace:*",
-    "@solva/shared": "workspace:*"
+    "@solva/domain": "workspace:*",
+    "@solva/shared": "workspace:*",
+    "@trpc/server": "^11.36.17",
+    "pg": "^8.13.1",
+    "superjson": "^2.2.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
     "typescript": "^5.7.3"
   }
 }

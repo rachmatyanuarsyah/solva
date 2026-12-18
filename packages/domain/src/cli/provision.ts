@@ -39,7 +39,7 @@ async function main(): Promise<void> {
         const result = await seedRegistry(client);
         await client.query('COMMIT');
         process.stdout.write(
-          `Registry ter-seed: ${result.modules} modul, ${result.parameters} parameter\n`,
+          `Registry ter-seed: ${result.modules} modul, ${result.parameters} parameter, ${result.permissions} permission\n`,
         );
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});

@@ -28,6 +28,8 @@ import {
   seedRegistry,
   setModuleState,
   setParameter,
+  TENANT_ROLE_TEMPLATES,
+  scopeCovers,
   totpCodeAt,
   useRecoveryCode,
   verifyProvisionedTenant,
@@ -627,6 +629,59 @@ describe('R0-15 — provisioning idempotent', () => {
     } finally {
       client.release();
     }
+  });
+
+  it('P-01: 10 template role dengan set permission sama dengan matriks, dalam maxScope; replay idempoten', async () => {
+    const owner = await createUser(`p01-${randomUUID()}@example.com`, 'KataSandiBenar123!');
+    const slug = `p01-${randomUUID().slice(0, 8)}`;
+    const input = {
+      idempotencyKey: randomUUID(),
+      slug,
+      tenantName: 'P01',
+      planCode: 'R0_TEST',
+      company: { legalName: 'PT P01', displayName: 'P01' },
+      owner: { userId: owner },
+      storefront: { name: 'Toko P01', subdomain: slug },
+      correlationId: 'c',
+    };
+    const result = await provisionTenant(admin, input);
+    createdTenants.push(result.tenantId);
+
+    const grantsOf = async () => {
+      const { rows } = await admin.query(
+        `SELECT r.key, rp.permission_key, rp.scope
+           FROM roles r
+           LEFT JOIN role_permissions rp ON rp.tenant_id = r.tenant_id AND rp.role_id = r.id
+          WHERE r.tenant_id = $1`,
+        [result.tenantId],
+      );
+      const map = new Map();
+      for (const row of rows) {
+        const set = map.get(row.key) ?? new Set();
+        if (row.permission_key !== null) set.add(`${row.permission_key}@${row.scope}`);
+        map.set(row.key, set);
+      }
+      return map;
+    };
+
+    const actual = await grantsOf();
+    assert.equal(TENANT_ROLE_TEMPLATES.length, 10);
+    assert.equal(actual.size, TENANT_ROLE_TEMPLATES.length, 'role di luar matriks');
+    for (const template of TENANT_ROLE_TEMPLATES) {
+      const expected = new Set(template.permissions.map((p) => `${p.permissionKey}@${p.scope}`));
+      assert.deepEqual(actual.get(template.key), expected, `role ${template.key}`);
+      for (const p of template.permissions) {
+        assert.ok(
+          scopeCovers(template.maxScope, p.scope),
+          `${template.key}: ${p.permissionKey}@${p.scope} melebihi maxScope ${template.maxScope}`,
+        );
+      }
+    }
+
+    const replay = await provisionTenant(admin, input);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.tenantId, result.tenantId);
+    assert.deepEqual(await grantsOf(), actual);
   });
 
   it('DEF-05: nomor dokumen tidak pernah dipakai ulang', async () => {
