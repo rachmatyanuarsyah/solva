@@ -12,6 +12,8 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { SOLVA_RELEASE, SOLVA_VERSION } from '@solva/shared';
+import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
+import type { ServerDeps } from './trpc/context.js';
 
 export interface ApiConfig {
   readonly host: string;
@@ -56,9 +58,26 @@ function sendJson(response: ServerResponse, statusCode: number, body: unknown): 
   response.end(payload);
 }
 
-function handleRequest(request: IncomingMessage, response: ServerResponse): void {
+function createRequestHandler(
+  deps: ServerDeps | null,
+): (request: IncomingMessage, response: ServerResponse) => void {
+  const trpc = deps === null ? null : createTrpcHandler(deps);
+  return (request, response) => handleRequest(request, response, trpc);
+}
+
+function handleRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  trpc: ((req: IncomingMessage, res: ServerResponse) => void) | null,
+): void {
   const method = request.method ?? 'GET';
   const path = (request.url ?? '/').split('?')[0] ?? '/';
+
+  if (trpc !== null && path.startsWith('/trpc/')) {
+    // Gerbang metode/JSON/no-store ada di dalam handler tRPC (app.ts).
+    trpc(request, response);
+    return;
+  }
 
   if (method === 'GET' && (path === '/health' || path === '/healthz')) {
     const payload: HealthPayload = {
@@ -74,8 +93,15 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
   sendJson(response, 404, { error: 'NOT_FOUND', message: `Rute tidak ada: ${method} ${path}` });
 }
 
-export function createApiServer(config: ApiConfig = loadApiConfig()): Server {
-  const server = createServer(handleRequest);
+/**
+ * `deps` opsional: tanpa dependensi (mis. uji `/health`) server hanya melayani
+ * `/health`; dengan dependensi, `/trpc/*` dilayani router tRPC.
+ */
+export function createApiServer(
+  config: ApiConfig = loadApiConfig(),
+  deps: ServerDeps | null = null,
+): Server {
+  const server = createServer(createRequestHandler(deps));
 
   // Tanpa handler ini, `EADDRINUSE` (dan kegagalan listen lain) muncul sebagai
   // stack mentah yang tidak bisa dibaca operator.
@@ -113,7 +139,7 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   const config = loadApiConfig();
-  const server = createApiServer(config);
+  const server = createApiServer(config, loadServerDeps());
   announceListening(server, config);
 
   const shutdown = (signal: string): void => {
