@@ -48,3 +48,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-042 | [Keputusan DEF-01 (kriteria provisioning R0), DEF-04 (scope modul), DEF-09 (kode error MFA) dan DEF-12 (retensi tabel event)](0042-keputusan-def-01-def-04-def-09-dan-def-12.md) | Diterima (2026-12-15) — berlaku setelah PR di-merge |
 | ADR-043 | [Agen AI boleh merge area kritis dengan CI hijau dan review agen independen](0043-agen-boleh-merge-area-kritis-dengan-review-independen.md) | Diterima (2026-12-17) |
 | ADR-044 | [Resolver auth `SECURITY DEFINER` dan penyimpanan secret TOTP](0044-resolver-auth-security-definer-dan-penyimpanan-secret-totp.md) | Diterima (2026-12-18) — wajib approval pemilik di PR (ADR-0043) |
+| ADR-045 | [Throttle login per IP dan password ulang untuk enrolment MFA pertama](0045-throttle-login-per-ip-dan-reauth-enrolment-mfa-pertama.md) | Diterima (2026-12-18) |

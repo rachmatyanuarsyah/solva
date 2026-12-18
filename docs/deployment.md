@@ -41,6 +41,7 @@ flowchart LR
   U --> SP
 ```
 
+- Server menentukan alamat klien dari `X-Forwarded-For` hanya untuk request dari proxy tepercaya (ADR-0045). Production **wajib** mengisi `TRUSTED_PROXY_CIDRS` dengan alamat Caddy di jaringan Docker (satu IP tetap); server menolak start bila kosong.
 - Seluruh state persisten berada di Managed PostgreSQL dan Spaces. Droplet aplikasi stateless sehingga dapat dibangun ulang dari CI.
 - Redis menyimpan cache dan antrean BullMQ. Kehilangan Redis tidak menghilangkan pekerjaan karena outbox di PostgreSQL adalah sumbernya; relay outbox mengantrekan ulang event yang belum diproses.
 

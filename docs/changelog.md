@@ -93,3 +93,10 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | Login STAFF dan pembacaan session dari cookie memakai dua fungsi database khusus read-only `SECURITY DEFINER` (`auth_resolve_staff_memberships`, `auth_find_session`), pola sama dengan resolver domain ADR-0034 | ADR-0044, migration `0007` |
 | Secret TOTP disimpan di tabel baru `user_mfa_totp_secrets`, terenkripsi AES-256-GCM dengan kunci `MFA_SECRET_KEY` di server (menutup DEF-41) | ADR-0044 |
+
+### A.9 Throttle login per IP dan re-auth enrolment MFA (2026-12-18)
+
+| Keputusan | Bagian |
+|---|---|
+| Throttle login & faktor kedua per alamat klien (100 / 5 menit; production gagal start tanpa daftar proxy), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya (`platform.trusted_proxy_cidrs`) | ADR-0045, parameters.md |
+| Enrolment MFA pertama wajib password ulang (`currentPassword`) | ADR-0045, kontrak R0 `03` §5.3 |

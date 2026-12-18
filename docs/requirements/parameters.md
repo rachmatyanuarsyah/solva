@@ -9,6 +9,7 @@ Hanya parameter berikut yang dapat dikonfigurasi. Field entitas (mis. `pricing_r
 |---|---|---|---|---|---|
 | `tenant.offboarding_export_days` | Tenant | 30 | 7–180 | R1b | 3.1.1.4 |
 | `platform.worker_concurrency_per_tenant` | Platform | 5 | 1–50 | R1b | 7.6 |
+| `platform.trusted_proxy_cidrs` | Platform | Kosong (tidak ada proxy dipercaya) | Daftar IP/CIDR IPv4/IPv6 dipisah koma, `/0` ditolak; diset lewat env `TRUSTED_PROXY_CIDRS`; production wajib berisi alamat Caddy (server menolak start bila kosong) | R1a | ADR-0045 |
 | `checkout.guest.enabled` | Storefront | `true` | Boolean | R1a | 3.1.3.4 |
 | `checkout.guest.max_unpaid_orders` | Storefront | 2 | 1–10 | R1a | 3.1.3.4 |
 | `checkout.guest.max_unpaid_orders_per_ip` | Storefront | 5 | 0–50 (0 = tanpa batas) | R1a | 3.1.3.4 |
