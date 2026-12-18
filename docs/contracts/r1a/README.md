@@ -1,6 +1,6 @@
 # R1a Technical Contract Pack
 
-> Kontrak R1a-01 · Pemilik: Principal Architect · Status: **DRAFT — slice 1 (Katalog & UOM + Pricing)**
+> Kontrak R1a-01 · Pemilik: Principal Architect · Status: **slice 1 (Katalog & UOM + Pricing) selesai di `main`; slice 2+ belum**
 > Turunan dari [requirements 3.1.4](../../requirements/04-katalog-uom.md), [3.1.5](../../requirements/05-pricing.md), [architecture 7.4/7.7](../../architecture.md), [data-model 9](../../data-model.md), [api 10](../../api.md). Bukan implementasi.
 
 R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md) 17.2), bukan semua modul paralel. Pack ini diisi per slice; satu slice tidak boleh masuk implementasi sebelum berkas kontraknya ada di sini.
@@ -26,9 +26,38 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 
 | Slice 1 | PR | Isi |
 |---|---|---|
-| R1a-02 | migration `0006_catalog_pricing.sql` | Schema + 13 uji database (AT-CAT-01…06, AT-PRC-01…03) |
-| R1a-03 | #78 (domain), #83 (router tRPC) | Application service katalog/pricing; procedure tRPC lewat HTTP (RTR-01…13) |
-| R1a-04 | PR layar #76 | Layar SCR-016 (katalog & SKU), SCR-017 (price list & cek harga); `search` di `catalog.product.list` |
+| R1a-01 | #71, #79 | Kontrak slice 1 (berkas `00`–`03` pack ini) + klarifikasi pricing, DEC-R1A-01/02 |
+| R1a-02 | #72 | Migration `0006_catalog_pricing.sql` + 13 uji database (AT-CAT-01…06, AT-PRC-01…03) |
+| R1a-03 | #78 (domain), #83 → #86 (router tRPC) | Application service katalog/pricing (22 uji integrasi); procedure tRPC lewat HTTP (RTR-01…16) |
+| R1a-04 | #85 → #87 | Layar SCR-016 (katalog & SKU), SCR-017 (price list & cek harga); `search` di `catalog.product.list` |
+
+#83 dan #85 di-merge ke branch base PR bertumpuk, lalu dibawa ke `main` lewat #86 dan #87.
+
+## Status progres (per 2026-12-18)
+
+**S1 Katalog & UOM, price list, resolusi harga — implementasi selesai di `main`.** Kontrak, migration, domain, router tRPC, dan layar sudah masuk; CI hijau. Uji UI ujung ke ujung (owner dan auditor read-only) dijalankan manual dengan data sintetis, belum otomatis di CI.
+
+Pekerjaan pendukung yang masuk bersama S1:
+
+| PR | Isi | Rujukan |
+|---|---|---|
+| #70 | Agen boleh merge area kritis dengan review independen | ADR-0043, changelog A.7 |
+| #81 | Resolver login/session `SECURITY DEFINER`, secret TOTP terenkripsi, anti-replay, penguncian MFA, enrolment ulang tertunda | ADR-0044, changelog A.8 |
+| #82 | Provisioning: 10 role template dari matriks + `role_permissions`; seed katalog permission (sebelumnya Owner tanpa permission) | kontrak R0 `05` (P-01) |
+| #88, #89 | Throttle login per alamat klien (100 / 5 menit, `TRUSTED_PROXY_CIDRS`), password ulang untuk enrolment MFA pertama | ADR-0045, changelog A.9 |
+
+Masih terbuka untuk S1:
+
+| Issue | Isi |
+|---|---|
+| #80 | `decision-needed` — harga promo berbatas waktu pada price list ACTIVE (DEC-R1A-01; default saat ini: ditolak) |
+| #77 | DEF-R1A-08 — perketat `WITH CHECK` RLS tabel R0 agar membatasi company |
+
+Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
+
+**Berikutnya:** S2 (storefront SSR) dan S3 (inventory dasar) bergantung pada S1; S6 (akuntansi dasar) hanya bergantung pada R0. Ketiganya dapat dimulai; kontraknya belum ditulis ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
+
+**Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 
 ## Aturan repo yang dipatuhi
 
