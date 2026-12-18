@@ -60,6 +60,11 @@ const MESSAGES: Readonly<Record<string, string>> = {
 export function mapInventoryError(error: unknown, correlationId: string): never {
   if (error instanceof AppError) throw error;
   const pg = error as { code?: string; constraint?: string };
+  // Migration 0010: reversal kedua atas posting asal yang sama (lapis kedua
+  // setelah advisory lock di engine).
+  if (pg.code === '23505' && pg.constraint === 'inventory_postings_reversal_uq') {
+    throw new AppError('REVERSAL_NOT_ALLOWED', 'Posting ini sudah direversal', correlationId);
+  }
   if (pg.code === '23514' && pg.constraint !== undefined) {
     const code = CONSTRAINT_CODES[pg.constraint];
     if (code !== undefined) throw new AppError(code, MESSAGES[code] ?? '', correlationId);

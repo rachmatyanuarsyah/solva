@@ -19,9 +19,11 @@
  *   AT-SKU-01  track_inventory/base_uom_id SKU bermovement tidak dapat diubah.
  *   AT-MOV-01  Satu posting: SKU sama di dua lokasi, arah sama, diterima (DEF-R1A-16).
  *   AT-POST-08 Commit posting tanpa gl link ditolak (inventory_posting_gl_required).
+ *   AT-POST-09 Satu posting asal hanya punya satu reversal (migration 0010,
+ *              inventory_postings_reversal_uq).
  *   AT-INV-RLS RLS: tenant/company lain tidak terlihat dan tidak dapat ditulis.
  *
- * Prasyarat: bootstrap-roles + migration 0001…0009.
+ * Prasyarat: bootstrap-roles + migration 0001…0010.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
  *     node --test tests/0009_inventory_core.test.mjs
  *
@@ -926,6 +928,32 @@ test('AT-POST-08: commit posting tanpa gl link ditolak', async () => {
     [ACTOR],
   );
   assert.equal(rows[0].n, 0, 'tidak ada movement yang tertinggal');
+});
+
+test('AT-POST-09: satu posting asal hanya punya satu reversal (0010)', async () => {
+  await inTx(async () => {
+    const { postingId } = await seedPosting(CO_A1);
+    const reversal = (rid) =>
+      q(
+        `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
+           idempotency_key, request_hash, occurred_at, document_date, effective_period_id, created_by,
+           correlation_id, reversal_of_posting_id)
+         VALUES ($1::uuid, $2, $3, 'REVERSAL', 'TEST', $1::uuid, $1::text, repeat('b', 64), now(),
+                 current_date, $4, $5, $1::uuid, $6)`,
+        [rid, TENANT_A, CO_A1, id(999), ACTOR, postingId],
+      );
+    await reversal(nextId());
+    await rejectsSp(
+      () => reversal(nextId()),
+      '23505',
+      'reversal kedua atas posting yang sama',
+      'inventory_postings_reversal_uq',
+    );
+    const { rows } = await q(
+      `SELECT indexdef FROM pg_indexes WHERE indexname = 'inventory_postings_reversal_uq'`,
+    );
+    assert.match(rows[0].indexdef, /WHERE \(reversal_of_posting_id IS NOT NULL\)/);
+  });
 });
 
 test('AT-INV-RLS: tenant/company lain tidak terlihat dan tidak dapat ditulis', async () => {
