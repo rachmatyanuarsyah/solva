@@ -8,7 +8,8 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 |---|---|---|---|---|---|
 | S1 | Katalog & UOM, price list, resolusi harga | FR-034–FR-036, FR-038, FR-040, FR-041 | R0 | `01`, `02` (pack ini) | **Selesai** (#71–#89, lihat [README](README.md#status-progres-per-2026-12-18)) |
 | S2 | Storefront SSR + resolver + cache, pencarian FTS, akun customer & guest | FR-021–FR-025, FR-030 (sebagian), FR-129–FR-133 | S1 | belum | belum |
-| S3 | Inventory dasar: warehouse, movement, balance, reservasi, adjustment, opname | FR-088–FR-092, FR-096 | S1 | belum | belum |
+| S3a | Inventory inti: gudang + lokasi, `IN_TRANSIT` per company, ledger + proyeksi, mesin posting (port jurnal menolak sampai S6), layanan reservasi, layar baca stok | FR-088, FR-089, FR-090 (layanan), FR-096 | S1 | `04`, `05` | belum |
+| S3b | Adjustment dan stock opname dengan jurnal P-12/P-13 dan periode efektif | FR-091, FR-092 | S3a, S6 | `04`, `05` (dirinci ulang setelah S6) | belum |
 | S4 | Cart, checkout, order `PLACED`, batas guest, snapshot harga (FR-042) | FR-026–FR-029, FR-042, FR-058, FR-063 | S2, S3 | belum | belum |
 | S5 | Pembayaran transfer manual, bukti, receipt, SLA, expiry, late payment, notifikasi email | FR-059–FR-062, FR-065–FR-070, FR-125–FR-127 | S4 | belum | belum |
 | S6 | Akuntansi dasar: COA, mapping, jurnal sistem/manual, control account, GL/TB | FR-110–FR-114, FR-116, FR-119 | R0 | belum | belum |
@@ -18,6 +19,6 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S10 | Saldo awal, rekonsiliasi R-01–R-09/R-11, export data, audit log tenant | FR-008, FR-009, FR-094, FR-121–FR-124 | S3, S6, S7 | belum | belum |
 | S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4, S5 | belum | belum |
 
-Catatan: S6 tidak bergantung pada S2–S5 dan boleh dikerjakan setelah S3 bila kapasitas memungkinkan, tetap satu slice aktif pada satu waktu untuk area posting (17.6 butir 3).
+Catatan: urutan kerja yang diputuskan pemilik produk 2026-12-18 (DEC-R1A-03): **S3a → S6 → S3b**, karena posting inventory wajib menulis jurnal dalam transaksi yang sama (3.1.12.4). Tetap satu slice aktif pada satu waktu untuk area posting (17.6 butir 3). Slice yang menyebut "S3" sebagai dependensi bergantung pada S3a, kecuali S7 dan S10 yang juga butuh S3b.
 
 Go-live R1a memerlukan seluruh kriteria [K] R1a (roadmap 17.3) dan pengesahan internal Owner (3.1.15.11).

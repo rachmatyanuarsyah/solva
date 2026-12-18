@@ -106,3 +106,9 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | DEC-R1A-01 opsi A (#80): harga berbatas waktu boleh ditambahkan ke price list `ACTIVE`; setelah batasnya, harga yang berlaku sebelumnya otomatis berlaku lagi lewat item lanjutan yang disisipkan sistem. Promo tetap boleh dibuat sebagai list `DRAFT` terpisah | kontrak R1a `02` §2.2, §7; `01` INV-P2 |
+
+### A.11 Urutan slice inventory dan akuntansi (2026-12-18)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-03: slice S3 dipecah menjadi S3a (gudang, ledger, proyeksi, mesin posting, reservasi, layar baca) dan S3b (adjustment, stock opname dengan jurnal). Urutan kerja S3a → S6 → S3b, karena posting inventory wajib menulis jurnal dan periode efektif dalam transaksi yang sama (3.1.12.4) | kontrak R1a `00`, `04` §0, `05` |

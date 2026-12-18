@@ -12,7 +12,9 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 0 | [`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md) | Urutan slice R1a, FR per slice, dependensi, ID issue | DRAFT |
 | 1 | [`01-erd-katalog-pricing.md`](01-erd-katalog-pricing.md) | ERD fisik slice 1: 12 tabel, FK komposit, RLS, invariant, keputusan desain | DRAFT |
 | 2 | [`02-kontrak-trpc-katalog-pricing.md`](02-kontrak-trpc-katalog-pricing.md) | Procedure, algoritme resolusi harga, event, permission, error | DRAFT |
-| 3 | [`03-doc-defects-r1a.md`](03-doc-defects-r1a.md) | Celah dokumen yang ditemukan saat menyusun slice 1, dengan keputusan default | DRAFT |
+| 3 | [`03-doc-defects-r1a.md`](03-doc-defects-r1a.md) | Celah dokumen yang ditemukan saat menyusun slice, dengan keputusan default | DRAFT |
+| 4 | [`04-erd-inventory.md`](04-erd-inventory.md) | ERD fisik slice 3 (S3a/S3b): gudang, ledger, proyeksi, reservasi, adjustment, opname, mesin posting | DRAFT |
+| 5 | [`05-kontrak-trpc-inventory.md`](05-kontrak-trpc-inventory.md) | Procedure, layanan internal, event, error, layar, acceptance slice 3 | DRAFT |
 
 ## Yang dikunci slice 1
 
