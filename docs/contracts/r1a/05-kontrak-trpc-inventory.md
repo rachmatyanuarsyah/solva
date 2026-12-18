@@ -88,6 +88,7 @@ Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tid
 | `sku_inventory_fields_locked` | `INVALID_STATE_TRANSITION` |
 | `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved`, `inventory_posting_gl_required`, `inventory_projection_key_immutable`, `inventory_movements_sign_ck`, `*_r1a_null_ck` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
 | Unique idempotency `inventory_postings` | Ditangani mesin (replay), tidak pernah ke klien |
+| `inventory_postings_reversal_uq` (`23505`, migration `0010`) | `REVERSAL_NOT_ALLOWED` (posting asal sudah dibalik; DEF-R1A-24) |
 
 Trigger memakai `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = '<nama>'` sehingga pemetaan di atas dapat membaca `err.constraint`.
 
