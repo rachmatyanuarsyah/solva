@@ -45,8 +45,9 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   // password bisa memutar challenge untuk menebak TOTP tanpa batas.
   'auth.mfa.user': { maxAttempts: 10, windowSeconds: 900 },
   // ADR-0045: satu alamat tidak boleh menyemprot banyak akun. Longgar karena
-  // satu kantor di belakang NAT berbagi bucket ini.
-  'auth.ip': { maxAttempts: 30, windowSeconds: 300 },
+  // satu kantor di belakang NAT berbagi bucket ini, dan login ber-MFA memakai
+  // dua panggilan (login + verify); semua panggilan dihitung.
+  'auth.ip': { maxAttempts: 100, windowSeconds: 300 },
 };
 
 export interface RateLimitDecision {

@@ -494,12 +494,6 @@ export async function enrollMfa(
   const plaintextCodes: string[] = [];
   const hashes: string[] = [];
 
-  for (let i = 0; i < RECOVERY_CODE_COUNT; i += 1) {
-    const code = randomBytes(10).toString('hex').toUpperCase();
-    plaintextCodes.push(code);
-    hashes.push(await argonHash(code, ARGON2_OPTIONS));
-  }
-
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
@@ -527,15 +521,21 @@ export async function enrollMfa(
         `SELECT password_hash FROM user_credentials WHERE user_id = $1`,
         [input.userId],
       );
+      // Argon2 selalu dijalankan (juga tanpa baris kredensial) supaya waktu sama.
       const hash = cred[0]?.password_hash ?? (await dummyHash());
-      const ok =
-        input.currentPassword !== undefined &&
-        cred[0] !== undefined &&
-        (await argonVerify(hash, input.currentPassword).catch(() => false));
+      const verified = await argonVerify(hash, input.currentPassword ?? '').catch(() => false);
+      const ok = input.currentPassword !== undefined && cred[0] !== undefined && verified;
       if (!ok) {
         await client.query('ROLLBACK');
         throw unauthorized(input.correlationId);
       }
+    }
+    // Hash recovery code (10× Argon2) baru dibuat SETELAH rate limit dan
+    // pemeriksaan password/kode: permintaan yang ditolak tidak membakar CPU.
+    for (let i = 0; i < RECOVERY_CODE_COUNT; i += 1) {
+      const code = randomBytes(10).toString('hex').toUpperCase();
+      plaintextCodes.push(code);
+      hashes.push(await argonHash(code, ARGON2_OPTIONS));
     }
     await storePendingEnrollment(client, deps.mfaSecretKey, input.userId, secret, hashes);
     await client.query('COMMIT');

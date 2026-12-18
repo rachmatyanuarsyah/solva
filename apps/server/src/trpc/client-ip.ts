@@ -34,7 +34,11 @@ export function parseTrustedProxies(raw: string | undefined): TrustedProxies {
     .split(',')
     .map((e) => e.trim())
     .filter((e) => e !== '')) {
-    const [addr = '', prefix] = entry.split('/');
+    const parts = entry.split('/');
+    if (parts.length > 2) throw new Error(`TRUSTED_PROXY_CIDRS: entri tidak sah "${entry}"`);
+    // Entri `::ffff:a.b.c.d` dinormalkan sama seperti alamat socket, supaya cocok.
+    const addr = normalize(parts[0] ?? '');
+    const prefix = parts[1];
     const family = isIP(addr);
     if (family === 0) throw new Error(`TRUSTED_PROXY_CIDRS: alamat tidak sah "${entry}"`);
     const type = family === 4 ? 'ipv4' : 'ipv6';
@@ -42,7 +46,8 @@ export function parseTrustedProxies(raw: string | undefined): TrustedProxies {
       list.addAddress(addr, type);
     } else {
       const bits = Number(prefix);
-      if (!/^\d+$/.test(prefix) || bits > (family === 4 ? 32 : 128)) {
+      // `/0` = mempercayai semua klien: setiap klien dapat memilih bucket-nya sendiri.
+      if (!/^\d+$/.test(prefix) || bits === 0 || bits > (family === 4 ? 32 : 128)) {
         throw new Error(`TRUSTED_PROXY_CIDRS: prefix tidak sah "${entry}"`);
       }
       list.addSubnet(addr, bits, type);

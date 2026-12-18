@@ -26,10 +26,11 @@
  *           tenantProcedure tetap jalan (T-03).
  *   RTR-13  Error tak terduga (database tak terjangkau) → 500 INTERNAL_ERROR
  *           tanpa detail teknis di badan respons.
- *   RTR-14  Throttle per IP tanpa proxy tepercaya: percobaan ke-31 → 429,
- *           `X-Forwarded-For` palsu tidak membuka bucket baru (ADR-0045).
+ *   RTR-14  Throttle per IP tanpa proxy tepercaya: panggilan ke-101 → 429 untuk
+ *           login, verify, dan recovery code; XFF palsu tidak membuka bucket.
  *   RTR-15  Dengan proxy tepercaya: bucket per entri paling kanan; entri kiri
- *           (ditulis klien) tidak dipercaya; konfigurasi CIDR rusak gagal start.
+ *           tidak dipercaya; CIDR rusak / `/0` / production tanpa daftar gagal start.
+ *   RTR-16  `clientAddress` — tabel kasus (IPv6, mapped, berantai, header rusak).
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -46,6 +47,7 @@ import {
 } from '@solva/domain';
 import { createApiServer } from '../../dist/index.js';
 import { loadServerDeps } from '../../dist/trpc/app.js';
+import { clientAddress, parseTrustedProxies } from '../../dist/trpc/client-ip.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
@@ -99,7 +101,8 @@ let ipSeq = 0;
 function client() {
   let cookie = null;
   ipSeq += 1;
-  const forwardedFor = `198.51.100.${String(ipSeq % 250)}, 203.0.113.${String(ipSeq % 250)}`;
+  // Unik per klien (tanpa modulo); entri kanan = alamat klien yang dipakai bucket.
+  const forwardedFor = `198.51.100.7, 10.${String(Math.floor(ipSeq / 250))}.${String(ipSeq % 250)}.1`;
   return {
     get cookie() {
       return cookie;
@@ -421,21 +424,6 @@ describe('Router tRPC', () => {
       await brokenDeps.authDeps.authPool.end();
     }
   });
-  async function spray(url, times, xffFor) {
-    const statuses = [];
-    for (let i = 0; i < times; i += 1) {
-      const res = await fetch(`${url}/trpc/auth.login`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-forwarded-for': xffFor(i) },
-        body: JSON.stringify({
-          json: { email: `spray-${randomUUID()}@example.com`, password: 'salah-salah' },
-        }),
-      });
-      statuses.push(res.status);
-    }
-    return statuses;
-  }
-
   async function withServer(env, fn) {
     const d = loadServerDeps({
       APP_DATABASE_URL: APP_URL,
@@ -454,30 +442,130 @@ describe('Router tRPC', () => {
     }
   }
 
-  it('RTR-14: tanpa proxy tepercaya, percobaan ke-31 dari satu alamat → 429 walau XFF dipalsukan', async () => {
+  async function sprayPath(url, path, times, xff, body) {
+    const statuses = [];
+    for (let i = 0; i < times; i += 1) {
+      const res = await fetch(`${url}/trpc/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': xff(i) },
+        body: JSON.stringify({ json: body(i) }),
+      });
+      statuses.push(res.status);
+    }
+    return statuses;
+  }
+  const loginBody = () => ({ email: `spray-${randomUUID()}@example.com`, password: 'salah-salah' });
+
+  it('RTR-14: tanpa proxy tepercaya, panggilan ke-101 dari satu alamat → 429 walau XFF dipalsukan; berlaku juga untuk verify & recovery code', async () => {
     await withServer({}, async (url) => {
-      const statuses = await spray(url, 31, (i) => `10.9.9.${String(i)}`);
-      assert.deepEqual(statuses.slice(0, 30), Array(30).fill(401));
-      assert.equal(statuses[30], 429);
+      const statuses = await sprayPath(
+        url,
+        'auth.login',
+        101,
+        (i) => `10.9.9.${String(i % 250)}`,
+        loginBody,
+      );
+      assert.deepEqual(statuses.slice(0, 100), Array(100).fill(401));
+      assert.equal(statuses[100], 429);
     });
+    for (const [path, body] of [
+      ['auth.mfa.verify', () => ({ challengeToken: randomUUID(), totpCode: '000000' })],
+      ['auth.mfa.useRecoveryCode', () => ({ challengeToken: randomUUID(), recoveryCode: 'X' })],
+    ]) {
+      await withServer({}, async (url) => {
+        const statuses = await sprayPath(url, path, 101, () => '10.0.0.1', body);
+        assert.deepEqual(statuses.slice(0, 100), Array(100).fill(401), path);
+        assert.equal(statuses[100], 429, path);
+      });
+    }
   });
 
-  it('RTR-15: proxy tepercaya — bucket per entri paling kanan, entri kiri tidak dipercaya', async () => {
+  it('RTR-15: proxy tepercaya — bucket per entri paling kanan, entri kiri tidak dipercaya; konfigurasi dijaga', async () => {
     await withServer({ TRUSTED_PROXY_CIDRS: '127.0.0.1/32' }, async (url) => {
       // Klien mengganti entri kiri tiap kali; entri kanan (dari proxy) tetap.
-      const same = await spray(url, 31, (i) => `10.0.0.${String(i)}, 192.0.2.10`);
-      assert.equal(same[30], 429, 'entri kiri palsu tidak boleh membuka bucket baru');
+      const same = await sprayPath(
+        url,
+        'auth.login',
+        101,
+        (i) => `10.0.${String(i % 250)}.1, 192.0.2.10`,
+        loginBody,
+      );
+      assert.equal(same[100], 429, 'entri kiri palsu tidak boleh membuka bucket baru');
       // Alamat klien lain (entri kanan berbeda) punya bucket sendiri.
-      const other = await spray(url, 1, () => '192.0.2.11');
+      const other = await sprayPath(url, 'auth.login', 1, () => '192.0.2.11', loginBody);
       assert.equal(other[0], 401);
     });
+    for (const bad of ['10.0.0.0/99', '10.0.0.0/0', '::/0', '10.0.0.0/8/33', 'bukan-ip']) {
+      assert.throws(
+        () => loadServerDeps({ TRUSTED_PROXY_CIDRS: bad, NODE_ENV: 'test' }),
+        /TRUSTED_PROXY_CIDRS/,
+        bad,
+      );
+    }
     assert.throws(
-      () => loadServerDeps({ TRUSTED_PROXY_CIDRS: '10.0.0.0/99', NODE_ENV: 'test' }),
-      /prefix tidak sah/,
+      () =>
+        loadServerDeps({
+          APP_DATABASE_URL: APP_URL,
+          AUTH_DATABASE_URL: AUTH_URL,
+          NODE_ENV: 'production',
+        }),
+      /TRUSTED_PROXY_CIDRS wajib/,
     );
-    assert.throws(
-      () => loadServerDeps({ TRUSTED_PROXY_CIDRS: 'bukan-ip', NODE_ENV: 'test' }),
-      /alamat tidak sah/,
-    );
+  });
+
+  it('RTR-16: clientAddress — tabel kasus IPv4/IPv6/mapped/header rusak', () => {
+    const req = (remoteAddress, xff) => ({
+      socket: { remoteAddress },
+      headers: xff === undefined ? {} : { 'x-forwarded-for': xff },
+    });
+    const trusted = parseTrustedProxies('172.18.0.10, ::ffff:172.18.0.11, fd00::1/128');
+    const none = parseTrustedProxies('');
+    const cases = [
+      [none, req('203.0.113.5', '1.1.1.1'), '203.0.113.5', 'tanpa daftar: XFF diabaikan'],
+      [none, req('::ffff:203.0.113.5'), '203.0.113.5', 'socket mapped dinormalkan'],
+      [trusted, req('172.18.0.10', '1.1.1.1, 198.51.100.9'), '198.51.100.9', 'entri paling kanan'],
+      [
+        trusted,
+        req('::ffff:172.18.0.10', '198.51.100.9'),
+        '198.51.100.9',
+        'socket mapped ke proxy',
+      ],
+      [
+        trusted,
+        req('172.18.0.11', '198.51.100.9'),
+        '198.51.100.9',
+        'entri daftar mapped dinormalkan',
+      ],
+      [
+        trusted,
+        req('172.18.0.10', '198.51.100.9, 172.18.0.11'),
+        '198.51.100.9',
+        'proxy berantai dilewati',
+      ],
+      [trusted, req('fd00::1', '2001:db8::5'), '2001:db8::5', 'IPv6'],
+      [trusted, req('172.18.0.10', ''), '172.18.0.10', 'XFF kosong → socket'],
+      [
+        trusted,
+        req('172.18.0.10', '198.51.100.9, sampah'),
+        '172.18.0.10',
+        'entri kanan rusak → socket',
+      ],
+      [trusted, req('172.18.0.10', '198.51.100.9:443'), '172.18.0.10', 'port di XFF → socket'],
+      [
+        trusted,
+        req('172.18.0.10', ['1.1.1.1', '198.51.100.9']),
+        '198.51.100.9',
+        'beberapa baris header',
+      ],
+      [
+        trusted,
+        req('203.0.113.5', '198.51.100.9'),
+        '203.0.113.5',
+        'socket bukan proxy: XFF diabaikan',
+      ],
+    ];
+    for (const [list, r, expected, label] of cases) {
+      assert.equal(clientAddress(r, list), expected, label);
+    }
   });
 });
