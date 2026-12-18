@@ -31,6 +31,8 @@
  *   RTR-15  Dengan proxy tepercaya: bucket per entri paling kanan; entri kiri
  *           tidak dipercaya; CIDR rusak / `/0` / production tanpa daftar gagal start.
  *   RTR-16  `clientAddress` — tabel kasus (IPv6, mapped, berantai, header rusak).
+ *   RTR-17  Inventory baca lewat router: gudang hasil provisioning (IN_TRANSIT + MAIN),
+ *           lokasi, saldo kosong; gudang tenant lain → 404 (AT-WH-07).
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -382,6 +384,42 @@ describe('Router tRPC', () => {
       idempotencyKey: randomUUID(),
     });
     assert.equal(act.status, 404);
+  });
+
+  it('RTR-17: inventory baca lewat router; gudang tenant lain → 404', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const whs = await ownA.call('inventory.warehouse.list', {});
+    assert.equal(whs.status, 200, JSON.stringify(whs.error));
+    assert.deepEqual(whs.data.map((w) => w.type).sort(), ['IN_TRANSIT', 'PHYSICAL']);
+    const main = whs.data.find((w) => w.type === 'PHYSICAL');
+    assert.equal(main.isDefault, true);
+    const locs = await ownA.call('inventory.location.list', { warehouseId: main.id });
+    assert.equal(locs.status, 200, JSON.stringify(locs.error));
+    assert.equal(locs.data.length, 1);
+    const bal = await ownA.call('inventory.balance.list', {});
+    assert.equal(bal.status, 200, JSON.stringify(bal.error));
+    assert.deepEqual(bal.data, { items: [], nextCursor: null });
+
+    const cb = client();
+    await cb.call('auth.login', { email: b.email, password: PASSWORD });
+    const theirs = (await cb.call('inventory.warehouse.list', {})).data.find(
+      (w) => w.type === 'PHYSICAL',
+    );
+    const foreign = await ownA.call('inventory.getBalance', {
+      warehouseId: theirs.id,
+      skuId: randomUUID(),
+    });
+    assert.equal(foreign.status, 404);
+    assert.equal(foreign.error.code, 'NOT_FOUND');
+    const cost = await ownA.call('inventoryCosting.getBalance', {
+      warehouseId: main.id,
+      skuId: randomUUID(),
+    });
+    assert.equal(cost.status, 404, JSON.stringify(cost.error));
+    const bad = await ownA.call('inventory.movement.list', { limit: 500 });
+    assert.equal(bad.status, 422);
+    assert.equal(bad.error.code, 'VALIDATION_FAILED');
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

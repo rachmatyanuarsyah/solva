@@ -33,4 +33,5 @@ export type {
 } from './inventory/posting.js';
 export * from './inventory/reservations.js';
 export * from './inventory/unit.js';
+export * from './inventory/read.js';
 export * from './inventory/warehouses-provision.js';

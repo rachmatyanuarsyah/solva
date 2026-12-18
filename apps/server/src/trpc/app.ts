@@ -25,12 +25,15 @@ import { correlationIdFrom, router } from './trpc.js';
 import { authRouter, contextRouter } from './routers/auth.js';
 import { parseTrustedProxies } from './client-ip.js';
 import { catalogRouter, pricingRouter } from './routers/catalog.js';
+import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js';
 
 export const appRouter = router({
   auth: authRouter,
   context: contextRouter,
   catalog: catalogRouter,
   pricing: pricingRouter,
+  inventory: inventoryRouter,
+  inventoryCosting: inventoryCostingRouter,
 });
 
 export type AppRouter = typeof appRouter;
