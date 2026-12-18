@@ -23,8 +23,11 @@ allow = ∃ assignment aktif
         WHERE assignment.role_id → role_permissions.permission_key = P
           AND role_permissions.scope ⊇ requested_scope
           AND assignment.scope mencakup resource
+          AND role_permissions.scope mencakup resource
           AND (requested_scope ≠ OWN_RECORD OR resource.owner = actor)
 ```
+
+**Scope efektif = yang lebih sempit** dari `role_permissions.scope` dan `assignment.scope` (keputusan pemilik produk #102, 2026-12-18). Grant ber-scope `BRANCH`/`WAREHOUSE` yang di-assign dengan scope `COMPANY`/`TENANT` tidak menunjuk cabang/gudang tertentu, sehingga **tidak memberi akses** apa pun pada resource ber-cabang/ber-gudang (gagal tertutup); akses itu hanya lewat assignment `BRANCH`/`WAREHOUSE`. Saat fitur assign role dibuat, assignment dengan `scope_type` lebih luas dari batas scope role (mis. Warehouse Operator di-assign `COMPANY`) **ditolak** `VALIDATION_FAILED`, supaya kombinasi ambigu tidak terbentuk.
 
 `⊇` berarti urutan kekuatan: `TENANT ⊇ COMPANY ⊇ BRANCH ⊇ WAREHOUSE`, dan `OWN_RECORD` adalah pembatas ortogonal yang bisa dipasang di atas `COMPANY`/`BRANCH`/`WAREHOUSE`.
 
@@ -359,7 +362,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 3. **`inventory.projection.rebuild` hanya Owner.** Default 10.6 menyebut "default hanya Owner"; matriks ini mengunci default itu.
 4. **Tenant Administrator tidak punya permission posting apa pun.** Ia mengelola akses, bukan uang. Bila satu orang harus melakukan keduanya, ia diberi dua role — dan itu terlihat di audit.
 5. **Read-only Auditor tidak punya satu pun permission tulis**, termasuk `export.create`. Auditor membaca; export adalah tindakan yang memindahkan data keluar.
-6. **Warehouse Operator dibatasi `WAREHOUSE`**, bukan `COMPANY`. Ia hanya melihat stok dan order di gudangnya.
+6. **Warehouse Operator dibatasi `WAREHOUSE`**, bukan `COMPANY`. Ia hanya melihat stok dan order di gudangnya. Role ini di-assign dengan scope `WAREHOUSE`; assignment lebih luas ditolak (§1, #102).
 7. **Marketing tidak punya `pricing.approve`.** Ia mengusulkan harga; Finance/Owner menyetujui (R2).
 
 ## 4. Role platform (FR-020)
