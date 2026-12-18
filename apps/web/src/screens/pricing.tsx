@@ -603,7 +603,7 @@ function SetItemForm({
     });
     if (result !== null) {
       setSaved(
-        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}${result.resumed > 0 ? `, harga lama berlaku lagi setelah batas (${String(result.resumed)} item)` : ''}.`,
+        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}${result.resumed > 0 ? `, harga lama berlaku lagi setelah batas (${String(result.resumed)} item)` : ''}.${isActive && effectiveUntil !== null && result.resumed === 0 ? ' Perhatian: tidak ada harga list setelah batas ini; SKU memakai harga dasar atau tidak dapat dijual.' : ''}`,
       );
       setPrice('');
       setUntil('');
@@ -670,7 +670,7 @@ function SetItemForm({
             label="Berlaku sampai (opsional)"
             hint={
               isActive
-                ? 'Kosong = tanpa batas. Bila diisi, harga yang berlaku sekarang otomatis berlaku lagi setelah batas ini.'
+                ? 'Kosong = tanpa batas. Bila diisi, harga yang berlaku pada waktu mulai otomatis berlaku lagi setelah batas ini. Promo bersambung: buat yang lebih akhir lebih dulu.'
                 : 'Kosong = tanpa batas.'
             }
             error={mutation.error}

@@ -821,9 +821,10 @@ describe('Temuan review independen (PR #78)', () => {
     });
     assert.deepEqual(res, { upserted: 1, closed: 1, resumed: 0 });
     const resolved = await resolvePrices(c, { skuIds: [sku.id], at: at(4) });
-    assert.ok(
-      resolved[0].sellable === false || resolved[0].source === 'SKU_BASE',
-      'tidak ada harga list setelah promo',
+    assert.equal(
+      resolved[0].sellable,
+      false,
+      'tidak ada harga list setelah promo (base_price kosong)',
     );
 
     // Tanpa item yang berlaku: promo disisipkan, tanpa lanjutan.
@@ -833,6 +834,51 @@ describe('Temuan review independen (PR #78)', () => {
       idempotencyKey: key(),
     });
     assert.deepEqual(res2, { upserted: 1, closed: 0, resumed: 0 });
+  });
+
+  it('DEC-R1A-01: promo bersambung hanya diterima bila yang lebih akhir dibuat lebih dulu', async () => {
+    const co = await makeCompanyFixture(tenants[0]);
+    const c = call(co);
+    const { sku } = await activeSku(co, 'PROMO-4');
+    const hour = 3_600_000;
+    const base = Date.now();
+    const at = (h) => new Date(base + h * hour).toISOString();
+    const pl = await createPriceList(c, { name: 'Default', idempotencyKey: key() });
+    await setPriceListItems(c, {
+      priceListId: pl.id,
+      items: [{ skuId: sku.id, price: '10', effectiveFrom: '2026-01-01T00:00:00Z' }],
+      idempotencyKey: key(),
+    });
+    await activatePriceList(c, { priceListId: pl.id, idempotencyKey: key() });
+    // Urutan maju: item lanjutan promo pertama sudah mulai di jam 2 → CONFLICT (kontrak §2.2).
+    await setPriceListItems(c, {
+      priceListId: pl.id,
+      items: [{ skuId: sku.id, price: '5', effectiveFrom: at(1), effectiveUntil: at(2) }],
+      idempotencyKey: key(),
+    });
+    await rejectsCode(
+      setPriceListItems(c, {
+        priceListId: pl.id,
+        items: [{ skuId: sku.id, price: '6', effectiveFrom: at(2), effectiveUntil: at(3) }],
+        idempotencyKey: key(),
+      }),
+      'CONFLICT',
+      'promo bersambung urutan maju',
+    );
+    // Urutan mundur (yang lebih akhir dulu) diterima, dalam satu panggilan.
+    const res = await setPriceListItems(c, {
+      priceListId: pl.id,
+      items: [
+        { skuId: sku.id, price: '8', effectiveFrom: at(5), effectiveUntil: at(6) },
+        { skuId: sku.id, price: '7', effectiveFrom: at(4), effectiveUntil: at(5) },
+      ],
+      idempotencyKey: key(),
+    });
+    assert.deepEqual(res, { upserted: 2, closed: 2, resumed: 1 });
+    const price = async (when) => (await resolvePrices(c, { skuIds: [sku.id], at: when }))[0].price;
+    assert.equal(await price(at(4.5)), '7.0000');
+    assert.equal(await price(at(5.5)), '8.0000');
+    assert.equal(await price(at(7)), '10.0000');
   });
 
   it('DEC-R1A-01: promo yang menabrak jadwal harga berikutnya ditolak CONFLICT', async () => {
