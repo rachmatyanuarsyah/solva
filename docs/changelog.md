@@ -100,3 +100,9 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | Throttle login & faktor kedua per alamat klien (100 / 5 menit; production gagal start tanpa daftar proxy), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya (`platform.trusted_proxy_cidrs`) | ADR-0045, parameters.md |
 | Enrolment MFA pertama wajib password ulang (`currentPassword`) | ADR-0045, kontrak R0 `03` §5.3 |
+
+### A.10 Harga berbatas waktu pada price list aktif (2026-12-18)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-01 opsi A (#80): harga berbatas waktu boleh ditambahkan ke price list `ACTIVE`; setelah batasnya, harga yang berlaku sebelumnya otomatis berlaku lagi lewat item lanjutan yang disisipkan sistem. Promo tetap boleh dibuat sebagai list `DRAFT` terpisah | kontrak R1a `02` §2.2, §7; `01` INV-P2 |

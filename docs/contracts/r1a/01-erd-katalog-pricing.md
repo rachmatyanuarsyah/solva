@@ -64,7 +64,7 @@ Celah yang sama pada tabel R0 (`WITH CHECK` hanya `tenant_id`) dicatat sebagai D
 | INV-C4 | Produk `ACTIVE` wajib punya minimal satu SKU `ACTIVE` | Lintas baris; diperiksa saat aktivasi. |
 | INV-C5 | Pohon kategori tanpa siklus (A→B→A ditolak `VALIDATION_FAILED`) | Database hanya menolak induk = diri sendiri; deteksi siklus butuh penelusuran pohon. |
 | INV-P1 | Aktivasi price list: semua item valid; status `DRAFT → ACTIVE` menyetel `activated_at`; price list ACTIVE lama di slot yang sama di-`ARCHIVED` **lebih dulu**, lalu list baru diaktifkan, dalam satu transaksi (partial unique index diperiksa seketika) | Butuh dua baris dalam satu transaksi. |
-| INV-P2 | Item price list `ACTIVE` tidak diedit di tempat: perubahan harga = tutup item lama (`effective_until`) + item baru | Riwayat harga harus utuh untuk audit dan snapshot. |
+| INV-P2 | Item price list `ACTIVE` tidak diedit di tempat: perubahan harga = tutup item lama (`effective_until`) + item baru; harga berbatas waktu menambah item lanjutan dengan harga lama (DEC-R1A-01) | Riwayat harga harus utuh untuk audit dan snapshot. |
 
 ## 5. Perluasan L-10
 
