@@ -52,6 +52,10 @@ export const EVENT_CATALOG = [
   'product.updated',
   'product.slug_changed',
   'price_list.activated',
+  // R1a S3a — docs/contracts/r1a/05-kontrak-trpc-inventory.md §3.
+  'inventory.reserved',
+  'inventory.reservation_released',
+  'inventory.cost.updated',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];

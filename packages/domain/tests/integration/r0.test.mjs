@@ -85,6 +85,9 @@ after(async () => {
       await client.query('DELETE FROM storefronts WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM channels WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM role_assignments WHERE tenant_id = $1', [tenantId]);
+      // R1a S3a: provisioning membuat gudang IN_TRANSIT + MAIN (+ lokasi).
+      await client.query('DELETE FROM warehouse_locations WHERE tenant_id = $1', [tenantId]);
+      await client.query('DELETE FROM warehouses WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM roles WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);

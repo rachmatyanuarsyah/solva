@@ -1,0 +1,354 @@
+/**
+ * Layanan reservasi dan ketersediaan — R1a S3a (kontrak R1a `05` §2.2, 3.1.12.5).
+ *
+ * Dipanggil di dalam transaksi pemanggil (S4 checkout, S5 expiry, S7 handover).
+ * Tidak membuka, mengulang, atau mengatur timeout transaksi (kontrak `04` §5.5).
+ *
+ * Urutan lock sama dengan mesin posting: `FOR SHARE` gudang → SKU (modul katalog)
+ * → `inventory_balances FOR UPDATE` urut `(warehouse_id, sku_id)` (ADR-010),
+ * sehingga reserve, release, dan posting pada pool yang sama tidak saling deadlock.
+ */
+import type { PoolClient } from 'pg';
+import { AppError, uuidv7 } from '@solva/shared';
+import { lockSkusForInventory } from '../catalog/inventory-lock.js';
+import { appendEvent } from '../outbox/outbox.js';
+import { QTY_SCALE, formatScaled, parseScaled } from './decimal.js';
+import type { PostingScope } from './posting.js';
+
+const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type ReservationSourceType = 'ORDER_LINE';
+
+export interface ReserveLine {
+  readonly sourceId: string;
+  readonly skuId: string;
+  readonly warehouseId: string;
+  readonly qty: string;
+}
+
+export interface ReserveInput {
+  readonly sourceType: ReservationSourceType;
+  readonly lines: readonly ReserveLine[];
+  readonly expiresAt?: string | null;
+}
+
+export interface ReservationRef {
+  readonly reservationId: string;
+  readonly sourceId: string;
+  readonly warehouseId: string;
+  readonly skuId: string;
+  readonly qty: string;
+}
+
+/** Aktor reservasi: user staf bila ada, selain itu aktor sistem (checkout customer/guest, job). */
+export interface ReservationScope extends Omit<PostingScope, 'userId'> {
+  readonly userId: string | null;
+}
+
+const poolKey = (w: string, s: string): string => `${w}|${s}`;
+
+function fail(
+  code: 'VALIDATION_FAILED',
+  correlationId: string,
+  fieldErrors: Record<string, string[]>,
+): never {
+  throw new AppError(code, 'Input reservasi tidak sah', correlationId, { fieldErrors });
+}
+
+async function lockPools(
+  tx: PoolClient,
+  keys: readonly string[],
+): Promise<Map<string, { onHand: bigint; reserved: bigint }>> {
+  const out = new Map<string, { onHand: bigint; reserved: bigint }>();
+  for (const k of [...keys].sort()) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    const { rows } = await tx.query<{ quantity_on_hand: string; quantity_reserved: string }>(
+      `SELECT quantity_on_hand::text, quantity_reserved::text FROM inventory_balances
+        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
+      [warehouseId, skuId],
+    );
+    const r = rows[0];
+    out.set(k, {
+      onHand: r === undefined ? 0n : (parseScaled(r.quantity_on_hand, QTY_SCALE) ?? 0n),
+      reserved: r === undefined ? 0n : (parseScaled(r.quantity_reserved, QTY_SCALE) ?? 0n),
+    });
+  }
+  return out;
+}
+
+/**
+ * Reservasi atomik (FR-090): semua baris berhasil atau seluruh panggilan
+ * `INSUFFICIENT_STOCK`. Satu reservasi per `(sourceId, warehouseId)`; baris
+ * dengan pasangan sama digabung.
+ */
+export async function reserve(
+  tx: PoolClient,
+  scope: ReservationScope,
+  input: ReserveInput,
+): Promise<ReservationRef[]> {
+  const cid = scope.correlationId;
+  if (input.sourceType !== 'ORDER_LINE')
+    fail('VALIDATION_FAILED', cid, { sourceType: ['Hanya ORDER_LINE di R1a'] });
+  if (!Array.isArray(input.lines) || input.lines.length === 0)
+    fail('VALIDATION_FAILED', cid, { lines: ['Minimal satu baris'] });
+  const merged = new Map<
+    string,
+    { sourceId: string; skuId: string; warehouseId: string; qty: bigint }
+  >();
+  input.lines.forEach((l, i) => {
+    const q = parseScaled(l.qty, QTY_SCALE);
+    if (
+      !UUID_RE.test(l.sourceId) ||
+      !UUID_RE.test(l.skuId) ||
+      !UUID_RE.test(l.warehouseId) ||
+      q === null ||
+      q <= 0n
+    ) {
+      fail('VALIDATION_FAILED', cid, {
+        [`lines.${i}`]: ['sourceId/skuId/warehouseId UUID; qty > 0, ≤ 6 desimal'],
+      });
+    }
+    const key = `${l.sourceId}|${l.warehouseId}`;
+    const prev = merged.get(key);
+    if (prev !== undefined && prev.skuId !== l.skuId) {
+      fail('VALIDATION_FAILED', cid, {
+        [`lines.${i}.skuId`]: ['Satu sumber + gudang hanya satu SKU'],
+      });
+    }
+    merged.set(key, {
+      sourceId: l.sourceId,
+      skuId: l.skuId,
+      warehouseId: l.warehouseId,
+      qty: (prev?.qty ?? 0n) + q,
+    });
+  });
+  const lines = [...merged.values()];
+
+  // FOR SHARE gudang (+ SKU lewat katalog), cek di bawah lock.
+  const warehouseIds = [...new Set(lines.map((l) => l.warehouseId))].sort();
+  const { rows: whs } = await tx.query<{
+    id: string;
+    status: string;
+    warehouse_type: string;
+    is_sellable: boolean;
+  }>(
+    `SELECT id, status, warehouse_type, is_sellable FROM warehouses
+      WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE`,
+    [warehouseIds],
+  );
+  const whById = new Map(whs.map((w) => [w.id, w]));
+  const skus = await lockSkusForInventory(
+    tx,
+    lines.map((l) => l.skuId),
+  );
+  const errors: Record<string, string[]> = {};
+  for (const l of lines) {
+    const w = whById.get(l.warehouseId);
+    if (
+      w === undefined ||
+      w.status !== 'ACTIVE' ||
+      w.warehouse_type !== 'PHYSICAL' ||
+      !w.is_sellable
+    ) {
+      (errors.warehouseId ??= []).push(`Gudang ${l.warehouseId} tidak dapat direservasi`);
+    }
+    const s = skus.get(l.skuId);
+    if (s === undefined || !s.trackInventory || s.status !== 'ACTIVE' || s.deleted) {
+      (errors.skuId ??= []).push(`SKU ${l.skuId} tidak dapat direservasi`);
+    }
+  }
+  if (Object.keys(errors).length > 0) fail('VALIDATION_FAILED', cid, errors);
+
+  const pools = await lockPools(tx, [
+    ...new Set(lines.map((l) => poolKey(l.warehouseId, l.skuId))),
+  ]);
+  for (const l of lines) {
+    const p = pools.get(poolKey(l.warehouseId, l.skuId)) as { onHand: bigint; reserved: bigint };
+    if (p.onHand - p.reserved < l.qty) {
+      throw new AppError('INSUFFICIENT_STOCK', 'Stok tidak mencukupi', cid, {
+        warehouseId: l.warehouseId,
+        skuId: l.skuId,
+      });
+    }
+    p.reserved += l.qty;
+  }
+
+  const refs: ReservationRef[] = [];
+  const actor = scope.userId ?? SYSTEM_ACTOR_ID;
+  for (const l of lines) {
+    const id = uuidv7();
+    await tx.query(
+      `INSERT INTO inventory_reservations (id, tenant_id, company_id, warehouse_id, sku_id, source_type,
+         source_id, quantity, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        id,
+        scope.tenantId,
+        scope.companyId,
+        l.warehouseId,
+        l.skuId,
+        input.sourceType,
+        l.sourceId,
+        formatScaled(l.qty, QTY_SCALE),
+        input.expiresAt ?? null,
+        actor,
+      ],
+    );
+    refs.push({
+      reservationId: id,
+      sourceId: l.sourceId,
+      warehouseId: l.warehouseId,
+      skuId: l.skuId,
+      qty: formatScaled(l.qty, QTY_SCALE),
+    });
+  }
+  for (const [k, p] of pools) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    await tx.query(
+      `UPDATE inventory_balances SET quantity_reserved = $3, version = version + 1, updated_at = now()
+        WHERE warehouse_id = $1 AND sku_id = $2`,
+      [warehouseId, skuId, formatScaled(p.reserved, QTY_SCALE)],
+    );
+  }
+  await appendEvent(tx, {
+    eventId: uuidv7(),
+    eventName: 'inventory.reserved',
+    occurredAt: new Date(),
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    aggregateType: 'inventory_reservation',
+    aggregateId: (refs[0] as ReservationRef).reservationId,
+    correlationId: cid,
+    actor:
+      scope.userId === null
+        ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
+        : { type: 'USER', id: scope.userId },
+    payload: { sourceType: input.sourceType, lines: refs },
+  });
+  return refs;
+}
+
+/**
+ * Lepas SELURUH sisa tiap reservasi (batal/expiry). Atomik: bila satu saja sudah
+ * tidak `ACTIVE` atau tidak ada, seluruh panggilan `CONFLICT` (pelepasan ganda).
+ */
+export async function releaseReservations(
+  tx: PoolClient,
+  scope: ReservationScope,
+  input: { readonly reservationIds: readonly string[]; readonly reason: string },
+): Promise<void> {
+  const cid = scope.correlationId;
+  const ids = [...new Set(input.reservationIds)];
+  if (ids.length === 0 || ids.some((id) => !UUID_RE.test(id))) {
+    fail('VALIDATION_FAILED', cid, { reservationIds: ['Minimal satu UUID'] });
+  }
+  if (typeof input.reason !== 'string' || input.reason.length === 0 || input.reason.length > 64) {
+    fail('VALIDATION_FAILED', cid, { reason: ['Wajib, maksimal 64 karakter'] });
+  }
+  // Baca pool tanpa lock dulu untuk menentukan urutan lock pool (sama dengan reserve).
+  const { rows: meta } = await tx.query<{ id: string; warehouse_id: string; sku_id: string }>(
+    `SELECT id, warehouse_id, sku_id FROM inventory_reservations WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  if (meta.length !== ids.length)
+    throw new AppError('CONFLICT', 'Reservasi tidak ditemukan atau sudah dilepas', cid);
+  const pools = await lockPools(tx, [
+    ...new Set(meta.map((m) => poolKey(m.warehouse_id, m.sku_id))),
+  ]);
+
+  // Lepas per reservasi, urut id. RETURNING memberi jumlah yang dilepas.
+  const released: { id: string; qty: string }[] = [];
+  for (const id of [...ids].sort()) {
+    const { rows } = await tx.query<{ released_qty: string }>(
+      `WITH before AS (
+         SELECT id, quantity_remaining FROM inventory_reservations WHERE id = $1 AND status = 'ACTIVE'
+       )
+       UPDATE inventory_reservations r
+          SET quantity_released = r.quantity_released + before.quantity_remaining,
+              status = 'CLOSED', updated_at = now()
+         FROM before
+        WHERE r.id = before.id
+        RETURNING before.quantity_remaining::text AS released_qty`,
+      [id],
+    );
+    const row = rows[0];
+    if (row === undefined)
+      throw new AppError('CONFLICT', 'Reservasi tidak ditemukan atau sudah dilepas', cid);
+    released.push({ id, qty: row.released_qty });
+  }
+  // Reserved pool = SUM sisa reservasi ACTIVE (pool sudah dikunci di atas).
+  for (const [k] of pools) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    await tx.query(
+      `UPDATE inventory_balances b
+          SET quantity_reserved = COALESCE((
+                SELECT SUM(r.quantity_remaining) FROM inventory_reservations r
+                 WHERE r.warehouse_id = b.warehouse_id AND r.sku_id = b.sku_id AND r.status = 'ACTIVE'), 0),
+              version = version + 1, updated_at = now()
+        WHERE b.warehouse_id = $1 AND b.sku_id = $2`,
+      [warehouseId, skuId],
+    );
+  }
+  for (const r of released) {
+    await appendEvent(tx, {
+      eventId: uuidv7(),
+      eventName: 'inventory.reservation_released',
+      occurredAt: new Date(),
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      aggregateType: 'inventory_reservation',
+      aggregateId: r.id,
+      correlationId: cid,
+      actor:
+        scope.userId === null
+          ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
+          : { type: 'USER', id: scope.userId },
+      payload: { reservationId: r.id, qty: r.qty, reason: input.reason },
+    });
+  }
+}
+
+/** Order `CONFIRMED`: kosongkan `expires_at` reservasi aktif (3.1.12.5 butir 6). */
+export async function clearReservationExpiry(
+  tx: PoolClient,
+  input: { readonly sourceType: ReservationSourceType; readonly sourceIds: readonly string[] },
+): Promise<number> {
+  const res = await tx.query(
+    `UPDATE inventory_reservations SET expires_at = NULL, updated_at = now()
+      WHERE source_type = $1 AND source_id = ANY($2::uuid[]) AND status = 'ACTIVE' AND expires_at IS NOT NULL`,
+    [input.sourceType, input.sourceIds],
+  );
+  return res.rowCount ?? 0;
+}
+
+export interface AvailabilityRow {
+  readonly skuId: string;
+  readonly warehouseId: string;
+  readonly available: string;
+}
+
+/**
+ * Ketersediaan jual (tanpa lock): hanya gudang PHYSICAL, sellable, ACTIVE.
+ * Fondasi procedure `inventory.getAvailability` ber-channel (S2/S4, DEF-R1A-18).
+ */
+export async function getAvailability(
+  tx: PoolClient,
+  input: { readonly skuIds: readonly string[]; readonly warehouseIds?: readonly string[] },
+): Promise<AvailabilityRow[]> {
+  const { rows } = await tx.query<{ sku_id: string; warehouse_id: string; available: string }>(
+    `SELECT b.sku_id, b.warehouse_id, b.quantity_available::text AS available
+       FROM inventory_balances b
+       JOIN warehouses w ON w.tenant_id = b.tenant_id AND w.company_id = b.company_id AND w.id = b.warehouse_id
+      WHERE b.sku_id = ANY($1::uuid[])
+        AND ($2::uuid[] IS NULL OR b.warehouse_id = ANY($2::uuid[]))
+        AND w.warehouse_type = 'PHYSICAL' AND w.is_sellable AND w.status = 'ACTIVE'
+      ORDER BY b.sku_id, b.warehouse_id`,
+    [input.skuIds, input.warehouseIds ?? null],
+  );
+  return rows.map((r) => ({
+    skuId: r.sku_id,
+    warehouseId: r.warehouse_id,
+    available: r.available,
+  }));
+}
