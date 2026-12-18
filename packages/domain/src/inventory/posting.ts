@@ -845,7 +845,11 @@ async function execute(
       } else if (qty === p.onHand) {
         valueDelta = -p.value; // stok habis: seluruh sisa nilai
       } else {
-        valueDelta = -valueOf(qty, p.avg);
+        // 3.1.14.3 butir 3 (#98 opsi A): nilai keluar dibatasi sisa nilai pool.
+        // Pada kuantitas ekstrem sisa pembulatan average membuat rumus
+        // melebihi nilai persediaan; sisa quantity kecil lalu bernilai 0.
+        const formula = valueOf(qty, p.avg);
+        valueDelta = -(formula > p.value ? p.value : formula);
       }
       unitCost = p.avg;
       p.onHand -= qty;
