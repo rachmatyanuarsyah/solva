@@ -425,14 +425,39 @@ function insufficient(correlationId: string, warehouseId: string, skuId: string)
   });
 }
 
+const lower = (v: string | undefined): string | undefined => v?.toLowerCase();
+
+function normalizeIds(req: InventoryPostingRequest): InventoryPostingRequest {
+  return {
+    ...req,
+    sourceId: req.sourceId.toLowerCase(),
+    ...(req.reversalOfPostingId === undefined
+      ? {}
+      : { reversalOfPostingId: req.reversalOfPostingId.toLowerCase() }),
+    lines: req.lines.map((l) => ({
+      ...l,
+      warehouseId: l.warehouseId.toLowerCase(),
+      skuId: l.skuId.toLowerCase(),
+      ...(l.locationId === undefined ? {} : { locationId: lower(l.locationId) as string }),
+      ...(l.sourceLineId === undefined ? {} : { sourceLineId: lower(l.sourceLineId) as string }),
+      ...(l.consumeReservationId === undefined
+        ? {}
+        : { consumeReservationId: lower(l.consumeReservationId) as string }),
+    })),
+  };
+}
+
 /** Factory ber-port. HANYA untuk `@solva/domain/testing` dan wiring produksi di bawah. */
 export function createInventoryPoster(ports: InventoryPostingPorts) {
   return async function postInventoryWith(
     tx: PoolClient,
     scope: PostingScope,
-    req: InventoryPostingRequest,
+    rawReq: InventoryPostingRequest,
   ): Promise<InventoryPostingResult> {
-    validateShape(req, scope.correlationId);
+    validateShape(rawReq, scope.correlationId);
+    // Semua id dinormalkan sekali di sini (B2 review #97): Map/Set/pembandingan
+    // string di bawah konsisten dengan id dari database (selalu huruf kecil).
+    const req = normalizeIds(rawReq);
 
     // Baris REVERSAL diturunkan dari posting asal (di bawah lock, langkah 6).
     let lines: NormalLine[] = [];
@@ -964,7 +989,7 @@ async function execute(
   // 9b. Proyeksi pool + konsumsi reservasi.
   for (const [resId, qty] of consumed) {
     if (qty === 0n) continue;
-    await tx.query(
+    const upd = await tx.query(
       `UPDATE inventory_reservations
           SET quantity_consumed = quantity_consumed + $2,
               status = CASE WHEN quantity - quantity_consumed - $2 - quantity_released = 0
@@ -973,6 +998,10 @@ async function execute(
         WHERE id = $1 AND status = 'ACTIVE'`,
       [resId, formatScaled(qty, QTY_SCALE)],
     );
+    // Wajib tepat satu baris: nol baris = reservasi sudah ditutup (konsumsi ganda).
+    if (upd.rowCount !== 1) {
+      throw new AppError('CONFLICT', 'Reservasi sudah tidak aktif', cid);
+    }
   }
   for (const k of keys) {
     const p = pools.get(k) as Pool6;

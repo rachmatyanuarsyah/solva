@@ -85,9 +85,19 @@ async function lockPools(
 export async function reserve(
   tx: PoolClient,
   scope: ReservationScope,
-  input: ReserveInput,
+  rawInput: ReserveInput,
 ): Promise<ReservationRef[]> {
   const cid = scope.correlationId;
+  // Id dinormalkan (B2 review #97): penggabungan dan pembandingan konsisten dengan DB.
+  const input: ReserveInput = {
+    ...rawInput,
+    lines: (Array.isArray(rawInput.lines) ? rawInput.lines : []).map((l) => ({
+      ...l,
+      sourceId: String(l.sourceId).toLowerCase(),
+      skuId: String(l.skuId).toLowerCase(),
+      warehouseId: String(l.warehouseId).toLowerCase(),
+    })),
+  };
   if (input.sourceType !== 'ORDER_LINE')
     fail('VALIDATION_FAILED', cid, { sourceType: ['Hanya ORDER_LINE di R1a'] });
   if (!Array.isArray(input.lines) || input.lines.length === 0)
@@ -249,7 +259,7 @@ export async function releaseReservations(
   input: { readonly reservationIds: readonly string[]; readonly reason: string },
 ): Promise<void> {
   const cid = scope.correlationId;
-  const ids = [...new Set(input.reservationIds)];
+  const ids = [...new Set(input.reservationIds.map((id) => String(id).toLowerCase()))];
   if (ids.length === 0 || ids.some((id) => !UUID_RE.test(id))) {
     fail('VALIDATION_FAILED', cid, { reservationIds: ['Minimal satu UUID'] });
   }
@@ -327,7 +337,7 @@ export async function clearReservationExpiry(
   const res = await tx.query(
     `UPDATE inventory_reservations SET expires_at = NULL, updated_at = now()
       WHERE source_type = $1 AND source_id = ANY($2::uuid[]) AND status = 'ACTIVE' AND expires_at IS NOT NULL`,
-    [input.sourceType, input.sourceIds],
+    [input.sourceType, input.sourceIds.map((id) => id.toLowerCase())],
   );
   return res.rowCount ?? 0;
 }
@@ -356,7 +366,10 @@ export async function getAvailability(
         AND ($2::uuid[] IS NULL OR b.warehouse_id = ANY($2::uuid[]))
         AND w.warehouse_type = 'PHYSICAL' AND w.is_sellable AND w.status = 'ACTIVE'
       ORDER BY b.sku_id, b.warehouse_id`,
-    [input.skuIds, input.warehouseIds ?? null],
+    [
+      input.skuIds.map((id) => id.toLowerCase()),
+      input.warehouseIds?.map((id) => id.toLowerCase()) ?? null,
+    ],
   );
   return rows.map((r) => ({
     skuId: r.sku_id,

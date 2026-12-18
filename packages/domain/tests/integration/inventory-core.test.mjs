@@ -25,6 +25,7 @@
  *   AT-WAC-01   ADJUSTMENT_IN dengan/tanpa unitCost, baris ganda, average per langkah.
  *   AT-DET-01   Proyeksi detail per lokasi.
  *   AT-RSV-07   Konsumsi reservasi sebagian.
+ *   AT-RSV-08   Variasi huruf UUID tidak menggandakan konsumsi reservasi.
  *
  * Uji yang meng-commit posting hanya untuk DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva_it \
@@ -1143,6 +1144,94 @@ describe('S3a reservasi dan ketersediaan', () => {
       'VALIDATION_FAILED',
       'reservasi gudang non-sellable',
     );
+  });
+
+  it('AT-RSV-08: variasi huruf UUID tidak menggandakan konsumsi reservasi (B2 review #97)', async () => {
+    const co = await companyFixture();
+    const l2 = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+       VALUES ($1, $2, $3, $4, 'L2', 'L2', $5)`,
+      [l2, co.tenantId, co.companyId, co.w1, co.userId],
+    );
+    await runPost(
+      co,
+      req([
+        {
+          warehouseId: co.w1,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '5',
+          unitCost: '1',
+        },
+        {
+          warehouseId: co.w1,
+          locationId: l2,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '5',
+        },
+      ]),
+    );
+    const reserveOne = () =>
+      unit(co, (tx, scope) =>
+        reserve(tx, scope, {
+          sourceType: 'ORDER_LINE',
+          lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '5' }],
+        }),
+      );
+    const [r] = await reserveOne();
+    await reserveOne(); // reservasi order lain (S), available kini 0
+    await rejectsCode(
+      runPost(
+        co,
+        req(
+          [
+            {
+              warehouseId: co.w1,
+              skuId: co.skus[0],
+              movementType: 'ISSUE_OUT',
+              quantity: '5',
+              consumeReservationId: r.reservationId,
+            },
+            {
+              warehouseId: co.w1.toUpperCase(),
+              locationId: l2.toUpperCase(),
+              skuId: co.skus[0].toUpperCase(),
+              movementType: 'ISSUE_OUT',
+              quantity: '5',
+              consumeReservationId: r.reservationId.toUpperCase(),
+            },
+          ],
+          { postingType: 'ISSUE' },
+        ),
+      ),
+      'INSUFFICIENT_STOCK',
+      'konsumsi reservasi yang sama dua kali',
+    );
+    const s = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(s.reserved, '10.000000');
+    assert.equal(s.reserved, s.active_res);
+    // Id huruf besar tetap diterima untuk posting yang sah.
+    const ok = await runPost(
+      co,
+      req(
+        [
+          {
+            warehouseId: co.w1.toUpperCase(),
+            skuId: co.skus[0].toUpperCase(),
+            movementType: 'ISSUE_OUT',
+            quantity: '5',
+            consumeReservationId: r.reservationId.toUpperCase(),
+          },
+        ],
+        { postingType: 'ISSUE' },
+      ),
+    );
+    assert.equal(ok.lines[0].warehouseId, co.w1);
+    const after = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(after.reserved, '5.000000');
+    assert.equal(after.reserved, after.active_res);
   });
 });
 
