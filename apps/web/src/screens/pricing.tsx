@@ -603,7 +603,7 @@ function SetItemForm({
     });
     if (result !== null) {
       setSaved(
-        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}${result.resumed > 0 ? `, harga lama berlaku lagi setelah batas (${String(result.resumed)} item)` : ''}.${isActive && effectiveUntil !== null && result.resumed === 0 ? ' Perhatian: tidak ada harga list setelah batas ini; SKU memakai harga dasar atau tidak dapat dijual.' : ''}`,
+        `${String(result.upserted)} item disimpan${result.closed > 0 ? `, ${String(result.closed)} item lama ditutup` : ''}${result.resumed > 0 ? `, harga lama berlaku lagi setelah batas (${String(result.resumed)} item)` : ''}.${isActive && effectiveUntil !== null && result.resumed === 0 ? ' Harga sebelum promo tidak dilanjutkan (sudah berakhir pada atau sebelum batas ini, atau tidak ada). Bila tidak ada harga terjadwal setelah batas, SKU memakai harga dasar atau tidak dapat dijual — cek di "Cek harga jual".' : ''}`,
       );
       setPrice('');
       setUntil('');
