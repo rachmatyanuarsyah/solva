@@ -71,6 +71,11 @@ export function mapInventoryError(error: unknown, correlationId: string): never 
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * `fn` WAJIB hanya melakukan kerja database: pada deadlock/lock timeout seluruh
+ * `fn` diulang, jadi efek samping di luar transaksi (HTTP, file, antrian) akan
+ * terulang. Panggilan provider eksternal di dalam transaksi DILARANG (AGENTS.md §4).
+ */
 export async function runInventoryUnit<T>(
   pool: Pool,
   ctx: RequestContext,

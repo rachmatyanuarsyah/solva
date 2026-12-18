@@ -262,6 +262,12 @@ function validateShape(req: InventoryPostingRequest, correlationId: string): voi
   e.throwIfAny(correlationId);
 }
 
+/** Instan kanonik UTC dengan presisi mikrodetik (regex menerima ≤ 6 digit). */
+function canonicalInstant(value: string): string {
+  const fraction = /T\d{2}:\d{2}:\d{2}\.(\d{1,6})/.exec(value)?.[1] ?? '';
+  return new Date(value).toISOString().replace(/\.\d{3}Z$/, `.${fraction.padEnd(6, '0')}Z`);
+}
+
 interface NormalLine extends InventoryPostingLine {
   readonly locationId: string;
 }
@@ -289,7 +295,7 @@ async function normalize(
   }));
   const canonicalLines = lines
     .map((l) => ({
-      sourceLineId: l.sourceLineId ?? null,
+      sourceLineId: l.sourceLineId?.toLowerCase() ?? null,
       warehouseId: l.warehouseId.toLowerCase(),
       locationId: l.locationId.toLowerCase(),
       skuId: l.skuId.toLowerCase(),
@@ -297,19 +303,18 @@ async function normalize(
       quantity: normalizeDecimal(l.quantity, QTY_SCALE),
       inValue: l.inValue === undefined ? null : normalizeDecimal(l.inValue, VALUE_SCALE),
       unitCost: l.unitCost === undefined ? null : normalizeDecimal(l.unitCost, COST_SCALE),
-      consumeReservationId: l.consumeReservationId ?? null,
+      consumeReservationId: l.consumeReservationId?.toLowerCase() ?? null,
     }))
-    .sort((a, b) => {
-      const ka = `${a.warehouseId}|${a.locationId}|${a.skuId}|${a.movementType}|${a.sourceLineId ?? ''}`;
-      const kb = `${b.warehouseId}|${b.locationId}|${b.skuId}|${b.movementType}|${b.sourceLineId ?? ''}`;
-      return ka < kb ? -1 : ka > kb ? 1 : 0;
-    });
+    // Urut berdasarkan seluruh isi baris: hasil tidak bergantung urutan input.
+    .map((l) => ({ l, key: JSON.stringify(l) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((x) => x.l);
   const hash = requestHash({
     postingType: req.postingType,
     sourceType: req.sourceType,
     sourceId: req.sourceId.toLowerCase(),
     documentDate: req.documentDate,
-    occurredAt: new Date(req.occurredAt).toISOString(),
+    occurredAt: canonicalInstant(req.occurredAt),
     lines: canonicalLines,
     reversalOfPostingId: req.reversalOfPostingId?.toLowerCase() ?? null,
   });
@@ -323,6 +328,7 @@ async function normalize(
 async function findExisting(
   tx: PoolClient,
   req: InventoryPostingRequest,
+  companyId: string,
 ): Promise<{ id: string; request_hash: string; effective_period_id: string } | undefined> {
   const { rows } = await tx.query<{
     id: string;
@@ -330,8 +336,8 @@ async function findExisting(
     effective_period_id: string;
   }>(
     `SELECT id, request_hash, effective_period_id FROM inventory_postings
-      WHERE posting_type = $1 AND idempotency_key = $2`,
-    [req.postingType, req.idempotencyKey],
+      WHERE company_id = $3 AND posting_type = $1 AND idempotency_key = $2`,
+    [req.postingType, req.idempotencyKey, companyId],
   );
   return rows[0];
 }
@@ -339,6 +345,7 @@ async function findExisting(
 /** Bangun ulang hasil dari ledger (deterministik; ledger insert-only). §5.4. */
 async function rebuildResult(
   tx: PoolClient,
+  companyId: string,
   postingId: string,
   effectivePeriodId: string,
 ): Promise<InventoryPostingResult> {
@@ -356,9 +363,9 @@ async function rebuildResult(
             m.quantity_delta::text, c.value_delta::text, c.average_cost_after::text
        FROM inventory_movements m
        JOIN inventory_cost_ledger c ON c.inventory_movement_id = m.id
-      WHERE m.inventory_posting_id = $1
+      WHERE m.inventory_posting_id = $1 AND m.company_id = $2
       ORDER BY c.id`,
-    [postingId],
+    [postingId, companyId],
   );
   return {
     postingId,
@@ -392,6 +399,7 @@ interface Pool6 {
   avgBefore: bigint;
   hasCostHistory: boolean;
   isTransit: boolean;
+  costBalanceId: string;
 }
 
 interface PlannedLine {
@@ -402,6 +410,10 @@ interface PlannedLine {
   unitCost: bigint | null;
   reversalOfMovementId: string | null;
   reversalOfCostLedgerId: string | null;
+  /** Keadaan pool SETELAH baris ini (per langkah, catatan 1 review #97). */
+  qtyAfter: bigint;
+  valueAfter: bigint;
+  avgAfter: bigint;
 }
 
 const poolKey = (w: string, s: string): string => `${w}|${s}`;
@@ -431,7 +443,7 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
         sourceType: req.sourceType,
         sourceId: req.sourceId.toLowerCase(),
         documentDate: req.documentDate,
-        occurredAt: new Date(req.occurredAt).toISOString(),
+        occurredAt: canonicalInstant(req.occurredAt),
         lines: [],
         reversalOfPostingId: req.reversalOfPostingId?.toLowerCase() ?? null,
       });
@@ -441,7 +453,7 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
 
     // 1. Replay lebih dulu — tanpa memanggil port apa pun.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const existing = await findExisting(tx, req);
+      const existing = await findExisting(tx, req, scope.companyId);
       if (existing !== undefined) {
         if (existing.request_hash !== hash) {
           throw new AppError(
@@ -450,14 +462,20 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
             scope.correlationId,
           );
         }
-        return rebuildResult(tx, existing.id, existing.effective_period_id);
+        return rebuildResult(tx, scope.companyId, existing.id, existing.effective_period_id);
       }
 
       // 2. Validasi lokasi default terisi (baris non-reversal).
       const e = new Errors();
+      const seen = new Set<string>();
       lines.forEach((l, i) => {
         if (l.locationId === '')
           e.add(`lines.${i}.locationId`, 'Gudang tanpa lokasi default ACTIVE');
+        // Satu movement per (gudang, lokasi, SKU, jenis) per posting (unique key 9.6).
+        const k = `${l.warehouseId}|${l.locationId}|${l.skuId}|${l.movementType}`.toLowerCase();
+        if (seen.has(k))
+          e.add(`lines.${i}`, 'Baris ganda untuk gudang, lokasi, SKU, dan jenis yang sama');
+        seen.add(k);
       });
       e.throwIfAny(scope.correlationId);
 
@@ -523,6 +541,13 @@ async function execute(
     { movementId: string; costLedgerId: string; qty: bigint; value: bigint }
   > | null = null;
   if (req.postingType === 'REVERSAL') {
+    // Serialisasi reversal atas posting asal yang sama (B1 review #97): tanpa ini
+    // dua reversal paralel (key berbeda) sama-sama lolos cek "sudah dibalik".
+    // `app_rw` tidak punya UPDATE di header, jadi FOR UPDATE tidak bisa dipakai.
+    await tx.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('inventory_reversal:' || $1::text, 0))`,
+      [req.reversalOfPostingId],
+    );
     const { rows: orig } = await tx.query<{
       movement_id: string;
       cost_ledger_id: string;
@@ -538,8 +563,9 @@ async function execute(
          FROM inventory_postings p
          JOIN inventory_movements m ON m.inventory_posting_id = p.id
          JOIN inventory_cost_ledger c ON c.inventory_movement_id = m.id
-        WHERE p.id = $1`,
-      [req.reversalOfPostingId],
+        WHERE p.id = $1 AND p.company_id = $2
+        ORDER BY c.id DESC`,
+      [req.reversalOfPostingId, scope.companyId],
     );
     if (orig.length === 0) throw new AppError('NOT_FOUND', 'Posting asal tidak ditemukan', cid);
     if (orig[0]?.posting_type === 'REVERSAL') {
@@ -551,6 +577,21 @@ async function execute(
     );
     if (already.length > 0)
       throw new AppError('REVERSAL_NOT_ALLOWED', 'Posting sudah dibalik', cid);
+    // Unique key movement (9.6) memuat movement_type; semua baris reversal bertipe
+    // REVERSAL, jadi dua movement asal pada gudang+lokasi+SKU yang sama tidak dapat
+    // dibalik per baris (DEF-R1A-22). Ditolak jelas, bukan CONFLICT generik.
+    const grain = new Set<string>();
+    for (const o of orig) {
+      const g = `${o.warehouse_id}|${o.location_id}|${o.sku_id}`;
+      if (grain.has(g)) {
+        throw new AppError(
+          'REVERSAL_NOT_ALLOWED',
+          'Posting berisi masuk dan keluar pada lokasi dan SKU yang sama; balik dengan posting koreksi',
+          cid,
+        );
+      }
+      grain.add(g);
+    }
     reversalSource = new Map();
     lines = orig.map((o) => {
       const qty = parseScaled(o.quantity_delta, QTY_SCALE) ?? 0n;
@@ -639,16 +680,18 @@ async function execute(
       avgBefore: 0n,
       hasCostHistory: false,
       isTransit: whById.get(warehouseId)?.warehouse_type === 'IN_TRANSIT',
+      costBalanceId: '',
     });
   }
   for (const k of keys) {
     const p = pools.get(k) as Pool6;
     const { rows: c } = await tx.query<{
+      id: string;
       inventory_value: string;
       average_cost: string;
       last_cost_ledger_id: string | null;
     }>(
-      `SELECT inventory_value::text, average_cost::text, last_cost_ledger_id::text FROM inventory_cost_balances
+      `SELECT id, inventory_value::text, average_cost::text, last_cost_ledger_id::text FROM inventory_cost_balances
         WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
       [p.warehouseId, p.skuId],
     );
@@ -656,6 +699,7 @@ async function execute(
     p.avg = parseScaled(c[0]?.average_cost ?? '0', COST_SCALE) ?? 0n;
     p.avgBefore = p.avg;
     p.hasCostHistory = (c[0]?.last_cost_ledger_id ?? null) !== null;
+    p.costBalanceId = c[0]?.id ?? '';
   }
 
   // Reversal masuk: tidak boleh ada keluar dari pool sejak posting asal (3.1.14.6).
@@ -667,6 +711,7 @@ async function execute(
           JOIN inventory_cost_ledger o ON o.id = $1::bigint
          WHERE c.warehouse_id = o.warehouse_id AND c.sku_id = o.sku_id
            AND c.id > o.id AND c.quantity_delta < 0
+           AND c.inventory_posting_id <> o.inventory_posting_id
          LIMIT 1`,
         [src.costLedgerId],
       );
@@ -713,6 +758,7 @@ async function execute(
       p.onHand += qty;
       p.value += valueDelta;
       p.avg = averageOf(p.value, p.onHand);
+      p.hasCostHistory = true;
       unitCost = averageOf(valueDelta, qty);
       planned.push({
         line,
@@ -722,6 +768,9 @@ async function execute(
         unitCost,
         reversalOfMovementId: src?.movementId ?? null,
         reversalOfCostLedgerId: src?.costLedgerId ?? null,
+        qtyAfter: p.onHand,
+        valueAfter: p.value,
+        avgAfter: p.avg,
       });
     } else {
       // Keluar: ≤ available, kecuali bagian yang mengonsumsi reservasinya sendiri.
@@ -733,8 +782,8 @@ async function execute(
           quantity_remaining: string;
         }>(
           `SELECT warehouse_id, sku_id, quantity_remaining::text FROM inventory_reservations
-            WHERE id = $1 AND status = 'ACTIVE' FOR UPDATE`,
-          [line.consumeReservationId],
+            WHERE id = $1 AND status = 'ACTIVE' AND warehouse_id = $2 AND sku_id = $3 FOR UPDATE`,
+          [line.consumeReservationId, line.warehouseId, line.skuId],
         );
         const res = r[0];
         if (
@@ -753,8 +802,17 @@ async function execute(
           (consumed.get(line.consumeReservationId) ?? 0n) + ownReserved,
         );
       }
-      if (qty > p.onHand - p.reserved + ownReserved)
+      if (qty > p.onHand - p.reserved + ownReserved) {
+        // Reversal transaksi masuk yang melebihi available: REVERSAL_NOT_ALLOWED (3.1.14.6).
+        if (src !== null) {
+          throw new AppError(
+            'REVERSAL_NOT_ALLOWED',
+            'Stok tersedia tidak cukup untuk membalik',
+            cid,
+          );
+        }
         throw insufficient(cid, p.warehouseId, p.skuId);
+      }
       if (src !== null) {
         // Reversal masuk: wajib ≤ available (3.1.14.6), nilai persis.
         valueDelta = -src.value;
@@ -780,36 +838,20 @@ async function execute(
         unitCost,
         reversalOfMovementId: src?.movementId ?? null,
         reversalOfCostLedgerId: src?.costLedgerId ?? null,
+        qtyAfter: p.onHand,
+        valueAfter: p.value,
+        avgAfter: p.avg,
       });
     }
   }
 
-  // 8. Ledger. Saldo setelah dihitung ulang per pool berurutan.
-  const running = new Map<string, { onHand: bigint; value: bigint }>();
-  for (const k of keys) {
-    const { rows: b } = await tx.query<{ quantity_on_hand: string }>(
-      `SELECT quantity_on_hand::text FROM inventory_balances WHERE warehouse_id = $1 AND sku_id = $2`,
-      k.split('|'),
-    );
-    const { rows: c } = await tx.query<{ inventory_value: string }>(
-      `SELECT inventory_value::text FROM inventory_cost_balances WHERE warehouse_id = $1 AND sku_id = $2`,
-      k.split('|'),
-    );
-    running.set(k, {
-      onHand: parseScaled(b[0]?.quantity_on_hand ?? '0', QTY_SCALE) ?? 0n,
-      value: parseScaled(c[0]?.inventory_value ?? '0', VALUE_SCALE) ?? 0n,
-    });
-  }
+  // 8. Ledger (keadaan setelah tiap baris sudah dihitung di langkah 7).
   const posted: PostedLine[] = [];
   const resultLines: InventoryPostingResultLine[] = [];
   const lastLedger = new Map<string, string>();
   for (const pl of planned) {
     const k = poolKey(pl.line.warehouseId, pl.line.skuId);
-    const run = running.get(k) as { onHand: bigint; value: bigint };
-    run.onHand += pl.qtyDelta;
-    run.value += pl.valueDelta;
-    const avgAfter =
-      run.onHand > 0n ? averageOf(run.value, run.onHand) : (pools.get(k) as Pool6).avg;
+    const avgAfter = pl.avgAfter;
     const movementId = uuidv7();
     await tx.query(
       `INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id, warehouse_id,
@@ -851,8 +893,8 @@ async function execute(
         formatScaled(pl.qtyDelta, QTY_SCALE),
         formatScaled(pl.valueDelta, VALUE_SCALE),
         pl.unitCost === null ? null : formatScaled(pl.unitCost, COST_SCALE),
-        formatScaled(run.onHand, QTY_SCALE),
-        formatScaled(run.value, VALUE_SCALE),
+        formatScaled(pl.qtyAfter, QTY_SCALE),
+        formatScaled(pl.valueAfter, VALUE_SCALE),
         formatScaled(avgAfter, COST_SCALE),
         req.postingType,
         pl.reversalOfCostLedgerId,
@@ -996,7 +1038,7 @@ async function execute(
       tenantId: scope.tenantId,
       companyId: scope.companyId,
       aggregateType: 'inventory_pool',
-      aggregateId: postingId,
+      aggregateId: p.costBalanceId,
       correlationId: scope.correlationId,
       idempotencyKey: req.idempotencyKey,
       actor: { type: 'USER', id: scope.userId },

@@ -124,6 +124,16 @@ export async function reserve(
     });
   });
   const lines = [...merged.values()];
+  if (
+    input.expiresAt !== undefined &&
+    input.expiresAt !== null &&
+    (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      input.expiresAt,
+    ) ||
+      Number.isNaN(Date.parse(input.expiresAt)))
+  ) {
+    fail('VALIDATION_FAILED', cid, { expiresAt: ['ISO 8601 dengan zona waktu'] });
+  }
 
   // FOR SHARE gudang (+ SKU lewat katalog), cek di bawah lock.
   const warehouseIds = [...new Set(lines.map((l) => l.warehouseId))].sort();
@@ -341,6 +351,8 @@ export async function getAvailability(
        FROM inventory_balances b
        JOIN warehouses w ON w.tenant_id = b.tenant_id AND w.company_id = b.company_id AND w.id = b.warehouse_id
       WHERE b.sku_id = ANY($1::uuid[])
+        -- Pertahanan berlapis: walau dipanggil lewat koneksi privileged, hanya company konteks.
+        AND b.company_id = nullif(current_setting('app.company_id', true), '')::uuid
         AND ($2::uuid[] IS NULL OR b.warehouse_id = ANY($2::uuid[]))
         AND w.warehouse_type = 'PHYSICAL' AND w.is_sellable AND w.status = 'ACTIVE'
       ORDER BY b.sku_id, b.warehouse_id`,

@@ -20,6 +20,11 @@
  *   AT-RSV-05   release ganda CONFLICT; reserve + release bersamaan tanpa deadlock.
  *   AT-RSV-06   getAvailability abaikan IN_TRANSIT, non-sellable, INACTIVE.
  *   AT-WH-10    provisionTenant membuat IN_TRANSIT + MAIN; rerun tanpa duplikasi; verify.
+ *   AT-POST-05b Reversal paralel atas posting yang sama: tepat satu berhasil.
+ *   AT-POST-05c Reversal masuk berhasil / melebihi available / posting campuran (DEF-R1A-22).
+ *   AT-WAC-01   ADJUSTMENT_IN dengan/tanpa unitCost, baris ganda, average per langkah.
+ *   AT-DET-01   Proyeksi detail per lokasi.
+ *   AT-RSV-07   Konsumsi reservasi sebagian.
  *
  * Uji yang meng-commit posting hanya untuk DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva_it \
@@ -217,8 +222,13 @@ async function poolState(co, wh = co.w1, sku = co.skus[0]) {
 /** R-08: proyeksi = SUM ledger untuk qty dan nilai. */
 async function assertR08(co, wh, sku) {
   const s = await poolState(co, wh, sku);
-  assert.equal(Number(s.qty), Number(s.ledger_qty), `R-08 qty ${JSON.stringify(s)}`);
-  assert.equal(Number(s.value), Number(s.ledger_value), `R-08 nilai ${JSON.stringify(s)}`);
+  // Bandingkan sebagai NUMERIC di database, bukan Number() (presisi besar).
+  const { rows } = await admin.query(
+    `SELECT $1::numeric = $2::numeric AS qty_ok, $3::numeric = $4::numeric AS value_ok`,
+    [s.qty, s.ledger_qty, s.value, s.ledger_value],
+  );
+  assert.equal(rows[0].qty_ok, true, `R-08 qty ${JSON.stringify(s)}`);
+  assert.equal(rows[0].value_ok, true, `R-08 nilai ${JSON.stringify(s)}`);
   return s;
 }
 
@@ -228,6 +238,20 @@ before(async () => {
   const c = await admin.connect();
   try {
     await seedRegistry(c);
+    // Titik gagal uji AT-INV-24: aktif hanya bila sesi men-set app.test_fail_point.
+    await c.query(`CREATE OR REPLACE FUNCTION inv_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF current_setting('app.test_fail_point', true) = TG_TABLE_NAME THEN
+          RAISE EXCEPTION 'uji gagal di %', TG_TABLE_NAME;
+        END IF;
+        RETURN NEW;
+      END; $$`);
+    await c.query(`DROP TRIGGER IF EXISTS inv_test_fail ON inventory_movements`);
+    await c.query(`CREATE TRIGGER inv_test_fail AFTER INSERT ON inventory_movements
+                   FOR EACH ROW EXECUTE FUNCTION inv_test_fail()`);
+    await c.query(`DROP TRIGGER IF EXISTS inv_test_fail ON inventory_balances`);
+    await c.query(`CREATE TRIGGER inv_test_fail AFTER UPDATE ON inventory_balances
+                   FOR EACH ROW EXECUTE FUNCTION inv_test_fail()`);
   } finally {
     c.release();
   }
@@ -244,6 +268,9 @@ before(async () => {
 
 after(async () => {
   await pool?.end();
+  await admin?.query(`DROP TRIGGER IF EXISTS inv_test_fail ON inventory_movements`).catch(() => {});
+  await admin?.query(`DROP TRIGGER IF EXISTS inv_test_fail ON inventory_balances`).catch(() => {});
+  await admin?.query(`DROP FUNCTION IF EXISTS inv_test_fail()`).catch(() => {});
   await admin?.end();
 });
 
@@ -307,7 +334,7 @@ describe('S3a mesin posting', () => {
     await rejectsCode(issue(co, '2'), 'INSUFFICIENT_STOCK', 'drift');
   });
 
-  it('AT-INV-24 (S3a): gagal di port jurnal/periode → rollback penuh; ulang key sama berhasil', async () => {
+  it('AT-INV-24 (S3a): gagal setelah movement, setelah update saldo, di port jurnal/periode → rollback penuh; ulang key sama berhasil', async () => {
     const co = await companyFixture();
     const r = req(
       [
@@ -323,20 +350,29 @@ describe('S3a mesin posting', () => {
         postingType: 'RECEIPT',
       },
     );
+    const boom = () => {
+      throw Object.assign(new Error('boom'), { code: 'XX000' });
+    };
     const boomJournal = createInventoryPoster({
       ...okPorts,
-      writeInventoryJournal: async () => {
-        throw Object.assign(new Error('boom'), { code: 'XX000' });
-      },
+      writeInventoryJournal: async () => boom(),
     });
     const boomPeriod = createInventoryPoster({
       ...okPorts,
-      resolvePostingPeriod: async () => {
-        throw Object.assign(new Error('boom'), { code: 'XX000' });
-      },
+      resolvePostingPeriod: async () => boom(),
     });
     await assert.rejects(runPost(co, r, boomJournal));
     await assert.rejects(runPost(co, r, boomPeriod));
+    // Titik gagal di database (trigger uji `inv_test_fail`, aktif hanya bila app.test_fail_point di-set).
+    for (const point of ['inventory_movements', 'inventory_balances']) {
+      await assert.rejects(
+        unit(co, async (tx, scope) => {
+          await tx.query(`SELECT set_config('app.test_fail_point', $1, true)`, [point]);
+          return post(tx, scope, r);
+        }),
+        (err) => /uji gagal di/.test(err.message),
+      );
+    }
     for (const t of [
       'inventory_postings',
       'inventory_movements',
@@ -485,9 +521,21 @@ describe('S3a mesin posting', () => {
     );
   });
 
-  it('AT-POST-06: nonaktifkan gudang paralel dengan posting tidak pernah menghasilkan gudang INACTIVE bersaldo', async () => {
-    const co = await companyFixture();
-    // Posting masuk ke W2 ditahan sebelum commit; nonaktifkan W2 di sesi lain.
+  /** Tunggu sampai ada sesi yang menunggu lock (bukti race benar-benar terjadi). */
+  async function waitForLockWait(pattern) {
+    for (let i = 0; i < 100; i += 1) {
+      const { rows } = await admin.query(
+        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+        [pattern],
+      );
+      if (rows.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`tidak ada sesi yang menunggu lock untuk ${pattern}`);
+  }
+
+  /** Posting yang ditahan sebelum commit; `release()` melanjutkannya. */
+  function heldPosting(co, request) {
     const ctx = ctxOf(co);
     let release;
     const gate = new Promise((resolve) => {
@@ -497,14 +545,68 @@ describe('S3a mesin posting', () => {
     const startedP = new Promise((resolve) => {
       started = resolve;
     });
-    const posting = runInventoryUnit(pool, ctx, async (tx) => {
-      const r = await post(
-        tx,
-        scopeOf(co, ctx),
+    const done = runInventoryUnit(pool, ctx, async (tx) => {
+      const r = await post(tx, scopeOf(co, ctx), request);
+      started();
+      await gate;
+      return r;
+    });
+    return { done, startedP, release: () => release() };
+  }
+
+  it('AT-POST-06: posting vs nonaktifkan gudang / ubah track_inventory — race tertutup lock', async () => {
+    const co = await companyFixture();
+    // (a) Posting dulu, ditahan; nonaktifkan W2 di sesi lain → menunggu lock, lalu ditolak.
+    const a = heldPosting(
+      co,
+      req(
+        [
+          {
+            warehouseId: co.w2,
+            skuId: co.skus[0],
+            movementType: 'RECEIPT_IN',
+            quantity: '1',
+            inValue: '1',
+          },
+        ],
+        {
+          postingType: 'RECEIPT',
+        },
+      ),
+    );
+    await a.startedP;
+    const deactivate = admin.query(
+      `UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1 /* post06a */`,
+      [co.w2],
+    );
+    await waitForLockWait('%post06a%');
+    a.release();
+    await a.done;
+    await assert.rejects(deactivate, (err) => err.constraint === 'warehouse_inactive_with_stock');
+    assert.equal(
+      (await admin.query(`SELECT status FROM warehouses WHERE id = $1`, [co.w2])).rows[0].status,
+      'ACTIVE',
+    );
+
+    // (b) Nonaktifkan dulu (transaksi ditahan); posting menunggu lalu ditolak gudang tidak aktif.
+    const w3 = randomUUID();
+    await admin.query(
+      `WITH w AS (INSERT INTO warehouses (id, tenant_id, company_id, code, name, created_by)
+                  VALUES ($1, $2, $3, 'W3', 'W3', $4) RETURNING id)
+       INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, is_default, created_by)
+       SELECT $5, $2, $3, w.id, 'MAIN', 'Main', true, $4 FROM w`,
+      [w3, co.tenantId, co.companyId, co.userId, randomUUID()],
+    );
+    const holder = await admin.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [w3]);
+      const posting = runPost(
+        co,
         req(
           [
             {
-              warehouseId: co.w2,
+              warehouseId: w3,
               skuId: co.skus[0],
               movementType: 'RECEIPT_IN',
               quantity: '1',
@@ -516,20 +618,341 @@ describe('S3a mesin posting', () => {
           },
         ),
       );
-      started();
-      await gate;
-      return r;
-    });
-    await startedP;
-    const deactivate = admin.query(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [
-      co.w2,
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    release();
-    await posting;
-    await assert.rejects(deactivate, (err) => err.constraint === 'warehouse_inactive_with_stock');
-    const { rows } = await admin.query(`SELECT status FROM warehouses WHERE id = $1`, [co.w2]);
-    assert.equal(rows[0].status, 'ACTIVE');
+      await waitForLockWait('%FROM warehouses WHERE id = ANY%');
+      await holder.query('COMMIT');
+      await rejectsCode(posting, 'VALIDATION_FAILED', 'posting ke gudang yang baru dinonaktifkan');
+    } finally {
+      holder.release();
+    }
+
+    // (c) Posting dulu (ditahan); ubah track_inventory SKU → menunggu, lalu ditolak trigger.
+    const c = heldPosting(
+      co,
+      req(
+        [
+          {
+            warehouseId: co.w1,
+            skuId: co.skus[1],
+            movementType: 'RECEIPT_IN',
+            quantity: '1',
+            inValue: '1',
+          },
+        ],
+        {
+          postingType: 'RECEIPT',
+        },
+      ),
+    );
+    await c.startedP;
+    const untrack = admin.query(
+      `UPDATE skus SET track_inventory = false WHERE id = $1 /* post06c */`,
+      [co.skus[1]],
+    );
+    await waitForLockWait('%post06c%');
+    c.release();
+    await c.done;
+    await assert.rejects(untrack, (err) => err.constraint === 'sku_inventory_fields_locked');
+  });
+
+  it('AT-POST-05b: reversal paralel atas posting yang sama — hanya satu berhasil (B1 review #97)', async () => {
+    const co = await companyFixture();
+    await receipt(co, '4', '400');
+    const out = await issue(co, '1');
+    const settled = await Promise.allSettled(
+      Array.from({ length: 6 }, () =>
+        runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: out.postingId })),
+      ),
+    );
+    assert.equal(settled.filter((x) => x.status === 'fulfilled').length, 1);
+    for (const f of settled.filter((x) => x.status === 'rejected'))
+      assert.equal(f.reason.code, 'REVERSAL_NOT_ALLOWED');
+    const s = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(s.qty, '4.000000');
+    assert.equal(s.value, '400.0000');
+  });
+
+  it('AT-POST-05c: reversal masuk berhasil; melebihi available → REVERSAL_NOT_ALLOWED; posting campuran dibalik utuh', async () => {
+    const co = await companyFixture();
+    const r1 = await receipt(co, '2', '200');
+    const rev = await runPost(
+      co,
+      req([], { postingType: 'REVERSAL', reversalOfPostingId: r1.postingId }),
+    );
+    assert.equal(rev.lines[0].quantityDelta, '-2.000000');
+    assert.equal(rev.lines[0].valueDelta, '-200.0000');
+    let s = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(s.qty, '0.000000');
+    assert.equal(s.value, '0.0000');
+
+    const r2 = await receipt(co, '3', '300');
+    await unit(co, (tx, scope) =>
+      reserve(tx, scope, {
+        sourceType: 'ORDER_LINE',
+        lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '1' }],
+      }),
+    );
+    await rejectsCode(
+      runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: r2.postingId })),
+      'REVERSAL_NOT_ALLOWED',
+      'reversal masuk melebihi available',
+    );
+
+    // Posting campuran pada pool yang sama, lokasi berbeda: dibalik utuh (urutan terbalik).
+    const locB = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+       VALUES ($1, $2, $3, $4, 'RAK-B', 'Rak B', $5)`,
+      [locB, co.tenantId, co.companyId, co.w2, co.userId],
+    );
+    const mixed = await runPost(
+      co,
+      req([
+        {
+          warehouseId: co.w2,
+          skuId: co.skus[1],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '5',
+          unitCost: '10',
+        },
+        {
+          warehouseId: co.w2,
+          locationId: locB,
+          skuId: co.skus[1],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '1',
+        },
+      ]),
+    );
+    const out2 = await runPost(
+      co,
+      req([
+        { warehouseId: co.w2, skuId: co.skus[1], movementType: 'ADJUSTMENT_OUT', quantity: '2' },
+        {
+          warehouseId: co.w2,
+          locationId: locB,
+          skuId: co.skus[1],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '1',
+        },
+      ]),
+    );
+    await runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: out2.postingId }));
+    // Masuk dan keluar pada lokasi + SKU yang sama tidak dapat dibalik per baris (DEF-R1A-22).
+    const sameLoc = await runPost(
+      co,
+      req([
+        { warehouseId: co.w2, skuId: co.skus[1], movementType: 'ADJUSTMENT_IN', quantity: '1' },
+        { warehouseId: co.w2, skuId: co.skus[1], movementType: 'ADJUSTMENT_OUT', quantity: '1' },
+      ]),
+    );
+    await rejectsCode(
+      runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: sameLoc.postingId })),
+      'REVERSAL_NOT_ALLOWED',
+      'reversal masuk+keluar lokasi sama',
+    );
+    // Posting masuk `mixed` sudah diikuti pengeluaran (out2): tidak dapat dibalik (3.1.14.6).
+    await rejectsCode(
+      runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: mixed.postingId })),
+      'REVERSAL_NOT_ALLOWED',
+      'reversal masuk setelah ada keluar',
+    );
+    // mixed +6, out2 −2 +1, reversal out2 +2 −1, sameLoc +1 −1 → 6 unit, Rp60.
+    s = await assertR08(co, co.w2, co.skus[1]);
+    assert.equal(s.qty, '6.000000');
+    assert.equal(s.value, '60.0000');
+  });
+
+  it('AT-WAC-01: ADJUSTMENT_IN dengan/tanpa unitCost, multi-baris satu pool, average per langkah', async () => {
+    const co = await companyFixture();
+    // Pool baru tanpa unitCost: ditolak (unit cost wajib).
+    await rejectsCode(
+      runPost(
+        co,
+        req([
+          { warehouseId: co.w1, skuId: co.skus[0], movementType: 'ADJUSTMENT_IN', quantity: '1' },
+        ]),
+      ),
+      'VALIDATION_FAILED',
+      'pool baru tanpa unitCost',
+    );
+    // Baris ganda (gudang, lokasi, SKU, jenis sama) dalam satu posting: ditolak validasi.
+    await rejectsCode(
+      runPost(
+        co,
+        req([
+          {
+            warehouseId: co.w1,
+            skuId: co.skus[0],
+            movementType: 'ADJUSTMENT_IN',
+            quantity: '1',
+            unitCost: '1',
+          },
+          {
+            warehouseId: co.w1,
+            skuId: co.skus[0],
+            movementType: 'ADJUSTMENT_IN',
+            quantity: '1',
+            unitCost: '1',
+          },
+        ]),
+      ),
+      'VALIDATION_FAILED',
+      'baris ganda',
+    );
+    // unitCost lalu masuk tanpa unitCost ke pool yang sama (lokasi berbeda) dalam satu posting (catatan 2).
+    const loc2 = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+       VALUES ($1, $2, $3, $4, 'RAK-W', 'Rak W', $5)`,
+      [loc2, co.tenantId, co.companyId, co.w1, co.userId],
+    );
+    const r = await runPost(
+      co,
+      req([
+        {
+          warehouseId: co.w1,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '2',
+          unitCost: '1.5',
+        },
+        {
+          warehouseId: co.w1,
+          locationId: loc2,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '1',
+        },
+      ]),
+    );
+    assert.equal(r.lines.length, 2);
+    let s = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(s.qty, '3.000000');
+    assert.equal(s.value, '4.5000');
+    assert.equal(s.avg, '1.50000000');
+    // Pool ber-average: unitCost ditolak; tanpa unitCost memakai average.
+    await rejectsCode(
+      runPost(
+        co,
+        req([
+          {
+            warehouseId: co.w1,
+            skuId: co.skus[0],
+            movementType: 'ADJUSTMENT_IN',
+            quantity: '1',
+            unitCost: '9',
+          },
+        ]),
+      ),
+      'VALIDATION_FAILED',
+      'unitCost pada pool ber-average',
+    );
+    // Keluar 3 lalu masuk 1 dalam satu posting: average_cost_after per langkah (catatan 1).
+    await receipt(co, '7', '10', co.w2, co.skus[1]);
+    const step = await runPost(
+      co,
+      req([
+        { warehouseId: co.w2, skuId: co.skus[1], movementType: 'ADJUSTMENT_OUT', quantity: '7' },
+        { warehouseId: co.w2, skuId: co.skus[1], movementType: 'ADJUSTMENT_IN', quantity: '1' },
+      ]),
+    );
+    const { rows: ledger } = await admin.query(
+      `SELECT quantity_delta::text, average_cost_after::text, balance_quantity_after::text, balance_value_after::text
+         FROM inventory_cost_ledger WHERE inventory_posting_id = $1 ORDER BY id`,
+      [step.postingId],
+    );
+    assert.deepEqual(
+      ledger.map((l) => [l.quantity_delta, l.balance_quantity_after, l.balance_value_after]),
+      [
+        ['-7.000000', '0.000000', '0.0000'],
+        ['1.000000', '1.000000', '1.4286'],
+      ],
+    );
+    assert.equal(
+      ledger[0].average_cost_after,
+      '1.42857143',
+      'average pada langkah keluar = average sebelum stok habis',
+    );
+    s = await assertR08(co, co.w2, co.skus[1]);
+    assert.equal(s.qty, '1.000000');
+  });
+
+  it('AT-DET-01: proyeksi detail per lokasi mengikuti movement; keluar dari lokasi tanpa saldo ditolak', async () => {
+    const co = await companyFixture();
+    const loc2 = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+       VALUES ($1, $2, $3, $4, 'RAK-2', 'Rak 2', $5)`,
+      [loc2, co.tenantId, co.companyId, co.w1, co.userId],
+    );
+    await runPost(
+      co,
+      req([
+        {
+          warehouseId: co.w1,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '3',
+          unitCost: '1',
+        },
+        {
+          warehouseId: co.w1,
+          locationId: loc2,
+          skuId: co.skus[0],
+          movementType: 'ADJUSTMENT_IN',
+          quantity: '2',
+        },
+      ]),
+    );
+    const { rows } = await admin.query(
+      `SELECT location_id, quantity_on_hand::text AS q FROM inventory_balance_details
+        WHERE warehouse_id = $1 AND sku_id = $2 ORDER BY quantity_on_hand`,
+      [co.w1, co.skus[0]],
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.location_id === loc2, r.q]),
+      [
+        [true, '2.000000'],
+        [false, '3.000000'],
+      ],
+    );
+    await rejectsCode(
+      runPost(
+        co,
+        req([
+          {
+            warehouseId: co.w1,
+            locationId: loc2,
+            skuId: co.skus[0],
+            movementType: 'ADJUSTMENT_OUT',
+            quantity: '3',
+          },
+        ]),
+      ),
+      'INSUFFICIENT_STOCK',
+      'keluar melebihi saldo lokasi',
+    );
+  });
+
+  it('AT-RSV-07: konsumsi reservasi sebagian (qty > sisa reservasi)', async () => {
+    const co = await companyFixture();
+    await receipt(co, '10', '100');
+    const [res] = await unit(co, (tx, scope) =>
+      reserve(tx, scope, {
+        sourceType: 'ORDER_LINE',
+        lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '2' }],
+      }),
+    );
+    // Issue 5 dengan reservasi 2: 2 dari reservasi + 3 dari available (8).
+    await issue(co, '5', co.w1, co.skus[0], { consumeReservationId: res.reservationId });
+    const s = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(s.qty, '5.000000');
+    assert.equal(s.reserved, '0.000000');
+    const { rows } = await admin.query(
+      `SELECT status, quantity_consumed::text FROM inventory_reservations WHERE id = $1`,
+      [res.reservationId],
+    );
+    assert.deepEqual(rows[0], { status: 'CLOSED', quantity_consumed: '2.000000' });
   });
 
   it('AT-POST-07: tidak ada impor @solva/domain/testing atau createInventoryPoster di src', () => {
@@ -586,7 +1009,7 @@ describe('S3a reservasi dan ketersediaan', () => {
       assert.equal(f.reason.code, 'INSUFFICIENT_STOCK');
     const s = await poolState(co);
     assert.equal(s.reserved, '5.000000');
-    assert.equal(Number(s.reserved), Number(s.active_res));
+    assert.equal(s.reserved, s.active_res);
     // Reservasi atomik: satu baris gagal → seluruh panggilan gagal.
     await rejectsCode(
       unit(co, (tx, scope) =>
@@ -659,7 +1082,7 @@ describe('S3a reservasi dan ketersediaan', () => {
     ]);
     let s = await poolState(co);
     assert.equal(s.reserved, '5.000000');
-    assert.equal(Number(s.reserved), Number(s.active_res));
+    assert.equal(s.reserved, s.active_res);
 
     // Issue yang mengonsumsi reservasinya sendiri (S7) diterima walau available = 5.
     const [own] = await unit(co, (tx, scope) =>
@@ -672,22 +1095,36 @@ describe('S3a reservasi dan ketersediaan', () => {
     s = await assertR08(co, co.w1, co.skus[0]);
     assert.equal(s.qty, '5.000000');
     assert.equal(s.reserved, '5.000000');
-    assert.equal(Number(s.reserved), Number(s.active_res));
+    assert.equal(s.reserved, s.active_res);
   });
 
   it('AT-RSV-06: getAvailability hanya gudang PHYSICAL, sellable, ACTIVE', async () => {
     const co = await companyFixture();
     await receipt(co, '2', '20', co.w1);
     await receipt(co, '3', '30', co.w2);
-    const sellable = await unit(co, (tx) => getAvailability(tx, { skuIds: [co.skus[0]] }));
-    assert.deepEqual(new Set(sellable.map((r) => r.warehouseId)), new Set([co.w1, co.w2]));
+    // Gudang INACTIVE dengan baris saldo nol; pool IN_TRANSIT dengan saldo (disisipkan langsung).
+    const w3 = randomUUID();
+    await admin.query(
+      `WITH w AS (INSERT INTO warehouses (id, tenant_id, company_id, code, name, created_by)
+                  VALUES ($1, $2, $3, 'W3', 'W3', $4) RETURNING id)
+       INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, is_default, created_by)
+       SELECT $5, $2, $3, w.id, 'MAIN', 'Main', true, $4 FROM w`,
+      [w3, co.tenantId, co.companyId, co.userId, randomUUID()],
+    );
+    await admin.query(
+      `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id, quantity_on_hand)
+       VALUES ($1, $2, $3, $4, $5, 0), ($6, $2, $3, $7, $5, 4)`,
+      [randomUUID(), co.tenantId, co.companyId, w3, co.skus[0], randomUUID(), co.transit],
+    );
+    await admin.query(`UPDATE warehouses SET status = 'INACTIVE' WHERE id = $1`, [w3]);
+    const all = await unit(co, (tx) => getAvailability(tx, { skuIds: [co.skus[0]] }));
+    assert.deepEqual(new Set(all.map((r) => r.warehouseId)), new Set([co.w1, co.w2]));
     await admin.query(`UPDATE warehouses SET is_sellable = false WHERE id = $1`, [co.w2]);
     const after = await unit(co, (tx) => getAvailability(tx, { skuIds: [co.skus[0]] }));
     assert.deepEqual(
       after.map((r) => r.warehouseId),
       [co.w1],
     );
-    assert.ok(!after.some((r) => r.warehouseId === co.transit));
     await rejectsCode(
       unit(co, (tx, scope) =>
         reserve(tx, scope, {
