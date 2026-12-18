@@ -102,4 +102,8 @@ export const POSTING_TYPE_LABEL: Record<string, string> = {
   RECEIPT: 'Penerimaan',
   OPENING_BALANCE: 'Saldo awal',
   REVERSAL: 'Pembalikan',
+  TRANSFER_DISPATCH: 'Kirim transfer',
+  TRANSFER_RECEIPT: 'Terima transfer',
+  RETURN: 'Retur pelanggan',
+  SUPPLIER_RETURN: 'Retur ke supplier',
 };

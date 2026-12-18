@@ -132,3 +132,20 @@ export function formatQuantity(value: string | null | undefined): string {
   const trimmed = fraction.replace(/0+$/, '');
   return `${sign}${grouped}${trimmed === '' ? '' : `,${trimmed}`}`;
 }
+
+/**
+ * Tanggal kalender `YYYY-MM-DD` (tanpa jam, mis. tanggal dokumen) → `18 Des 2026`.
+ * Dibaca sebagai tanggal UTC supaya tidak bergeser oleh zona waktu peramban.
+ */
+export function formatDocumentDate(value: string | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}

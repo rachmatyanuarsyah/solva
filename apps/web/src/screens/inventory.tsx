@@ -26,7 +26,7 @@ import type {
   Reservation,
   Warehouse,
 } from '../lib/contracts-inventory.js';
-import { formatDateTime, formatQuantity, formatRupiah } from '../lib/format.js';
+import { formatDateTime, formatDocumentDate, formatQuantity, formatRupiah } from '../lib/format.js';
 import { useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
@@ -54,6 +54,9 @@ function useCursorPager(resetKey: string): {
     key: resetKey,
     stack: [],
   });
+  // Filter berubah → tumpukan lama DIBUANG (bukan hanya diabaikan), supaya
+  // kembali ke filter sebelumnya mulai lagi dari halaman 1 (review #103).
+  if (state.key !== resetKey) setState({ key: resetKey, stack: [] });
   const stack = state.key === resetKey ? state.stack : [];
   const next = useCallback(
     (c: string) => setState({ key: resetKey, stack: [...stack, c] }),
@@ -197,6 +200,8 @@ export function InventoryScreen(): JSX.Element {
               key={t.key}
               type="button"
               role="tab"
+              id={`inventory-tab-${t.key}`}
+              aria-controls="inventory-tabpanel"
               aria-selected={tab === t.key}
               className={tab === t.key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
               onClick={() => setTab(t.key)}
@@ -205,7 +210,9 @@ export function InventoryScreen(): JSX.Element {
             </button>
           ))}
         </div>
-        {body}
+        <div role="tabpanel" id="inventory-tabpanel" aria-labelledby={`inventory-tab-${tab}`}>
+          {body}
+        </div>
       </AsyncBoundary>
     </div>
   );
@@ -342,13 +349,16 @@ function BalancesCard({ warehouses, whLabel, tz }: ListProps): JSX.Element {
               </tbody>
             </table>
           </div>
+        </AsyncBoundary>
+        {/* Di luar boundary: saat halaman 2+ gagal, "Sebelumnya" tetap tersedia. */}
+        {(pager.page > 1 || items.length > 0) && (
           <Pager
             page={pager.page}
             nextCursor={page.data?.nextCursor}
             onNext={pager.next}
             onPrev={pager.prev}
           />
-        </AsyncBoundary>
+        )}
       </div>
     </section>
   );
@@ -443,19 +453,22 @@ function MovementsCard({ warehouses, whLabel, tz }: ListProps): JSX.Element {
                     </td>
                     <td className="small">{m.movementType}</td>
                     <td className="num">{formatQuantity(m.quantityDelta)}</td>
-                    <td className="small nowrap">{m.documentDate}</td>
+                    <td className="small nowrap">{formatDocumentDate(m.documentDate)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        </AsyncBoundary>
+        {/* Di luar boundary: saat halaman 2+ gagal, "Sebelumnya" tetap tersedia. */}
+        {(pager.page > 1 || items.length > 0) && (
           <Pager
             page={pager.page}
             nextCursor={page.data?.nextCursor}
             onNext={pager.next}
             onPrev={pager.prev}
           />
-        </AsyncBoundary>
+        )}
       </div>
     </section>
   );
@@ -556,13 +569,16 @@ function ReservationsCard({ warehouses, whLabel, tz }: ListProps): JSX.Element {
               </tbody>
             </table>
           </div>
+        </AsyncBoundary>
+        {/* Di luar boundary: saat halaman 2+ gagal, "Sebelumnya" tetap tersedia. */}
+        {(pager.page > 1 || items.length > 0) && (
           <Pager
             page={pager.page}
             nextCursor={page.data?.nextCursor}
             onNext={pager.next}
             onPrev={pager.prev}
           />
-        </AsyncBoundary>
+        )}
       </div>
     </section>
   );
