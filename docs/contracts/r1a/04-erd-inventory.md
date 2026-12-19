@@ -239,7 +239,7 @@ Replay membangun ulang bentuk ini dari `inventory_movements` + `inventory_cost_l
 
 Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.stockCount.*`) dengan scope `W`. Aturan di slice ini:
 
-1. Untuk procedure inventory, server menghitung **himpunan gudang yang diizinkan**: semua gudang company bila aktor memegang permission itu dengan scope `COMPANY` atau `TENANT`; gudang dengan `branch_id` = cabang assignment untuk scope `BRANCH`; gudang dari assignment untuk scope `WAREHOUSE`. Gabungan semua assignment aktif aktor yang memberi permission itu.
+1. Untuk procedure inventory, server menghitung **himpunan gudang yang diizinkan**: semua gudang company bila aktor memegang permission itu dengan scope `COMPANY` atau `TENANT`; gudang dengan `branch_id` = cabang assignment untuk scope `BRANCH`; gudang dari assignment untuk scope `WAREHOUSE`. Gabungan semua assignment aktif aktor yang memberi permission itu. Grant `BRANCH`/`WAREHOUSE`/`OWN_RECORD` yang terpasang lewat assignment `COMPANY`/`TENANT` tidak memberi akses gudang (matriks R0 `05` §1, scope efektif yang lebih sempit, #102).
 2. Procedure dengan `warehouseId` di input, urutan tetap: (a) cari gudang di bawah RLS company konteks — tidak ditemukan (termasuk milik company/tenant lain) → `NOT_FOUND`; (b) gudang ada tetapi di luar himpunan → `FORBIDDEN` (P-05). Keduanya sebelum validasi input lain.
 3. Procedure daftar tanpa `warehouseId` (`warehouse.list`, `balance.list`, `movement.list`, `reservation.list`): hasil difilter ke himpunan. Tanpa satu pun gudang → daftar kosong, bukan error.
 4. Mutation gudang/lokasi mensyaratkan `company.manage` dengan scope minimal `COMPANY` (`TENANT` mencakupnya); scope `BRANCH`/`WAREHOUSE` tidak cukup.
