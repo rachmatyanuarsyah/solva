@@ -999,6 +999,53 @@ describe('S3a mesin posting', () => {
     }
     assert.deepEqual(offenders, []);
   });
+  it('AT-WAC-02: nilai keluar dibatasi sisa nilai pool (#98 opsi A)', async () => {
+    const co = await companyFixture();
+    // Kasus issue #98: average 8 desimal membuat ROUND(q × avg, 4) > V.
+    await receipt(co, '708832.530932', '71.7876');
+    const before = await poolState(co);
+    // Reservasi pada sisa stok tetap utuh setelah issue yang dibatasi.
+    await unit(co, (tx, scope) =>
+      reserve(tx, scope, {
+        sourceType: 'ORDER_LINE',
+        lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '0.000002' }],
+      }),
+    );
+    const capped = await issue(co, '708832.530929');
+    const s = await poolState(co);
+    assert.equal(s.qty, '0.000003');
+    assert.equal(s.value, '0.0000', 'sisa nilai 0, tidak negatif');
+    assert.equal(s.avg, '0.00000000');
+    assert.equal(s.reserved, '0.000002');
+    assert.equal(s.reserved, s.active_res);
+    const { rows } = await admin.query(
+      `SELECT value_delta::text, unit_cost::text FROM inventory_cost_ledger
+        WHERE company_id = $1 AND value_delta < 0`,
+      [co.companyId],
+    );
+    assert.deepEqual(
+      rows.map((r) => r.value_delta),
+      [`-${before.value}`],
+      'nilai keluar = seluruh sisa nilai',
+    );
+    assert.equal(rows[0].unit_cost, before.avg, 'unit_cost = average sebelum issue');
+    const ev = await admin.query(
+      `SELECT payload FROM outbox_events
+        WHERE company_id = $1 AND event_type = 'inventory.cost.updated'
+        ORDER BY id DESC LIMIT 1`,
+      [co.companyId],
+    );
+    assert.equal(ev.rows[0].payload.payload.averageCostBefore, before.avg);
+    assert.equal(ev.rows[0].payload.payload.averageCostAfter, '0.00000000');
+    await assertR08(co, co.w1, co.skus[0]);
+
+    // Reversal atas issue yang dibatasi: nilai persis (3.1.14.6), pool kembali.
+    await runPost(co, req([], { postingType: 'REVERSAL', reversalOfPostingId: capped.postingId }));
+    const back = await assertR08(co, co.w1, co.skus[0]);
+    assert.equal(back.qty, before.qty);
+    assert.equal(back.value, before.value);
+    assert.equal(back.avg, before.avg);
+  });
 });
 
 describe('S3a reservasi dan ketersediaan', () => {
@@ -1234,35 +1281,6 @@ describe('S3a reservasi dan ketersediaan', () => {
     const after = await assertR08(co, co.w1, co.skus[0]);
     assert.equal(after.reserved, '5.000000');
     assert.equal(after.reserved, after.active_res);
-  });
-
-  it('AT-WAC-02: nilai keluar dibatasi sisa nilai pool (#98 opsi A)', async () => {
-    const co = await companyFixture();
-    // Kasus issue #98: average 8 desimal membuat ROUND(q × avg, 4) > V.
-    await receipt(co, '708832.530932', '71.7876');
-    const before = await poolState(co);
-    await issue(co, '708832.530929');
-    const s = await poolState(co);
-    assert.equal(s.qty, '0.000003');
-    assert.equal(s.value, '0.0000', 'sisa nilai 0, tidak negatif');
-    assert.equal(s.avg, '0.00000000');
-    const { rows } = await admin.query(
-      `SELECT value_delta::text FROM inventory_cost_ledger
-        WHERE company_id = $1 AND value_delta < 0`,
-      [co.companyId],
-    );
-    assert.deepEqual(
-      rows.map((r) => r.value_delta),
-      [`-${before.value}`],
-      'nilai keluar = seluruh sisa nilai',
-    );
-    await assertR08(co, co.w1, co.skus[0]);
-    // Sisa quantity kecil tetap dapat dikeluarkan (stok habis, nilai 0).
-    await issue(co, '0.000003');
-    const end = await poolState(co);
-    assert.equal(end.qty, '0.000000');
-    assert.equal(end.value, '0.0000');
-    await assertR08(co, co.w1, co.skus[0]);
   });
 });
 
