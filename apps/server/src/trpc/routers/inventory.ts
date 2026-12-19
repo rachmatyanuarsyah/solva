@@ -3,10 +3,13 @@
  * `05-kontrak-trpc-inventory.md` §2.1.
  *
  * Router tipis: permission, himpunan gudang (kontrak 04 §6), validasi, dan RLS
- * ada di handler domain (`@solva/domain`, `inventory/read.ts`). Mutation gudang
- * dan lokasi menyusul di PR terpisah (DEF-R1A-11, DEC-R1A-04).
+ * ada di handler domain (`@solva/domain`, `inventory/read.ts`,
+ * `inventory/warehouse-admin.ts`). Mutation gudang/lokasi memakai
+ * `inventory.warehouse.manage` (DEC-R1A-04).
  */
 import {
+  createLocation,
+  createWarehouse,
   getInventoryBalance,
   getInventoryCostBalance,
   listInventoryBalances,
@@ -14,6 +17,10 @@ import {
   listInventoryReservations,
   listLocations,
   listWarehouses,
+  setDefaultLocation,
+  setDefaultWarehouse,
+  updateLocation,
+  updateWarehouse,
   type DomainCall,
   type RequestContext,
 } from '@solva/domain';
@@ -34,9 +41,27 @@ const input = objectInput<AnyInput>();
 export const inventoryRouter = router({
   warehouse: router({
     list: companyProcedure.input(input).query(({ ctx, input: i }) => listWarehouses(call(ctx), i)),
+    create: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createWarehouse(call(ctx), i)),
+    update: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => updateWarehouse(call(ctx), i)),
+    setDefault: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => setDefaultWarehouse(call(ctx), i)),
   }),
   location: router({
     list: companyProcedure.input(input).query(({ ctx, input: i }) => listLocations(call(ctx), i)),
+    create: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createLocation(call(ctx), i)),
+    update: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => updateLocation(call(ctx), i)),
+    setDefault: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => setDefaultLocation(call(ctx), i)),
   }),
   getBalance: companyProcedure
     .input(input)

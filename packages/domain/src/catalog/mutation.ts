@@ -136,12 +136,24 @@ export async function runQuery<T>(
 export interface MutationSpec {
   /** Nama operasi idempotency, mis. `catalog.product.create`. */
   readonly operation: string;
-  readonly permission: string;
+  /**
+   * Permission scope COMPANY yang diperiksa sebelum transaksi. `null` hanya bila
+   * `authorize` memeriksa permission sendiri (mis. himpunan gudang P-05).
+   */
+  readonly permission: string | null;
   readonly idempotencyKey: string;
   /** Payload yang di-hash (tanpa idempotencyKey). */
   readonly payload: unknown;
   /** Validasi input; dijalankan SETELAH konteks dan permission. */
   readonly validate?: (errors: FieldErrors) => void;
+  /**
+   * Otorisasi atas resource di dalam transaksi (RLS aktif), dijalankan setelah
+   * permission dan SEBELUM validasi input lain (kontrak R1a `04` §6 butir 2):
+   * resource tidak ada → NOT_FOUND, di luar himpunan → FORBIDDEN.
+   */
+  readonly authorize?: (tx: PoolClient, scope: CompanyScope) => Promise<void>;
+  /** Pemetaan error database khusus modul (default `mapDatabaseError`). */
+  readonly mapError?: (error: unknown, correlationId: string) => never;
 }
 
 function runValidation(
@@ -165,8 +177,8 @@ export async function runMutation<T>(
   fn: (tx: PoolClient, scope: CompanyScope) => Promise<MutationOutcome<T>>,
 ): Promise<T> {
   const scope = requireCompanyScope(call.ctx);
-  requirePermission(call.ctx, spec.permission);
-  runValidation(spec.validate, scope.correlationId);
+  if (spec.permission !== null) requirePermission(call.ctx, spec.permission);
+  if (spec.authorize === undefined) runValidation(spec.validate, scope.correlationId);
   const claim = {
     tenantId: scope.tenantId,
     companyId: scope.companyId,
@@ -178,6 +190,10 @@ export async function runMutation<T>(
   };
   try {
     return await withResolvedContext(call.pool, call.ctx, async (tx) => {
+      if (spec.authorize !== undefined) {
+        await spec.authorize(tx, scope);
+        runValidation(spec.validate, scope.correlationId);
+      }
       const outcome = await claimIdempotencyKey(tx, claim, scope.correlationId);
       if (outcome.kind === 'REPLAY') {
         return outcome.record.responseBody as T;
@@ -203,7 +219,7 @@ export async function runMutation<T>(
       return result;
     });
   } catch (error) {
-    return mapDatabaseError(error, scope.correlationId);
+    return (spec.mapError ?? mapDatabaseError)(error, scope.correlationId);
   }
 }
 
