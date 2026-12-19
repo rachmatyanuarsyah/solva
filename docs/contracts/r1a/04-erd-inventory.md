@@ -2,7 +2,7 @@
 
 > Bagian dari [R1a Technical Contract Pack](README.md) · Kontrak R1a-05 · Status: DRAFT
 > Sumber: requirements [3.1.12](../../requirements/12-inventory.md), [3.1.14](../../requirements/14-costing.md) (WAC, presisi, periode), [3.1.15](../../requirements/15-akuntansi.md) (P-12/P-13, invariant jurnal), [3.1.10.2](../../requirements/10-fulfillment-pengiriman.md) (alokasi gudang), [3.1.1.5](../../requirements/01-platform-tenancy.md) (provisioning), [3.1.2.4](../../requirements/02-identity-akses.md) (maker-checker); data-model 9.3, 9.6; ADR-008/009/010/011/017; kontrak R0 `01` (role_assignments), `04` (event), `05` (matriks, P-05); roadmap 17.4 (AT-INV).
-> Materialisasi: S3a migration `0009_inventory_core.sql` dan `0010_inventory_reversal_unique.sql`; S3b migration (setelah S6) untuk adjustment, stock opname, dan FK periode.
+> Materialisasi: S3a migration `0009_inventory_core.sql`, `0010_inventory_reversal_unique.sql`, dan `0011_inventory_warehouse_manage.sql`; S3b migration (setelah S6) untuk adjustment, stock opname, dan FK periode.
 
 ## 0. Pembagian slice (DEC-R1A-03, diputuskan pemilik produk 2026-12-18)
 
@@ -250,6 +250,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 - `verifyProvisionedTenant` (`packages/domain/src/provisioning/provision.ts`) diperluas memeriksa kedua gudang + lokasinya; `provisionTenant` yang dijalankan ulang tidak menduplikasi (uji idempotensi ADR-0042).
 - Migration `0009` (satu transaksi) mem-backfill company yang sudah ada: migrator wajib superuser/`BYPASSRLS` sehingga RLS tidak berlaku; per company, gudang `IN_TRANSIT` dibuat bila belum ada dan gudang `MAIN` bila company belum punya gudang fisik (`IF NOT EXISTS`, idempoten). `created_by = SYSTEM_ACTOR_ID`. Tidak ada event untuk backfill. Dibuktikan `tests/0009_backfill.test.mjs` (AT-WH-05) pada DB sekali pakai yang berisi company.
 - **Asumsi role migrator** (sama dengan preseden `0005`): migration dijalankan role superuser/owner yang dapat membaca `companies` lintas tenant untuk iterasi. Migration diawali `RAISE EXCEPTION` kecuali `current_user` punya `rolsuper` atau `rolbypassrls` (di bawah `FORCE RLS`, migrator biasa melihat 0 company sehingga assert jumlah saja akan lolos 0 = 0), lalu di akhir memverifikasi jumlah company = jumlah gudang `IN_TRANSIT`.
+- Migration `0011` (DEC-R1A-04) mem-backfill permission `inventory.warehouse.manage` ke role template `OWNER` (`TENANT`) dan `INVENTORY_MANAGER` (`COMPANY`) milik tenant yang sudah ada; tenant baru mendapatkannya lewat provisioning. Migrator wajib superuser/`BYPASSRLS` (AT-WM-01, AT-WM-02).
 - Sebelum menambah FK `role_assignments.warehouse_id`, migration `RAISE EXCEPTION` bila sudah ada baris scope `WAREHOUSE` (tidak mungkin valid tanpa tabel gudang).
 
 ## 8. Migration S3b
