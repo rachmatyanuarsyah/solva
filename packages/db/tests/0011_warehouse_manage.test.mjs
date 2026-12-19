@@ -3,9 +3,10 @@
  * `inventory.warehouse.manage` ke role template yang SUDAH ada.
  *
  *   AT-WM-01  Role template OWNER mendapat grant TENANT, INVENTORY_MANAGER grant
- *             COMPANY; role template lain dan role kustom (is_template = false,
- *             termasuk yang ber-key sama) tidak; run kedua tidak menduplikasi;
- *             baris katalog `permissions` ada tepat satu.
+ *             COMPANY; role template lain dan role kustom (is_template = false) tidak;
+ *             run kedua tidak menduplikasi; created_by = aktor sistem; baris katalog
+ *             `permissions` yang sudah di-seed sebelumnya tidak berubah atau
+ *             terduplikasi.
  *   AT-WM-02  Migrator tanpa superuser/BYPASSRLS ditolak di awal.
  *
  * Database sekali pakai; data sintetis.
@@ -66,7 +67,9 @@ before(async () => {
   await db.query(`INSERT INTO plans (id, code, name) VALUES ($1, 'B11', 'b11')`, [PLAN]);
   await db.query(
     `INSERT INTO permissions (id, key, category, description, available_from, is_platform_only)
-     VALUES (gen_random_uuid(), 'inventory.read', 'Inventory & costing', 'inventory.read', 'R1a', false)`,
+     VALUES (gen_random_uuid(), 'inventory.read', 'Inventory & costing', 'inventory.read', 'R1a', false),
+            (gen_random_uuid(), 'inventory.warehouse.manage', 'Inventory & costing',
+             'inventory.warehouse.manage', 'R1a', false)`,
   );
   let n = 20;
   for (const [i, t] of TENANTS.entries()) {
@@ -101,7 +104,7 @@ test('AT-WM-01: backfill ke role template OWNER dan INVENTORY_MANAGER saja, idem
   await db.query(migrationSql(FILE));
   await db.query(migrationSql(FILE));
   const { rows } = await db.query(
-    `SELECT r.tenant_id, r.key, rp.scope
+    `SELECT r.tenant_id, r.key, rp.scope, rp.created_by
        FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
       WHERE rp.permission_key = 'inventory.warehouse.manage'
       ORDER BY r.tenant_id, r.key`,
@@ -113,6 +116,7 @@ test('AT-WM-01: backfill ke role template OWNER dan INVENTORY_MANAGER saja, idem
       `${t.slice(-3)}|OWNER|TENANT`,
     ]),
   );
+  assert.ok(rows.every((r) => r.created_by === '00000000-0000-7000-8000-000000000000'));
   const cat = await db.query(
     `SELECT available_from, is_platform_only FROM permissions WHERE key = 'inventory.warehouse.manage'`,
   );
