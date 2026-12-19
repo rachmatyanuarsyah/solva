@@ -78,6 +78,12 @@ const NO_TENANT_ID_ALLOWED = new Map([
 
   // --- ADR-0044 ---
   ['user_mfa_totp_secrets', 'secret TOTP terenkripsi per user global; tidak boleh tenant-scoped'],
+
+  // --- R1a S6a (kontrak r1a 06 §1.5, DEF-R1A-37) ---
+  [
+    'posting_policy_versions',
+    'versi kebijakan posting berlaku untuk semua tenant (3.1.15.11); app_rw hanya SELECT',
+  ],
 ]);
 
 /** Tabel tenant-scoped yang sah tidak punya company_id (bukan tabel transaksi). */
@@ -117,6 +123,16 @@ const TRANSACTION_TABLES = new Set([
   'inventory_cost_balances',
   'inventory_posting_gl_links',
   'inventory_reservations',
+  // R1a S6a: tabel akuntansi (kontrak r1a 06 §1).
+  'accounts',
+  'cash_bank_accounts',
+  'account_mappings',
+  'account_mapping_change_requests',
+  'accounting_periods',
+  'company_policy_approvals',
+  'journal_entries',
+  'journal_lines',
+  'journal_number_counters',
 ]);
 
 /**
@@ -159,6 +175,15 @@ const CREATED_BY_REQUIRED = new Set([
   'inventory_cost_ledger',
   'inventory_posting_gl_links',
   'inventory_reservations',
+  // R1a S6a: tabel akuntansi (kontrak r1a 06 §1).
+  'accounts',
+  'cash_bank_accounts',
+  'account_mappings',
+  'account_mapping_change_requests',
+  'accounting_periods',
+  'company_policy_approvals',
+  'journal_entries',
+  'journal_lines',
 ]);
 
 /**
@@ -189,6 +214,11 @@ const APPEND_ONLY_TABLES = new Set([
   'inventory_movements',
   'inventory_cost_ledger',
   'inventory_posting_gl_links',
+  // R1a S6a: mapping (kecuali penutupan valid_to), pengesahan, jurnal (06 §2).
+  'account_mappings',
+  'company_policy_approvals',
+  'journal_entries',
+  'journal_lines',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
@@ -205,6 +235,8 @@ const MONEY_COLUMNS = new Set([
   'balance_value_after',
   'value_delta',
   'average_cost_after',
+  'debit',
+  'credit',
 ]);
 
 /** Role yang wajib ada dan diperiksa S1/S2. */
