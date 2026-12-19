@@ -120,3 +120,9 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | #98 opsi A: nilai keluar sebagian dibatasi `MIN(ROUND(out_qty × average_cost, 4), inventory_value)`, sehingga pengeluaran sah pada kuantitas ekstrem tidak ditolak dan nilai persediaan tidak pernah negatif (DEF-R1A-23) | 3.1.14.3, kontrak R1a `03` |
 | #102: scope efektif permission = yang lebih sempit dari scope di role dan scope assignment. Grant `BRANCH`/`WAREHOUSE` lewat assignment `COMPANY`/`TENANT` tidak memberi akses cabang/gudang; assign role lebih luas dari batas scope role ditolak saat fitur assign dibuat | matriks R0 `05` §1, §3.3; kontrak R1a `04` §6 |
+
+### A.13 Permission pengelolaan gudang (2026-12-19)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-04: gudang dan lokasi dikelola dengan permission baru `inventory.warehouse.manage` (Owner `T`, Inventory Manager `C`), bukan `company.manage`. Mutation gudang butuh scope ≥ `COMPANY`; mutation lokasi cukup bila gudangnya ada di himpunan gudang aktor untuk permission itu (DEF-R1A-11) | matriks R0 `05` §2.6, §3; kontrak R1a `04` §6, `05` §1–§2 |

@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `inventory.read` | Gudang, lokasi, saldo, movement, reservasi | S3a | Ada (scope `W` untuk Warehouse Operator, kontrak `04` §6) |
 | `inventory.cost.read` | `inventoryValue`, `averageCost` | S3a | Ada |
-| `company.manage` | Membuat/mengubah gudang dan lokasi (K-S3-3) | S3a | Ada dengan `availableFrom: 'R1b'` dan deskripsi "Ubah profil company"; **dimajukan ke R1a dan diperluas maknanya** lewat matriks R0 `05` di PR S3a (DEF-R1A-11) |
+| `inventory.warehouse.manage` | Membuat/mengubah gudang dan lokasi (K-S3-3, DEC-R1A-04) | S3a | **Baru** (DEC-R1A-04, 2026-12-19): Owner `T`, Inventory Manager `C`; didaftarkan di registry permission dan template role di S3a. `company.manage` tetap "Ubah profil company" (R1b) |
 | `inventory.adjustment.create` / `.approve` | Adjustment (3.1.12.1 menyebutnya `inventory.adjust`; matriks R0 `05` yang berlaku) | S3b | Ada |
 | `inventory.stockCount.create` / `.submit` / `.approve` / `.post` | Stock opname | S3b | Ada |
 | `inventory.cost.set` | Unit cost adjustment masuk ke pool tanpa average cost (3.1.14.2) | S3b | **Belum ada** — ditambahkan ke matriks di PR S3b (DEF-R1A-12) |
@@ -23,11 +23,11 @@ Tenant dan company dari konteks server; input tanpa `tenantId`/`companyId`. Muta
 | Procedure | Permission | Input | Output | Aturan |
 |---|---|---|---|---|
 | `inventory.warehouse.list` | `inventory.read` | `{ includeInactive?, type? }` | `Warehouse[]` | Difilter ke gudang yang diizinkan; `IN_TRANSIT` dikembalikan bertanda dan tidak pernah muncul di pilihan gudang UI |
-| `inventory.warehouse.create` | `company.manage` | `{ code, name, branchId?, address?, isSellable?, idempotencyKey }` | `Warehouse` | Selalu `PHYSICAL`; lokasi `MAIN` dibuat otomatis; kode ganda → `CONFLICT` |
-| `inventory.warehouse.update` | `company.manage` | `{ warehouseId, name?, branchId?, address?, isSellable?, status?, expectedUpdatedAt, idempotencyKey }` | `Warehouse` | `IN_TRANSIT`: hanya `name`; bersaldo/bereservasi → `INVALID_STATE_TRANSITION`; `updatedAt` beda → `CONFLICT` |
-| `inventory.warehouse.setDefault` | `company.manage` | `{ warehouseId, idempotencyKey }` | `Warehouse` | Default lama dilepas lebih dulu dalam transaksi yang sama; target wajib `PHYSICAL`, sellable, `ACTIVE` |
+| `inventory.warehouse.create` | `inventory.warehouse.manage` (scope ≥ `COMPANY`) | `{ code, name, branchId?, address?, isSellable?, idempotencyKey }` | `Warehouse` | Selalu `PHYSICAL`; lokasi `MAIN` dibuat otomatis; kode ganda → `CONFLICT` |
+| `inventory.warehouse.update` | `inventory.warehouse.manage` (scope ≥ `COMPANY`) | `{ warehouseId, name?, branchId?, address?, isSellable?, status?, expectedUpdatedAt, idempotencyKey }` | `Warehouse` | `IN_TRANSIT`: hanya `name`; bersaldo/bereservasi → `INVALID_STATE_TRANSITION`; `updatedAt` beda → `CONFLICT` |
+| `inventory.warehouse.setDefault` | `inventory.warehouse.manage` (scope ≥ `COMPANY`) | `{ warehouseId, idempotencyKey }` | `Warehouse` | Default lama dilepas lebih dulu dalam transaksi yang sama; target wajib `PHYSICAL`, sellable, `ACTIVE` |
 | `inventory.location.list` | `inventory.read` | `{ warehouseId, includeInactive? }` | `Location[]` | — |
-| `inventory.location.create` / `.update` / `.setDefault` | `company.manage` | `{ warehouseId, …, expectedUpdatedAt?, idempotencyKey }` | `Location` | Lokasi sistem tidak dapat diubah; default dipindah dulu sebelum default lama dinonaktifkan |
+| `inventory.location.create` / `.update` / `.setDefault` | `inventory.warehouse.manage` atas gudang itu (himpunan gudang kontrak `04` §6) | `{ warehouseId, …, expectedUpdatedAt?, idempotencyKey }` | `Location` | Lokasi sistem tidak dapat diubah; default dipindah dulu sebelum default lama dinonaktifkan |
 | `inventory.getBalance` | `inventory.read` | `{ warehouseId, skuId }` | `{ onHand, reserved, available, inventoryValue?, averageCost? }` | Nilai hanya bila pemanggil punya `inventory.cost.read` (api 10.6) |
 | `inventory.balance.list` | `inventory.read` | `{ warehouseId?, skuIds?, search?, onlyNonZero?, cursor?, limit ≤ 100 }` | `{ items: BalanceRow[], nextCursor }` | Nilai seperti `getBalance` |
 | `inventory.movement.list` | `inventory.read` | `{ warehouseId?, skuId?, postingType?, from?, to?, cursor?, limit ≤ 100 }` | `{ items: Movement[], nextCursor }` | Urut `posted_at` turun, lalu `id` |
@@ -96,7 +96,7 @@ Trigger memakai `RAISE … USING ERRCODE = 'check_violation', CONSTRAINT = '<nam
 
 | Layar | Bagian | Isi |
 |---|---|---|
-| SCR-019 (sebagian) | S3a | Daftar gudang + lokasi (kelola dengan `company.manage`), saldo stok per gudang/SKU (nilai hanya dengan `inventory.cost.read`), riwayat movement, daftar reservasi. Tanpa tombol adjustment. Saldo akan kosong di produksi sampai ada jalur masuk stok (kontrak `04` §0) |
+| SCR-019 (sebagian) | S3a | Daftar gudang + lokasi (kelola dengan `inventory.warehouse.manage`), saldo stok per gudang/SKU (nilai hanya dengan `inventory.cost.read`), riwayat movement, daftar reservasi. Tanpa tombol adjustment. Saldo akan kosong di produksi sampai ada jalur masuk stok (kontrak `04` §0) |
 | SCR-019 (adjustment) | S3b | Buat/ajukan/setujui adjustment |
 | SCR-020 | S3b | Stock opname |
 
@@ -135,4 +135,4 @@ Ditugaskan ke slice lain: AT-INV-04, AT-INV-05, AT-INV-06 (rekonsiliasi, rebuild
 | ID | Pertanyaan | Default | Dampak |
 |---|---|---|---|
 | DEC-R1A-03 | Urutan S3 terhadap S6 | **Diputuskan 2026-12-18:** S3a → S6 → S3b (kontrak `04` §0) | — |
-| DEC-R1A-04 | Apakah pengelolaan gudang/lokasi perlu permission sendiri (mis. `inventory.warehouse.manage`) | `company.manage` (K-S3-3) | Role Warehouse tidak dapat menambah lokasi tanpa `company.manage` |
+| DEC-R1A-04 | Apakah pengelolaan gudang/lokasi perlu permission sendiri | **Diputuskan 2026-12-19:** permission baru `inventory.warehouse.manage` (Owner `T`, Inventory Manager `C`); `company.manage` tidak dipakai untuk gudang | — |
