@@ -5,7 +5,7 @@
  * Regenerasi: node scripts/gen-permission-catalog.mjs
  * Verifikasi: node scripts/gen-permission-catalog.mjs --check
  *
- * 115 permission · 10 role tenant · 3 role platform.
+ * 116 permission · 10 role tenant · 3 role platform.
  */
 import type { PermissionScope } from './scope.js';
 
@@ -415,6 +415,13 @@ export const PERMISSION_CATALOG: readonly PermissionDefinition[] = [
     availableFrom: 'R1b',
     isPlatformOnly: false,
     description: 'inventory.transfer.receive',
+  },
+  {
+    key: 'inventory.warehouse.manage',
+    category: 'Inventory & costing',
+    availableFrom: 'R1a',
+    isPlatformOnly: false,
+    description: 'inventory.warehouse.manage',
   },
   {
     key: 'manufacturing.manage',
@@ -905,6 +912,7 @@ export const TENANT_ROLE_TEMPLATES: readonly TenantRoleTemplate[] = [
       { permissionKey: 'inventory.transfer.recall', scope: 'TENANT' },
       { permissionKey: 'inventory.transfer.receipt.reverse', scope: 'TENANT' },
       { permissionKey: 'inventory.transfer.receive', scope: 'TENANT' },
+      { permissionKey: 'inventory.warehouse.manage', scope: 'TENANT' },
       { permissionKey: 'manufacturing.manage', scope: 'TENANT' },
       { permissionKey: 'manufacturing.read', scope: 'TENANT' },
       { permissionKey: 'membership.manage', scope: 'TENANT' },
@@ -1131,6 +1139,7 @@ export const TENANT_ROLE_TEMPLATES: readonly TenantRoleTemplate[] = [
       { permissionKey: 'inventory.transfer.recall', scope: 'COMPANY' },
       { permissionKey: 'inventory.transfer.receipt.reverse', scope: 'COMPANY' },
       { permissionKey: 'inventory.transfer.receive', scope: 'COMPANY' },
+      { permissionKey: 'inventory.warehouse.manage', scope: 'COMPANY' },
       { permissionKey: 'manufacturing.manage', scope: 'COMPANY' },
       { permissionKey: 'manufacturing.read', scope: 'COMPANY' },
       { permissionKey: 'membership.read', scope: 'COMPANY' },
