@@ -126,3 +126,11 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | DEC-R1A-04: gudang dan lokasi dikelola dengan permission baru `inventory.warehouse.manage` (Owner `T`, Inventory Manager `C`), bukan `company.manage`. Mutation gudang butuh scope ≥ `COMPANY`; mutation lokasi cukup bila gudangnya ada di himpunan gudang aktor untuk permission itu (DEF-R1A-11) | matriks R0 `05` §2.6, §3; kontrak R1a `04` §6, `05` §1–§2 |
+
+### A.14 Pembagian slice akuntansi (2026-12-19)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-05: S6 dipecah menjadi S6a (COA, kas/bank, mapping, periode, kebijakan posting + pengesahan, mesin jurnal `SYSTEM`) dan S6b (jurnal manual, GL/TB/buku kas, ekspor); urutan kerja S3a → S6a → S3b → S6b | kontrak R1a `00`, `06`, `07` |
+| DEC-R1A-07: gerbang `POLICY_APPROVAL_REQUIRED` berlaku di semua lingkungan; staging memakai pengesahan `PRE_SIGNOFF_TEST` yang dikunci `DEPLOYMENT_ENV` + flag | kontrak R1a `06` §4, `07` §6, DEF-R1A-33 |
+| Parameter baru `platform.deployment_env` (`DEPLOYMENT_ENV`, wajib bila `NODE_ENV=production`) dan `platform.accounting_allow_pre_signoff_test` untuk gerbang pengesahan (DEC-R1A-07) | `parameters.md`, `deployment.md`, kontrak R1a `06` §4 |

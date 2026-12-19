@@ -8,17 +8,18 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 |---|---|---|---|---|---|
 | S1 | Katalog & UOM, price list, resolusi harga | FR-034–FR-036, FR-038, FR-040, FR-041 | R0 | `01`, `02` (pack ini) | **Selesai** (#71–#89, lihat [README](README.md#status-progres-per-2026-12-18)) |
 | S2 | Storefront SSR + resolver + cache, pencarian FTS, akun customer & guest | FR-021–FR-025, FR-030 (sebagian), FR-129–FR-133 | S1, S3a (`getAvailability`) | belum | belum |
-| S3a | Inventory inti: gudang + lokasi, `IN_TRANSIT` per company, ledger + proyeksi, mesin posting (port jurnal menolak sampai S6), layanan reservasi, layar baca stok | FR-088, FR-089, FR-090 (layanan), FR-096 | S1 | `04`, `05` | belum |
-| S3b | Adjustment dan stock opname dengan jurnal P-12/P-13 dan periode efektif | FR-091, FR-092 | S3a, S6 | `04`, `05` (dirinci ulang setelah S6) | belum |
-| S4 | Cart, checkout, order `PLACED`, batas guest, snapshot harga (FR-042) | FR-026–FR-029, FR-042, FR-058, FR-063 | S2, S3 | belum | belum |
+| S3a | Inventory inti: gudang + lokasi, `IN_TRANSIT` per company, ledger + proyeksi, mesin posting (port jurnal menolak sampai S6), layanan reservasi, layar baca stok | FR-088, FR-089, FR-090 (layanan), FR-096 | S1 | `04`, `05` | **Selesai** (#97, #99–#101, #103, #106–#111) |
+| S3b | Adjustment dan stock opname dengan jurnal P-12/P-13 dan periode efektif | FR-091, FR-092 | S3a, S6a | `04`, `05` (dirinci ulang setelah S6) | belum |
+| S4 | Cart, checkout, order `PLACED`, batas guest, snapshot harga (FR-042) | FR-026–FR-029, FR-042, FR-058, FR-063 (checkout memanggil `assertPolicyApproved` S6a, 3.1.15.11) | S2, S3, S6a | belum | belum |
 | S5 | Pembayaran transfer manual, bukti, receipt, SLA, expiry, late payment, notifikasi email | FR-059–FR-062, FR-065–FR-070, FR-125–FR-127 | S4 | belum | belum |
-| S6 | Akuntansi dasar: COA, mapping, jurnal sistem/manual, control account, GL/TB | FR-110–FR-114, FR-116, FR-119 | R0 | belum | belum |
+| S6a | Akuntansi inti: COA dari template, kas/bank, mapping berversi + control account, periode (semua `OPEN`), kebijakan posting + pengesahan internal, mesin jurnal `SYSTEM` (port), daftar/detail jurnal | FR-110, FR-111, FR-113 | R0, S3a (gudang untuk override `INVENTORY`) | `06`, `07` | belum |
+| S6b | Jurnal manual + approval + reversal, GL, TB, buku kas/bank, ekspor | FR-112, FR-114, FR-116 (sebagian, DEF-R1A-31), FR-119 | S6a | `06`, `07` (dirinci ulang sebelum S6b) | belum |
 | S7 | Fulfillment & handover (issue, WAC, cost snapshot, invoice, jurnal P-02/P-03), shipment, titipan ongkir | FR-074–FR-080, FR-104–FR-106, FR-108 | S3, S5, S6 | belum | belum |
 | S8 | Purchasing dasar: supplier, PO, goods receipt, pembayaran supplier, tagihan kurir | FR-098, FR-099, FR-101 | S3, S6 | belum | belum |
 | S9 | Refund sebelum handover, maker-checker | FR-018, FR-082, FR-086 | S5, S6 | belum | belum |
 | S10 | Saldo awal, rekonsiliasi R-01–R-09/R-11, export data, audit log tenant | FR-008, FR-009, FR-094, FR-121–FR-124 | S3, S6, S7 | belum | belum |
 | S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4, S5 | belum | belum |
 
-Catatan: urutan kerja yang diputuskan pemilik produk 2026-12-18 (DEC-R1A-03): **S3a → S6 → S3b**, karena posting inventory wajib menulis jurnal dalam transaksi yang sama (3.1.12.4). Tetap satu slice aktif pada satu waktu untuk area posting (17.6 butir 3). Slice yang menyebut "S3" sebagai dependensi bergantung pada S3a. S7 dan S10 juga butuh S3b karena ujinya memerlukan jalur masuk stok produksi (adjustment/opname) dan rekonsiliasi atas adjustment. Sampai S3b/S8/S10, tidak ada jalur masuk stok di produksi; S4 diuji dengan fixture.
+Catatan: urutan kerja yang diputuskan pemilik produk 2026-12-18 (DEC-R1A-03): **S3a → S6 → S3b**, dirinci 2026-12-19 (DEC-R1A-05) menjadi **S3a → S6a → S3b → S6b**, karena posting inventory wajib menulis jurnal dalam transaksi yang sama (3.1.12.4). Tetap satu slice aktif pada satu waktu untuk area posting (17.6 butir 3). Slice yang menyebut "S3" sebagai dependensi bergantung pada S3a; yang menyebut "S6" bergantung pada S6a (jurnal `SYSTEM`) kecuali S10 (butuh S6b untuk TB). S7 dan S10 juga butuh S3b karena ujinya memerlukan jalur masuk stok produksi (adjustment/opname) dan rekonsiliasi atas adjustment. Sampai S3b/S8/S10, tidak ada jalur masuk stok di produksi; S4 diuji dengan fixture.
 
 Go-live R1a memerlukan seluruh kriteria [K] R1a (roadmap 17.3) dan pengesahan internal Owner (3.1.15.11).

@@ -15,6 +15,8 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 3 | [`03-doc-defects-r1a.md`](03-doc-defects-r1a.md) | Celah dokumen yang ditemukan saat menyusun slice, dengan keputusan default | DRAFT |
 | 4 | [`04-erd-inventory.md`](04-erd-inventory.md) | ERD fisik slice 3 (S3a/S3b): gudang, ledger, proyeksi, reservasi, adjustment, opname, mesin posting | DRAFT |
 | 5 | [`05-kontrak-trpc-inventory.md`](05-kontrak-trpc-inventory.md) | Procedure, layanan internal, event, error, layar, acceptance slice 3 | DRAFT |
+| 6 | [`06-erd-akuntansi.md`](06-erd-akuntansi.md) | ERD fisik slice 6 (S6a/S6b): COA, kas/bank, mapping berversi, periode, kebijakan posting, jurnal, mesin jurnal `SYSTEM` | DRAFT |
+| 7 | [`07-kontrak-trpc-akuntansi.md`](07-kontrak-trpc-akuntansi.md) | Procedure, port domain, error, layar SCR-026, keputusan terbuka slice 6 | DRAFT |
 
 ## Yang dikunci slice 1
 
@@ -54,9 +56,9 @@ Masih terbuka untuk S1: tidak ada issue. Catatan tersisa: contoh pola RLS di ADR
 
 Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
 
-**Berikutnya:** S3a (inventory inti) dengan kontrak [`04`](04-erd-inventory.md) dan [`05`](05-kontrak-trpc-inventory.md), lalu S6 (akuntansi dasar), lalu S3b (adjustment dan opname) — DEC-R1A-03. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
+**Berikutnya:** S3a (inventory inti) selesai. Urutan kerja S6a (akuntansi inti, kontrak [`06`](06-erd-akuntansi.md)/[`07`](07-kontrak-trpc-akuntansi.md)) → S3b (adjustment dan opname) → S6b (jurnal manual, laporan) — DEC-R1A-03, DEC-R1A-05. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
 
-**Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
+**Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy), `MFA_SECRET_KEY`, dan `DEPLOYMENT_ENV=production` (mulai S6a; jangan set `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST`); server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 
 ## Aturan repo yang dipatuhi
 

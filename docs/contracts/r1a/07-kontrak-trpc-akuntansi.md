@@ -1,0 +1,87 @@
+# Kontrak R1a — 07 Kontrak tRPC Akuntansi (S6a/S6b)
+
+> Bagian dari kontrak slice R1a. Model data: [`06`](06-erd-akuntansi.md). Pola umum procedure, error, idempotency, dan urutan langkah: kontrak R0 [`03`](../r0/03-kontrak-trpc.md). FR: FR-110–FR-114, FR-116, FR-119. Layar: SCR-026 (+ tab COA/mapping/kebijakan, DEF-R1A-32).
+
+## 1. Permission
+
+| Permission | Pakai | Status matriks R0 `05` |
+|---|---|---|
+| `accounting.read` | Semua procedure baca | Ada (R1a): Owner T, Tenant Admin T, Finance C, Auditor T |
+| `accounting.mapping.manage` | Mapping, akun, kas/bank | Ada (R1a): Owner T, Finance C. Cakupan akun dan kas/bank: DEF-R1A-26 |
+| `postingPolicy.approve` | Pengesahan internal kebijakan posting | Ada (R1a): Owner T saja (§2.8, §3.3 butir 2) |
+| `accounting.journal.createManual` / `.approve` / `.reverse` | Jurnal manual [S6b] | Ada (R1a) |
+| `accounting.export.create` | Ekspor [S6b] | Ada (R1a) |
+
+Scope: semua procedure akuntansi company-scoped; scope efektif minimal `COMPANY` (matriks §1, #102). Aksi sensitif (3.1.2.4) diaudit. Maker-checker (matriks R0 `05` §5): perubahan mapping (§2.1 usulan + approve), jurnal manual dan reversal [S6b]; pengecualian satu-approver ditandai `SELF_APPROVED`.
+
+## 2. Procedure
+
+Semua mutation: `idempotencyKey` (api.md 10.4); update memakai `expectedUpdatedAt` (basi → `CONFLICT`). Uang = string desimal (ADR-011). Urutan: konteks → permission → (resource tidak ada → `NOT_FOUND`) → validasi → idempotency → aturan bisnis.
+
+### 2.1 S6a
+
+| Procedure | Permission | Input | Output | Error khas |
+|---|---|---|---|---|
+| `accounting.account.list` | `accounting.read` | `{ includeInactive?, type? }` | `Account[]` (dengan `isControl`, `mappedPurposes[]`) | |
+| `accounting.account.create` | `accounting.mapping.manage` | `{ code, name, parentId, normalBalance?, isContra?, idempotencyKey }` (`normalBalance` wajib untuk kelompok 8) | `Account` | `VALIDATION_FAILED` (kode/kelompok/parent/saldo normal/kontra), `CONFLICT` (kode ganda) |
+| `accounting.account.update` | `accounting.mapping.manage` | `{ accountId, name?, status?, expectedUpdatedAt, idempotencyKey }` | `Account` | `INVALID_STATE_TRANSITION` (nonaktifkan akun yang dipetakan / header berisi akun aktif) |
+| `accounting.cashBank.list` | `accounting.read` | `{ includeInactive? }` | `CashBankAccount[]` | |
+| `accounting.cashBank.create` | `accounting.mapping.manage` | `{ kind, name, bankName?, accountNumber?, accountId, reason, idempotencyKey }` | `CashBankAccount` + usulan mapping `BANK` `PENDING` (kas/bank belum dapat dipakai posting sampai disetujui) | `VALIDATION_FAILED` (akun bukan ASSET detail), `CONFLICT` (akun sudah dipakai kas/bank lain) |
+| `accounting.cashBank.update` | `accounting.mapping.manage` | `{ cashBankAccountId, name?, bankName?, accountNumber?, status?, expectedUpdatedAt, idempotencyKey }` | `CashBankAccount` | |
+| `accounting.mapping.list` | `accounting.read` | `{ includeHistory? }` | `Mapping[]` (aktif; dengan histori bila diminta) + usulan `PENDING` | |
+| `accounting.mapping.propose` | `accounting.mapping.manage` | `{ purpose, accountId, warehouseId?, cashBankAccountId?, reason, idempotencyKey }` | `MappingChangeRequest` (`PENDING`) | `VALIDATION_FAILED` (tipe/kontra akun, purpose tak dikenal, dimensi salah), `INVALID_STATE_TRANSITION` (control/non-control campur), `CONFLICT` (sudah ada usulan `PENDING` untuk kunci itu) |
+| `accounting.mapping.approve` | `accounting.mapping.manage` | `{ requestId, expectedUpdatedAt, idempotencyKey }` | `Mapping` (versi baru) | `FORBIDDEN` (pengusul sendiri, bukan satu-approver), `INVALID_STATE_TRANSITION` (bukan `PENDING`; validasi ulang tipe/control gagal), `CONFLICT` (akun sudah dipakai kas/bank lain; usulan `BANK` lain ke akun sama sudah disetujui lebih dulu) |
+| `accounting.mapping.reject` / `.cancel` | `accounting.mapping.manage` (cancel: pengusul) | `{ requestId, reason, expectedUpdatedAt, idempotencyKey }` | `MappingChangeRequest` | `INVALID_STATE_TRANSITION` |
+| `accounting.period.list` | `accounting.read` | `{ fiscalYear? }` | `Period[]` | |
+| `accounting.policy.status` | `accounting.read` | `{}` | `{ activeVersion, reviewStatus, approval: { approvedBy, approvedAt } \| null, missingRequirements[] }` | |
+| `accounting.policy.approve` | `postingPolicy.approve` | `{ policyVersionId, approvalKind, signerTitle, checklistRef, aiReviewRef?, idempotencyKey }` (`buildRef` diisi server) | `PolicyApproval` | `INVALID_STATE_TRANSITION` (`missingRequirements` tidak kosong, untuk kedua jenis; versi sudah lewat), `VALIDATION_FAILED` (`PRE_SIGNOFF_TEST` tanpa flag atau di `DEPLOYMENT_ENV=production`), `CONFLICT` (jenis itu sudah dicatat untuk versi ini) |
+| `accounting.journal.list` | `accounting.read` | `{ entryType?, sourceType?, from?, to?, cursor?, limit? }` | `Page<JournalSummary>` | |
+| `accounting.journal.get` | `accounting.read` | `{ journalEntryId }` | `JournalEntry` (header + baris + akun) | `NOT_FOUND` |
+
+### 2.2 S6b
+
+| Procedure | Permission | Catatan |
+|---|---|---|
+| `accounting.journal.createManual` / `.updateDraft` / `.submit` | `accounting.journal.createManual` | Draft → `PENDING_APPROVAL`; control account → `CONTROL_ACCOUNT_LOCKED` |
+| `accounting.journal.approve` / `.reject` | `accounting.journal.approve` | Approver ≠ pembuat kecuali satu approver aktif (`SELF_APPROVED`) |
+| `accounting.journal.reverse` | `accounting.journal.reverse` | Hanya `MANUAL`; `SYSTEM` → `REVERSAL_NOT_ALLOWED`; maker-checker |
+| `accounting.report.generalLedger` / `.trialBalance` / `.cashBook` | `accounting.read` | Definisi [`06`](06-erd-akuntansi.md) §8 |
+| `accounting.export.create` | `accounting.export.create` | CSV jurnal/GL per rentang tanggal |
+
+Bentuk input/output S6b dirinci ulang di PR kontrak S6b sebelum implementasinya.
+
+## 3. Port domain (bukan tRPC)
+
+`assertPolicyApproved`, `resolvePeriod`, `postSystemJournal`, `reverseSystemJournal` ([`06`](06-erd-akuntansi.md) §4–§5) diekspor dari `@solva/domain` untuk modul pemilik transaksi dan dipakai di transaksi pemanggil. S3b mengganti `PRODUCTION_PORTS` inventory sesuai tabel pemetaan `06` §5.1 (P-12/P-13). S4 memanggil `assertPolicyApproved` di checkout.
+
+## 4. Pemetaan error database
+
+| Sumber | Kode |
+|---|---|
+| `journal_entry_balanced` (deferred) | `INTERNAL_ERROR` (service sudah menyeimbangkan; pelanggaran = bug) |
+| `journal_line_account_postable` | `VALIDATION_FAILED` |
+| `journal_line_control_locked` | `CONTROL_ACCOUNT_LOCKED` |
+| `journal_append_only` | `INTERNAL_ERROR` |
+| `account_mapping_control_exclusive` | `INVALID_STATE_TRANSITION` |
+| `account_mapping_type_match` | `VALIDATION_FAILED` |
+| Unique kunci posting sumber | Replay di service; lolos (balapan) → `IDEMPOTENCY_CONFLICT` bila hash beda, replay bila sama (retry) |
+| Unique `BANK` per akun | `CONFLICT` |
+| Sebelum `first_period_start` | `VALIDATION_FAILED` (`BEFORE_FIRST_PERIOD`) |
+| Unique reversal | `REVERSAL_NOT_ALLOWED` |
+| Periode tidak `OPEN` | `PERIOD_CLOSED` |
+
+## 5. Layar (SCR-026)
+
+- **S6a — tab "COA & mapping"** (DEF-R1A-32): daftar akun berpohon (header/detail, badge control dan purpose), tambah akun detail, ganti nama/nonaktif; daftar mapping purpose dengan status wajib, usulan ganti akun (konfirmasi dampak: "setelah disetujui, posting berikutnya memakai akun baru; jurnal lama tidak berubah"), antrean usulan untuk disetujui/ditolak; kas/bank (rekening baru menunggu persetujuan mapping dan menahan pengesahan kebijakan selama `PENDING`; ditampilkan sebagai syarat).
+- **S6a — tab "Kebijakan posting":** versi aktif dan mendatang, status review akuntan, daftar syarat yang belum terpenuhi, form pengesahan (Owner) dengan checklist C.1 sebagai teks yang harus dicentang semua; pengesahan `PRE_SIGNOFF_TEST` berlabel "uji pra-pengesahan".
+- **S6a — tab "Jurnal" (baca):** daftar dan detail jurnal `SYSTEM`.
+- **S6b:** jurnal manual (draft/approval), GL, TB, buku kas/bank, ekspor.
+- Label laporan 3.1.15.1 di setiap laporan.
+
+## 6. Keputusan terbuka
+
+| ID | Pertanyaan | Default di kontrak | Dampak bila diubah |
+|---|---|---|---|
+| DEC-R1A-05 | Pembagian S6 | **Diputuskan 2026-12-19:** S6a → S3b → S6b | — |
+| DEC-R1A-06 | ~~Permission pengesahan kebijakan~~ | **Dibatalkan:** `postingPolicy.approve` (Owner saja) sudah ada di matriks R0 `05` | — |
+| DEC-R1A-07 | Gerbang `POLICY_APPROVAL_REQUIRED` hanya di production (teks 3.1.15.11) atau di semua lingkungan | **Diputuskan 2026-12-19: semua lingkungan;** staging mencatat `PRE_SIGNOFF_TEST`, diterima hanya bila `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true` dan `DEPLOYMENT_ENV` ∈ {`staging`, `development`, `test`}; server menolak start bila flag aktif dengan `DEPLOYMENT_ENV=production` atau `DEPLOYMENT_ENV` kosong saat `NODE_ENV=production` ([`06`](06-erd-akuntansi.md) §4) | Bila hanya production: gerbang bergantung pada penanda lingkungan, dan salah konfigurasi membuka posting tanpa pengesahan (fail-open) |
