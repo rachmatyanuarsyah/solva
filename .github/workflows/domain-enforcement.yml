@@ -83,7 +83,7 @@ jobs:
 
       # 7 langkah konteks (T-01..T-05, T-16), ADR-0032 (P-09/P-10/P-11),
       # katalog permission. Tanpa database.
-      - name: Unit penegakan (konteks + ADR-0032) — WAJIB 27/27
+      - name: Unit penegakan (konteks + ADR-0032 + gerbang kebijakan) — WAJIB 35/35
         run: pnpm --filter @solva/domain test:unit
 
       # P-01 membandingkan database dengan katalog hasil generate; tautan
@@ -259,6 +259,14 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:inventory:admin
+
+      # R1a S6a: mesin jurnal SYSTEM, periode, gerbang kebijakan, provisioning akuntansi
+      # (kontrak r1a 06 §4–§6) lewat app_rw. Kredensial LOKAL service container.
+      - name: Integrasi mesin jurnal (S6a) — WAJIB 8/8
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:accounting
 
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
