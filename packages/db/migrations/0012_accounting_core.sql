@@ -15,7 +15,10 @@
 -- Database menjaga: jurnal POSTED seimbang saat commit, baris hanya ke akun detail ACTIVE,
 -- jurnal MANUAL tidak menyentuh control account, jurnal POSTED/SYSTEM append-only,
 -- tipe/kontra akun sesuai purpose, control account eksklusif, satu akun per kas/bank,
--- purpose wajib R1a selalu terpetakan, kunci tahun buku diisi sekali.
+-- purpose wajib R1a selalu terpetakan, kunci tahun buku diisi sekali, periode sesuai bulan
+-- tahun buku, baris jurnal POSTED hanya dari transaksi pemostingnya (posted_txid), maker-checker
+-- jurnal MANUAL dan keputusan usulan mapping. TIDAK ditegakkan DB: perubahan mapping oleh user
+-- wajib lewat usulan (service, kontrak 07 §2.1); DB tidak membedakan aktor sistem dari user.
 --
 -- Nama constraint/trigger dikunci: dipetakan ke kode error (kontrak 07 §4).
 -- Forward-only, idempotent. Migrator wajib superuser atau BYPASSRLS (backfill §9).
@@ -48,15 +51,22 @@ BEGIN
 END;
 $$;
 
+-- Backfill first_period_start SEBELUM trigger diganti (DEF-R1A-36: bulan created_at di zona
+-- waktu company), agar company yang tahun bukunya sudah terkunci tidak menggagalkan 0012.
+UPDATE companies
+   SET first_period_start = date_trunc('month', (created_at AT TIME ZONE timezone))::date
+ WHERE first_period_start IS NULL;
+
 -- Pengganti fungsi 0001: kunci diisi sekali; bulan tahun buku dan periode pertama beku
--- setelah terkunci.
+-- setelah terkunci. Pengisian first_period_start dari NULL (data pra-0012) tetap boleh.
 CREATE OR REPLACE FUNCTION companies_fiscal_year_lock() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.fiscal_year_locked_at IS NOT NULL THEN
     IF NEW.fiscal_year_locked_at IS DISTINCT FROM OLD.fiscal_year_locked_at
        OR NEW.fiscal_year_start_month IS DISTINCT FROM OLD.fiscal_year_start_month
-       OR NEW.first_period_start IS DISTINCT FROM OLD.first_period_start THEN
+       OR (OLD.first_period_start IS NOT NULL
+           AND NEW.first_period_start IS DISTINCT FROM OLD.first_period_start) THEN
       RAISE EXCEPTION 'tahun buku company % terkunci sejak %', OLD.id, OLD.fiscal_year_locked_at
         USING ERRCODE = 'check_violation', CONSTRAINT = 'companies_fiscal_year_lock';
     END IF;
@@ -64,6 +74,31 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+-- Sebelum tahun buku terkunci (belum ada jurnal POSTED), perubahan bulan tahun buku atau
+-- periode pertama membangun ulang periode company agar fiscal_year/period_no tetap benar
+-- (3.1.15.7, 06 §1.4). Setelah terkunci perubahan itu ditolak companies_fiscal_year_lock.
+CREATE OR REPLACE FUNCTION companies_fiscal_year_rebuild() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.fiscal_year_locked_at IS NULL AND NEW.first_period_start IS NOT NULL
+     AND (NEW.fiscal_year_start_month IS DISTINCT FROM OLD.fiscal_year_start_month
+          OR NEW.first_period_start IS DISTINCT FROM OLD.first_period_start)
+     AND EXISTS (SELECT 1 FROM accounting_periods p WHERE p.tenant_id = NEW.tenant_id AND p.company_id = NEW.id)
+  THEN
+    DELETE FROM accounting_periods WHERE tenant_id = NEW.tenant_id AND company_id = NEW.id;
+    PERFORM accounting_ensure_periods(
+      NEW.tenant_id, NEW.id, NEW.first_period_start,
+      accounting_fiscal_year_end(greatest(NEW.first_period_start, (now() AT TIME ZONE NEW.timezone)::date),
+                                 NEW.fiscal_year_start_month),
+      '00000000-0000-7000-8000-000000000000');
+  END IF;
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS companies_fiscal_year_rebuild ON companies;
+CREATE TRIGGER companies_fiscal_year_rebuild AFTER UPDATE ON companies
+  FOR EACH ROW EXECUTE FUNCTION companies_fiscal_year_rebuild();
 
 -- ---------------------------------------------------------------------------
 -- 2. Purpose (06 §3): tipe akun, control, kontra, wajib R1a
@@ -397,6 +432,9 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   source_id uuid,
   source_version integer,
   posting_purpose text,
+  -- Transaksi puncak yang memposting jurnal (diisi trigger, bukan klien): hanya transaksi ini
+  -- yang boleh menambah baris (journal_lines_insert_guard).
+  posted_txid xid8,
   policy_version_id uuid,
   idempotency_key text,
   request_hash text,
@@ -426,7 +464,9 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   CONSTRAINT journal_entries_system_ck CHECK (
     entry_type <> 'SYSTEM' OR (
       status = 'POSTED' AND source_type IS NOT NULL AND source_id IS NOT NULL
-      AND posting_purpose IS NOT NULL AND policy_version_id IS NOT NULL AND request_hash IS NOT NULL
+      AND coalesce(source_version, 0) >= 1
+      AND posting_purpose IS NOT NULL AND policy_version_id IS NOT NULL
+      AND coalesce(request_hash, '') ~ '^[0-9a-f]{64}$'
       AND idempotency_key IS NULL AND submitted_by IS NULL AND approved_by IS NULL AND approval_flag IS NULL
     )
   ),
@@ -436,6 +476,16 @@ CREATE TABLE IF NOT EXISTS journal_entries (
     )
   ),
   CONSTRAINT journal_entries_flag_ck CHECK (approval_flag IS NULL OR approval_flag = 'SELF_APPROVED'),
+  -- Maker-checker jurnal MANUAL (matriks R0 05 §5): POSTED wajib diajukan dan disetujui;
+  -- penyetuju ≠ pengaju kecuali SELF_APPROVED (3.1.2.4).
+  CONSTRAINT journal_entries_manual_approval_ck CHECK (
+    entry_type <> 'MANUAL' OR status NOT IN ('POSTED', 'PENDING_APPROVAL') OR (
+      submitted_by IS NOT NULL AND (status = 'PENDING_APPROVAL' OR (
+        approved_by IS NOT NULL
+        AND (approved_by <> submitted_by OR coalesce(approval_flag, '') = 'SELF_APPROVED')
+      ))
+    )
+  ),
   CONSTRAINT journal_entries_reversal_self_ck CHECK (reversal_of_entry_id IS DISTINCT FROM id)
 );
 -- Kunci posting sumber (3.1.15.6), berlaku juga untuk reversal (06 §1.7).
@@ -507,7 +557,9 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF NEW.code IS DISTINCT FROM OLD.code OR NEW.account_type IS DISTINCT FROM OLD.account_type
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.company_id IS DISTINCT FROM OLD.company_id
+     OR NEW.code IS DISTINCT FROM OLD.code OR NEW.account_type IS DISTINCT FROM OLD.account_type
      OR NEW.normal_balance IS DISTINCT FROM OLD.normal_balance OR NEW.is_contra IS DISTINCT FROM OLD.is_contra
      OR NEW.is_header IS DISTINCT FROM OLD.is_header OR NEW.parent_id IS DISTINCT FROM OLD.parent_id
      OR NEW.template_code IS DISTINCT FROM OLD.template_code OR NEW.created_by IS DISTINCT FROM OLD.created_by
@@ -539,6 +591,7 @@ BEGIN
       SELECT 1 FROM accounts p2
        WHERE p2.tenant_id = OLD.tenant_id AND p2.company_id = OLD.company_id
          AND p2.id = OLD.parent_id AND p2.status = 'ACTIVE'
+       FOR SHARE
     ) THEN
       RAISE EXCEPTION 'akun %: header tidak aktif', OLD.code
         USING ERRCODE = 'check_violation', CONSTRAINT = 'accounts_parent_header';
@@ -550,6 +603,24 @@ $$;
 DROP TRIGGER IF EXISTS accounts_guard ON accounts;
 CREATE TRIGGER accounts_guard BEFORE INSERT OR UPDATE ON accounts
   FOR EACH ROW EXECUTE FUNCTION accounts_guard();
+
+-- Kas/bank: identitas dan kode (kunci idempotensi provisioning) beku.
+CREATE OR REPLACE FUNCTION cash_bank_accounts_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.company_id IS DISTINCT FROM OLD.company_id OR NEW.code IS DISTINCT FROM OLD.code
+     OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.created_by IS DISTINCT FROM OLD.created_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'kas/bank %: kode dan jenis tidak dapat diubah', OLD.code
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'cash_bank_accounts_immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS cash_bank_accounts_guard ON cash_bank_accounts;
+CREATE TRIGGER cash_bank_accounts_guard BEFORE UPDATE ON cash_bank_accounts
+  FOR EACH ROW EXECUTE FUNCTION cash_bank_accounts_guard();
 
 -- 6b. account_mappings: tipe/kontra sesuai purpose, akun detail ACTIVE, control eksklusif.
 CREATE OR REPLACE FUNCTION account_mappings_insert_guard() RETURNS trigger
@@ -643,6 +714,16 @@ BEGIN
     RAISE EXCEPTION 'usulan mapping hanya dapat diputuskan sekali'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'account_mapping_change_request_immutable';
   END IF;
+  IF NEW.status = 'APPLIED' AND NOT EXISTS (
+    SELECT 1 FROM account_mappings m
+     WHERE m.tenant_id = NEW.tenant_id AND m.company_id = NEW.company_id AND m.id = NEW.applied_mapping_id
+       AND m.purpose = NEW.purpose AND m.account_id = NEW.account_id
+       AND m.warehouse_id IS NOT DISTINCT FROM NEW.warehouse_id
+       AND m.cash_bank_account_id IS NOT DISTINCT FROM NEW.cash_bank_account_id
+  ) THEN
+    RAISE EXCEPTION 'mapping yang diterapkan tidak sesuai usulan'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'account_mapping_change_request_applied_match';
+  END IF;
   RETURN NEW;
 END;
 $$;
@@ -653,8 +734,27 @@ CREATE TRIGGER account_mapping_change_requests_guard BEFORE UPDATE OR DELETE ON 
 -- 6d. Periode: kunci periode beku; hapus hanya bila belum ada jurnal (FK menjaga).
 CREATE OR REPLACE FUNCTION accounting_periods_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  co record;
+  m integer;
 BEGIN
-  IF NEW.fiscal_year IS DISTINCT FROM OLD.fiscal_year OR NEW.period_no IS DISTINCT FROM OLD.period_no
+  IF TG_OP = 'INSERT' THEN
+    -- fiscal_year/period_no wajib sesuai bulan tahun buku company; tidak sebelum periode pertama.
+    SELECT fiscal_year_start_month, first_period_start INTO co FROM companies
+     WHERE tenant_id = NEW.tenant_id AND id = NEW.company_id;
+    m := extract(month FROM NEW.start_date)::int;
+    IF co.first_period_start IS NULL OR NEW.start_date < co.first_period_start
+       OR NEW.period_no <> ((m - co.fiscal_year_start_month + 12) % 12) + 1
+       OR NEW.fiscal_year <> extract(year FROM NEW.start_date)::int
+                             - (CASE WHEN m >= co.fiscal_year_start_month THEN 0 ELSE 1 END) THEN
+      RAISE EXCEPTION 'periode % tidak sesuai tahun buku company', NEW.start_date
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'accounting_periods_consistent';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.company_id IS DISTINCT FROM OLD.company_id
+     OR NEW.fiscal_year IS DISTINCT FROM OLD.fiscal_year OR NEW.period_no IS DISTINCT FROM OLD.period_no
      OR NEW.start_date IS DISTINCT FROM OLD.start_date OR NEW.end_date IS DISTINCT FROM OLD.end_date THEN
     RAISE EXCEPTION 'kunci periode tidak dapat diubah'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'accounting_periods_immutable';
@@ -663,7 +763,7 @@ BEGIN
 END;
 $$;
 DROP TRIGGER IF EXISTS accounting_periods_guard ON accounting_periods;
-CREATE TRIGGER accounting_periods_guard BEFORE UPDATE ON accounting_periods
+CREATE TRIGGER accounting_periods_guard BEFORE INSERT OR UPDATE ON accounting_periods
   FOR EACH ROW EXECUTE FUNCTION accounting_periods_guard();
 
 -- 6e. Append-only murni.
@@ -700,7 +800,38 @@ CREATE OR REPLACE FUNCTION journal_entries_posting() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   st text;
+  bad text;
 BEGIN
+  -- Nilai klien diabaikan: hanya trigger yang menentukan transaksi pemosting.
+  NEW.posted_txid := NULL;
+  IF NEW.status = 'POSTED' AND (TG_OP = 'INSERT' OR OLD.status <> 'POSTED') THEN
+    NEW.posted_txid := pg_current_xact_id();
+    IF NEW.entry_type = 'MANUAL' AND TG_OP = 'UPDATE' THEN
+      -- Ditegakkan ulang saat posting (06 §7): akun masih detail ACTIVE dan bukan control.
+      SELECT a.code INTO bad FROM journal_lines l JOIN accounts a
+        ON a.tenant_id = l.tenant_id AND a.company_id = l.company_id AND a.id = l.account_id
+       WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id AND l.journal_entry_id = NEW.id
+         AND (a.is_header OR a.status <> 'ACTIVE')
+       LIMIT 1;
+      IF bad IS NOT NULL THEN
+        RAISE EXCEPTION 'akun % bukan akun detail ACTIVE', bad
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'journal_line_account_postable';
+      END IF;
+      SELECT a.code INTO bad FROM journal_lines l
+        JOIN accounts a ON a.tenant_id = l.tenant_id AND a.company_id = l.company_id AND a.id = l.account_id
+        JOIN account_mappings m ON m.tenant_id = l.tenant_id AND m.company_id = l.company_id
+                               AND m.account_id = l.account_id AND m.valid_to IS NULL
+        JOIN accounting_purposes() p ON p.purpose = m.purpose AND p.is_control
+       WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id AND l.journal_entry_id = NEW.id
+       LIMIT 1;
+      IF bad IS NOT NULL THEN
+        RAISE EXCEPTION 'akun % adalah control account', bad
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'journal_line_control_locked';
+      END IF;
+    END IF;
+  ELSIF TG_OP = 'UPDATE' THEN
+    NEW.posted_txid := OLD.posted_txid;
+  END IF;
   IF NEW.status = 'POSTED' AND (TG_OP = 'INSERT' OR OLD.status <> 'POSTED') THEN
     SELECT status INTO st FROM accounting_periods
      WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.effective_period_id
@@ -711,10 +842,6 @@ BEGIN
     END IF;
     UPDATE companies SET fiscal_year_locked_at = now()
      WHERE tenant_id = NEW.tenant_id AND id = NEW.company_id AND fiscal_year_locked_at IS NULL;
-    -- Catat jurnal yang baru POSTED di transaksi ini: hanya jurnal ini yang boleh menerima
-    -- baris (journal_lines_insert_guard). Setting transaction-local, ikut batal bersama savepoint.
-    PERFORM set_config('solva.open_journals',
-      coalesce(current_setting('solva.open_journals', true), '') || ',' || NEW.id::text, true);
   END IF;
   RETURN NEW;
 END;
@@ -757,11 +884,9 @@ CREATE CONSTRAINT TRIGGER journal_entry_balanced
   AFTER INSERT OR UPDATE ON journal_entries
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION journal_entry_balanced();
+-- Baris hanya dapat ditambah di transaksi pemosting atau ke draft MANUAL, jadi pemeriksaan
+-- per header (saat commit) sudah mencakup semua baris; tidak ada pemeriksaan per baris (O(N²)).
 DROP TRIGGER IF EXISTS journal_line_balanced ON journal_lines;
-CREATE CONSTRAINT TRIGGER journal_line_balanced
-  AFTER INSERT ON journal_lines
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION journal_entry_balanced();
 
 -- Baris: akun detail ACTIVE; MANUAL tidak ke control account; jurnal POSTED hanya menerima
 -- baris di transaksi yang sama dengan header-nya.
@@ -771,11 +896,12 @@ DECLARE
   a record;
   e record;
 BEGIN
-  SELECT entry_type, status INTO e FROM journal_entries
-   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.journal_entry_id;
-  IF e.status = 'REJECTED' OR (e.status = 'POSTED' AND NOT (
-       NEW.journal_entry_id::text = ANY (string_to_array(coalesce(current_setting('solva.open_journals', true), ''), ','))
-     )) THEN
+  SELECT entry_type, status, posted_txid INTO e FROM journal_entries
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.journal_entry_id
+   FOR SHARE;
+  -- MANUAL: baris hanya ke DRAFT. POSTED: hanya oleh transaksi pemostingnya (posted_txid).
+  IF (e.entry_type = 'MANUAL' AND e.status <> 'DRAFT')
+     OR (e.status = 'POSTED' AND e.posted_txid IS DISTINCT FROM pg_current_xact_id()) THEN
     RAISE EXCEPTION 'jurnal % sudah % ; baris tidak dapat ditambah', NEW.journal_entry_id, e.status
       USING ERRCODE = 'check_violation', CONSTRAINT = 'journal_append_only';
   END IF;
@@ -935,6 +1061,14 @@ LANGUAGE sql IMMUTABLE AS $coa$
 $coa$;
 -- END GENERATED coa-template
 
+-- Akhir tahun buku yang memuat tanggal p_d untuk bulan awal tahun buku p_start_month.
+CREATE OR REPLACE FUNCTION accounting_fiscal_year_end(p_d date, p_start_month smallint)
+RETURNS date LANGUAGE sql IMMUTABLE AS $$
+  SELECT (make_date(
+    extract(year FROM p_d)::int - CASE WHEN extract(month FROM p_d) >= p_start_month THEN 0 ELSE 1 END,
+    p_start_month, 1) + interval '12 months' - interval '1 day')::date
+$$;
+
 -- Bentuk periode bulanan yang belum ada untuk rentang [p_from, p_to] (06 §1.4).
 -- SECURITY INVOKER: dipanggil migrator (backfill) dan app_rw di bawah RLS.
 CREATE OR REPLACE FUNCTION accounting_ensure_periods(
@@ -1042,11 +1176,10 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Periode dari first_period_start s.d. akhir tahun buku berjalan.
-  fy_end := (make_date(
-    CASE WHEN extract(month FROM fps) >= co.fiscal_year_start_month
-         THEN extract(year FROM fps)::int ELSE extract(year FROM fps)::int - 1 END,
-    co.fiscal_year_start_month, 1) + interval '12 months' - interval '1 day')::date;
+  -- Periode dari first_period_start s.d. akhir tahun buku berjalan (tahun buku yang memuat
+  -- tanggal terbaru di antara first_period_start dan hari ini).
+  fy_end := accounting_fiscal_year_end(
+    greatest(fps, (now() AT TIME ZONE co.timezone)::date), co.fiscal_year_start_month);
   PERFORM accounting_ensure_periods(p_tenant, p_company, fps, fy_end, p_actor);
 END;
 $$;

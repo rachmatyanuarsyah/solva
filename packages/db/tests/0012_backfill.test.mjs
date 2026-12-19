@@ -46,6 +46,8 @@ const PLAN = id(1);
 const TENANT = id(2);
 const CO_JAN = id(3);
 const CO_APR = id(4);
+const CO_LOCKED = id(5);
+const CO_LA = id(6);
 const ACTOR = id(7);
 
 before(async () => {
@@ -80,6 +82,18 @@ before(async () => {
      VALUES ($1, $2, 'PT Apr', 'PT Apr', 'ACTIVE', 4, '2026-02-10 03:00:00+00', $3)`,
     [CO_APR, TENANT, ACTOR],
   );
+  // Data pra-0012 yang tahun bukunya sudah terkunci (review #113 P1) dan zona waktu lain.
+  await db.query(
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, fiscal_year_locked_at,
+                            created_at, created_by)
+     VALUES ($1, $2, 'PT Lock', 'PT Lock', 'ACTIVE', now(), '2026-03-15 00:00:00+00', $3)`,
+    [CO_LOCKED, TENANT, ACTOR],
+  );
+  await db.query(
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, timezone, created_at, created_by)
+     VALUES ($1, $2, 'PT LA', 'PT LA', 'ACTIVE', 'America/Los_Angeles', '2026-07-01 03:00:00+00', $3)`,
+    [CO_LA, TENANT, ACTOR],
+  );
 });
 
 after(async () => {
@@ -94,7 +108,14 @@ async function snapshot(co) {
             (SELECT count(*) FROM cash_bank_accounts WHERE company_id = $1)::int AS cash_bank,
             (SELECT count(*) FROM account_mappings WHERE company_id = $1 AND valid_to IS NULL)::int AS mappings,
             (SELECT string_agg(fiscal_year || '/' || period_no || ':' || start_date, ',' ORDER BY start_date)
-               FROM accounting_periods WHERE company_id = $1) AS periods,
+               FROM (SELECT * FROM accounting_periods WHERE company_id = $1 ORDER BY start_date LIMIT 2) p)
+              AS first_periods,
+            (SELECT max(p.end_date) = accounting_fiscal_year_end(
+                      greatest(c.first_period_start, (now() AT TIME ZONE c.timezone)::date),
+                      c.fiscal_year_start_month)
+               FROM accounting_periods p JOIN companies c ON c.id = p.company_id
+              WHERE p.company_id = $1
+              GROUP BY c.first_period_start, c.timezone, c.fiscal_year_start_month) AS to_current_fy,
             (SELECT first_period_start::text FROM companies WHERE id = $1) AS fps,
             (SELECT count(*) FROM accounts WHERE company_id = $1 AND created_by <> '00000000-0000-7000-8000-000000000000')::int AS non_system`,
     [co],
@@ -111,13 +132,19 @@ test('AT-ACC-01b: backfill company lama; idempotent', async () => {
   assert.equal(jan.mappings, 18);
   assert.equal(jan.non_system, 0);
   assert.equal(jan.fps, '2026-09-01');
-  assert.equal(
-    jan.periods,
-    '2026/9:2026-09-01,2026/10:2026-10-01,2026/11:2026-11-01,2026/12:2026-12-01',
-  );
-  // Tahun buku April, dibuat Februari 2026: tahun buku 2025 (Apr 2025–Mar 2026), periode Feb–Mar.
+  assert.equal(jan.first_periods, '2026/9:2026-09-01,2026/10:2026-10-01');
+  assert.equal(jan.to_current_fy, true);
+  // Tahun buku April, dibuat Februari 2026: periode pertama di tahun buku 2025 (Apr 2025–Mar 2026);
+  // periode dibentuk s.d. akhir tahun buku berjalan.
   assert.equal(apr.fps, '2026-02-01');
-  assert.equal(apr.periods, '2025/11:2026-02-01,2025/12:2026-03-01');
+  assert.equal(apr.first_periods, '2025/11:2026-02-01,2025/12:2026-03-01');
+  assert.equal(apr.to_current_fy, true);
+  // Terkunci sebelum 0012: tetap di-backfill (first_period_start diisi sebelum trigger diganti).
+  const locked = await snapshot(CO_LOCKED);
+  assert.equal(locked.fps, '2026-03-01');
+  assert.equal(locked.mappings, 18);
+  // 2026-07-01 03:00Z = 2026-06-30 20:00 di Los Angeles → Juni.
+  assert.equal((await snapshot(CO_LA)).fps, '2026-06-01');
 
   await db.query(migrationSql(FILE));
   assert.deepEqual(await snapshot(CO_JAN), jan);

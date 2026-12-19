@@ -35,6 +35,19 @@ const GROUP_TYPE = {
   8: 'OTHER',
 };
 const BALANCE = { D: 'DEBIT', K: 'CREDIT', 'D/K': 'BOTH', '—': null };
+/** Label kolom "Tipe" Lampiran B → kelompok kode (B.1). */
+const TYPE_LABEL_GROUP = {
+  Aset: 1,
+  Liabilitas: 2,
+  Ekuitas: 3,
+  Pendapatan: 4,
+  HPP: 5,
+  Beban: 6,
+  'Lain-lain': 8,
+  'Pendapatan lain': 8,
+  'Beban lain': 8,
+  'Pendapatan/beban lain': 8,
+};
 const RELEASES = new Set(['R1a', 'R1b', 'R2', 'R3', 'R4']);
 
 function fail(msg) {
@@ -77,6 +90,8 @@ function parse() {
       if (name.length < 1 || name.length > 120) fail(`nama ${code} di luar 1–120 karakter`);
       if (!(bal in BALANCE)) fail(`saldo normal tidak dikenal di ${code}: ${bal}`);
       const isContra = /\(kontra\)/.test(typeLabel);
+      const labelGroup = TYPE_LABEL_GROUP[typeLabel.replace(/\s*\(kontra\)$/, '')];
+      if (labelGroup !== group) fail(`tipe "${typeLabel}" tidak sesuai kelompok kode ${code}`);
       let purpose = null;
       if (purposeCell !== '—') {
         const m = /^`([A-Z_]+)`/.exec(purposeCell);
@@ -173,6 +188,51 @@ function spliceSql(current, block) {
   return current.slice(0, b) + block + current.slice(e + END.length);
 }
 
+/**
+ * Cek silang Lampiran B dengan `accounting_purposes()` dan CHECK purpose di 0012 (satu-satunya
+ * daftar purpose di SQL): kolom "Control" = `is_control`; purpose R1a/R1b di Lampiran B ada di
+ * fungsi; kedua CHECK purpose sama persis dengan fungsi.
+ */
+function crossCheck(accounts, sql) {
+  const fn = /CREATE OR REPLACE FUNCTION accounting_purposes\(\)[\s\S]*?\$\$;/.exec(sql);
+  if (!fn) fail('accounting_purposes() tidak ditemukan di 0012');
+  const purposes = new Map();
+  for (const m of fn[0].matchAll(
+    /\('([A-Z_]+)',\s*'([A-Z]+)',\s*(true|false),\s*(true|false),\s*(true|false)\)/g,
+  )) {
+    purposes.set(m[1], {
+      type: m[2],
+      control: m[3] === 'true',
+      contra: m[4] === 'true',
+      required: m[5] === 'true',
+    });
+  }
+  if (purposes.size === 0) fail('accounting_purposes() kosong');
+  for (const a of accounts) {
+    if (!a.purpose || !['R1a', 'R1b'].includes(a.purposeRelease)) continue;
+    const p = purposes.get(a.purpose);
+    if (!p) fail(`purpose ${a.purpose} (${a.code}) tidak ada di accounting_purposes()`);
+    if (p.control !== a.isControlInfo) fail(`kolom Control ${a.code} ≠ is_control ${a.purpose}`);
+    if (p.type !== a.accountType || p.contra !== a.isContra)
+      fail(`tipe/kontra ${a.code} ≠ purpose ${a.purpose}`);
+    if (p.required !== (a.purposeRelease === 'R1a'))
+      fail(`wajib R1a ${a.purpose} tidak sesuai rilis Lampiran B`);
+  }
+  const want = [...purposes.keys()].sort().join(',');
+  for (const name of [
+    'account_mappings_purpose_ck',
+    'account_mapping_change_requests_purpose_ck',
+  ]) {
+    const ck = new RegExp(`CONSTRAINT ${name} CHECK \\(purpose IN \\(([^)]*)\\)\\)`).exec(sql);
+    if (!ck) fail(`${name} tidak ditemukan`);
+    const got = [...ck[1].matchAll(/'([A-Z_]+)'/g)]
+      .map((m) => m[1])
+      .sort()
+      .join(',');
+    if (got !== want) fail(`${name} ≠ accounting_purposes()`);
+  }
+}
+
 const accounts = parse();
 // Diformat Prettier agar lolos `format:check:code` tanpa langkah manual.
 const prettier = await import('prettier');
@@ -181,6 +241,7 @@ const ts = await prettier.format(renderTs(accounts), {
   filepath: TS_OUT,
 });
 const sqlCurrent = readFileSync(SQL_OUT, 'utf8');
+crossCheck(accounts, sqlCurrent);
 const sql = spliceSql(sqlCurrent, renderSql(accounts));
 
 if (process.argv.includes('--check')) {

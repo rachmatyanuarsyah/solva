@@ -102,6 +102,7 @@ PK `id` (uuid, schema-lint P-1) dan unik `(tenant_id, company_id, policy_version
 | `idempotency_key` NULL | Hanya `MANUAL` [S6b] (api.md 10.4), unik parsial per company. `SYSTEM` memakai kunci posting sumber |
 | `request_hash` | SHA-256 JSON kanonik (§5.3); dipakai replay `SYSTEM` dan `MANUAL` |
 | `reversal_of_entry_id` NULL | FK komposit; unik parsial (satu reversal per jurnal, pola 0010) |
+| `posted_txid` | `xid8`, diisi trigger saat menjadi `POSTED` (nilai klien diabaikan); hanya transaksi itu yang boleh menambah baris |
 | `submitted_by`, `approved_by`, `approval_flag` NULL | `MANUAL` [S6b]; `approval_flag` = `SELF_APPROVED` (3.1.2.4) |
 | `correlation_id`, `updated_at` | |
 
@@ -115,7 +116,7 @@ PK `id` (uuid, schema-lint P-1) dan unik `(tenant_id, company_id, policy_version
 
 ### 1.9 `journal_number_counters`
 
-PK `(tenant_id, company_id, fiscal_year)`, `last_no`. Diambil dengan `UPDATE … RETURNING` di transaksi posting, sehingga nomor tanpa celah di antara jurnal yang commit.
+PK `id` (schema-lint P-1), unik `(tenant_id, company_id, fiscal_year)`, `last_no`. Diambil dengan `UPDATE … RETURNING` di transaksi posting, sehingga nomor tanpa celah di antara jurnal yang commit.
 
 ### 1.10 `account_mapping_change_requests`
 

@@ -759,7 +759,7 @@ jobs:
           pnpm --filter @solva/db test:inventory
 
       # R1a S6a: akuntansi inti (migration 0012).
-      - name: Gate akuntansi inti 0012 (S6a) — WAJIB 8/8
+      - name: Gate akuntansi inti 0012 (S6a) — WAJIB 10/10
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
         run: |

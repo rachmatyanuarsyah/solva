@@ -26,7 +26,7 @@ Semua mutation: `idempotencyKey` (api.md 10.4); update memakai `expectedUpdatedA
 | `accounting.account.create` | `accounting.mapping.manage` | `{ code, name, parentId, normalBalance?, isContra?, idempotencyKey }` (`normalBalance` wajib untuk kelompok 8) | `Account` | `VALIDATION_FAILED` (kode/kelompok/parent/saldo normal/kontra), `CONFLICT` (kode ganda) |
 | `accounting.account.update` | `accounting.mapping.manage` | `{ accountId, name?, status?, expectedUpdatedAt, idempotencyKey }` | `Account` | `INVALID_STATE_TRANSITION` (nonaktifkan akun yang dipetakan / header berisi akun aktif) |
 | `accounting.cashBank.list` | `accounting.read` | `{ includeInactive? }` | `CashBankAccount[]` | |
-| `accounting.cashBank.create` | `accounting.mapping.manage` | `{ kind, name, bankName?, accountNumber?, accountId, reason, idempotencyKey }` | `CashBankAccount` + usulan mapping `BANK` `PENDING` (kas/bank belum dapat dipakai posting sampai disetujui) | `VALIDATION_FAILED` (akun bukan ASSET detail), `CONFLICT` (akun sudah dipakai kas/bank lain) |
+| `accounting.cashBank.create` | `accounting.mapping.manage` | `{ code, kind, name, bankName?, accountNumber?, accountId, reason, idempotencyKey }` | `CashBankAccount` + usulan mapping `BANK` `PENDING` (kas/bank belum dapat dipakai posting sampai disetujui) | `VALIDATION_FAILED` (akun bukan ASSET detail), `CONFLICT` (akun sudah dipakai kas/bank lain) |
 | `accounting.cashBank.update` | `accounting.mapping.manage` | `{ cashBankAccountId, name?, bankName?, accountNumber?, status?, expectedUpdatedAt, idempotencyKey }` | `CashBankAccount` | |
 | `accounting.mapping.list` | `accounting.read` | `{ includeHistory? }` | `Mapping[]` (aktif; dengan histori bila diminta) + usulan `PENDING` | |
 | `accounting.mapping.propose` | `accounting.mapping.manage` | `{ purpose, accountId, warehouseId?, cashBankAccountId?, reason, idempotencyKey }` | `MappingChangeRequest` (`PENDING`) | `VALIDATION_FAILED` (tipe/kontra akun, purpose tak dikenal, dimensi salah), `INVALID_STATE_TRANSITION` (control/non-control campur), `CONFLICT` (sudah ada usulan `PENDING` untuk kunci itu) |
@@ -68,7 +68,10 @@ Bentuk input/output S6b dirinci ulang di PR kontrak S6b sebelum implementasinya.
 | Unique `BANK` per akun | `CONFLICT` |
 | Sebelum `first_period_start` | `VALIDATION_FAILED` (`BEFORE_FIRST_PERIOD`) |
 | Unique reversal | `REVERSAL_NOT_ALLOWED` |
-| Periode tidak `OPEN` | `PERIOD_CLOSED` |
+| Periode tidak `OPEN` (`journal_period_open`) | `PERIOD_CLOSED` |
+| `accounts_mapped_active`, `accounts_header_has_active_children`, `account_mapping_required`, `companies_fiscal_year_lock` | `INVALID_STATE_TRANSITION` |
+| `accounts_immutable`, `accounts_parent_header`, `cash_bank_accounts_immutable`, `accounting_periods_consistent` | `VALIDATION_FAILED` |
+| `account_mapping_append_only`, `account_mapping_change_request_immutable`, `account_mapping_change_request_applied_match` | `INTERNAL_ERROR` (service sudah memeriksa; pelanggaran = bug) |
 
 ## 5. Layar (SCR-026)
 

@@ -124,7 +124,7 @@ jobs:
       - name: Gate inventory inti 0009–0011 (S3a) — WAJIB 22/22
         run: node --test packages/db/tests/0009_inventory_core.test.mjs packages/db/tests/0009_backfill.test.mjs packages/db/tests/0011_warehouse_manage.test.mjs
 
-      - name: Gate akuntansi inti 0012 (S6a) — WAJIB 8/8
+      - name: Gate akuntansi inti 0012 (S6a) — WAJIB 10/10
         run: node --test packages/db/tests/0012_accounting_core.test.mjs packages/db/tests/0012_backfill.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1

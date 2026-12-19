@@ -29,6 +29,7 @@ import process from 'node:process';
 import console from 'node:console';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomInt, randomUUID } from 'node:crypto';
 import pg from 'pg';
 
 const { Client } = pg;
@@ -166,18 +167,19 @@ async function period(co) {
 /** Jurnal SYSTEM POSTED dengan baris [[kode akun, debit, kredit], …]. */
 async function postSystem(co, lines, opts = {}) {
   const tenant = tenantOf(co);
-  const entryId = nextId();
+  // Id acak: sebagian jurnal di-COMMIT, jadi run ulang di DB yang sama tidak boleh bentrok.
+  const entryId = randomUUID();
   await q(
     `INSERT INTO journal_entries (id, tenant_id, company_id, journal_number, entry_type, status,
-       effective_period_id, document_date, posted_at, description, source_type, source_id,
+       effective_period_id, document_date, posted_at, description, source_type, source_id, source_version,
        posting_purpose, policy_version_id, request_hash, reversal_of_entry_id, correlation_id, created_by)
-     VALUES ($1, $2, $3, $4, 'SYSTEM', 'POSTED', $5, DATE '2026-12-10', now(), 'uji', $6, $7,
+     VALUES ($1, $2, $3, $4, 'SYSTEM', 'POSTED', $5, DATE '2026-12-10', now(), 'uji', $6, $7, 1,
              $8, $9, repeat('a', 64), $10, $1, $11)`,
     [
       entryId,
       tenant,
       co,
-      `JU-2026-${String(seq).padStart(6, '0')}`,
+      `JU-2026-${String(randomInt(1, 999999)).padStart(6, '0')}`,
       opts.periodId ?? (await period(co)),
       opts.sourceType ?? 'TEST',
       opts.sourceId ?? entryId,
@@ -198,7 +200,7 @@ async function insertLines(co, entryId, lines, startNo = 1) {
       `INSERT INTO journal_lines (id, tenant_id, company_id, journal_entry_id, line_no, account_id,
          debit, credit, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [nextId(), tenantOf(co), co, entryId, n++, await acc(co, code), debit, credit, ACTOR],
+      [randomUUID(), tenantOf(co), co, entryId, n++, await acc(co, code), debit, credit, ACTOR],
     );
   }
 }
@@ -465,27 +467,51 @@ test('AT-ACC-02: mapping — tipe, kontra, control eksklusif, BANK unik, append-
       'keputusan kedua',
       'account_mapping_change_request_immutable',
     );
-    const mapId = nextId();
+    // Terapkan versi COGS baru yang sesuai usulan (5-1100), lalu uji keputusan.
     await q(
-      `INSERT INTO account_mappings (id, tenant_id, company_id, purpose, account_id, version, valid_from, created_by)
-       SELECT $1, $2, $3, 'INVENTORY_TRANSFER_LOSS', $4, 1, now(), $5`,
-      [mapId, t, co, await acc(co, '6-2200'), ACTOR],
+      `UPDATE account_mappings SET valid_to = now()
+        WHERE company_id = $1 AND purpose = 'COGS' AND valid_to IS NULL`,
+      [co],
     );
+    await ins('COGS', '5-1100', { version: 2 });
+    const applied = (
+      await q(
+        `SELECT id FROM account_mappings WHERE company_id = $1 AND purpose = 'COGS' AND valid_to IS NULL`,
+        [co],
+      )
+    ).rows[0].id;
+    const other = (
+      await q(
+        `SELECT id FROM account_mappings WHERE company_id = $1 AND purpose = 'SALES_REVENUE'`,
+        [co],
+      )
+    ).rows[0].id;
     await rejectsSp(
       () =>
         q(
           `UPDATE account_mapping_change_requests SET status = 'APPLIED', decided_by = requested_by,
               decided_at = now(), applied_mapping_id = $2 WHERE id = $1`,
-          [req, mapId],
+          [req, applied],
         ),
       '23514',
       'pengusul menyetujui sendiri tanpa SELF_APPROVED',
       'account_mapping_change_requests_maker_checker_ck',
     );
+    await rejectsSp(
+      () =>
+        q(
+          `UPDATE account_mapping_change_requests SET status = 'APPLIED', decided_by = $2,
+              decided_at = now(), applied_mapping_id = $3 WHERE id = $1`,
+          [req, ACTOR_2, other],
+        ),
+      '23514',
+      'mapping diterapkan tidak sesuai usulan',
+      'account_mapping_change_request_applied_match',
+    );
     await q(
       `UPDATE account_mapping_change_requests SET status = 'APPLIED', decided_by = $2,
           decided_at = now(), applied_mapping_id = $3 WHERE id = $1`,
-      [req, ACTOR_2, mapId],
+      [req, ACTOR_2, applied],
     );
   });
 });
@@ -726,7 +752,7 @@ test('AT-ACC-07: jurnal — seimbang, akun postable, append-only, control, kunci
         ['1-1400', '5', '0'],
         ['6-2100', '0', '5'],
       ],
-      { sourceId: nextId() },
+      { sourceId: randomUUID() },
     );
     await q('COMMIT');
   } catch (err) {
@@ -772,6 +798,204 @@ test('AT-ACC-07: jurnal — seimbang, akun postable, append-only, control, kunci
       ['1-1100', '0', '10'],
     ]);
     await q(`DELETE FROM journal_lines WHERE journal_entry_id = $1 AND line_no = 2`, [m]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+test('AT-ACC-07b: append-only tidak dapat diakali; SYSTEM lengkap; MANUAL maker-checker', async () => {
+  // Jurnal POSTED dari transaksi lain.
+  await q('BEGIN');
+  let entry;
+  try {
+    entry = await postSystem(
+      CO_A1,
+      [
+        ['1-1400', '7', '0'],
+        ['6-2100', '0', '7'],
+      ],
+      { sourceId: randomUUID() },
+    );
+    await q('COMMIT');
+  } catch (err) {
+    await q('ROLLBACK');
+    throw err;
+  }
+  await inTx(async () => {
+    await asApp({ tenant: TENANT_A, company: CO_A1 });
+    // Replay ON CONFLICT DO NOTHING dengan id lama tidak membuka jurnal untuk baris baru.
+    await q(
+      `INSERT INTO journal_entries (id, tenant_id, company_id, journal_number, entry_type, status,
+         effective_period_id, document_date, posted_at, description, source_type, source_id, source_version,
+         posting_purpose, policy_version_id, request_hash, correlation_id, created_by)
+       SELECT id, tenant_id, company_id, journal_number, entry_type, status, effective_period_id,
+              document_date, posted_at, description, source_type, source_id, source_version,
+              posting_purpose, policy_version_id, request_hash, correlation_id, created_by
+         FROM journal_entries WHERE id = $1
+       ON CONFLICT DO NOTHING`,
+      [entry],
+    );
+    await rejectsSp(
+      () =>
+        insertLines(
+          CO_A1,
+          entry,
+          [
+            ['1-1400', '9', '0'],
+            ['6-2100', '0', '9'],
+          ],
+          3,
+        ),
+      '23514',
+      'baris setelah replay ON CONFLICT',
+      'journal_append_only',
+    );
+    // posted_txid dari klien diabaikan.
+    await rejectsSp(
+      () =>
+        q(`UPDATE journal_entries SET posted_txid = pg_current_xact_id() WHERE id = $1`, [entry]),
+      '23514',
+      'ubah posted_txid',
+      'journal_append_only',
+    );
+  });
+
+  await inTx(async () => {
+    const co = CO_A1;
+    const period = await (async () =>
+      (await q(`SELECT id FROM accounting_periods WHERE company_id = $1 LIMIT 1`, [co])).rows[0]
+        .id)();
+    // SYSTEM tanpa source_version atau hash bukan SHA-256 hex.
+    for (const [sv, hash, what] of [
+      [null, 'a'.repeat(64), 'tanpa source_version'],
+      [1, 'h', 'hash tidak sah'],
+    ]) {
+      await rejectsSp(
+        () =>
+          q(
+            `INSERT INTO journal_entries (id, tenant_id, company_id, journal_number, entry_type, status,
+               effective_period_id, document_date, posted_at, description, source_type, source_id, source_version,
+               posting_purpose, policy_version_id, request_hash, correlation_id, created_by)
+             VALUES ($1, $2, $3, 'JU-2026-900001', 'SYSTEM', 'POSTED', $4, current_date, now(), 'x', 'T', $1, $5,
+                     'P', $6, $7, $1, $8)`,
+            [nextId(), TENANT_A, co, period, sv, POLICY_V1, hash, ACTOR],
+          ),
+        '23514',
+        what,
+        'journal_entries_system_ck',
+      );
+    }
+    // MANUAL langsung POSTED tanpa pengajuan/persetujuan.
+    await rejectsSp(
+      () =>
+        q(
+          `INSERT INTO journal_entries (id, tenant_id, company_id, journal_number, entry_type, status,
+             effective_period_id, document_date, posted_at, description, correlation_id, created_by)
+           VALUES ($1, $2, $3, 'JU-2026-900002', 'MANUAL', 'POSTED', $4, current_date, now(), 'x', $1, $5)`,
+          [nextId(), TENANT_A, co, period, ACTOR],
+        ),
+      '23514',
+      'MANUAL POSTED tanpa approval',
+      'journal_entries_manual_approval_ck',
+    );
+    // Draft → baris ke akun yang kemudian menjadi control → POSTED ditolak.
+    const m = nextId();
+    await q(
+      `INSERT INTO journal_entries (id, tenant_id, company_id, entry_type, status, document_date,
+         description, correlation_id, created_by)
+       VALUES ($1, $2, $3, 'MANUAL', 'DRAFT', current_date, 'manual', $1, $4)`,
+      [m, TENANT_A, co, ACTOR],
+    );
+    await insertLines(co, m, [
+      ['1-1410', '10', '0'],
+      ['1-1100', '0', '10'],
+    ]);
+    await q(
+      `UPDATE journal_entries SET status = 'PENDING_APPROVAL', submitted_by = $2 WHERE id = $1`,
+      [m, ACTOR],
+    );
+    await rejectsSp(
+      () => insertLines(co, m, [['6-3200', '1', '0']], 3),
+      '23514',
+      'baris ke PENDING_APPROVAL',
+      'journal_append_only',
+    );
+    await rejectsSp(
+      () =>
+        q(
+          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, journal_number = 'JU-2026-900003',
+              effective_period_id = $3, posted_at = now() WHERE id = $1`,
+          [m, ACTOR, period],
+        ),
+      '23514',
+      'penyetuju = pengaju tanpa SELF_APPROVED',
+      'journal_entries_manual_approval_ck',
+    );
+    await q(
+      `INSERT INTO account_mappings (id, tenant_id, company_id, purpose, account_id, version, created_by)
+       VALUES ($1, $2, $3, 'INVENTORY_IN_TRANSIT', $4, 1, $5)`,
+      [nextId(), TENANT_A, co, await acc(co, '1-1410'), ACTOR],
+    );
+    await rejectsSp(
+      () =>
+        q(
+          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, journal_number = 'JU-2026-900003',
+              effective_period_id = $3, posted_at = now() WHERE id = $1`,
+          [m, ACTOR_2, period],
+        ),
+      '23514',
+      'control dicek ulang saat posting',
+      'journal_line_control_locked',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum terkunci membangun ulang', async () => {
+  await inTx(async () => {
+    const co = nextId();
+    await q(
+      `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+       VALUES ($1, $2, $3, $3, 'ACTIVE', $4)`,
+      [co, TENANT_A, `PT C12 R${co.slice(-4)}`, ACTOR],
+    );
+    await q(`SELECT accounting_provision_company($1, $2, $3, DATE '2026-12-05')`, [
+      TENANT_A,
+      co,
+      ACTOR,
+    ]);
+    await q('SAVEPOINT app');
+    await asApp({ tenant: TENANT_A, company: co });
+    const ins = (start, fy, no) =>
+      q(
+        `INSERT INTO accounting_periods (id, tenant_id, company_id, fiscal_year, period_no, start_date, end_date, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6::date, ($6::date + interval '1 month' - interval '1 day')::date, $7)`,
+        [nextId(), TENANT_A, co, fy, no, start, ACTOR],
+      );
+    await rejectsSp(
+      () => ins('2030-01-01', 1999, 7),
+      '23514',
+      'fy/period_no salah',
+      'accounting_periods_consistent',
+    );
+    await rejectsSp(
+      () => ins('2026-11-01', 2026, 11),
+      '23514',
+      'sebelum periode pertama',
+      'accounting_periods_consistent',
+    );
+    await ins('2030-01-01', 2030, 1);
+
+    await q(`UPDATE companies SET fiscal_year_start_month = 4 WHERE id = $1`, [co]);
+    const p = await q(
+      `SELECT fiscal_year, period_no, start_date::text FROM accounting_periods WHERE company_id = $1 ORDER BY start_date`,
+      [co],
+    );
+    assert.deepEqual(
+      p.rows.map((r) => `${r.fiscal_year}/${r.period_no}:${r.start_date}`),
+      ['2026/9:2026-12-01', '2026/10:2027-01-01', '2026/11:2027-02-01', '2026/12:2027-03-01'],
+    );
+    await q(`SELECT accounting_provision_company($1, $2, $3)`, [TENANT_A, co, ACTOR]);
+    await q('ROLLBACK TO SAVEPOINT app');
   });
 });
 
