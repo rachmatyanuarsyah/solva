@@ -58,7 +58,7 @@ Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah 
 
 **Berikutnya:** S3a (inventory inti) selesai. Urutan kerja S6a (akuntansi inti, kontrak [`06`](06-erd-akuntansi.md)/[`07`](07-kontrak-trpc-akuntansi.md)) → S3b (adjustment dan opname) → S6b (jurnal manual, laporan) — DEC-R1A-03, DEC-R1A-05. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
 
-**Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
+**Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy), `MFA_SECRET_KEY`, dan `DEPLOYMENT_ENV=production` (mulai S6a; jangan set `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST`); server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 
 ## Aturan repo yang dipatuhi
 

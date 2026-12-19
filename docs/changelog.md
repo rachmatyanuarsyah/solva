@@ -132,3 +132,4 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | DEC-R1A-05: S6 dipecah menjadi S6a (COA, kas/bank, mapping, periode, kebijakan posting + pengesahan, mesin jurnal `SYSTEM`) dan S6b (jurnal manual, GL/TB/buku kas, ekspor); urutan kerja S3a → S6a → S3b → S6b | kontrak R1a `00`, `06`, `07` |
+| Parameter baru `platform.deployment_env` (`DEPLOYMENT_ENV`, wajib bila `NODE_ENV=production`) dan `platform.accounting_allow_pre_signoff_test` untuk gerbang pengesahan (DEC-R1A-07, masih menunggu keputusan pemilik) | `parameters.md`, `deployment.md`, kontrak R1a `06` §4 |
