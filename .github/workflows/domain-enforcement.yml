@@ -249,7 +249,7 @@ jobs:
 
       # R1a S3a: mutation gudang/lokasi (DEC-R1A-04, kontrak 04 §6 butir 4) lewat
       # app_rw. Kredensial LOKAL service container.
-      - name: Integrasi kelola gudang (S3a) — WAJIB 5/5
+      - name: Integrasi kelola gudang (S3a) — WAJIB 6/6
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

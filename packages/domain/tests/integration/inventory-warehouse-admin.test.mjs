@@ -14,6 +14,11 @@
  *   WA-04  setDefault gudang: default lama dilepas; target nonaktif/IN_TRANSIT ditolak.
  *   WA-05  Lokasi: create/update/setDefault; lokasi sistem terkunci; default tidak
  *          dapat dinonaktifkan; bersaldo tidak dapat dinonaktifkan.
+ *   WA-06  Review #110: kunci `undefined` tidak menghapus branch/address; address
+ *          non-plain-object, kode non-ASCII, NUL → VALIDATION_FAILED; assignment
+ *          BRANCH mengelola lokasi gudang cabangnya; grant @WAREHOUSE lewat
+ *          assignment COMPANY → FORBIDDEN (#102); gudang bereservasi tidak dapat
+ *          dibuat non-sellable; setDefault konkuren tanpa error, tepat satu default.
  *
  * PostgreSQL nyata, data sintetis.
  *   DATABASE_URL=… APP_DATABASE_URL=… pnpm --filter @solva/domain test:inventory:admin
@@ -589,5 +594,114 @@ describe('S3a mutation gudang dan lokasi', () => {
       'VALIDATION_FAILED',
       'locationId rusak',
     );
+  });
+
+  it('WA-06: tindak lanjut review #110', async () => {
+    const c = call(A, MANAGE);
+    const w = await createWarehouse(c, {
+      code: 'W6',
+      name: 'Gudang 6',
+      branchId: A.branchId,
+      address: { kota: 'Solo' },
+      idempotencyKey: key(),
+    });
+    const kept = await updateWarehouse(c, {
+      warehouseId: w.id,
+      name: 'Gudang Enam',
+      branchId: undefined,
+      address: undefined,
+      expectedUpdatedAt: w.updatedAt,
+      idempotencyKey: key(),
+    });
+    assert.equal(kept.branchId, A.branchId, 'undefined tidak menghapus cabang');
+    assert.deepEqual(kept.address, { kota: 'Solo' });
+    for (const [input, what] of [
+      [{ code: 'W7', name: 'X', address: new Date() }, 'address Date'],
+      [{ code: 'ß', name: 'X' }, 'kode non-ASCII'],
+      [{ code: 'W8', name: 'a\u0000b' }, 'nama NUL'],
+      [{ code: 'W9', name: 'X', address: { a: 'x\u0000y' } }, 'address NUL'],
+    ]) {
+      await rejectsCode(
+        createWarehouse(c, { ...input, idempotencyKey: key() }),
+        'VALIDATION_FAILED',
+        what,
+      );
+    }
+
+    // Assignment BRANCH: lokasi gudang cabangnya (W6), bukan W1.
+    const ub = await makeUser();
+    await assign(A, ub, ['inventory.warehouse.manage@BRANCH'], 'BRANCH', { branchId: A.branchId });
+    const loc = await createLocation(call(A, [], ub), {
+      warehouseId: w.id,
+      code: 'B1',
+      name: 'Rak cabang',
+      idempotencyKey: key(),
+    });
+    assert.equal(loc.warehouseId, w.id);
+    await rejectsCode(
+      createLocation(call(A, [], ub), {
+        warehouseId: A.w1,
+        code: 'B2',
+        name: 'x',
+        idempotencyKey: key(),
+      }),
+      'FORBIDDEN',
+      'BRANCH di luar cabang',
+    );
+    // Grant @WAREHOUSE lewat assignment COMPANY: tidak menunjuk gudang (#102).
+    const uw = await makeUser();
+    await assign(A, uw, ['inventory.warehouse.manage@WAREHOUSE'], 'COMPANY');
+    await rejectsCode(
+      createLocation(call(A, ['inventory.warehouse.manage@WAREHOUSE'], uw), {
+        warehouseId: A.w1,
+        code: 'Z',
+        name: 'z',
+        idempotencyKey: key(),
+      }),
+      'FORBIDDEN',
+      '@WAREHOUSE via COMPANY',
+    );
+
+    // Gudang non-default bereservasi tidak dapat dibuat non-sellable.
+    await receipt(A, w.id, A.skus[0], '5', '50');
+    await unit(A, (tx, scope) =>
+      reserve(tx, scope, {
+        sourceType: 'ORDER_LINE',
+        lines: [{ sourceId: randomUUID(), skuId: A.skus[0], warehouseId: w.id, qty: '1' }],
+      }),
+    );
+    const cur = await whRow(A, w.id);
+    await rejectsCode(
+      updateWarehouse(c, {
+        warehouseId: w.id,
+        isSellable: false,
+        expectedUpdatedAt: cur.updated_at.toISOString(),
+        idempotencyKey: key(),
+      }),
+      'INVALID_STATE_TRANSITION',
+      'bereservasi non-sellable',
+    );
+
+    // setDefault konkuren: semua berhasil, tepat satu default di akhir.
+    const cands = [];
+    for (const code of ['K1', 'K2', 'K3']) {
+      cands.push(
+        await createWarehouse(call(B, MANAGE), { code, name: code, idempotencyKey: key() }),
+      );
+    }
+    const results = await Promise.allSettled(
+      [...cands, ...cands].map((x) =>
+        setDefaultWarehouse(call(B, MANAGE), { warehouseId: x.id, idempotencyKey: key() }),
+      ),
+    );
+    assert.deepEqual(
+      results.filter((r) => r.status === 'rejected').map((r) => r.reason.code),
+      [],
+    );
+    const { rows } = await admin.query(
+      `SELECT count(*)::int AS n FROM warehouses WHERE company_id = $1 AND is_default`,
+      [B.companyId],
+    );
+    assert.equal(rows[0].n, 1);
   });
 });

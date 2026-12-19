@@ -40,8 +40,24 @@ import {
 } from './read.js';
 import { mapInventoryError } from './unit.js';
 
+/**
+ * Pemetaan error jalur admin gudang: nama trigger kontrak §4 tetap dipakai;
+ * `23514` check constraint data master gudang/lokasi = input, bukan bug mesin
+ * posting → `VALIDATION_FAILED` (kontrak 05 §4). NUL/encoding → VALIDATION_FAILED.
+ */
+function mapAdminError(error: unknown, correlationId: string): never {
+  const pg = error as { code?: string; constraint?: string };
+  if (pg.code === '23514' && /^(warehouses|warehouse_locations)_.*_ck$/.test(pg.constraint ?? '')) {
+    throw new AppError('VALIDATION_FAILED', 'Data tidak memenuhi aturan', correlationId);
+  }
+  if (pg.code === '22021' || pg.code === '22P05') {
+    throw new AppError('VALIDATION_FAILED', 'Data mengandung karakter tidak sah', correlationId);
+  }
+  return mapInventoryError(error, correlationId);
+}
+
 const MANAGE = 'inventory.warehouse.manage';
-const CODE_RE = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
+const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const NAME_MAX = 120;
 
 const invalidState = (cid: string, message: string): AppError =>
@@ -53,14 +69,19 @@ const conflict = (cid: string, message: string): AppError => new AppError('CONFL
 // --- Validasi field --------------------------------------------------------
 
 function checkCode(errors: FieldErrors, value: unknown): void {
-  if (typeof value !== 'string' || !CODE_RE.test(value.trim().toUpperCase())) {
+  if (typeof value !== 'string' || !CODE_RE.test(value.trim())) {
     errors.add('code', 'Huruf/angka/-/_, 1–32 karakter');
   }
 }
 
 function checkName(errors: FieldErrors, value: unknown, required: boolean): void {
   if (value === undefined && !required) return;
-  if (typeof value !== 'string' || value.trim() === '' || value.trim().length > NAME_MAX) {
+  if (
+    typeof value !== 'string' ||
+    value.trim() === '' ||
+    value.trim().length > NAME_MAX ||
+    value.includes('\u0000')
+  ) {
     errors.add('name', `Wajib, 1–${String(NAME_MAX)} karakter`);
   }
 }
@@ -76,11 +97,18 @@ function checkOptionalUuid(errors: FieldErrors, field: string, value: unknown): 
 
 function checkAddress(errors: FieldErrors, value: unknown): void {
   if (value === undefined || value === null) return;
-  if (typeof value !== 'object' || Array.isArray(value)) {
+  if (typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) {
     errors.add('address', 'Harus objek');
     return;
   }
-  if (JSON.stringify(value).length > 2000) errors.add('address', 'Terlalu panjang');
+  let json: string;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    errors.add('address', 'Harus objek JSON');
+    return;
+  }
+  if (json.length > 2000 || json.includes('\\u0000')) errors.add('address', 'Tidak sah');
 }
 
 function checkBool(errors: FieldErrors, field: string, value: unknown): void {
@@ -105,7 +133,7 @@ async function lockWarehouse(
 ): Promise<WarehouseRow> {
   const { rows } = await tx.query<WarehouseRow>(
     `SELECT ${WAREHOUSE_COLUMNS} FROM warehouses
-      WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+      WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE`,
     [warehouseId, scope.companyId],
   );
   const row = rows[0];
@@ -176,7 +204,7 @@ async function lockLocation(
 ): Promise<LocationRow> {
   const { rows } = await tx.query<LocationRow>(
     `SELECT ${LOCATION_COLUMNS} FROM warehouse_locations
-      WHERE id = $1 AND warehouse_id = $2 AND company_id = $3 FOR UPDATE`,
+      WHERE id = $1 AND warehouse_id = $2 AND company_id = $3 FOR NO KEY UPDATE`,
     [locationId, warehouseId, scope.companyId],
   );
   const row = rows[0];
@@ -193,11 +221,16 @@ function checkVersion(cid: string, updatedAt: Date, expected: string, what: stri
 /** Otorisasi lokasi: gudang ada (NOT_FOUND) lalu di himpunan aktor (FORBIDDEN). */
 function authorizeLocation(call: DomainCall, rawWarehouseId: unknown) {
   return async (tx: PoolClient, scope: CompanyScope): Promise<void> => {
-    const set = await warehouseSet(tx, call.ctx, scope, MANAGE);
-    if (set === undefined)
+    const holds = await warehouseSet(tx, call.ctx, scope, MANAGE);
+    if (holds === undefined) {
       throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
+    }
     const id = await warehouseExists(tx, scope, rawWarehouseId);
-    if (set !== null && !set.has(id)) {
+    // Kunci gudang dulu, lalu hitung ulang himpunan: perubahan `branch_id`
+    // yang commit sebelumnya ikut terlihat (review #110, TOCTOU).
+    await lockWarehouse(tx, scope, id);
+    const set = await warehouseSet(tx, call.ctx, scope, MANAGE);
+    if (set === undefined || (set !== null && !set.has(id))) {
       throw forbidden(scope.correlationId, 'Tidak berhak atas gudang ini');
     }
   };
@@ -226,7 +259,7 @@ export function createWarehouse(call: DomainCall, input: WarehouseCreateInput): 
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       validate: (errors) => {
         checkCode(errors, input.code);
         checkName(errors, input.name, true);
@@ -296,7 +329,7 @@ export function updateWarehouse(call: DomainCall, input: WarehouseUpdateInput): 
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       authorize: async (tx, scope) => {
         await warehouseExists(tx, scope, input.warehouseId);
       },
@@ -335,10 +368,11 @@ export function updateWarehouse(call: DomainCall, input: WarehouseUpdateInput): 
         sets.push(`${column} = $${String(params.length)}`);
       };
       if (has(input, 'name')) set('name', (input.name as string).trim());
-      if (Object.prototype.hasOwnProperty.call(input, 'branchId')) {
+      // `undefined` = tidak diubah; hanya `null` yang menghapus (review #110).
+      if (has(input, 'branchId')) {
         set('branch_id', input.branchId ? input.branchId.toLowerCase() : null);
       }
-      if (Object.prototype.hasOwnProperty.call(input, 'address')) {
+      if (has(input, 'address')) {
         set('address', input.address ? JSON.stringify(input.address) : null);
       }
       if (has(input, 'isSellable')) set('is_sellable', input.isSellable);
@@ -367,18 +401,23 @@ export function setDefaultWarehouse(
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       authorize: async (tx, scope) => {
         await warehouseExists(tx, scope, input.warehouseId);
       },
     },
     async (tx, scope) => {
       const cid = scope.correlationId;
-      // Kunci semua gudang company yang default + target, urut id (hindari deadlock).
+      // Serialkan setDefault per company (review #110: SELECT urut id dapat
+      // melewatkan default baru yang commit di antaranya → deadlock dengan posting).
+      await tx.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('warehouse_default:' || $1::uuid::text, 0))`,
+        [scope.companyId],
+      );
       const target = lower(input.warehouseId);
       await tx.query(
         `SELECT id FROM warehouses WHERE company_id = $1 AND (is_default OR id = $2)
-          ORDER BY id FOR UPDATE`,
+          ORDER BY id FOR NO KEY UPDATE`,
         [scope.companyId, target],
       );
       const current = await lockWarehouse(tx, scope, target);
@@ -420,7 +459,7 @@ export function createLocation(
       permission: null,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       authorize: authorizeLocation(call, input.warehouseId),
       validate: (errors) => {
         checkCode(errors, input.code);
@@ -483,7 +522,7 @@ export function updateLocation(
       permission: null,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       authorize: authorizeLocation(call, input.warehouseId),
       validate: (errors) => {
         checkRequiredUuid(errors, 'locationId', input.locationId);
@@ -536,7 +575,7 @@ export function setDefaultLocation(
       permission: null,
       idempotencyKey,
       payload,
-      mapError: mapInventoryError,
+      mapError: mapAdminError,
       authorize: authorizeLocation(call, input.warehouseId),
       validate: (errors) => {
         checkRequiredUuid(errors, 'locationId', input.locationId);
