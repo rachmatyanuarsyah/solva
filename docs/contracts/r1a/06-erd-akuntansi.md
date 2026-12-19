@@ -34,7 +34,7 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 | `code` | text | `^[1-8]-[0-9]{4}$`; unik `(tenant_id, company_id, code)`; tidak dapat diubah |
 | `name` | text | 1–120 karakter |
 | `account_type` | text | `ASSET`, `LIABILITY`, `EQUITY`, `REVENUE`, `COGS`, `EXPENSE`, `OTHER` (kelompok 8) |
-| `normal_balance` | text NULL | `DEBIT`/`CREDIT`/`BOTH`. Dari kolom "Saldo normal" Lampiran B: `D`→`DEBIT`, `K`→`CREDIT`, `D/K`→`BOTH` (hanya kelompok 8, mis. `8-1900`), `—`→NULL (hanya header, mis. `8-0000`). `CHECK`: NULL ⇒ `is_header`; `BOTH` ⇒ kelompok 8. Akun baru mewarisi saldo normal header-nya kecuali dinyatakan kontra |
+| `normal_balance` | text NULL | `DEBIT`/`CREDIT`/`BOTH`. Dari kolom "Saldo normal" Lampiran B: `D`→`DEBIT`, `K`→`CREDIT`, `D/K`→`BOTH` (hanya kelompok 8, mis. `8-1900`), `—`→NULL (hanya header, mis. `8-0000`). `CHECK`: NULL ⇒ `is_header`; `BOTH` ⇒ kelompok 8. Akun detail baru: `normal_balance` dari input (wajib untuk kelompok 8, `DEBIT`/`CREDIT`/`BOTH`); kelompok lain default saldo normal kelompoknya, atau kebalikannya bila `is_contra` |
 | `is_contra` | boolean | `true` bila tipe Lampiran B bertanda "(kontra)" (mis. `1-2190`, `3-4000`, `4-1100`); `CHECK`: kontra ⇒ `normal_balance` berlawanan dengan saldo normal kelompoknya |
 | `is_header` | boolean | Header tidak menerima journal line |
 | `parent_id` | uuid NULL | Wajib untuk akun detail; menunjuk header dengan `account_type` sama (kelompok 8: header `8-0000`) |
@@ -72,6 +72,8 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 
 - Periode = bulan kalender di zona waktu company (`companies.timezone`), disusun dari `companies.fiscal_year_start_month` (3.1.15.7).
 - **Periode pertama (DEF-R1A-36):** `companies` mendapat kolom `first_period_start date NULL`. Provisioning mengisinya dengan tanggal 1 bulan provisioning (zona waktu company); saldo awal S10 dapat memundurkannya ke bulan `cut_over_date` selama belum ada jurnal. Tahun buku pertama boleh pendek (3.1.15.7). Tanggal sebelum `first_period_start` → `VALIDATION_FAILED` (`detail.reason = 'BEFORE_FIRST_PERIOD'`); tidak ada periode yang dibentuk sebelumnya.
+- `first_period_start` boleh diubah (maju atau mundur ke bulan `cut_over_date`) hanya selama `fiscal_year_locked_at IS NULL`. Backfill 0012 untuk company yang sudah ada: tanggal 1 bulan `companies.created_at` di zona waktu company.
+- **Penegak DB (0012):** trigger `companies_fiscal_year_lock` diganti: `fiscal_year_locked_at` hanya dapat diisi sekali (tidak dapat diubah atau dikembalikan ke NULL), dan `fiscal_year_start_month` serta `first_period_start` beku bila `fiscal_year_locked_at IS NOT NULL`.
 - Pembentukan: provisioning membuat periode dari `first_period_start` sampai akhir tahun buku berjalan; `resolvePeriod` (§5.2) membentuk periode yang belum ada untuk tanggal yang diminta (selalu `OPEN` di R1a) di transaksi yang sama (DEF-R1A-29). Jalur cepat: periode ada → `SELECT … FOR SHARE` tanpa advisory lock. Jalur lambat: `pg_advisory_xact_lock` per company, cek ulang, insert. Posting biasa tidak berseri per company.
 - Posting pertama mengisi `companies.fiscal_year_locked_at` lewat `UPDATE … WHERE fiscal_year_locked_at IS NULL`, sehingga hanya posting pertama yang mengunci baris `companies` (trigger R0 menolak perubahan tahun buku sesudahnya).
 
@@ -81,7 +83,7 @@ Tanpa `tenant_id`/`company_id` (berlaku untuk semua tenant, 3.1.15.11; `data-mod
 
 ### 1.6 `company_policy_approvals`
 
-PK `(tenant_id, company_id, policy_version_id)`; `approval_kind` (`INTERNAL`/`PRE_SIGNOFF_TEST`, §4), `approved_by`, `approved_at`, `signer_title`, `build_ref` (diisi server dari build yang berjalan, bukan klien), `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`. Pengesahan boleh dicatat untuk versi aktif atau versi yang `effective_from`-nya di masa depan (pra-pengesahan), agar pergantian versi tidak menghentikan posting.
+PK `(tenant_id, company_id, policy_version_id, approval_kind)` (satu baris per jenis, sehingga `INTERNAL` tetap dapat dicatat setelah `PRE_SIGNOFF_TEST`); `approval_kind` (`INTERNAL`/`PRE_SIGNOFF_TEST`, §4), `approved_by`, `approved_at`, `signer_title`, `build_ref` (diisi server dari build yang berjalan, bukan klien), `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`. Pengesahan boleh dicatat untuk versi aktif atau versi yang `effective_from`-nya di masa depan (pra-pengesahan), agar pergantian versi tidak menghentikan posting.
 
 ### 1.7 `journal_entries`
 
@@ -166,9 +168,12 @@ Nama constraint/trigger dipetakan ke kode error di kontrak [`07`](07-kontrak-trp
 
 ## 4. Pengesahan kebijakan (ADR-026, 3.1.15.11)
 
-- **Pengesahan internal** memakai permission `postingPolicy.approve` yang sudah ada di matriks R0 `05` (§2.8, Owner `T` saja, §3.3 butir 2). Owner company mencatat pengesahan untuk versi kebijakan aktif atau versi mendatang. Syarat yang diperiksa sistem: semua purpose wajib R1a terpetakan; tidak ada usulan mapping `PENDING`; akun `BANK-1` tidak lagi bernama template; `checklist_ref` dan `signer_title` terisi. Syarat lain C.1 adalah tanggung jawab Owner.
+- **Pengesahan internal** memakai permission `postingPolicy.approve` yang sudah ada di matriks R0 `05` (§2.8, Owner `T` saja, §3.3 butir 2). Owner company mencatat pengesahan untuk versi kebijakan aktif atau versi mendatang. Syarat yang diperiksa sistem: semua purpose wajib R1a terpetakan; tidak ada usulan mapping `PENDING` (termasuk usulan `BANK` dari `cashBank.create`, sehingga rekening baru menjelang pengesahan harus disetujui dulu); akun `BANK-1` tidak lagi bernama template; `checklist_ref` dan `signer_title` terisi. Syarat lain C.1 adalah tanggung jawab Owner.
 - **Gerbang (3.1.15.11):** posting `SYSTEM` dan checkout pada company tanpa pengesahan yang berlaku untuk versi aktif → `POLICY_APPROVAL_REQUIRED`. S6a mengekspor port `assertPolicyApproved(tx, scope)`; mesin jurnal memanggilnya (§5.3), dan checkout S4 wajib memanggilnya di transaksi checkout (dicatat di baris S4 rencana slice).
-- **Lingkungan (DEC-R1A-07):** gerbang aktif di semua lingkungan. Agar urutan C.1 tidak melingkar (contoh C.3 dan saldo awal diuji di staging sebelum pengesahan), staging mencatat pengesahan `approval_kind = 'PRE_SIGNOFF_TEST'`. Jenis ini hanya dapat dicatat dan hanya diterima gerbang bila konfigurasi server `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true`; tanpa konfigurasi itu (default, wajib di production) hanya `INTERNAL` yang berlaku. Server menolak start bila konfigurasi itu `true` bersama `NODE_ENV=production`. Pengesahan `PRE_SIGNOFF_TEST` tidak pernah dihitung sebagai pengesahan production dan ditampilkan berlabel "uji pra-pengesahan".
+- **Lingkungan (DEC-R1A-07):** gerbang aktif di semua lingkungan. Agar urutan C.1 tidak melingkar (contoh C.3 dan saldo awal diuji di staging sebelum pengesahan), staging mencatat pengesahan `approval_kind = 'PRE_SIGNOFF_TEST'`.
+  - Penanda lingkungan khusus `DEPLOYMENT_ENV` (`production`/`staging`/`development`/`test`), terpisah dari `NODE_ENV`, sehingga staging tetap `NODE_ENV=production` dengan semua penjaga produksinya. Bila `NODE_ENV=production`, `DEPLOYMENT_ENV` wajib diisi; kosong → server menolak start.
+  - `PRE_SIGNOFF_TEST` hanya dapat dicatat dan hanya diterima gerbang bila `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true` **dan** `DEPLOYMENT_ENV ≠ production`. Server menolak start bila flag itu `true` dengan `DEPLOYMENT_ENV=production`. Default flag `false`: hanya `INTERNAL` yang berlaku (fail-closed).
+  - `PRE_SIGNOFF_TEST` tunduk pada syarat sistem yang sama dengan `INTERNAL` (tanpa `missingRequirements`), tidak pernah dihitung sebagai pengesahan production, dan ditampilkan berlabel "uji pra-pengesahan".
 - **Gerbang tenant kedua (3.1.15.11, roadmap 17.3 [K]):** `provisionTenant` (CLI internal, `platform.tenant.provision`) menolak tenant baru dengan `POLICY_REVIEW_REQUIRED` bila sudah ada tenant lain dan versi kebijakan aktif belum `ACCOUNTANT_REVIEWED`. Dikerjakan di S6a (DEF-R1A-30).
 
 ## 5. Mesin jurnal `SYSTEM` (S6a)
@@ -197,7 +202,7 @@ Dipanggil di transaksi modul pemilik (S3b: `writeInventoryJournal`), tidak lewat
 | Port inventory | Memanggil |
 |---|---|
 | `resolvePostingPeriod({ postingType, documentDate })` | `resolvePeriod` dengan `mode = 'OPENING_BALANCE'` untuk `postingType = 'OPENING_BALANCE'` [S10]; selain itu `mode = 'CURRENT'` dengan `postedAt = now()` transaksi (sama dengan `inventory_postings.posted_at`) |
-| `writeInventoryJournal({ postingId, postingType, effectivePeriodId, lines })` | `postSystemJournal` dengan `sourceType = 'INVENTORY_POSTING'`, `sourceId = postingId`, purpose dari tabel posting S3b; hasil `SKIPPED` → `GlOutcome.skipReason = 'NO_GL_IMPACT'`. `postingType = 'REVERSAL'` → `reverseSystemJournal` (§5.4) |
+| `writeInventoryJournal({ postingId, postingType, effectivePeriodId, lines })` | `postSystemJournal` dengan `sourceType = 'INVENTORY_POSTING'`, `sourceId = postingId`, purpose dari tabel posting S3b; hasil `SKIPPED` → `GlOutcome.skipReason = 'NO_GL_IMPACT'`. `postingType = 'REVERSAL'` → satu panggilan `reverseSystemJournal` (§5.4) per link GL posting asal yang punya jurnal, dengan `sourceId` = posting reversal dan `postingPurpose` = purpose jurnal asal (mis. opname dengan P-12 dan P-13 menghasilkan dua jurnal pembalik); link asal `NO_GL_IMPACT` → link reversal `NO_GL_IMPACT` |
 
 ### 5.2 `resolvePeriod(tx, scope, { postedAt, documentDate, mode })`
 
@@ -232,6 +237,8 @@ reverseSystemJournal(tx, scope, {
 }): Promise<{ status: 'POSTED' | 'REPLAYED', journalEntryId, journalNumber }>
 ```
 
+- `postingPurpose` wajib sama dengan `posting_purpose` jurnal asal (beda → `INTERNAL_ERROR`), sehingga satu dokumen pembalik dapat membalik beberapa jurnal asal tanpa bentrok kunci sumber.
+- Memanggil `assertPolicyApproved` (reversal adalah posting `SYSTEM`, 3.1.15.11); pra-pengesahan versi mendatang mencegah reversal terhenti saat versi berganti.
 - Entry baru dengan baris persis dibalik, `reversal_of_entry_id` = asal, kunci posting sumber = dokumen pembalik, `policy_version_id` = versi aktif. Periode dari pemanggil (konsisten dengan periode posting inventory reversal).
 - Replay: kunci sumber pembalik ada dengan `reversal_of_entry_id` sama → `REPLAYED`; berbeda → `IDEMPOTENCY_CONFLICT`. Asal sudah punya reversal lain → `REVERSAL_NOT_ALLOWED` (unik parsial). Asal bukan `SYSTEM` → `REVERSAL_NOT_ALLOWED`.
 - Maker-checker reversal ditentukan modul pemilik dokumen, bukan oleh port ini.
@@ -267,12 +274,12 @@ Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal y
 |---|---|---|
 | AT-ACC-01 | Provisioning membentuk akun Lampiran B (saldo normal/kontra sesuai), kas/bank, mapping wajib, periode dari `first_period_start` (tahun buku pertama boleh pendek); idempotent; backfill 0012 sama hasilnya | S6a |
 | AT-ACC-02 | Mapping: usulan → approve oleh user lain menutup versi lama; pengusul tidak dapat menyetujui kecuali satu-approver (`SELF_APPROVED`); tipe/kontra salah ditolak; akun control ke purpose non-control atau ke dua purpose control ditolak; satu akun untuk dua kas/bank ditolak | S6a |
-| AT-ACC-03 | Akun: kode/kelompok/parent tervalidasi; nonaktif ditolak bila dipetakan; tidak ada hapus | S6a |
-| AT-ACC-04 | Gerbang [K]: `assertPolicyApproved` dan posting `SYSTEM` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED`; `PRE_SIGNOFF_TEST` ditolak tanpa konfigurasi; pengesahan ditolak bila mapping wajib kosong atau ada usulan `PENDING`; pra-pengesahan versi mendatang berlaku saat versi itu aktif. Checkout: AT di S4 | S6a |
+| AT-ACC-03 | Akun: kode/kelompok/parent/saldo normal/kontra tervalidasi; akun kelompok 8 tanpa `normalBalance` ditolak; nonaktif ditolak bila dipetakan; tidak ada hapus | S6a |
+| AT-ACC-04 | Gerbang [K]: `assertPolicyApproved`, posting dan reversal `SYSTEM` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED`; `PRE_SIGNOFF_TEST` ditolak tanpa flag atau dengan `DEPLOYMENT_ENV=production`; server menolak start pada kombinasi terlarang; `INTERNAL` dapat dicatat setelah `PRE_SIGNOFF_TEST`; pengesahan ditolak bila mapping wajib kosong atau ada usulan `PENDING`; pra-pengesahan versi mendatang berlaku saat versi itu aktif. Checkout: AT di S4 | S6a |
 | AT-ACC-05 | Mesin jurnal: seimbang; replay hash sama → jurnal sama (juga setelah versi kebijakan berganti); hash beda → `IDEMPOTENCY_CONFLICT`; mapping hilang → `ACCOUNT_MAPPING_MISSING` tanpa sisa; semua baris nol → `SKIPPED` | S6a |
 | AT-ACC-06 | Pembulatan terhadap `documentTotal` ≤ 1 → `ROUNDING_DIFFERENCE`; > 1 → `ROUNDING_EXCEEDED` tanpa sisa | S6a |
 | AT-ACC-07 | Constraint DB: jurnal tak seimbang, baris ke akun header/nonaktif, UPDATE/DELETE posted — semua ditolak walau tanpa service | S6a |
-| AT-ACC-08 | Periode dibentuk otomatis sekali walau paralel; tanggal sebelum `first_period_start` ditolak; posting pertama mengunci tahun buku | S6a |
+| AT-ACC-08 | Periode dibentuk otomatis sekali walau paralel; tanggal sebelum `first_period_start` ditolak; posting pertama mengunci tahun buku; `app_rw` tidak dapat mengosongkan `fiscal_year_locked_at` atau mengubah `fiscal_year_start_month`/`first_period_start` setelah terkunci | S6a |
 | AT-ACC-09 | Isolasi: akun/mapping/jurnal company lain → `NOT_FOUND`; RLS app_rw | S6a |
 | AT-ACC-10 | Reversal `SYSTEM`: satu kali; baris persis terbalik; kunci sumber pembalik; replay; periode dari pemanggil | S6a |
 | AT-ACC-11 | Jurnal manual: alur status, approver ≠ pembuat, `SELF_APPROVED`, control account → `CONTROL_ACCOUNT_LOCKED` [K]; reversal manual maker-checker | S6b |
@@ -289,7 +296,7 @@ Saldo GL control = subledger (3.1.15.6) diuji di rekonsiliasi S10, bukan di S6.
 | K-S6-1 | Status control dihitung dari mapping aktif, tidak disimpan di `accounts` | ADR-019 |
 | K-S6-2 | Mapping berversi = baris baru + `valid_to`; jurnal menyimpan `account_id` | 3.1.15.5 |
 | K-S6-3 | Periode dibentuk saat dibutuhkan (R1a: selalu `OPEN`) | DEF-R1A-29 |
-| K-S6-4 | Gerbang `POLICY_APPROVAL_REQUIRED` di semua lingkungan; staging memakai `PRE_SIGNOFF_TEST` yang dikunci konfigurasi | DEC-R1A-07 |
+| K-S6-4 | Gerbang `POLICY_APPROVAL_REQUIRED` di semua lingkungan; staging memakai `PRE_SIGNOFF_TEST` yang dikunci `DEPLOYMENT_ENV` + flag | DEC-R1A-07 |
 | K-S6-5 | Pengesahan internal memakai `postingPolicy.approve` yang sudah ada (Owner) | matriks R0 `05` §3.3 |
 | K-S6-6 | Kas/bank dan COA dikelola dengan `accounting.mapping.manage` | DEF-R1A-26 |
 | K-S6-7 | Laporan subledger dibangun di slice pemilik subledger | DEF-R1A-31 |
