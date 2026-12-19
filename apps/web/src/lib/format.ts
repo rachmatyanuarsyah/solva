@@ -121,3 +121,31 @@ export function newIdempotencyKey(): string {
   const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
+
+/** Kuantitas string desimal → `1.234,5` (tanpa satuan, tanpa `Number()`). */
+export function formatQuantity(value: string | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  const match = DECIMAL_RE.exec(value.trim());
+  if (match === null) return value;
+  const [, sign = '', whole = '0', fraction = ''] = match;
+  const grouped = whole.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const trimmed = fraction.replace(/0+$/, '');
+  return `${sign}${grouped}${trimmed === '' ? '' : `,${trimmed}`}`;
+}
+
+/**
+ * Tanggal kalender `YYYY-MM-DD` (tanpa jam, mis. tanggal dokumen) → `18 Des 2026`.
+ * Dibaca sebagai tanggal UTC supaya tidak bergeser oleh zona waktu peramban.
+ */
+export function formatDocumentDate(value: string | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
