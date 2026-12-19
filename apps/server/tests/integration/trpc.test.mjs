@@ -33,6 +33,8 @@
  *   RTR-16  `clientAddress` — tabel kasus (IPv6, mapped, berantai, header rusak).
  *   RTR-17  Inventory baca lewat router: gudang hasil provisioning (IN_TRANSIT + MAIN),
  *           lokasi, saldo kosong; gudang tenant lain → 404 (AT-WH-07).
+ *   RTR-18  Kelola gudang lewat router (DEC-R1A-04): owner membuat gudang + lokasi,
+ *           kode ganda → 409, ubah gudang tenant lain → 404.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -420,6 +422,43 @@ describe('Router tRPC', () => {
     const bad = await ownA.call('inventory.movement.list', { limit: 500 });
     assert.equal(bad.status, 422);
     assert.equal(bad.error.code, 'VALIDATION_FAILED');
+  });
+
+  it('RTR-18: kelola gudang dan lokasi lewat router', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const w = await ownA.call('inventory.warehouse.create', {
+      code: 'gd-rtr',
+      name: 'Gudang RTR',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(w.status, 200, JSON.stringify(w.error));
+    assert.equal(w.data.code, 'GD-RTR');
+    const dup = await ownA.call('inventory.warehouse.create', {
+      code: 'GD-RTR',
+      name: 'Dobel',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(dup.status, 409);
+    const loc = await ownA.call('inventory.location.create', {
+      warehouseId: w.data.id,
+      code: 'rak-a',
+      name: 'Rak A',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(loc.status, 200, JSON.stringify(loc.error));
+    const locs = await ownA.call('inventory.location.list', { warehouseId: w.data.id });
+    assert.deepEqual(locs.data.map((l) => l.code).sort(), ['MAIN', 'RAK-A']);
+
+    const cb = client();
+    await cb.call('auth.login', { email: b.email, password: PASSWORD });
+    const foreign = await cb.call('inventory.warehouse.update', {
+      warehouseId: w.data.id,
+      name: 'Bajak',
+      expectedUpdatedAt: w.data.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(foreign.status, 404);
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

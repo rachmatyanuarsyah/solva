@@ -154,7 +154,8 @@ function hasCompanyWideGrant(ctx: RequestContext, key: string): boolean {
   return ctx.permissions.has(`${key}@TENANT`) || ctx.permissions.has(`${key}@COMPANY`);
 }
 
-async function warehouseSet(
+/** Himpunan gudang aktor untuk `key` (`null` = semua; `undefined` = tanpa permission). */
+export async function warehouseSet(
   tx: PoolClient,
   ctx: RequestContext,
   scope: CompanyScope,
@@ -320,10 +321,10 @@ function searchPattern(value: unknown, errors: FieldErrors): string | null {
 
 // --- Gudang & lokasi -------------------------------------------------------
 
-const WAREHOUSE_COLUMNS = `id, code, name, warehouse_type, branch_id, address, is_sellable,
+export const WAREHOUSE_COLUMNS = `id, code, name, warehouse_type, branch_id, address, is_sellable,
   is_default, status, created_at, updated_at`;
 
-interface WarehouseRow {
+export interface WarehouseRow {
   id: string;
   code: string;
   name: string;
@@ -337,7 +338,7 @@ interface WarehouseRow {
   updated_at: Date;
 }
 
-const toWarehouse = (r: WarehouseRow): Warehouse => ({
+export const toWarehouse = (r: WarehouseRow): Warehouse => ({
   id: r.id,
   code: r.code,
   name: r.name,
