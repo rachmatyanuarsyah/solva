@@ -3,8 +3,8 @@
  * movement, reservasi. Kontrak R1a `05-kontrak-trpc-inventory.md` §2.1 dan §5.
  *
  * Batas yang disengaja:
- *  - Tanpa tombol adjustment (S3b) dan tanpa kelola gudang/lokasi (menunggu
- *    DEC-R1A-04 dan PR mutation gudang).
+ *  - Tanpa tombol adjustment (S3b). Kelola gudang/lokasi ada di tab
+ *    "Gudang & lokasi" (`inventory-warehouses.tsx`, DEC-R1A-04).
  *  - Saldo di produksi kosong sampai ada jalur masuk stok (kontrak 04 §0).
  *  - Akses dihitung server per gudang (P-05): pemegang scope WAREHOUSE/BRANCH
  *    tidak membawa `inventory.read` di `context.me`, jadi layar tidak menebak
@@ -20,7 +20,6 @@ import type { ReactNode } from 'react';
 import { INVENTORY_PROCEDURES, POSTING_TYPE_LABEL } from '../lib/contracts-inventory.js';
 import type {
   BalanceRow,
-  Location,
   Movement,
   Page,
   Reservation,
@@ -31,6 +30,7 @@ import { useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
+import { WarehousesCard } from './inventory-warehouses.js';
 
 type Tab = 'balances' | 'movements' | 'reservations' | 'warehouses';
 
@@ -172,7 +172,7 @@ export function InventoryScreen(): JSX.Element {
       );
       break;
     default:
-      body = <WarehousesCard />;
+      body = <WarehousesCard onChanged={warehouses.reload} />;
   }
 
   return (
@@ -581,122 +581,5 @@ function ReservationsCard({ warehouses, whLabel, tz }: ListProps): JSX.Element {
         )}
       </div>
     </section>
-  );
-}
-
-function WarehousesCard(): JSX.Element {
-  const [includeInactive, setIncludeInactive] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
-  const list = useQueryProcedure<Warehouse[]>(INVENTORY_PROCEDURES.warehouseList, {
-    includeInactive,
-  });
-  const items = list.data ?? [];
-
-  return (
-    <section className="card">
-      <div className="card-head">
-        <h2 className="card-title">Gudang</h2>
-        <div className="row">
-          <label className="row small">
-            <input
-              type="checkbox"
-              checked={includeInactive}
-              onChange={(e) => setIncludeInactive(e.target.checked)}
-            />
-            Tampilkan yang nonaktif
-          </label>
-          <button type="button" className="btn btn-sm" onClick={list.reload}>
-            Muat ulang
-          </button>
-        </div>
-      </div>
-      <div className="card-body stack">
-        <AsyncBoundary
-          loading={list.loading && list.data === null}
-          error={list.error}
-          isEmpty={items.length === 0}
-          emptyTitle="Tidak ada gudang"
-          emptyText="Gudang MAIN dibuat otomatis saat company dibuat."
-          onRetry={list.reload}
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Kode</th>
-                  <th scope="col">Nama</th>
-                  <th scope="col">Jenis</th>
-                  <th scope="col">Dapat dijual</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((w) => (
-                  <tr key={w.id}>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setSelected(selected === w.id ? null : w.id)}
-                        aria-expanded={selected === w.id}
-                      >
-                        {w.code}
-                      </button>
-                      {w.isDefault && <Badge tone="success">default</Badge>}
-                    </td>
-                    <td>{w.name}</td>
-                    <td className="small">
-                      {w.type === 'IN_TRANSIT' ? (
-                        <Badge tone="warning">Dalam perjalanan (sistem)</Badge>
-                      ) : (
-                        'Fisik'
-                      )}
-                    </td>
-                    <td className="small">{w.isSellable ? 'Ya' : 'Tidak'}</td>
-                    <td>
-                      <Badge tone={w.status === 'ACTIVE' ? 'success' : 'neutral'}>{w.status}</Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {selected !== null && <LocationsPanel warehouseId={selected} />}
-        </AsyncBoundary>
-      </div>
-    </section>
-  );
-}
-
-function LocationsPanel({ warehouseId }: { readonly warehouseId: string }): JSX.Element {
-  const list = useQueryProcedure<Location[]>(INVENTORY_PROCEDURES.locationList, {
-    warehouseId,
-    includeInactive: true,
-  });
-  const items = list.data ?? [];
-  return (
-    <div className="stack-sm">
-      <h3 className="card-title">Lokasi</h3>
-      <AsyncBoundary
-        loading={list.loading && list.data === null}
-        error={list.error}
-        isEmpty={items.length === 0}
-        emptyTitle="Tidak ada lokasi"
-        emptyText="Setiap gudang wajib punya satu lokasi default."
-        onRetry={list.reload}
-      >
-        <ul className="plain-list stack-sm">
-          {items.map((l) => (
-            <li key={l.id} className="row small">
-              <strong>{l.code}</strong>
-              <span>{l.name}</span>
-              {l.isDefault && <Badge tone="success">default</Badge>}
-              {l.isSystem && <Badge tone="warning">sistem</Badge>}
-              {l.status !== 'ACTIVE' && <Badge tone="neutral">{l.status}</Badge>}
-            </li>
-          ))}
-        </ul>
-      </AsyncBoundary>
-    </div>
   );
 }
