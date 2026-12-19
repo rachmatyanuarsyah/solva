@@ -148,8 +148,7 @@ const cost = (v: string): string => normalizeDecimal(v, 8) ?? v;
  * company konteks) → semua gudang company. Gagal tertutup: grant `BRANCH`/
  * `WAREHOUSE`/`OWN_RECORD` yang terpasang lewat assignment COMPANY/TENANT TIDAK
  * dibaca sebagai akses seluruh company (matriks R0 `05` §3.3 butir 6: Warehouse
- * Operator hanya melihat stok gudangnya). Pertentangan dengan rumus §1 dicatat
- * sebagai doc-defect.
+ * Operator hanya melihat stok gudangnya; scope efektif yang lebih sempit, §1, #102).
  */
 function hasCompanyWideGrant(ctx: RequestContext, key: string): boolean {
   return ctx.permissions.has(`${key}@TENANT`) || ctx.permissions.has(`${key}@COMPANY`);

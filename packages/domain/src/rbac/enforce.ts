@@ -244,8 +244,9 @@ export function onActorPermissionRevoked(): void {
  * (architecture 7.4).
  *
  * Assignment selalu ber-`company_id` (check `role_assignments_company_required_ck`),
- * sehingga hanya company konteks yang terbaca. Grant `OWN_RECORD` tidak memberi
- * akses gudang. Hasil `undefined` = aktor tidak punya assignment seperti itu.
+ * sehingga hanya company konteks yang terbaca. Scope efektif = yang lebih sempit
+ * dari scope grant dan scope assignment (matriks R0 `05` §1, #102): assignment
+ * `BRANCH` butuh grant ≥ `BRANCH`; grant `OWN_RECORD` tidak memberi akses gudang. Hasil `undefined` = aktor tidak punya assignment seperti itu.
  * Assignment TENANT/COMPANY TIDAK dibaca di sini: grant-nya sudah dirakit
  * `loadActorGrants` ke konteks permintaan.
  */
@@ -263,9 +264,13 @@ export async function loadActorWarehouseScopes(
           AND ra.company_id = $2
           AND ra.user_id = $3
           AND ra.revoked_at IS NULL
-          AND ra.scope_type IN ('BRANCH', 'WAREHOUSE')
           AND rp.permission_key = $4
-          AND rp.scope <> 'OWN_RECORD'
+          -- Scope efektif = yang lebih sempit (matriks R0 05 §1, #102): grant
+          -- @WAREHOUSE lewat assignment BRANCH tidak menunjuk gudang → tanpa akses.
+          AND (
+            (ra.scope_type = 'BRANCH' AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH'))
+            OR (ra.scope_type = 'WAREHOUSE' AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH', 'WAREHOUSE'))
+          )
      )
      SELECT (SELECT count(*)::int FROM a) AS assignments,
             (SELECT array_agg(DISTINCT w.id::text)

@@ -526,6 +526,11 @@ describe('S3a procedure baca inventory', () => {
       [A.w2],
     );
 
+    // Grant @WAREHOUSE lewat assignment BRANCH: tidak menunjuk gudang → tanpa akses.
+    const uw = await makeUser();
+    await assign(A, uw, ['inventory.read@WAREHOUSE'], 'BRANCH', { branchId: A.branchId });
+    await rejectsCode(listWarehouses(call(A, [], uw), {}), 'FORBIDDEN', '@WAREHOUSE via BRANCH');
+
     const uc = await makeUser();
     await assign(A, uc, ['inventory.read@COMPANY'], 'COMPANY');
     const permsC = await realPerms(A, uc);
