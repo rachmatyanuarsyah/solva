@@ -40,7 +40,7 @@ Perpetual WAC. Cost pool `(tenant_id, company_id, warehouse_id, sku_id)`; biaya 
    `new_qty = quantity_on_hand + in_qty`
    `average_cost = ROUND(new_value / new_qty, 8)`
 3. Rumus issue atau transfer-out dari warehouse fisik:
-   - Jika `out_qty < quantity_on_hand`: `out_value = MIN(ROUND(out_qty × average_cost, 4), inventory_value)`. Batas `MIN` hanya berlaku pada kuantitas ekstrem, saat sisa pembulatan membuat rumus melebihi nilai persediaan; sisa quantity kecil lalu bernilai 0 dan `average_cost` sesudahnya 0 (keputusan pemilik produk #98, 2026-12-18).
+   - Jika `out_qty < quantity_on_hand`: `out_value = MIN(ROUND(out_qty × average_cost, 4), inventory_value)`. Batas `MIN` berlaku bila rumus melebihi `inventory_value`, yaitu saat sisa quantity sangat kecil dan pembulatan average membuat nilai keluar lebih besar dari sisa nilai; sisa quantity kecil lalu bernilai 0 dan `average_cost` sesudahnya 0 (keputusan pemilik produk #98, 2026-12-18).
    - Jika `out_qty = quantity_on_hand` (stok habis): `out_value = inventory_value` (seluruh sisa nilai, agar tidak ada residu pembulatan).
    - Setelah posting, jika quantity > 0: `average_cost = ROUND(inventory_value / quantity_on_hand, 8)`.
 4. Average cost **dihitung ulang setelah setiap posting yang mengubah nilai**, termasuk issue. Perubahan kecil akibat pembulatan adalah perilaku yang disengaja agar invariant R-08 selalu tepat.

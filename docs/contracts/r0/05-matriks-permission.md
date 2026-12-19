@@ -23,11 +23,11 @@ allow = ∃ assignment aktif
         WHERE assignment.role_id → role_permissions.permission_key = P
           AND role_permissions.scope ⊇ requested_scope
           AND assignment.scope mencakup resource
-          AND role_permissions.scope mencakup resource
+          AND role_permissions.scope ⊇ level resource   -- scope efektif = yang lebih sempit
           AND (requested_scope ≠ OWN_RECORD OR resource.owner = actor)
 ```
 
-**Scope efektif = yang lebih sempit** dari `role_permissions.scope` dan `assignment.scope` (keputusan pemilik produk #102, 2026-12-18). Grant ber-scope `BRANCH`/`WAREHOUSE` yang di-assign dengan scope `COMPANY`/`TENANT` tidak menunjuk cabang/gudang tertentu, sehingga **tidak memberi akses** apa pun pada resource ber-cabang/ber-gudang (gagal tertutup); akses itu hanya lewat assignment `BRANCH`/`WAREHOUSE`. Saat fitur assign role dibuat, assignment dengan `scope_type` lebih luas dari batas scope role (mis. Warehouse Operator di-assign `COMPANY`) **ditolak** `VALIDATION_FAILED`, supaya kombinasi ambigu tidak terbentuk.
+**Scope efektif = yang lebih sempit** dari `role_permissions.scope` dan `assignment.scope` (keputusan pemilik produk #102, 2026-12-18). Grant yang scope-nya lebih sempit dari assignment tidak menunjuk target tertentu, sehingga **tidak memberi akses** (gagal tertutup): grant `BRANCH`/`WAREHOUSE`/`OWN_RECORD` lewat assignment `COMPANY`/`TENANT` tidak memberi akses cabang/gudang, dan grant `WAREHOUSE` lewat assignment `BRANCH` tidak memberi akses gudang mana pun di cabang itu. Akses cabang hanya lewat assignment `BRANCH` dengan grant ≥ `BRANCH`; akses gudang lewat assignment `WAREHOUSE`, atau assignment `BRANCH` dengan grant ≥ `BRANCH`. Saat fitur assign role dibuat, assignment dengan `scope_type` lebih luas dari batas scope role (mis. Warehouse Operator di-assign `COMPANY`) **ditolak** `VALIDATION_FAILED`, supaya kombinasi ambigu tidak terbentuk.
 
 `⊇` berarti urutan kekuatan: `TENANT ⊇ COMPANY ⊇ BRANCH ⊇ WAREHOUSE`, dan `OWN_RECORD` adalah pembatas ortogonal yang bisa dipasang di atas `COMPANY`/`BRANCH`/`WAREHOUSE`.
 
