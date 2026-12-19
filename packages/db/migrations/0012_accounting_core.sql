@@ -81,6 +81,14 @@ $$;
 CREATE OR REPLACE FUNCTION companies_fiscal_year_rebuild() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  -- Policy companies (R0) tingkat tenant: dari konteks company lain, periode company ini tidak
+  -- terlihat (RLS) dan rebuild akan terlewat diam-diam. Tolak.
+  IF (NEW.fiscal_year_start_month IS DISTINCT FROM OLD.fiscal_year_start_month
+      OR NEW.first_period_start IS DISTINCT FROM OLD.first_period_start)
+     AND coalesce(nullif(current_setting('app.company_id', true), ''), NEW.id::text) <> NEW.id::text THEN
+    RAISE EXCEPTION 'tahun buku company % hanya dapat diubah dari konteks company itu', NEW.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'companies_fiscal_year_context';
+  END IF;
   IF NEW.fiscal_year_locked_at IS NULL AND NEW.first_period_start IS NOT NULL
      AND (NEW.fiscal_year_start_month IS DISTINCT FROM OLD.fiscal_year_start_month
           OR NEW.first_period_start IS DISTINCT FROM OLD.first_period_start)
@@ -717,6 +725,7 @@ BEGIN
   IF NEW.status = 'APPLIED' AND NOT EXISTS (
     SELECT 1 FROM account_mappings m
      WHERE m.tenant_id = NEW.tenant_id AND m.company_id = NEW.company_id AND m.id = NEW.applied_mapping_id
+       AND m.valid_to IS NULL AND m.created_at >= NEW.created_at
        AND m.purpose = NEW.purpose AND m.account_id = NEW.account_id
        AND m.warehouse_id IS NOT DISTINCT FROM NEW.warehouse_id
        AND m.cash_bank_account_id IS NOT DISTINCT FROM NEW.cash_bank_account_id
@@ -741,7 +750,8 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     -- fiscal_year/period_no wajib sesuai bulan tahun buku company; tidak sebelum periode pertama.
     SELECT fiscal_year_start_month, first_period_start INTO co FROM companies
-     WHERE tenant_id = NEW.tenant_id AND id = NEW.company_id;
+     WHERE tenant_id = NEW.tenant_id AND id = NEW.company_id
+     FOR SHARE;
     m := extract(month FROM NEW.start_date)::int;
     IF co.first_period_start IS NULL OR NEW.start_date < co.first_period_start
        OR NEW.period_no <> ((m - co.fiscal_year_start_month + 12) % 12) + 1
@@ -884,9 +894,13 @@ CREATE CONSTRAINT TRIGGER journal_entry_balanced
   AFTER INSERT OR UPDATE ON journal_entries
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION journal_entry_balanced();
--- Baris hanya dapat ditambah di transaksi pemosting atau ke draft MANUAL, jadi pemeriksaan
--- per header (saat commit) sudah mencakup semua baris; tidak ada pemeriksaan per baris (O(N²)).
+-- Per baris juga: tanpa ini, `SET CONSTRAINTS ALL IMMEDIATE` menjalankan pemeriksaan header lebih
+-- awal dan baris sesudahnya tidak diperiksa lagi (review #113 B-A). Biaya O(N²) per jurnal diterima.
 DROP TRIGGER IF EXISTS journal_line_balanced ON journal_lines;
+CREATE CONSTRAINT TRIGGER journal_line_balanced
+  AFTER INSERT ON journal_lines
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION journal_entry_balanced();
 
 -- Baris: akun detail ACTIVE; MANUAL tidak ke control account; jurnal POSTED hanya menerima
 -- baris di transaksi yang sama dengan header-nya.

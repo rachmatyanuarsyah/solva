@@ -629,6 +629,33 @@ test('AT-ACC-07: jurnal — seimbang, akun postable, append-only, control, kunci
     );
     await rejectsSp(
       async () => {
+        // Pemeriksaan header dijalankan lebih awal; baris sesudahnya tetap diperiksa (B-A).
+        await postSystem(co, [
+          ['1-1400', '50', '0'],
+          ['6-2100', '0', '50'],
+        ]);
+        await q('SET CONSTRAINTS ALL IMMEDIATE');
+        await insertLines(
+          co,
+          (
+            await q(
+              `SELECT id FROM journal_entries WHERE company_id = $1
+                                          ORDER BY created_at DESC, id LIMIT 1`,
+              [co],
+            )
+          ).rows[0].id,
+          [['1-1400', '999', '0']],
+          3,
+        );
+        await q('SET CONSTRAINTS ALL DEFERRED');
+        await immediate();
+      },
+      '23514',
+      'IMMEDIATE lalu baris tak seimbang',
+      'journal_entry_balanced',
+    );
+    await rejectsSp(
+      async () => {
         await postSystem(co, [['1-1400', '100', '0']]);
         await immediate();
       },
@@ -985,6 +1012,15 @@ test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum t
     );
     await ins('2030-01-01', 2030, 1);
 
+    // Dari konteks company lain: ditolak (periode tak terlihat RLS → rebuild terlewat).
+    await q(`SELECT set_config('app.company_id', $1, true)`, [CO_A1]);
+    await rejectsSp(
+      () => q(`UPDATE companies SET fiscal_year_start_month = 4 WHERE id = $1`, [co]),
+      '23514',
+      'konteks company lain',
+      'companies_fiscal_year_context',
+    );
+    await q(`SELECT set_config('app.company_id', $1, true)`, [co]);
     await q(`UPDATE companies SET fiscal_year_start_month = 4 WHERE id = $1`, [co]);
     const p = await q(
       `SELECT fiscal_year, period_no, start_date::text FROM accounting_periods WHERE company_id = $1 ORDER BY start_date`,
