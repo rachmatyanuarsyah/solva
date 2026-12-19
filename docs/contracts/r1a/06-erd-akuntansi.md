@@ -48,7 +48,7 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 
 ### 1.2 `cash_bank_accounts`
 
-`id`, `kind` (`CASH`/`BANK`), `name`, `bank_name` NULL, `account_number` NULL (nomor rekening company, bukan rahasia), `status`, `updated_at`. **Tidak ada kolom akun GL:** satu-satunya sumber akun kas/bank adalah mapping `BANK` aktif dengan `cash_bank_account_id` ini (§1.3), sehingga tidak ada dua sumber kebenaran. Satu akun GL hanya untuk satu kas/bank (B.1) ditegakkan unik parsial pada mapping. Provisioning membuat `KAS` (mapping → `1-1100`) dan `BANK-1` (mapping → `1-1201`, akun wajib diganti nama sebelum pengesahan, checklist C.1). Kas/bank tanpa mapping `BANK` aktif belum dapat dipakai posting (`ACCOUNT_MAPPING_MISSING`).
+`id`, `code` (unik per company, `^[A-Z0-9][A-Z0-9_-]{0,31}$`; kunci idempotensi provisioning), `kind` (`CASH`/`BANK`), `name`, `bank_name` NULL, `account_number` NULL (nomor rekening company, bukan rahasia), `status`, `updated_at`. **Tidak ada kolom akun GL:** satu-satunya sumber akun kas/bank adalah mapping `BANK` aktif dengan `cash_bank_account_id` ini (§1.3), sehingga tidak ada dua sumber kebenaran. Satu akun GL hanya untuk satu kas/bank (B.1) ditegakkan unik parsial pada mapping. Provisioning membuat `KAS` (mapping → `1-1100`) dan `BANK-1` (mapping → `1-1201`, akun wajib diganti nama sebelum pengesahan, checklist C.1). Kas/bank tanpa mapping `BANK` aktif belum dapat dipakai posting (`ACCOUNT_MAPPING_MISSING`).
 
 ### 1.3 `account_mappings` (berversi)
 
@@ -68,7 +68,7 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 
 ### 1.4 `accounting_periods`
 
-`id`, `fiscal_year` (tahun kalender bulan pertama tahun buku), `period_no` 1–12, `start_date`, `end_date`, `status` (`OPEN`/`CLOSING`/`CLOSED`; R1a hanya `OPEN`, `CHECK` dilonggarkan di R1b lewat migration baru), `updated_at`. Unik `(tenant_id, company_id, start_date)`; `CHECK (end_date >= start_date)`; trigger menolak tumpang tindih.
+`id`, `fiscal_year` (tahun kalender bulan pertama tahun buku), `period_no` 1–12, `start_date`, `end_date`, `status` (`OPEN`/`CLOSING`/`CLOSED`; R1a hanya `OPEN` lewat constraint terpisah `accounting_periods_r1a_open_ck` yang dihapus migration R1b), `updated_at`. Unik `(tenant_id, company_id, start_date)`; `CHECK (end_date >= start_date)`; trigger menolak tumpang tindih.
 
 - Periode = bulan kalender di zona waktu company (`companies.timezone`), disusun dari `companies.fiscal_year_start_month` (3.1.15.7).
 - **Periode pertama (DEF-R1A-36):** `companies` mendapat kolom `first_period_start date NULL`. Provisioning mengisinya dengan tanggal 1 bulan provisioning (zona waktu company); saldo awal S10 dapat mengubahnya ke bulan `cut_over_date` (lihat butir berikutnya). Tahun buku pertama boleh pendek (3.1.15.7). Tanggal sebelum `first_period_start` → `VALIDATION_FAILED` (`detail.reason = 'BEFORE_FIRST_PERIOD'`); tidak ada periode yang dibentuk sebelumnya.
@@ -84,7 +84,7 @@ Tanpa `tenant_id`/`company_id` (berlaku untuk semua tenant, 3.1.15.11; `data-mod
 
 ### 1.6 `company_policy_approvals`
 
-PK `(tenant_id, company_id, policy_version_id, approval_kind)` (satu baris per jenis, sehingga `INTERNAL` tetap dapat dicatat setelah `PRE_SIGNOFF_TEST`); `approval_kind` (`INTERNAL`/`PRE_SIGNOFF_TEST`, §4), `approved_by`, `approved_at`, `signer_title`, `build_ref` (diisi server dari build yang berjalan, bukan klien), `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`. Pengesahan boleh dicatat untuk versi aktif atau versi yang `effective_from`-nya di masa depan (pra-pengesahan), agar pergantian versi tidak menghentikan posting.
+PK `id` (uuid, schema-lint P-1) dan unik `(tenant_id, company_id, policy_version_id, approval_kind)` (satu baris per jenis, sehingga `INTERNAL` tetap dapat dicatat setelah `PRE_SIGNOFF_TEST`); `approval_kind` (`INTERNAL`/`PRE_SIGNOFF_TEST`, §4), `approved_by`, `approved_at`, `signer_title`, `build_ref` (diisi server dari build yang berjalan, bukan klien), `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`. Pengesahan boleh dicatat untuk versi aktif atau versi yang `effective_from`-nya di masa depan (pra-pengesahan), agar pergantian versi tidak menghentikan posting.
 
 ### 1.7 `journal_entries`
 

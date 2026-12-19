@@ -92,6 +92,10 @@ jobs:
       - name: Katalog permission sinkron dengan matriks
         run: node scripts/gen-permission-catalog.mjs --check
 
+      # COA template (migration 0012 + domain) wajib sinkron dengan Lampiran B.
+      - name: COA template sinkron dengan Lampiran B
+        run: node scripts/gen-coa-template.mjs --check
+
   integration-enforcement:
     name: integration-enforcement
     runs-on: ubuntu-latest
@@ -164,6 +168,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0011_inventory_warehouse_manage.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0012_accounting_core.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';

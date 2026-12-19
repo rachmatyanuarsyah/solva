@@ -99,10 +99,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0011_inventory_warehouse_manage.sql
-          # idempotensi 0009–0011: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0012_accounting_core.sql
+          # idempotensi 0009–0012: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0011_inventory_warehouse_manage.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0012_accounting_core.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -121,6 +123,9 @@ jobs:
 
       - name: Gate inventory inti 0009–0011 (S3a) — WAJIB 22/22
         run: node --test packages/db/tests/0009_inventory_core.test.mjs packages/db/tests/0009_backfill.test.mjs packages/db/tests/0011_warehouse_manage.test.mjs
+
+      - name: Gate akuntansi inti 0012 (S6a) — WAJIB 8/8
+        run: node --test packages/db/tests/0012_accounting_core.test.mjs packages/db/tests/0012_backfill.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

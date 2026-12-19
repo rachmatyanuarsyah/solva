@@ -26,7 +26,7 @@
     "lint": "eslint . --max-warnings=0",
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
-    "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql && psql -v ON_ERROR_STOP=1 -f migrations/0002_r0_gate_isolation.sql && psql -v ON_ERROR_STOP=1 -f migrations/0003_module_scope_guard.sql && psql -v ON_ERROR_STOP=1 -f migrations/0004_outbox_retention.sql && psql -v ON_ERROR_STOP=1 -f migrations/0005_created_by.sql && psql -v ON_ERROR_STOP=1 -f migrations/0006_catalog_pricing.sql && psql -v ON_ERROR_STOP=1 -f migrations/0007_auth_resolvers_totp.sql && psql -v ON_ERROR_STOP=1 -f migrations/0008_r0_with_check_company.sql && psql -v ON_ERROR_STOP=1 -f migrations/0009_inventory_core.sql && psql -v ON_ERROR_STOP=1 -f migrations/0010_inventory_reversal_unique.sql && psql -v ON_ERROR_STOP=1 -f migrations/0011_inventory_warehouse_manage.sql",
+    "db:migrate": "psql -v ON_ERROR_STOP=1 -f migrations/0001_tenancy_core.sql && psql -v ON_ERROR_STOP=1 -f migrations/0002_r0_gate_isolation.sql && psql -v ON_ERROR_STOP=1 -f migrations/0003_module_scope_guard.sql && psql -v ON_ERROR_STOP=1 -f migrations/0004_outbox_retention.sql && psql -v ON_ERROR_STOP=1 -f migrations/0005_created_by.sql && psql -v ON_ERROR_STOP=1 -f migrations/0006_catalog_pricing.sql && psql -v ON_ERROR_STOP=1 -f migrations/0007_auth_resolvers_totp.sql && psql -v ON_ERROR_STOP=1 -f migrations/0008_r0_with_check_company.sql && psql -v ON_ERROR_STOP=1 -f migrations/0009_inventory_core.sql && psql -v ON_ERROR_STOP=1 -f migrations/0010_inventory_reversal_unique.sql && psql -v ON_ERROR_STOP=1 -f migrations/0011_inventory_warehouse_manage.sql && psql -v ON_ERROR_STOP=1 -f migrations/0012_accounting_core.sql",
     "db:lint": "node scripts/schema-lint.mjs",
     "test:integration": "node --import tsx --test tests/tenant-context.test.mjs",
     "test:gate": "node --test tests/0002_gate.test.mjs",
@@ -34,6 +34,7 @@
     "test:catalog": "node --test tests/0006_catalog_pricing.test.mjs",
     "test:with-check": "node --test tests/0008_r0_with_check_company.test.mjs",
     "test:inventory": "node --test tests/0009_inventory_core.test.mjs tests/0009_backfill.test.mjs tests/0011_warehouse_manage.test.mjs",
+    "test:accounting": "node --test tests/0012_accounting_core.test.mjs tests/0012_backfill.test.mjs",
     "test:retention": "pnpm --filter @solva/shared build && node --import tsx --test tests/0004_outbox_retention.test.mjs",
     "clean": "rm -rf dist .turbo"
   },
