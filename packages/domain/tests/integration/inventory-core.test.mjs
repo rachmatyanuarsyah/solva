@@ -237,6 +237,15 @@ async function assertR08(co, wh, sku) {
 
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 6 });
+  // Gerbang tenant kedua (DEF-R1A-30): DB uji berisi banyak tenant sintetis, jadi versi
+  // kebijakan 1 ditandai sudah direview akuntan (data uji, bukan review sungguhan).
+  await admin.query(
+    `UPDATE posting_policy_versions
+        SET review_status = 'ACCOUNTANT_REVIEWED', accountant_name = 'Akuntan Sintetis (uji)',
+            accountant_reviewed_at = coalesce(accountant_reviewed_at, now()),
+            accountant_report_ref = 'test-fixture'
+      WHERE version_no = 1`,
+  );
   pool = new Pool({ connectionString: APP_URL, max: 30 });
   const c = await admin.connect();
   try {

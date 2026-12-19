@@ -56,6 +56,9 @@ export const EVENT_CATALOG = [
   'inventory.reserved',
   'inventory.reservation_released',
   'inventory.cost.updated',
+  // R1a S6a — architecture 7.7.3 (Akuntansi), kontrak R1a 06 §5.3.
+  'journal.posted',
+  'journal.reversed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];
