@@ -34,8 +34,8 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 | `code` | text | `^[1-8]-[0-9]{4}$`; unik `(tenant_id, company_id, code)`; tidak dapat diubah |
 | `name` | text | 1–120 karakter |
 | `account_type` | text | `ASSET`, `LIABILITY`, `EQUITY`, `REVENUE`, `COGS`, `EXPENSE`, `OTHER` (kelompok 8) |
-| `normal_balance` | text | `DEBIT`/`CREDIT`; kelompok 8 boleh keduanya (`8-1900`) |
-| `is_contra` | boolean | Informasi penyajian (mis. akumulasi penyusutan) |
+| `normal_balance` | text NULL | `DEBIT`/`CREDIT`/`BOTH`. Dari kolom "Saldo normal" Lampiran B: `D`→`DEBIT`, `K`→`CREDIT`, `D/K`→`BOTH` (hanya kelompok 8, mis. `8-1900`), `—`→NULL (hanya header, mis. `8-0000`). `CHECK`: NULL ⇒ `is_header`; `BOTH` ⇒ kelompok 8. Akun baru mewarisi saldo normal header-nya kecuali dinyatakan kontra |
+| `is_contra` | boolean | `true` bila tipe Lampiran B bertanda "(kontra)" (mis. `1-2190`, `3-4000`, `4-1100`); `CHECK`: kontra ⇒ `normal_balance` berlawanan dengan saldo normal kelompoknya |
 | `is_header` | boolean | Header tidak menerima journal line |
 | `parent_id` | uuid NULL | Wajib untuk akun detail; menunjuk header dengan `account_type` sama (kelompok 8: header `8-0000`) |
 | `status` | text | `ACTIVE`/`INACTIVE` |
@@ -48,7 +48,7 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 
 ### 1.2 `cash_bank_accounts`
 
-`id`, `kind` (`CASH`/`BANK`), `name`, `bank_name` NULL, `account_number` NULL (nomor rekening company, bukan rahasia), `account_id` (FK komposit ke akun detail `ASSET` aktif, unik — satu akun GL per kas/bank, B.1), `status`, `updated_at`. Provisioning membuat `KAS` (→ `1-1100`) dan `BANK-1` (→ `1-1201`, wajib diganti nama sebelum pengesahan, checklist C.1).
+`id`, `kind` (`CASH`/`BANK`), `name`, `bank_name` NULL, `account_number` NULL (nomor rekening company, bukan rahasia), `status`, `updated_at`. **Tidak ada kolom akun GL:** satu-satunya sumber akun kas/bank adalah mapping `BANK` aktif dengan `cash_bank_account_id` ini (§1.3), sehingga tidak ada dua sumber kebenaran. Satu akun GL hanya untuk satu kas/bank (B.1) ditegakkan unik parsial pada mapping. Provisioning membuat `KAS` (mapping → `1-1100`) dan `BANK-1` (mapping → `1-1201`, akun wajib diganti nama sebelum pengesahan, checklist C.1). Kas/bank tanpa mapping `BANK` aktif belum dapat dipakai posting (`ACCOUNT_MAPPING_MISSING`).
 
 ### 1.3 `account_mappings` (berversi)
 
@@ -62,6 +62,8 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 | `valid_from`, `valid_to` NULL | Baris aktif = `valid_to IS NULL`; perubahan menutup baris lama dan menambah baris baru di transaksi yang sama |
 
 - Unik parsial: satu baris aktif per `(tenant_id, company_id, purpose, coalesce(warehouse_id), coalesce(cash_bank_account_id))`.
+- Unik parsial: satu baris `BANK` aktif per `(tenant_id, company_id, account_id)` (satu akun GL per kas/bank).
+- Perubahan mapping oleh user melalui usulan + approval (§1.10, matriks R0 §5). Mapping awal dari provisioning/backfill ditulis aktor sistem tanpa usulan.
 - Append-only kecuali penutupan `valid_to` (trigger, pola `inventory_append_only`). Jurnal menyimpan `account_id` langsung, sehingga histori tidak bergantung pada mapping.
 
 ### 1.4 `accounting_periods`
@@ -69,16 +71,17 @@ Semua tabel company-scoped membawa `tenant_id`, `company_id`, FK komposit `(tena
 `id`, `fiscal_year` (tahun kalender bulan pertama tahun buku), `period_no` 1–12, `start_date`, `end_date`, `status` (`OPEN`/`CLOSING`/`CLOSED`; R1a hanya `OPEN`, `CHECK` dilonggarkan di R1b lewat migration baru), `updated_at`. Unik `(tenant_id, company_id, start_date)`; `CHECK (end_date >= start_date)`; trigger menolak tumpang tindih.
 
 - Periode = bulan kalender di zona waktu company (`companies.timezone`), disusun dari `companies.fiscal_year_start_month` (3.1.15.7).
-- Pembentukan: provisioning membuat 12 periode tahun buku berjalan; `resolvePeriod` (§5.2) membentuk periode yang belum ada untuk tanggal yang diminta (selalu `OPEN` di R1a) di transaksi yang sama, dengan advisory lock per company (DEF-R1A-29).
-- Posting pertama ke periode mana pun mengisi `companies.fiscal_year_locked_at` (trigger R0 sudah mengunci perubahan sesudahnya).
+- **Periode pertama (DEF-R1A-36):** `companies` mendapat kolom `first_period_start date NULL`. Provisioning mengisinya dengan tanggal 1 bulan provisioning (zona waktu company); saldo awal S10 dapat memundurkannya ke bulan `cut_over_date` selama belum ada jurnal. Tahun buku pertama boleh pendek (3.1.15.7). Tanggal sebelum `first_period_start` → `VALIDATION_FAILED` (`detail.reason = 'BEFORE_FIRST_PERIOD'`); tidak ada periode yang dibentuk sebelumnya.
+- Pembentukan: provisioning membuat periode dari `first_period_start` sampai akhir tahun buku berjalan; `resolvePeriod` (§5.2) membentuk periode yang belum ada untuk tanggal yang diminta (selalu `OPEN` di R1a) di transaksi yang sama (DEF-R1A-29). Jalur cepat: periode ada → `SELECT … FOR SHARE` tanpa advisory lock. Jalur lambat: `pg_advisory_xact_lock` per company, cek ulang, insert. Posting biasa tidak berseri per company.
+- Posting pertama mengisi `companies.fiscal_year_locked_at` lewat `UPDATE … WHERE fiscal_year_locked_at IS NULL`, sehingga hanya posting pertama yang mengunci baris `companies` (trigger R0 menolak perubahan tahun buku sesudahnya).
 
 ### 1.5 `posting_policy_versions` (platform)
 
-Tanpa `tenant_id`/`company_id` (berlaku untuk semua tenant, 3.1.15.11). Kolom 9.x: `id`, `version_no` unik, `effective_from`, `content_ref` (`docs/requirements/15-akuntansi.md#31154` + hash commit), `review_status` (`NOT_REVIEWED`/`ACCOUNTANT_REVIEWED`), `accountant_name`, `accountant_reviewed_at`, `accountant_report_ref`. Migration 0012 mengisi versi 1 (`NOT_REVIEWED`). `app_rw` hanya `SELECT`; perubahan lewat migration atau console platform [R1b].
+Tanpa `tenant_id`/`company_id` (berlaku untuk semua tenant, 3.1.15.11; `data-model.md` 9.3 masih mendaftarnya sebagai tabel company, DEF-R1A-37). Kolom 9.x: `id`, `version_no` unik, `effective_from`, `content_ref` (`docs/requirements/15-akuntansi.md#31154` + hash commit), `review_status` (`NOT_REVIEWED`/`ACCOUNTANT_REVIEWED`), `accountant_name`, `accountant_reviewed_at`, `accountant_report_ref`. Migration 0012 mengisi versi 1 (`NOT_REVIEWED`). `app_rw` hanya `SELECT`; perubahan lewat migration atau console platform [R1b].
 
 ### 1.6 `company_policy_approvals`
 
-PK `(tenant_id, company_id, policy_version_id)`; `approved_by`, `approved_at`, `signer_title`, `build_ref`, `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`.
+PK `(tenant_id, company_id, policy_version_id)`; `approval_kind` (`INTERNAL`/`PRE_SIGNOFF_TEST`, §4), `approved_by`, `approved_at`, `signer_title`, `build_ref` (diisi server dari build yang berjalan, bukan klien), `checklist_ref` (C.1), `ai_review_ref` NULL (C.2). Insert-only. Versi kebijakan aktif = `version_no` terbesar dengan `effective_from <= now()`. Pengesahan boleh dicatat untuk versi aktif atau versi yang `effective_from`-nya di masa depan (pra-pengesahan), agar pergantian versi tidak menghentikan posting.
 
 ### 1.7 `journal_entries`
 
@@ -93,12 +96,14 @@ PK `(tenant_id, company_id, policy_version_id)`; `approved_by`, `approved_at`, `
 | `source_type`, `source_id`, `source_version` | Wajib untuk `SYSTEM`, NULL untuk `MANUAL` |
 | `posting_purpose` | Wajib untuk `SYSTEM` (mis. `P-12`); NULL untuk `MANUAL` |
 | `policy_version_id` | Wajib untuk `SYSTEM` |
-| `idempotency_key`, `request_hash` | Idempotency (api.md 10.4) |
+| `idempotency_key` NULL | Hanya `MANUAL` [S6b] (api.md 10.4), unik parsial per company. `SYSTEM` memakai kunci posting sumber |
+| `request_hash` | SHA-256 JSON kanonik (§5.3); dipakai replay `SYSTEM` dan `MANUAL` |
 | `reversal_of_entry_id` NULL | FK komposit; unik parsial (satu reversal per jurnal, pola 0010) |
 | `submitted_by`, `approved_by`, `approval_flag` NULL | `MANUAL` [S6b]; `approval_flag` = `SELF_APPROVED` (3.1.2.4) |
 | `correlation_id`, `updated_at` | |
 
-- **Kunci posting sumber (3.1.15.6):** unik `(tenant_id, company_id, source_type, source_id, posting_purpose)` untuk `SYSTEM` yang bukan reversal.
+- **Kunci posting sumber (3.1.15.6):** unik `(tenant_id, company_id, source_type, source_id, posting_purpose)` untuk semua `SYSTEM`, termasuk reversal (reversal membawa sumber dokumen pembaliknya, §5.4).
+- Kunci tidak memuat `source_version`: setelah satu sumber dibalik, sumber yang sama dengan purpose yang sama **tidak** dapat diposting ulang. Modul pemilik (S5/S7/S9) yang perlu memposting ulang membuat dokumen sumber baru.
 - Header `POSTED` beku (trigger): hanya kolom audit status `MANUAL` yang boleh bergerak sebelum `POSTED`.
 
 ### 1.8 `journal_lines`
@@ -109,6 +114,14 @@ PK `(tenant_id, company_id, policy_version_id)`; `approved_by`, `approved_at`, `
 
 PK `(tenant_id, company_id, fiscal_year)`, `last_no`. Diambil dengan `UPDATE … RETURNING` di transaksi posting, sehingga nomor tanpa celah di antara jurnal yang commit.
 
+### 1.10 `account_mapping_change_requests`
+
+Maker-checker perubahan mapping (matriks R0 `05` §5: "Perubahan mapping akun — Ya"). Kolom: `id`, `purpose`, `warehouse_id` NULL, `cash_bank_account_id` NULL, `account_id` (akun usulan), `reason`, `status` (`PENDING` → `APPLIED`/`REJECTED`/`CANCELLED`), `requested_by`, `decided_by` NULL, `decided_at` NULL, `approval_flag` NULL (`SELF_APPROVED`), `applied_mapping_id` NULL, `updated_at`.
+
+- Satu usulan `PENDING` per kunci mapping (unik parsial).
+- `approve` oleh pemegang `accounting.mapping.manage` selain pengusul. Pengecualian satu-approver (3.1.2.4): bila company hanya punya satu user aktif dengan permission itu, pengusul boleh menyetujui; `approval_flag = 'SELF_APPROVED'` dan `audit_logs.flags`.
+- `approve` menjalankan validasi §2/§3 ulang, menutup mapping aktif, menulis versi baru, mengisi `applied_mapping_id`, dalam satu transaksi.
+
 ## 2. Constraint dan trigger penegak
 
 | Aturan | Penegak |
@@ -117,8 +130,8 @@ PK `(tenant_id, company_id, fiscal_year)`, `last_no`. Diambil dengan `UPDATE …
 | Baris hanya ke akun detail `ACTIVE` company yang sama | Trigger `journal_line_account_postable` (`FOR SHARE` atas akun) |
 | Jurnal `MANUAL` tidak menyentuh control account (ADR-019) | Trigger `journal_line_control_locked` → `CONTROL_ACCOUNT_LOCKED` [S6b]; juga diperiksa service |
 | Posted append-only | Trigger `journal_append_only` (UPDATE/DELETE ditolak; TRUNCATE dicabut dari `app_rw`) |
-| Satu akun tidak sekaligus control dan non-control | Trigger `account_mapping_control_exclusive` |
-| Tipe akun sesuai purpose | Trigger `account_mapping_type_match` (tabel §3) |
+| Satu akun tidak sekaligus control dan non-control; satu akun hanya untuk satu purpose control (kecuali beberapa baris `INVENTORY` default/override gudang) | Trigger `account_mapping_control_exclusive` |
+| Tipe akun dan `is_contra` sesuai purpose | Trigger `account_mapping_type_match` (tabel §3: `SALES_RETURNS` wajib `REVENUE` + `is_contra`; purpose lain wajib bukan kontra) |
 | Periode jurnal = periode `posted_at` (kecuali pengecualian ADR-017) | Service; constraint trigger menolak `effective_period_id` yang tidak `OPEN` (R1a) |
 
 Nama constraint/trigger dipetakan ke kode error di kontrak [`07`](07-kontrak-trpc-akuntansi.md) §4.
@@ -146,56 +159,87 @@ Nama constraint/trigger dipetakan ke kode error di kontrak [`07`](07-kontrak-trp
 | `INVENTORY_TRANSFER_LOSS`, `PURCHASE_PRICE_VARIANCE` | EXPENSE | — | R1b |
 | `PAYMENT_UNIQUE_CODE_INCOME`, `SHIPPING_PASS_THROUGH_SURPLUS`, `ROUNDING_DIFFERENCE` | OTHER | — | ✔ |
 
-- Purpose R2/R3/R4 di Lampiran B (`ACCOUNTS_RECEIVABLE`, `PAYMENT_CLEARING`, `LANDED_COST_ACCRUAL`, `MARKETPLACE_*`, `COGS_LANDED_COST_ADJUSTMENT`) **tidak** dipetakan di R1a; akunnya tetap dibuat sebagai akun biasa.
+- Purpose bertanda R1b, R2, R3, dan R4 **tidak** dipetakan di R1a (bukan mapping opsional); akunnya tetap dibuat sebagai akun biasa. Rilis yang mengaktifkan purpose itu menambah mapping lewat provisioning/migration-nya sendiri.
+- Karena belum dipetakan, akun seperti `1-1300` (`ACCOUNTS_RECEIVABLE`, R4) belum control di R1a dan jurnal manual boleh menyentuhnya. Rilis yang memetakannya wajib memeriksa saldo manual akun itu lebih dulu (DEF-R1A-38).
 - "Wajib di R1a" = provisioning memetakannya, mapping tidak dapat dihapus (hanya dipindah ke akun lain yang sah), dan checklist C.1 memeriksanya.
 - Purpose tanpa mapping saat posting → `ACCOUNT_MAPPING_MISSING` dengan `detail.purpose` (tidak ada akun suspense).
 
 ## 4. Pengesahan kebijakan (ADR-026, 3.1.15.11)
 
-- `accounting.policy.approve` (DEC-R1A-06): Owner company mencatat pengesahan internal untuk versi kebijakan aktif. Syarat yang diperiksa sistem: semua purpose wajib R1a terpetakan; akun `BANK-1` tidak lagi bernama template; `checklist_ref` dan `signer_title` terisi. Syarat lain C.1 adalah tanggung jawab Owner.
-- **Gerbang posting:** posting `SYSTEM` tanpa pengesahan internal untuk versi aktif → `POLICY_APPROVAL_REQUIRED`. Gerbang berlaku di semua lingkungan (DEC-R1A-07); fixture uji mencatat pengesahan sintetis.
-- Gerbang provisioning tenant kedua (`POLICY_REVIEW_REQUIRED`) di luar S6 (milik provisioning platform, R1b); dicatat DEF-R1A-30.
+- **Pengesahan internal** memakai permission `postingPolicy.approve` yang sudah ada di matriks R0 `05` (§2.8, Owner `T` saja, §3.3 butir 2). Owner company mencatat pengesahan untuk versi kebijakan aktif atau versi mendatang. Syarat yang diperiksa sistem: semua purpose wajib R1a terpetakan; tidak ada usulan mapping `PENDING`; akun `BANK-1` tidak lagi bernama template; `checklist_ref` dan `signer_title` terisi. Syarat lain C.1 adalah tanggung jawab Owner.
+- **Gerbang (3.1.15.11):** posting `SYSTEM` dan checkout pada company tanpa pengesahan yang berlaku untuk versi aktif → `POLICY_APPROVAL_REQUIRED`. S6a mengekspor port `assertPolicyApproved(tx, scope)`; mesin jurnal memanggilnya (§5.3), dan checkout S4 wajib memanggilnya di transaksi checkout (dicatat di baris S4 rencana slice).
+- **Lingkungan (DEC-R1A-07):** gerbang aktif di semua lingkungan. Agar urutan C.1 tidak melingkar (contoh C.3 dan saldo awal diuji di staging sebelum pengesahan), staging mencatat pengesahan `approval_kind = 'PRE_SIGNOFF_TEST'`. Jenis ini hanya dapat dicatat dan hanya diterima gerbang bila konfigurasi server `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true`; tanpa konfigurasi itu (default, wajib di production) hanya `INTERNAL` yang berlaku. Server menolak start bila konfigurasi itu `true` bersama `NODE_ENV=production`. Pengesahan `PRE_SIGNOFF_TEST` tidak pernah dihitung sebagai pengesahan production dan ditampilkan berlabel "uji pra-pengesahan".
+- **Gerbang tenant kedua (3.1.15.11, roadmap 17.3 [K]):** `provisionTenant` (CLI internal, `platform.tenant.provision`) menolak tenant baru dengan `POLICY_REVIEW_REQUIRED` bila sudah ada tenant lain dan versi kebijakan aktif belum `ACCOUNTANT_REVIEWED`. Dikerjakan di S6a (DEF-R1A-30).
 
 ## 5. Mesin jurnal `SYSTEM` (S6a)
 
 ### 5.1 Port untuk modul pemilik transaksi
 
 ```ts
+assertPolicyApproved(tx, scope): Promise<void>            // POLICY_APPROVAL_REQUIRED
+
 postSystemJournal(tx, scope, {
   sourceType, sourceId, sourceVersion, postingPurpose,   // kunci posting sumber
   documentDate, effectivePeriodId,                       // dari resolvePeriod
-  description, idempotencyKey,
+  description,
+  documentTotal, anchorSide: 'DEBIT' | 'CREDIT',         // 3.1.15.9, DEF-R1A-35
   lines: [{ purpose, side: 'DEBIT' | 'CREDIT', amount, warehouseId?, cashBankAccountId?, description? }],
-}): Promise<{ journalEntryId, journalNumber, replayed }>
+}): Promise<
+  | { status: 'POSTED' | 'REPLAYED', journalEntryId, journalNumber }
+  | { status: 'SKIPPED', reason: 'NO_GL_IMPACT' }          // semua baris nol
+>
 ```
 
 Dipanggil di transaksi modul pemilik (S3b: `writeInventoryJournal`), tidak lewat tRPC. Modul lain tidak menulis tabel akuntansi langsung (architecture 7.4).
+
+**Pemetaan port inventory S3a** (`InventoryPostingPorts`, `packages/domain/src/inventory/posting.ts`):
+
+| Port inventory | Memanggil |
+|---|---|
+| `resolvePostingPeriod({ postingType, documentDate })` | `resolvePeriod` dengan `mode = 'OPENING_BALANCE'` untuk `postingType = 'OPENING_BALANCE'` [S10]; selain itu `mode = 'CURRENT'` dengan `postedAt = now()` transaksi (sama dengan `inventory_postings.posted_at`) |
+| `writeInventoryJournal({ postingId, postingType, effectivePeriodId, lines })` | `postSystemJournal` dengan `sourceType = 'INVENTORY_POSTING'`, `sourceId = postingId`, purpose dari tabel posting S3b; hasil `SKIPPED` → `GlOutcome.skipReason = 'NO_GL_IMPACT'`. `postingType = 'REVERSAL'` → `reverseSystemJournal` (§5.4) |
 
 ### 5.2 `resolvePeriod(tx, scope, { postedAt, documentDate, mode })`
 
 - `mode = 'CURRENT'`: periode dari `postedAt` di zona waktu company (ADR-017 aturan umum).
 - `mode = 'OPENING_BALANCE'` [S10] dan `'CUT_OFF'` [R1b]: pengecualian ADR-017.
-- Periode belum ada → dibentuk `OPEN` (§1.4). Periode tidak `OPEN` → `PERIOD_CLOSED` (R1b).
+- Sebelum `first_period_start` → `VALIDATION_FAILED` (`BEFORE_FIRST_PERIOD`). Periode belum ada → dibentuk `OPEN` (§1.4, jalur lambat). Periode tidak `OPEN` → `PERIOD_CLOSED` (R1b).
+- Baris periode dikunci `FOR SHARE` sampai commit, sehingga period close R1b (`FOR UPDATE`) tidak dapat berjalan di tengah posting.
 
 ### 5.3 Langkah (satu transaksi, dalam unit inventory/order pemanggil)
 
-1. Gerbang pengesahan (§4).
-2. Replay: kunci posting sumber ada → hash sama: kembalikan jurnal yang ada (`replayed`); hash beda → `CONFLICT`.
-3. Mapping tiap baris → `account_id` (`FOR SHARE` mapping aktif + akun); hilang → `ACCOUNT_MAPPING_MISSING`.
-4. Gabung baris dengan akun + sisi + dimensi sama; buang baris nol.
-5. **Pembulatan (3.1.15.9):** selisih debit−kredit `≤ 1` → baris `ROUNDING_DIFFERENCE` penyeimbang; `> 1` → `INTERNAL_ERROR` (error posting, transaksi sumber batal).
-6. Nomor jurnal (§1.9), header `POSTED`, baris; kunci tahun buku (§1.4).
-7. Outbox `accounting.journal.posted` (aggregate = entry).
+`request_hash` = SHA-256 JSON kanonik `{sourceType, sourceId, sourceVersion, postingPurpose, documentDate, documentTotal, anchorSide, reversalOfEntryId, lines}`: kunci objek diurutkan, baris diurutkan `(purpose, side, warehouseId, cashBankAccountId, amount)`, desimal dinormalisasi (pola `04` §5.1). `effectivePeriodId` dan `description` tidak ikut, karena retry yang sah dapat jatuh di periode lain.
 
-Urutan lock: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`). Pemanggil sudah memegang lock domainnya sendiri lebih dulu; akuntansi selalu terakhir.
+1. **Replay lebih dulu** (baca saja): kunci posting sumber ada → hash sama: `REPLAYED` dengan jurnal yang ada (berhasil walau versi kebijakan sudah berganti); hash beda → `IDEMPOTENCY_CONFLICT` (kode yang sama dengan api 10.4 dan S3a).
+2. Gerbang pengesahan (`assertPolicyApproved`, §4).
+3. Validasi `documentTotal`: jumlah baris sisi `anchorSide` wajib sama persis dengan `documentTotal`; beda → `INTERNAL_ERROR` (bug pemanggil).
+4. Mapping tiap baris → `account_id` (`FOR SHARE` mapping aktif + akun); hilang → `ACCOUNT_MAPPING_MISSING`.
+5. Gabung baris dengan akun + sisi + dimensi sama; buang baris nol. Semua baris nol → `SKIPPED` (`NO_GL_IMPACT`) tanpa nomor jurnal.
+6. **Pembulatan (3.1.15.9, DEF-R1A-35):** selisih sisi lain terhadap `documentTotal` `≤ 1` → baris `ROUNDING_DIFFERENCE` penyeimbang; `> 1` → `INTERNAL_ERROR` dengan `detail.reason = 'ROUNDING_EXCEEDED'`; transaksi sumber batal seluruhnya.
+7. Nomor jurnal (§1.9), header `POSTED`, baris; kunci tahun buku (§1.4).
+8. Outbox `accounting.journal.posted` (aggregate = entry).
+
+**Urutan lock.** Pemanggil dapat memanggil `resolvePeriod` sebelum lock domainnya (S3a langkah 3): itu hanya `FOR SHARE` baris periode, atau advisory lock singkat bila periode baru. Di dalam `postSystemJournal`: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`), selalu setelah lock domain pemanggil. Period close R1b wajib mengambil periode `FOR UPDATE` sebelum lock lain.
 
 ### 5.4 Reversal `SYSTEM`
 
-`reverseSystemJournal(tx, scope, { journalEntryId, reason })`: entry baru dengan baris dibalik, `reversal_of_entry_id`, periode = periode saat ini (ADR-017), satu reversal per entry (unik parsial). Dipakai modul pemilik saat dokumennya dibalik (mis. reversal posting inventory S3b).
+```ts
+reverseSystemJournal(tx, scope, {
+  journalEntryId,                                          // jurnal SYSTEM asal
+  sourceType, sourceId, postingPurpose,                    // dokumen pembalik (mis. posting reversal inventory)
+  documentDate, effectivePeriodId,                         // dari resolvePeriod pemanggil
+  description,
+}): Promise<{ status: 'POSTED' | 'REPLAYED', journalEntryId, journalNumber }>
+```
+
+- Entry baru dengan baris persis dibalik, `reversal_of_entry_id` = asal, kunci posting sumber = dokumen pembalik, `policy_version_id` = versi aktif. Periode dari pemanggil (konsisten dengan periode posting inventory reversal).
+- Replay: kunci sumber pembalik ada dengan `reversal_of_entry_id` sama → `REPLAYED`; berbeda → `IDEMPOTENCY_CONFLICT`. Asal sudah punya reversal lain → `REVERSAL_NOT_ALLOWED` (unik parsial). Asal bukan `SYSTEM` → `REVERSAL_NOT_ALLOWED`.
+- Maker-checker reversal ditentukan modul pemilik dokumen, bukan oleh port ini.
 
 ## 6. Provisioning dan backfill
 
-- Langkah provisioning baru `ensureCompanyAccounting` (idempotent, setelah gudang): akun Lampiran B, kas/bank, mapping wajib R1a, periode tahun buku berjalan.
+- Langkah provisioning baru `ensureCompanyAccounting` (idempotent, setelah gudang): `first_period_start`, akun Lampiran B, kas/bank, mapping wajib R1a, periode dari `first_period_start` sampai akhir tahun buku berjalan.
+- Data template ada di migration (seperti 0009/0011), meski `data-model.md` 9.8 memisahkan seed dari migration: ini data referensi yang wajib ada sebelum posting, bukan seed demo (DEF-R1A-25).
 - COA template dibangkitkan dari [`coa-template.md`](../../accounting/coa-template.md) oleh `scripts/gen-coa-template.mjs` → `packages/domain/src/accounting/coa-template.generated.ts` dan blok `VALUES` di migration 0012; CI `--check` menjaga keduanya sinkron dengan dokumen (pola katalog permission).
 - Migration 0012 mem-backfill company yang sudah ada dengan data yang sama (migrator superuser/BYPASSRLS, pola 0009/0011). Company yang sudah punya akun ber-`template_code` sama dilewati.
 
@@ -204,7 +248,7 @@ Urutan lock: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`).
 - `DRAFT` (baris bebas diganti) → `submit` → `PENDING_APPROVAL` (baris beku) → `approve` → `POSTED` (nomor + periode saat approve) / `reject` → `REJECTED`.
 - Approver ≠ pembuat bila `accounting.manual_journal_requires_approval = true` (default); pengecualian satu-approver aktif → `SELF_APPROVED` (3.1.2.4).
 - Control account ditolak `CONTROL_ACCOUNT_LOCKED` saat simpan draft dan ditegakkan ulang oleh trigger saat posting.
-- Reversal manual (`accounting.journal.reverse`): untuk jurnal `MANUAL` saja; jurnal `SYSTEM` hanya dibalik oleh modul pemiliknya (`REVERSAL_NOT_ALLOWED`).
+- Reversal manual (`accounting.journal.reverse`): untuk jurnal `MANUAL` saja; jurnal `SYSTEM` hanya dibalik oleh modul pemiliknya (`REVERSAL_NOT_ALLOWED`). Reversal adalah aksi maker-checker (matriks R0 `05` §5: "Ya"): pengusul ≠ penyetuju, dengan pengecualian `SELF_APPROVED`.
 
 ## 8. Laporan (S6b)
 
@@ -212,7 +256,7 @@ Urutan lock: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`).
 |---|---|
 | GL | Baris `POSTED` per akun, urut `posted_at, journal_number, line_no`; saldo awal = jumlah sebelum rentang |
 | TB | Per akun detail: saldo debit/kredit s.d. tanggal; total debit = total kredit (uji) |
-| Buku kas/bank | GL akun `BANK` per `cash_bank_account` |
+| Buku kas/bank | Baris `POSTED` dengan dimensi `journal_lines.cash_bank_account_id` = kas/bank itu (mesin jurnal mengisi dimensi ini untuk setiap baris purpose `BANK`), bukan dari akun GL |
 | Ekspor | CSV jurnal dan GL untuk rentang tanggal (FR-119), lewat `accounting.export.create` |
 
 Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal yang dibuat di luar platform" (3.1.15.1).
@@ -221,19 +265,22 @@ Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal y
 
 | ID | Uji | Slice |
 |---|---|---|
-| AT-ACC-01 | Provisioning membentuk akun Lampiran B, kas/bank, mapping wajib, 12 periode; idempotent; backfill 0012 sama hasilnya | S6a |
-| AT-ACC-02 | Mapping berversi: ganti akun menutup versi lama; tipe salah ditolak; akun control dipetakan ke purpose non-control ditolak | S6a |
+| AT-ACC-01 | Provisioning membentuk akun Lampiran B (saldo normal/kontra sesuai), kas/bank, mapping wajib, periode dari `first_period_start` (tahun buku pertama boleh pendek); idempotent; backfill 0012 sama hasilnya | S6a |
+| AT-ACC-02 | Mapping: usulan → approve oleh user lain menutup versi lama; pengusul tidak dapat menyetujui kecuali satu-approver (`SELF_APPROVED`); tipe/kontra salah ditolak; akun control ke purpose non-control atau ke dua purpose control ditolak; satu akun untuk dua kas/bank ditolak | S6a |
 | AT-ACC-03 | Akun: kode/kelompok/parent tervalidasi; nonaktif ditolak bila dipetakan; tidak ada hapus | S6a |
-| AT-ACC-04 | Gerbang: posting `SYSTEM` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED`; pengesahan ditolak bila mapping wajib kosong | S6a |
-| AT-ACC-05 | Mesin jurnal: seimbang; replay hash sama → jurnal sama; hash beda → `CONFLICT`; mapping hilang → `ACCOUNT_MAPPING_MISSING` tanpa sisa | S6a |
-| AT-ACC-06 | Pembulatan ≤ 1 → `ROUNDING_DIFFERENCE`; > 1 → error posting tanpa sisa | S6a |
+| AT-ACC-04 | Gerbang [K]: `assertPolicyApproved` dan posting `SYSTEM` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED`; `PRE_SIGNOFF_TEST` ditolak tanpa konfigurasi; pengesahan ditolak bila mapping wajib kosong atau ada usulan `PENDING`; pra-pengesahan versi mendatang berlaku saat versi itu aktif. Checkout: AT di S4 | S6a |
+| AT-ACC-05 | Mesin jurnal: seimbang; replay hash sama → jurnal sama (juga setelah versi kebijakan berganti); hash beda → `IDEMPOTENCY_CONFLICT`; mapping hilang → `ACCOUNT_MAPPING_MISSING` tanpa sisa; semua baris nol → `SKIPPED` | S6a |
+| AT-ACC-06 | Pembulatan terhadap `documentTotal` ≤ 1 → `ROUNDING_DIFFERENCE`; > 1 → `ROUNDING_EXCEEDED` tanpa sisa | S6a |
 | AT-ACC-07 | Constraint DB: jurnal tak seimbang, baris ke akun header/nonaktif, UPDATE/DELETE posted — semua ditolak walau tanpa service | S6a |
-| AT-ACC-08 | Periode dibentuk otomatis sekali walau paralel; posting pertama mengunci tahun buku | S6a |
+| AT-ACC-08 | Periode dibentuk otomatis sekali walau paralel; tanggal sebelum `first_period_start` ditolak; posting pertama mengunci tahun buku | S6a |
 | AT-ACC-09 | Isolasi: akun/mapping/jurnal company lain → `NOT_FOUND`; RLS app_rw | S6a |
-| AT-ACC-10 | Reversal `SYSTEM`: satu kali; baris persis terbalik | S6a |
-| AT-ACC-11 | Jurnal manual: alur status, approver ≠ pembuat, `SELF_APPROVED`, control account → `CONTROL_ACCOUNT_LOCKED` [K] | S6b |
+| AT-ACC-10 | Reversal `SYSTEM`: satu kali; baris persis terbalik; kunci sumber pembalik; replay; periode dari pemanggil | S6a |
+| AT-ACC-11 | Jurnal manual: alur status, approver ≠ pembuat, `SELF_APPROVED`, control account → `CONTROL_ACCOUNT_LOCKED` [K]; reversal manual maker-checker | S6b |
 | AT-ACC-12 | GL/TB/buku kas konsisten dengan baris jurnal; TB seimbang [K] | S6b |
 | AT-ACC-13 | Ekspor CSV jurnal/GL sesuai rentang dan RLS | S6b |
+| AT-ACC-14 | Provisioning tenant kedua ditolak `POLICY_REVIEW_REQUIRED` selama versi aktif belum `ACCOUNTANT_REVIEWED`; tenant pertama tidak terhalang [K] | S6a |
+
+Saldo GL control = subledger (3.1.15.6) diuji di rekonsiliasi S10, bukan di S6.
 
 ## 10. Keputusan kontrak
 
@@ -242,7 +289,9 @@ Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal y
 | K-S6-1 | Status control dihitung dari mapping aktif, tidak disimpan di `accounts` | ADR-019 |
 | K-S6-2 | Mapping berversi = baris baru + `valid_to`; jurnal menyimpan `account_id` | 3.1.15.5 |
 | K-S6-3 | Periode dibentuk saat dibutuhkan (R1a: selalu `OPEN`) | DEF-R1A-29 |
-| K-S6-4 | Gerbang `POLICY_APPROVAL_REQUIRED` di semua lingkungan | DEC-R1A-07 |
-| K-S6-5 | Pengesahan internal butuh permission baru `accounting.policy.approve` (Owner) | DEC-R1A-06 |
+| K-S6-4 | Gerbang `POLICY_APPROVAL_REQUIRED` di semua lingkungan; staging memakai `PRE_SIGNOFF_TEST` yang dikunci konfigurasi | DEC-R1A-07 |
+| K-S6-5 | Pengesahan internal memakai `postingPolicy.approve` yang sudah ada (Owner) | matriks R0 `05` §3.3 |
 | K-S6-6 | Kas/bank dan COA dikelola dengan `accounting.mapping.manage` | DEF-R1A-26 |
 | K-S6-7 | Laporan subledger dibangun di slice pemilik subledger | DEF-R1A-31 |
+| K-S6-8 | Perubahan mapping lewat usulan + approval; akun kas/bank hanya dari mapping `BANK` | matriks R0 `05` §5 |
+| K-S6-9 | Pembulatan dibandingkan terhadap `documentTotal` sisi jangkar | DEF-R1A-35 |

@@ -10,7 +10,7 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S2 | Storefront SSR + resolver + cache, pencarian FTS, akun customer & guest | FR-021–FR-025, FR-030 (sebagian), FR-129–FR-133 | S1, S3a (`getAvailability`) | belum | belum |
 | S3a | Inventory inti: gudang + lokasi, `IN_TRANSIT` per company, ledger + proyeksi, mesin posting (port jurnal menolak sampai S6), layanan reservasi, layar baca stok | FR-088, FR-089, FR-090 (layanan), FR-096 | S1 | `04`, `05` | **Selesai** (#97, #99–#101, #103, #106–#111) |
 | S3b | Adjustment dan stock opname dengan jurnal P-12/P-13 dan periode efektif | FR-091, FR-092 | S3a, S6a | `04`, `05` (dirinci ulang setelah S6) | belum |
-| S4 | Cart, checkout, order `PLACED`, batas guest, snapshot harga (FR-042) | FR-026–FR-029, FR-042, FR-058, FR-063 | S2, S3 | belum | belum |
+| S4 | Cart, checkout, order `PLACED`, batas guest, snapshot harga (FR-042) | FR-026–FR-029, FR-042, FR-058, FR-063 (checkout memanggil `assertPolicyApproved` S6a, 3.1.15.11) | S2, S3, S6a | belum | belum |
 | S5 | Pembayaran transfer manual, bukti, receipt, SLA, expiry, late payment, notifikasi email | FR-059–FR-062, FR-065–FR-070, FR-125–FR-127 | S4 | belum | belum |
 | S6a | Akuntansi inti: COA dari template, kas/bank, mapping berversi + control account, periode (semua `OPEN`), kebijakan posting + pengesahan internal, mesin jurnal `SYSTEM` (port), daftar/detail jurnal | FR-110, FR-111, FR-113 | R0, S3a (gudang untuk override `INVENTORY`) | `06`, `07` | belum |
 | S6b | Jurnal manual + approval + reversal, GL, TB, buku kas/bank, ekspor | FR-112, FR-114, FR-116 (sebagian, DEF-R1A-31), FR-119 | S6a | `06`, `07` (dirinci ulang sebelum S6b) | belum |

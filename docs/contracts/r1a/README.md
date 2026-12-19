@@ -56,7 +56,7 @@ Masih terbuka untuk S1: tidak ada issue. Catatan tersisa: contoh pola RLS di ADR
 
 Belum ada di layar S1 (menyusul, bukan kekurangan kontrak): varian, media, ubah produk/SKU, price list per channel, layar enrolment MFA. Kalkulator margin (FR-043) masuk R1b.
 
-**Berikutnya:** S3a (inventory inti) dengan kontrak [`04`](04-erd-inventory.md) dan [`05`](05-kontrak-trpc-inventory.md), lalu S6 (akuntansi dasar), lalu S3b (adjustment dan opname) — DEC-R1A-03. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
+**Berikutnya:** S3a (inventory inti) selesai. Urutan kerja S6a (akuntansi inti, kontrak [`06`](06-erd-akuntansi.md)/[`07`](07-kontrak-trpc-akuntansi.md)) → S3b (adjustment dan opname) → S6b (jurnal manual, laporan) — DEC-R1A-03, DEC-R1A-05. S2 (storefront SSR) bergantung pada S1 dan S3a ([`00-rencana-slice-r1a.md`](00-rencana-slice-r1a.md)).
 
 **Wajib sebelum deploy production:** isi `TRUSTED_PROXY_CIDRS` (alamat Caddy) dan `MFA_SECRET_KEY`; server menolak start tanpa daftar proxy ([deployment.md](../../deployment.md) §13.2).
 
