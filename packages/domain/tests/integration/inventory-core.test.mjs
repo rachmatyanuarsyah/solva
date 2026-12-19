@@ -26,6 +26,8 @@
  *   AT-DET-01   Proyeksi detail per lokasi.
  *   AT-RSV-07   Konsumsi reservasi sebagian.
  *   AT-RSV-08   Variasi huruf UUID tidak menggandakan konsumsi reservasi.
+ *   AT-WAC-02   Nilai keluar dibatasi sisa nilai pool pada kuantitas ekstrem (#98 opsi A,
+ *               3.1.14.3 butir 3): tidak ditolak, nilai tidak negatif, R-08 lulus.
  *
  * Uji yang meng-commit posting hanya untuk DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva_it \
@@ -1232,6 +1234,35 @@ describe('S3a reservasi dan ketersediaan', () => {
     const after = await assertR08(co, co.w1, co.skus[0]);
     assert.equal(after.reserved, '5.000000');
     assert.equal(after.reserved, after.active_res);
+  });
+
+  it('AT-WAC-02: nilai keluar dibatasi sisa nilai pool (#98 opsi A)', async () => {
+    const co = await companyFixture();
+    // Kasus issue #98: average 8 desimal membuat ROUND(q × avg, 4) > V.
+    await receipt(co, '708832.530932', '71.7876');
+    const before = await poolState(co);
+    await issue(co, '708832.530929');
+    const s = await poolState(co);
+    assert.equal(s.qty, '0.000003');
+    assert.equal(s.value, '0.0000', 'sisa nilai 0, tidak negatif');
+    assert.equal(s.avg, '0.00000000');
+    const { rows } = await admin.query(
+      `SELECT value_delta::text FROM inventory_cost_ledger
+        WHERE company_id = $1 AND value_delta < 0`,
+      [co.companyId],
+    );
+    assert.deepEqual(
+      rows.map((r) => r.value_delta),
+      [`-${before.value}`],
+      'nilai keluar = seluruh sisa nilai',
+    );
+    await assertR08(co, co.w1, co.skus[0]);
+    // Sisa quantity kecil tetap dapat dikeluarkan (stok habis, nilai 0).
+    await issue(co, '0.000003');
+    const end = await poolState(co);
+    assert.equal(end.qty, '0.000000');
+    assert.equal(end.value, '0.0000');
+    await assertR08(co, co.w1, co.skus[0]);
   });
 });
 
