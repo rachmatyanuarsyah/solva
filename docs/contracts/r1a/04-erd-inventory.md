@@ -242,7 +242,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 1. Untuk procedure inventory, server menghitung **himpunan gudang yang diizinkan**: semua gudang company bila aktor memegang permission itu dengan scope `COMPANY` atau `TENANT`; gudang dengan `branch_id` = cabang assignment untuk scope `BRANCH`; gudang dari assignment untuk scope `WAREHOUSE`. Gabungan semua assignment aktif aktor yang memberi permission itu. Grant `BRANCH`/`WAREHOUSE`/`OWN_RECORD` yang terpasang lewat assignment `COMPANY`/`TENANT` tidak memberi akses gudang (matriks R0 `05` §1, scope efektif yang lebih sempit, #102).
 2. Procedure dengan `warehouseId` di input, urutan tetap: (a) cari gudang di bawah RLS company konteks — tidak ditemukan (termasuk milik company/tenant lain) → `NOT_FOUND`; (b) gudang ada tetapi di luar himpunan → `FORBIDDEN` (P-05). Keduanya sebelum validasi input lain.
 3. Procedure daftar tanpa `warehouseId` (`warehouse.list`, `balance.list`, `movement.list`, `reservation.list`): hasil difilter ke himpunan. Tanpa satu pun gudang → daftar kosong, bukan error.
-4. Mutation gudang/lokasi mensyaratkan `company.manage` dengan scope minimal `COMPANY` (`TENANT` mencakupnya); scope `BRANCH`/`WAREHOUSE` tidak cukup.
+4. Mutation **gudang** (`create`/`update`/`setDefault`) mensyaratkan `inventory.warehouse.manage` dengan scope minimal `COMPANY` (`TENANT` mencakupnya). Mutation **lokasi** mensyaratkan gudangnya ada di himpunan `inventory.warehouse.manage` aktor (butir 1), sehingga assignment `WAREHOUSE`/`BRANCH` dengan permission itu cukup untuk lokasi gudangnya sendiri (DEC-R1A-04).
 
 ## 7. Provisioning dan backfill
 
@@ -272,7 +272,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 |---|---|---|
 | K-S3-1 | Tabel proyeksi punya `id uuid` PK; grain menjadi unique key | L-7 (DEF-R1A-14) |
 | K-S3-2 | Gudang default via `warehouses.is_default` | DEF-R1A-10 |
-| K-S3-3 | Gudang dikelola dengan `company.manage` (dimajukan ke R1a) | DEF-R1A-11, DEC-R1A-04 |
+| K-S3-3 | Gudang dan lokasi dikelola dengan permission baru `inventory.warehouse.manage` (DEC-R1A-04, 2026-12-19) | DEF-R1A-11, DEC-R1A-04 |
 | K-S3-4 | Kolom lot/transfer ada sejak S3a, dipaksa NULL | Unique key dan trigger 9.6 sudah memakainya; menambah kolom ke ledger insert-only belakangan lebih berisiko |
 | K-S3-5 | Movement selalu dalam base UOM SKU | Satu pool satu satuan |
 | K-S3-6 | Gudang/lokasi `INACTIVE` tidak menerima posting maupun reservasi; yang masih bersaldo/bereservasi tidak dapat dinonaktifkan | Ditegakkan trigger + `FOR SHARE` (§3) |
