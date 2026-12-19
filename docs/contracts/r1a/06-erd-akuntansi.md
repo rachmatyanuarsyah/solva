@@ -224,7 +224,7 @@ Dipanggil di transaksi modul pemilik (S3b: `writeInventoryJournal`), tidak lewat
 5. Gabung baris dengan akun + sisi + dimensi sama; buang baris nol. Semua baris nol → `SKIPPED` (`NO_GL_IMPACT`) tanpa nomor jurnal.
 6. **Pembulatan (3.1.15.9, DEF-R1A-35):** selisih sisi lain terhadap `documentTotal` `≤ 1` → baris `ROUNDING_DIFFERENCE` penyeimbang; `> 1` → `INTERNAL_ERROR` dengan `detail.reason = 'ROUNDING_EXCEEDED'`; transaksi sumber batal seluruhnya.
 7. Nomor jurnal (§1.9), header `POSTED`, baris; kunci tahun buku (§1.4).
-8. Outbox `accounting.journal.posted` (aggregate = entry).
+8. Outbox `journal.posted` (reversal: `journal.reversed`), nama dari architecture 7.7.3; aggregate = entry.
 
 **Urutan lock.** Pemanggil dapat memanggil `resolvePeriod` sebelum lock domainnya (S3a langkah 3): itu hanya `FOR SHARE` baris periode, atau advisory lock singkat bila periode baru. Di dalam `postSystemJournal`: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`), selalu setelah lock domain pemanggil. Period close R1b wajib mengambil periode `FOR UPDATE` sebelum lock lain.
 

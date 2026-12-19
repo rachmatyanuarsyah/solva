@@ -16,9 +16,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Pool } from 'pg';
 import { createHTTPHandler } from '@trpc/server/adapters/standalone';
 import {
+  configurePolicyGate,
   createInMemoryRateLimiter,
   createSqlMembershipResolver,
   parseMfaSecretKey,
+  readPolicyGateConfig,
 } from '@solva/domain';
 import type { ServerContext, ServerDeps } from './context.js';
 import { correlationIdFrom, router } from './trpc.js';
@@ -61,6 +63,8 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
   if (env['NODE_ENV'] === 'production' && trustedProxies.size === 0) {
     throw new Error('TRUSTED_PROXY_CIDRS wajib disetel di production (alamat Caddy, ADR-0045)');
   }
+  // DEC-R1A-07: gerbang kebijakan posting; kombinasi DEPLOYMENT_ENV/flag terlarang = gagal start.
+  configurePolicyGate(readPolicyGateConfig(env));
   return {
     appPool,
     authDeps: {
