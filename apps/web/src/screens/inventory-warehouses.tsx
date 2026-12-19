@@ -28,7 +28,12 @@ type PendingAction =
   | { readonly kind: 'default'; readonly target: Warehouse }
   | { readonly kind: 'status'; readonly target: Warehouse; readonly to: 'ACTIVE' | 'INACTIVE' };
 
-export function WarehousesCard(): JSX.Element {
+export function WarehousesCard({
+  onChanged,
+}: {
+  /** Dipanggil setelah mutation sukses (daftar gudang layar induk ikut dimuat ulang). */
+  readonly onChanged?: () => void;
+}): JSX.Element {
   const { hasPermission } = useSession();
   const canManage = hasPermission(MANAGE);
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -47,20 +52,35 @@ export function WarehousesCard(): JSX.Element {
   );
   const items = list.data ?? [];
   const selectedWarehouse = items.find((w) => w.id === selected) ?? null;
+  const refresh = (): void => {
+    list.reload();
+    onChanged?.();
+  };
+  /** Buka konfirmasi: error dan kunci idempotency aksi sebelumnya dibuang (review #111). */
+  const openAction = (next: PendingAction | null): void => {
+    setDefault.clearError();
+    update.clearError();
+    setDefault.resetKey();
+    update.resetKey();
+    setAction(next);
+  };
 
   const confirm = async (): Promise<void> => {
     if (action === null) return;
+    // Versi terbaru dari daftar (bukan snapshot saat tombol diklik): rename atau
+    // "Muat ulang" di antaranya tidak membuat konfirmasi gagal CONFLICT terus.
+    const target = items.find((w) => w.id === action.target.id) ?? action.target;
     const done =
       action.kind === 'default'
-        ? await setDefault.run({ warehouseId: action.target.id })
+        ? await setDefault.run({ warehouseId: target.id })
         : await update.run({
-            warehouseId: action.target.id,
+            warehouseId: target.id,
             status: action.to,
-            expectedUpdatedAt: action.target.updatedAt,
+            expectedUpdatedAt: target.updatedAt,
           });
     if (done !== null) {
       setAction(null);
-      list.reload();
+      refresh();
     }
   };
 
@@ -140,7 +160,8 @@ export function WarehousesCard(): JSX.Element {
                             <button
                               type="button"
                               className="btn btn-sm"
-                              onClick={() => setAction({ kind: 'default', target: w })}
+                              onClick={() => openAction({ kind: 'default', target: w })}
+                              aria-label={`Jadikan ${w.code} gudang default`}
                             >
                               Jadikan default
                             </button>
@@ -149,8 +170,9 @@ export function WarehousesCard(): JSX.Element {
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
+                            aria-label={`${w.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'} gudang ${w.code}`}
                             onClick={() =>
-                              setAction({
+                              openAction({
                                 kind: 'status',
                                 target: w,
                                 to: w.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
@@ -195,24 +217,18 @@ export function WarehousesCard(): JSX.Element {
             error={action.kind === 'default' ? setDefault.error : update.error}
             tone={action.kind === 'status' && action.to === 'INACTIVE' ? 'danger' : 'primary'}
             onConfirm={() => void confirm()}
-            onCancel={() => {
-              setAction(null);
-              setDefault.clearError();
-              update.clearError();
-            }}
+            onCancel={() => openAction(null)}
           />
         )}
 
-        {canManage && !isPermissionError(list.error) && (
-          <CreateWarehouseForm onCreated={list.reload} />
-        )}
+        {canManage && !isPermissionError(list.error) && <CreateWarehouseForm onCreated={refresh} />}
 
         {selectedWarehouse !== null && (
           <WarehouseDetail
             key={selectedWarehouse.id}
             warehouse={selectedWarehouse}
             canManage={canManage}
-            onChanged={list.reload}
+            onChanged={refresh}
           />
         )}
       </div>
@@ -255,7 +271,10 @@ function CreateWarehouseForm({ onCreated }: { readonly onCreated: () => void }):
             id="wh-new-code"
             className="input mono"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => {
+              setCode(e.target.value);
+              mutation.resetKey();
+            }}
           />
         </Field>
         <Field id="wh-new-name" name="name" label="Nama" error={mutation.error}>
@@ -263,7 +282,10 @@ function CreateWarehouseForm({ onCreated }: { readonly onCreated: () => void }):
             id="wh-new-name"
             className="input"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              mutation.resetKey();
+            }}
           />
         </Field>
       </div>
@@ -271,7 +293,10 @@ function CreateWarehouseForm({ onCreated }: { readonly onCreated: () => void }):
         <input
           type="checkbox"
           checked={isSellable}
-          onChange={(e) => setIsSellable(e.target.checked)}
+          onChange={(e) => {
+            setIsSellable(e.target.checked);
+            mutation.resetKey();
+          }}
         />
         Stok gudang ini dapat dijual
       </label>
@@ -331,7 +356,10 @@ function WarehouseDetail({
               id={`wh-${warehouse.id}-name`}
               className="input"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                rename.resetKey();
+              }}
             />
           </Field>
           <SubmitButton
@@ -385,6 +413,13 @@ function LocationsPanel({
   const [action, setAction] = useState<LocationAction | null>(null);
   const items = list.data ?? [];
   const manageable = canManage && warehouse.type === 'PHYSICAL';
+  const openAction = (next: LocationAction | null): void => {
+    setDefault.clearError();
+    update.clearError();
+    setDefault.resetKey();
+    update.resetKey();
+    setAction(next);
+  };
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -402,14 +437,15 @@ function LocationsPanel({
 
   const confirm = async (): Promise<void> => {
     if (action === null) return;
+    const target = items.find((l) => l.id === action.target.id) ?? action.target;
     const done =
       action.kind === 'default'
-        ? await setDefault.run({ warehouseId: warehouse.id, locationId: action.target.id })
+        ? await setDefault.run({ warehouseId: warehouse.id, locationId: target.id })
         : await update.run({
             warehouseId: warehouse.id,
-            locationId: action.target.id,
+            locationId: target.id,
             status: action.to,
-            expectedUpdatedAt: action.target.updatedAt,
+            expectedUpdatedAt: target.updatedAt,
           });
     if (done !== null) {
       setAction(null);
@@ -440,7 +476,8 @@ function LocationsPanel({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setAction({ kind: 'default', target: l })}
+                  onClick={() => openAction({ kind: 'default', target: l })}
+                  aria-label={`Jadikan lokasi ${l.code} default`}
                 >
                   Jadikan default
                 </button>
@@ -449,8 +486,9 @@ function LocationsPanel({
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
+                  aria-label={`${l.status === 'ACTIVE' ? 'Nonaktifkan' : 'Aktifkan'} lokasi ${l.code}`}
                   onClick={() =>
-                    setAction({
+                    openAction({
                       kind: 'status',
                       target: l,
                       to: l.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
@@ -485,11 +523,7 @@ function LocationsPanel({
           error={action.kind === 'default' ? setDefault.error : update.error}
           tone={action.kind === 'status' && action.to === 'INACTIVE' ? 'danger' : 'primary'}
           onConfirm={() => void confirm()}
-          onCancel={() => {
-            setAction(null);
-            setDefault.clearError();
-            update.clearError();
-          }}
+          onCancel={() => openAction(null)}
         />
       )}
 
@@ -506,7 +540,10 @@ function LocationsPanel({
                 id={`loc-${warehouse.id}-code`}
                 className="input mono"
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
+                onChange={(e) => {
+                  setCode(e.target.value);
+                  create.resetKey();
+                }}
               />
             </Field>
             <Field id={`loc-${warehouse.id}-name`} name="name" label="Nama" error={create.error}>
@@ -514,7 +551,10 @@ function LocationsPanel({
                 id={`loc-${warehouse.id}-name`}
                 className="input"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  create.resetKey();
+                }}
               />
             </Field>
           </div>

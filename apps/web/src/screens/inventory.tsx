@@ -172,7 +172,7 @@ export function InventoryScreen(): JSX.Element {
       );
       break;
     default:
-      body = <WarehousesCard />;
+      body = <WarehousesCard onChanged={warehouses.reload} />;
   }
 
   return (
