@@ -31,6 +31,8 @@ export interface Location {
   readonly isDefault: boolean;
   readonly isSystem: boolean;
   readonly status: ActiveStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 export interface BalanceRow {
@@ -89,7 +91,13 @@ export interface Page<T> {
 
 export const INVENTORY_PROCEDURES = {
   warehouseList: 'inventory.warehouse.list',
+  warehouseCreate: 'inventory.warehouse.create',
+  warehouseUpdate: 'inventory.warehouse.update',
+  warehouseSetDefault: 'inventory.warehouse.setDefault',
   locationList: 'inventory.location.list',
+  locationCreate: 'inventory.location.create',
+  locationUpdate: 'inventory.location.update',
+  locationSetDefault: 'inventory.location.setDefault',
   balanceList: 'inventory.balance.list',
   movementList: 'inventory.movement.list',
   reservationList: 'inventory.reservation.list',

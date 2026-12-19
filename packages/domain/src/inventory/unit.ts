@@ -50,6 +50,17 @@ const CONSTRAINT_CODES: Readonly<
   inventory_balance_details_r1a_null_ck: 'INTERNAL_ERROR',
 };
 
+/** Pesan spesifik per constraint (bila ada); selain itu pesan per kode. */
+const CONSTRAINT_MESSAGES: Readonly<Record<string, string>> = {
+  warehouse_inactive_with_stock: 'Gudang masih punya saldo atau reservasi aktif',
+  warehouse_unsellable_with_reservations: 'Gudang masih punya reservasi aktif',
+  location_inactive_with_stock: 'Lokasi masih punya saldo',
+  location_default_required: 'Gudang wajib punya satu lokasi default yang aktif',
+  warehouse_in_transit_locked: 'Gudang dalam perjalanan (sistem) hanya dapat diganti namanya',
+  location_system_locked: 'Lokasi sistem tidak dapat diubah',
+  warehouse_type_immutable: 'Jenis gudang tidak dapat diubah',
+};
+
 const MESSAGES: Readonly<Record<string, string>> = {
   INSUFFICIENT_STOCK: 'Stok tidak mencukupi',
   INVALID_STATE_TRANSITION: 'Perubahan tidak diizinkan pada status saat ini',
@@ -67,7 +78,10 @@ export function mapInventoryError(error: unknown, correlationId: string): never 
   }
   if (pg.code === '23514' && pg.constraint !== undefined) {
     const code = CONSTRAINT_CODES[pg.constraint];
-    if (code !== undefined) throw new AppError(code, MESSAGES[code] ?? '', correlationId);
+    if (code !== undefined) {
+      const message = CONSTRAINT_MESSAGES[pg.constraint] ?? MESSAGES[code] ?? '';
+      throw new AppError(code, message, correlationId);
+    }
     // 23514 tak dikenal dari jalur inventory = bug, bukan input (kontrak 05 §4).
     throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan internal', correlationId);
   }

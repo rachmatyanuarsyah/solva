@@ -445,6 +445,15 @@ describe('S3a mutation gudang dan lokasi', () => {
       'INVALID_STATE_TRANSITION',
       'bersaldo',
     );
+    await assert.rejects(
+      updateWarehouse(c, {
+        warehouseId: A.w2,
+        status: 'INACTIVE',
+        expectedUpdatedAt: w2.updated_at.toISOString(),
+        idempotencyKey: key(),
+      }),
+      /Gudang masih punya saldo atau reservasi aktif/,
+    );
     const moved = await updateWarehouse(c, {
       warehouseId: A.w2,
       branchId: null,
