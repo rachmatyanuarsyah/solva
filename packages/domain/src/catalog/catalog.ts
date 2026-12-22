@@ -21,7 +21,9 @@ import {
   runQuery,
   slugify,
   type DomainCall,
+  type PendingEvent,
 } from './mutation.js';
+import { clearRedirectFrom, recordSlugRedirect } from '../seo/redirects.js';
 
 const UOM_CODE_RE = /^[A-Z0-9_]{1,16}$/;
 const SKU_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -594,17 +596,10 @@ export function updateProduct(
       if (current.updatedAt !== new Date(expectedUpdatedAt).toISOString()) {
         throw conflict(scope.correlationId, 'Produk sudah diubah pengguna lain; muat ulang');
       }
-      if (
-        fields.slug !== undefined &&
-        fields.slug !== current.slug &&
-        current.status === 'ACTIVE'
-      ) {
-        throw new AppError(
-          'INVALID_STATE_TRANSITION',
-          'Slug produk aktif belum dapat diubah (menunggu redirect otomatis, INV-C3)',
-          scope.correlationId,
-        );
-      }
+      // Sejak S2a (kontrak R1a 08 §2.2, mencabut penolakan sementara INV-C3): slug produk
+      // yang pernah publik (ACTIVE/ARCHIVED) boleh diubah; path lama di-redirect 301.
+      const slugChanged = fields.slug !== undefined && fields.slug !== current.slug;
+      const wasPublic = current.status === 'ACTIVE' || current.status === 'ARCHIVED';
       if (changed.length === 0) return { result: current };
 
       const sets: string[] = [];
@@ -620,17 +615,28 @@ export function updateProduct(
         params,
       );
       const product = toProduct(rows[0]);
-      return {
-        result: product,
-        events: [
-          {
-            eventName: 'product.updated',
-            aggregateType: 'product',
-            aggregateId: product.id,
-            payload: { productId: product.id, changedFields: changed },
-          },
-        ],
-      };
+      const events: PendingEvent[] = [
+        {
+          eventName: 'product.updated',
+          aggregateType: 'product',
+          aggregateId: product.id,
+          payload: { productId: product.id, changedFields: changed },
+        },
+      ];
+      if (slugChanged && wasPublic) {
+        await recordSlugRedirect(tx, {
+          oldPath: `/produk/${current.slug}`,
+          newPath: `/produk/${product.slug}`,
+          source: 'AUTO_SLUG',
+        });
+        events.push({
+          eventName: 'product.slug_changed',
+          aggregateType: 'product',
+          aggregateId: product.id,
+          payload: { productId: product.id, oldSlug: current.slug, newSlug: product.slug },
+        });
+      }
+      return { result: product, events };
     },
   );
 }
@@ -681,6 +687,9 @@ async function transitionProduct(
         [input.productId, to],
       );
       const product = toProduct(rows[0]);
+      // Path kini dilayani produk nyata: redirect lama dari path itu tidak boleh
+      // menutupinya (kontrak R1a 08 §2.2, slug dipakai ulang).
+      if (to === 'ACTIVE') await clearRedirectFrom(tx, `/produk/${product.slug}`);
       return {
         result: product,
         events: [

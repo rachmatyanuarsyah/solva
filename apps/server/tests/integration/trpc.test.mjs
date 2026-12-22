@@ -33,6 +33,8 @@
  *   RTR-16  `clientAddress` — tabel kasus (IPv6, mapped, berantai, header rusak).
  *   RTR-17  Inventory baca lewat router: gudang hasil provisioning (IN_TRANSIT + MAIN),
  *           lokasi, saldo kosong; gudang tenant lain → 404 (AT-WH-07).
+ *   RTR-20  storefront.* (kontrak R1a 08 §3): konteks dari header Host; host tak dikenal
+ *           → 404 NOT_FOUND; X-Forwarded-Host diabaikan (AT-SF-08); input tidak sah → 400.
  *   RTR-18  Kelola gudang lewat router (DEC-R1A-04): owner membuat gudang + lokasi,
  *           kode ganda → 409, ubah gudang tenant lain → 404.
  *   RTR-19  Akuntansi S6a lewat router: owner membaca COA dan status kebijakan, mengusulkan
@@ -42,6 +44,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+import { Buffer } from 'node:buffer';
 import { Pool } from 'pg';
 import {
   TOTP_PERIOD_SECONDS,
@@ -131,6 +135,42 @@ function client() {
       return { status: res.status, error: body.error.json, setCookie };
     },
   };
+}
+
+/** POST tRPC dengan header Host eksplisit (fetch tidak mengizinkan mengubah Host). */
+function hostCall(host, path, input = {}, headers = {}) {
+  const body = JSON.stringify({ json: input });
+  const target = new URL(`${base}/trpc/${path}`);
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname,
+        method: 'POST',
+        headers: {
+          host,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          ...headers,
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => (raw += c));
+        res.on('end', () => {
+          const parsed = JSON.parse(raw);
+          resolve(
+            res.statusCode === 200
+              ? { status: 200, data: parsed.result.data.json }
+              : { status: res.statusCode, error: parsed.error.json },
+          );
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 before(async () => {
@@ -433,6 +473,41 @@ describe('Router tRPC', () => {
     const bad = await ownA.call('inventory.movement.list', { limit: 500 });
     assert.equal(bad.status, 422);
     assert.equal(bad.error.code, 'VALIDATION_FAILED');
+  });
+
+  it('RTR-20: storefront.* dari header Host', async () => {
+    const { rows } = await admin.query(
+      `SELECT domain FROM storefront_domains WHERE tenant_id = $1 AND is_primary`,
+      [a.tenantId],
+    );
+    const domainA = rows[0].domain;
+    const ok = await hostCall(`${domainA.toUpperCase()}:443`, 'storefront.context.get');
+    assert.equal(ok.status, 200, JSON.stringify(ok.error));
+    assert.equal(ok.data.primaryDomain, domainA);
+    assert.equal(ok.data.isPrimaryHost, true);
+    const home = await hostCall(domainA, 'storefront.catalog.home');
+    assert.equal(home.status, 200);
+    assert.ok(Array.isArray(home.data.products));
+
+    const unknown = await hostCall(
+      `tidak-ada-${randomUUID().slice(0, 8)}.solva.id`,
+      'storefront.context.get',
+    );
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.error.code, 'NOT_FOUND');
+    // AT-SF-08: X-Forwarded-Host tidak mengubah storefront yang dilayani.
+    const spoof = await hostCall(
+      'tidak-ada.solva.id',
+      'storefront.context.get',
+      {},
+      {
+        'x-forwarded-host': domainA,
+      },
+    );
+    assert.equal(spoof.status, 404);
+    const bad = await hostCall(domainA, 'storefront.catalog.product', { slug: '../x' });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.error.code, 'BAD_REQUEST');
   });
 
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {

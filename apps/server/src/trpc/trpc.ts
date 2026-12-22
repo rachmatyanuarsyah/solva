@@ -16,7 +16,8 @@ import { TRPCError, initTRPC } from '@trpc/server';
 import superjson from 'superjson';
 import { AppError, ERROR_HTTP_STATUS, isUuid } from '@solva/shared';
 import type { ErrorCode } from '@solva/shared';
-import type { RequestContext } from '@solva/domain';
+import { resolveStorefrontHost } from '@solva/domain';
+import type { RequestContext, StorefrontSite } from '@solva/domain';
 import { resolveRequestContext, type ContextBuilderKind } from './context.js';
 import type { ServerContext } from './context.js';
 
@@ -131,6 +132,28 @@ function contextMiddleware(kind: ContextBuilderKind) {
     return next({ ctx: { ...ctx, request } });
   });
 }
+
+/**
+ * Builder 1 — storefront dari header `Host` (kontrak R0 `03` §2, R1a `08` §3.1).
+ * `X-Forwarded-Host` sengaja tidak dibaca (K-S2-7): Host memang dipilih klien, dan
+ * resolver hanya melayani domain ACTIVE. Host tak dikenal → NOT_FOUND generik; tenant
+ * SUSPENDED/OFFBOARDING → TENANT_SUSPENDED (storefront membalas 503).
+ */
+export const storefrontProcedure = publicProcedure.use(
+  t.middleware(async ({ ctx, next }) => {
+    const resolved = await resolveStorefrontHost(ctx.deps.appPool, ctx.req.headers.host);
+    if (resolved.kind === 'NOT_FOUND') {
+      throw toTrpcError(new AppError('NOT_FOUND', 'Halaman tidak ditemukan', ctx.correlationId));
+    }
+    if (resolved.kind === 'SUSPENDED') {
+      throw toTrpcError(
+        new AppError('TENANT_SUSPENDED', 'Toko sedang tidak tersedia', ctx.correlationId),
+      );
+    }
+    const site: StorefrontSite = resolved.site;
+    return next({ ctx: { ...ctx, site } });
+  }),
+);
 
 /** Builder 3 — session STAFF + membership tenant ACTIVE + tenant ACTIVE. */
 export const tenantProcedure = publicProcedure.use(contextMiddleware('tenant'));
