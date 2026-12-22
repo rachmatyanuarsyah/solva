@@ -846,3 +846,20 @@ a:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* Kotak centang dengan teks panjang (checklist C.1, SCR-026): kotak tetap di samping teks. */
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2, 0.5rem);
+}
+
+.check-row input {
+  margin-top: 0.2rem;
+  flex: none;
+}
+
+.checklist-details {
+  margin: 0 0 0 2.4rem;
+  padding: 0;
+}
