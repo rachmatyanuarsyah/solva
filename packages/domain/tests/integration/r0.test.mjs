@@ -49,6 +49,15 @@ const createdTenants = [];
 
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 2 });
+  // Gerbang tenant kedua (DEF-R1A-30): DB uji berisi banyak tenant sintetis, jadi versi
+  // kebijakan 1 ditandai sudah direview akuntan (data uji, bukan review sungguhan).
+  await admin.query(
+    `UPDATE posting_policy_versions
+        SET review_status = 'ACCOUNTANT_REVIEWED', accountant_name = 'Akuntan Sintetis (uji)',
+            accountant_reviewed_at = coalesce(accountant_reviewed_at, now()),
+            accountant_report_ref = 'test-fixture'
+      WHERE version_no = 1`,
+  );
   appPool = new Pool({ connectionString: APP_URL, max: 4 });
   authPool = new Pool({ connectionString: AUTH_URL, max: 4 });
 
@@ -85,6 +94,26 @@ after(async () => {
       await client.query('DELETE FROM storefronts WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM channels WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM role_assignments WHERE tenant_id = $1', [tenantId]);
+      // R1a S6a: provisioning membuat COA, kas/bank, mapping, periode. Mapping/jurnal
+      // append-only lewat trigger: dimatikan (replica, superuser) hanya untuk bersih-bersih uji.
+      await client.query('SET session_replication_role = replica');
+      try {
+        for (const table of [
+          'journal_lines',
+          'journal_entries',
+          'journal_number_counters',
+          'account_mapping_change_requests',
+          'account_mappings',
+          'company_policy_approvals',
+          'cash_bank_accounts',
+          'accounting_periods',
+          'accounts',
+        ]) {
+          await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+        }
+      } finally {
+        await client.query('SET session_replication_role = origin');
+      }
       // R1a S3a: provisioning membuat gudang IN_TRANSIT + MAIN (+ lokasi).
       await client.query('DELETE FROM warehouse_locations WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM warehouses WHERE tenant_id = $1', [tenantId]);

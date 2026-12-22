@@ -8,6 +8,7 @@
  *   Idempotency key di dalam `fn` tetap sama antar percobaan.
  * - Memetakan pelanggaran constraint inventory per NAMA ke kode kontrak.
  */
+import { mapAccountingDbError } from '../accounting/errors.js';
 import type { Pool, PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
 import { withResolvedContext } from '../context/resolve.js';
@@ -76,6 +77,10 @@ export function mapInventoryError(error: unknown, correlationId: string): never 
   if (pg.code === '23505' && pg.constraint === 'inventory_postings_reversal_uq') {
     throw new AppError('REVERSAL_NOT_ALLOWED', 'Posting ini sudah direversal', correlationId);
   }
+  // Posting inventory menulis jurnal di transaksi yang sama (S6a): constraint akuntansi
+  // dipetakan menurut kontrak R1a 07 §4.
+  const accounting = mapAccountingDbError(error, correlationId);
+  if (accounting !== null) throw accounting;
   if (pg.code === '23514' && pg.constraint !== undefined) {
     const code = CONSTRAINT_CODES[pg.constraint];
     if (code !== undefined) {

@@ -133,4 +133,5 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | DEC-R1A-05: S6 dipecah menjadi S6a (COA, kas/bank, mapping, periode, kebijakan posting + pengesahan, mesin jurnal `SYSTEM`) dan S6b (jurnal manual, GL/TB/buku kas, ekspor); urutan kerja S3a → S6a → S3b → S6b | kontrak R1a `00`, `06`, `07` |
 | DEC-R1A-07: gerbang `POLICY_APPROVAL_REQUIRED` berlaku di semua lingkungan; staging memakai pengesahan `PRE_SIGNOFF_TEST` yang dikunci `DEPLOYMENT_ENV` + flag | kontrak R1a `06` §4, `07` §6, DEF-R1A-33 |
+| Koreksi kontrak R1a `06` §5.3 (defect dokumen): nama event jurnal mengikuti architecture 7.7.3, `journal.posted` dan `journal.reversed` | kontrak R1a `06` |
 | Parameter baru `platform.deployment_env` (`DEPLOYMENT_ENV`, wajib bila `NODE_ENV=production`) dan `platform.accounting_allow_pre_signoff_test` untuk gerbang pengesahan (DEC-R1A-07) | `parameters.md`, `deployment.md`, kontrak R1a `06` §4 |

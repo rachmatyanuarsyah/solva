@@ -31,6 +31,10 @@ import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
 import { TENANT_ROLE_TEMPLATES } from '../rbac/catalog.generated.js';
 import { ensureDocumentSequence } from './sequence.js';
 import { ensureCompanyWarehouses } from '../inventory/warehouses-provision.js';
+import {
+  assertTenantProvisioningAllowed,
+  ensureCompanyAccounting,
+} from '../accounting/provision.js';
 
 export interface ProvisionTenantInput {
   readonly idempotencyKey: string;
@@ -167,6 +171,10 @@ export async function provisionTenant(
         { fieldErrors: { planCode: ['Plan tidak ditemukan atau tidak ACTIVE'] } },
       );
     }
+
+    // 2b. Gerbang tenant kedua (3.1.15.11, DEF-R1A-30): tenant baru ditolak selama
+    //     versi kebijakan posting aktif belum direview akuntan.
+    await assertTenantProvisioningAllowed(client, input.slug, input.correlationId);
 
     // 3. Tenant — idempotent lewat ON CONFLICT (slug).
     await client.query(
@@ -326,6 +334,14 @@ export async function provisionTenant(
       createdBy: input.owner.userId,
     });
 
+    // 7c. Akuntansi: COA Lampiran B, kas/bank, mapping wajib, periode (kontrak R1a
+    //     `06` §6). Idempotent; fungsi SQL yang sama dengan backfill 0012.
+    await ensureCompanyAccounting(client, {
+      tenantId,
+      companyId,
+      createdBy: input.owner.userId,
+    });
+
     // 8. Sequence dokumen — idempotent, tidak menurunkan next_value.
     const periodKey = periodKeyFor(new Date());
     for (const sequence of DOCUMENT_SEQUENCES) {
@@ -439,6 +455,29 @@ export async function verifyProvisionedTenant(
                  AND l.warehouse_id = w.id AND l.is_default AND l.status = 'ACTIVE'
                WHERE w.tenant_id = c.tenant_id AND w.company_id = c.id
                  AND w.warehouse_type = 'PHYSICAL' AND w.is_default))`,
+    },
+    // R1a S6a (kontrak R1a `06` §6): setiap company punya COA, periode pertama, dan
+    // semua purpose wajib R1a terpetakan.
+    {
+      label: 'accounting',
+      sql: `SELECT 1 WHERE NOT EXISTS (
+              SELECT 1 FROM companies c WHERE c.tenant_id = $1 AND (
+                c.first_period_start IS NULL
+                OR NOT EXISTS (SELECT 1 FROM accounting_periods p
+                                WHERE p.tenant_id = c.tenant_id AND p.company_id = c.id
+                                  AND p.start_date = c.first_period_start)
+                OR EXISTS (SELECT 1 FROM accounting_purposes() x
+                            WHERE x.required_r1a AND x.purpose <> 'BANK' AND NOT EXISTS (
+                              SELECT 1 FROM account_mappings m
+                               WHERE m.tenant_id = c.tenant_id AND m.company_id = c.id
+                                 AND m.purpose = x.purpose AND m.warehouse_id IS NULL
+                                 AND m.valid_to IS NULL))
+                OR (SELECT count(*) FROM accounts a
+                     WHERE a.tenant_id = c.tenant_id AND a.company_id = c.id AND a.template_code IS NOT NULL)
+                   < (SELECT count(*) FROM accounting_coa_template())
+                OR NOT EXISTS (SELECT 1 FROM account_mappings m
+                                WHERE m.tenant_id = c.tenant_id AND m.company_id = c.id
+                                  AND m.purpose = 'BANK' AND m.valid_to IS NULL)))`,
     },
   ];
 
