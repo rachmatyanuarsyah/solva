@@ -7,19 +7,27 @@
  *   AT-CHK-01 [K]  (lapisan DB) RLS FORCE memisahkan company dan tenant di 8 tabel baru;
  *                  FK komposit menolak SKU, cart, metode kirim, channel, atau gudang company
  *                  lain; metode kirim storefront lain ditolak.
- *   AT-CHK-M2      Cart: qty bulat 1–999, unik per SKU, maks. 50 baris, identitas immutable,
- *                  cart CONVERTED immutable, hapus cart menghapus baris.
+ *   AT-CHK-M2      Cart: qty bulat 1–999, unik per SKU, token unik, maks. 50 baris (upsert
+ *                  SKU yang ada tetap lolos; dua insert paralel tidak melewati 50),
+ *                  identitas immutable, cart CONVERTED dan barisnya immutable, hapus cart
+ *                  menghapus baris.
+ *   AT-CHK-M8      customer_accounts: email ternormalisasi unik per company, telepon E.164,
+ *                  kind, identitas/email immutable.
  *   AT-CHK-M3      shipping_methods: kode, tipe, tarif FLAT_RATE, catatan PICKUP, unik per
  *                  storefront.
- *   AT-CHK-M4      orders: rumus total (pajak termasuk/tidak), aktor, hash identitas customer,
- *                  hanya status + pencabutan token yang boleh berubah, DELETE ditolak.
- *   AT-CHK-09      order_lines dan order_status_history append-only; price_source, gudang,
- *                  nilai gross; nomor order unik per company.
- *   AT-CHK-M5      payments: satu per order, kode unik sesuai mode, kolom jumlah immutable.
+ *   AT-CHK-M4      orders: rumus total (pajak termasuk/tidak), total checkout > 0, diskon,
+ *                  mata uang, batas waktu, aktor, hash identitas, token unik; hanya status +
+ *                  pencabutan token yang boleh berubah (DRAFT boleh ditempatkan); DELETE
+ *                  ditolak.
+ *   AT-CHK-09      order_lines immutable, order_status_history append-only; price_source,
+ *                  item milik list, gudang, nilai gross; nomor order unik per company.
+ *   AT-CHK-M5      payments: satu per order, kode unik sesuai mode, order/metode/jumlah/
+ *                  mode/batas waktu immutable.
  *   AT-CHK-M6      cash_bank_accounts: tanda transfer hanya untuk BANK ACTIVE lengkap;
  *                  nonaktif + kosongkan tanda dalam satu update lolos.
- *   AT-CHK-M7      Grant app_rw: DELETE hanya untuk cart/cart_lines; tidak ada fungsi
- *                  SECURITY DEFINER baru.
+ *   AT-CHK-M7      Grant app_rw: DELETE hanya cart/cart_lines, UPDATE hanya cart dan metode
+ *                  kirim; predikat policy sama dengan 0015; tidak ada fungsi SECURITY
+ *                  DEFINER baru.
  *
  * Database sekali pakai; data sintetis.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
@@ -274,6 +282,7 @@ async function insertOrder(f, over = {}) {
     ipHash: hash(),
     token: hash(),
     number: `SO-2026-${String(orderSeq).padStart(6, '0')}`,
+    currency: 'IDR',
     ...over,
   };
   await db.query(
@@ -281,9 +290,9 @@ async function insertOrder(f, over = {}) {
         customer_account_id, shipping_method_id, status, placed_at, payment_deadline_at,
         subtotal_amount, tax_amount, prices_include_tax, shipping_amount, total_amount,
         checkout_email_hash, checkout_device_hash, checkout_ip_hash, access_token_hash,
-        snapshot, created_actor_type, created_by)
+        snapshot, created_actor_type, created_by, currency)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PLACED', now(), now() + interval '6 hours',
-        $9, $10, $11, $12, $13, $14, $15, $16, $17, '{}'::jsonb, $18, $19)`,
+        $9, $10, $11, $12, $13, $14, $15, $16, $17, '{}'::jsonb, $18, $19, $20)`,
     [
       o.id,
       f.tenant,
@@ -304,6 +313,7 @@ async function insertOrder(f, over = {}) {
       o.token,
       o.actorType,
       o.createdBy,
+      o.currency,
     ],
   );
   return o.id;
@@ -435,6 +445,19 @@ test('AT-CHK-M1: migrator wajib superuser; idempotent; default kolom rekening', 
   assert.equal(rls.length, NEW_TABLES.length);
   for (const r of rls) {
     assert.equal(r.relrowsecurity && r.relforcerowsecurity, true, `${r.relname}: RLS FORCE`);
+  }
+  const { rows: quals } = await db.query(
+    `SELECT tablename, qual, with_check FROM pg_policies
+      WHERE tablename = ANY($1) OR tablename = 'redirects'`,
+    [NEW_TABLES],
+  );
+  const ref = quals.find((q) => q.tablename === 'redirects');
+  assert.ok(ref, 'policy 0015 ada');
+  for (const t of NEW_TABLES) {
+    const q = quals.filter((x) => x.tablename === t);
+    assert.equal(q.length, 1, `${t}: satu policy`);
+    assert.equal(q[0].qual, ref.qual, `${t}: USING sama dengan 0015`);
+    assert.equal(q[0].with_check, ref.qual, `${t}: WITH CHECK = USING`);
   }
 });
 
@@ -582,9 +605,25 @@ test('AT-CHK-M2: cart — qty, unik SKU, 50 baris, immutable, cascade', async ()
       'carts_converted_ck',
       'CONVERTED tanpa converted_at',
     );
+    const { rows: kept } = await db.query(`SELECT id FROM cart_lines WHERE cart_id = $1`, [cart]);
     await db.query(`UPDATE carts SET status = 'CONVERTED', converted_at = now() WHERE id = $1`, [
       cart,
     ]);
+    await rejects(
+      () => line(F.A1.skuNoStock, '1'),
+      'cart_lines_cart_active',
+      'tambah baris cart CONVERTED',
+    );
+    await rejects(
+      () => db.query(`UPDATE cart_lines SET qty = 1 WHERE id = $1`, [kept[0].id]),
+      'cart_lines_cart_active',
+      'ubah qty cart CONVERTED',
+    );
+    await rejects(
+      () => db.query(`DELETE FROM cart_lines WHERE id = $1`, [kept[0].id]),
+      'cart_lines_cart_active',
+      'hapus baris cart CONVERTED',
+    );
     await rejects(
       () => db.query(`UPDATE carts SET expires_at = now() WHERE id = $1`, [cart]),
       'carts_identity_immutable',
@@ -618,7 +657,80 @@ test('AT-CHK-M2: cart — qty, unik SKU, 50 baris, immutable, cascade', async ()
       if (i < 50) await ins();
       else await rejects(ins, 'cart_lines_max_lines', 'baris ke-51');
     }
+    // Upsert SKU yang sudah ada di cart penuh tetap lolos (cart.setLine).
+    const { rows: one } = await db.query(
+      `SELECT sku_id FROM cart_lines WHERE cart_id = $1 LIMIT 1`,
+      [cart],
+    );
+    await db.query(
+      `INSERT INTO cart_lines (id, tenant_id, company_id, cart_id, sku_id, qty)
+       VALUES ($1, $2, $3, $4, $5, 7)
+       ON CONFLICT (tenant_id, company_id, cart_id, sku_id) DO UPDATE SET qty = EXCLUDED.qty`,
+      [randomUUID(), F.A1.tenant, F.A1.co, cart, one[0].sku_id],
+    );
   });
+
+  // Token cart unik global.
+  await inTx(async () => {
+    const t = hash();
+    await insertCart(F.A1, { tokenHash: t });
+    await rejects(
+      () => insertCart(F.B1, { tokenHash: t }),
+      'carts_token_hash_uq',
+      'token cart ganda',
+    );
+  });
+
+  // Dua insert paralel pada cart berisi 49 baris: hanya satu yang lolos (READ COMMITTED).
+  const cart = await insertCart(F.A1);
+  const skus = [];
+  for (let i = 0; i < 51; i += 1) {
+    const s = randomUUID();
+    await db.query(
+      `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id, created_by)
+       VALUES ($1, $2, $3, $4, $5, $5, $6, $7)`,
+      [s, F.A1.tenant, F.A1.co, F.A1.product, `PX-${i}-${s.slice(0, 6)}`, F.A1.uom, ACTOR],
+    );
+    skus.push(s);
+  }
+  for (const s of skus.slice(0, 49)) {
+    await db.query(
+      `INSERT INTO cart_lines (id, tenant_id, company_id, cart_id, sku_id, qty)
+       VALUES ($1, $2, $3, $4, $5, 1)`,
+      [randomUUID(), F.A1.tenant, F.A1.co, cart, s],
+    );
+  }
+  const c1 = new Client({ connectionString: dbUrl });
+  const c2 = new Client({ connectionString: dbUrl });
+  await c1.connect();
+  await c2.connect();
+  try {
+    const add = (c, s) =>
+      c.query(
+        `INSERT INTO cart_lines (id, tenant_id, company_id, cart_id, sku_id, qty)
+         VALUES ($1, $2, $3, $4, $5, 1)`,
+        [randomUUID(), F.A1.tenant, F.A1.co, cart, s],
+      );
+    await c1.query('BEGIN');
+    await c2.query('BEGIN');
+    await add(c1, skus[49]);
+    const second = add(c2, skus[50]).then(
+      () => 'ok',
+      (e) => e.constraint,
+    );
+    await new Promise((r) => globalThis.setTimeout(r, 200));
+    await c1.query('COMMIT');
+    assert.equal(await second, 'cart_lines_max_lines', 'insert paralel kedua ditolak');
+    await c2.query('ROLLBACK');
+  } finally {
+    await c1.end();
+    await c2.end();
+  }
+  const { rows: total } = await db.query(
+    `SELECT count(*)::int AS n FROM cart_lines WHERE cart_id = $1`,
+    [cart],
+  );
+  assert.equal(total[0].n, 50);
 });
 
 test('AT-CHK-M3: shipping_methods — kode, tipe, tarif, catatan, unik per storefront', async () => {
@@ -686,6 +798,38 @@ test('AT-CHK-M4: orders — total, aktor, hash, immutable, DELETE ditolak', asyn
       () => insertOrder(F.A1, { total: '39999' }),
       'orders_total_ck',
       'total tidak cocok',
+    );
+    await rejects(
+      () => insertOrder(F.A1, { subtotal: '0', total: '0' }),
+      'orders_customer_total_ck',
+      'checkout customer total nol',
+    );
+    await rejects(() => insertOrder(F.A1, { currency: 'USD' }), 'orders_currency_ck', 'mata uang');
+    const tok = hash();
+    await insertOrder(F.A1, { token: tok });
+    await rejects(() => insertOrder(F.A2, { token: tok }), 'orders_access_token_uq', 'token ganda');
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
+              customer_account_id, shipping_method_id, status, placed_at, payment_deadline_at,
+              subtotal_amount, prices_include_tax, total_amount, snapshot, created_actor_type,
+              created_by)
+           VALUES ($1, $2, $3, $4, $5, 'SO-2026-800001', $6, $7, 'PLACED', now(), now(),
+              1000, false, 1000, '{}', 'STAFF', $8)`,
+          [
+            randomUUID(),
+            F.A1.tenant,
+            F.A1.co,
+            F.A1.storefront,
+            F.A1.channel,
+            F.A1.customer,
+            F.A1.pickup,
+            ACTOR,
+          ],
+        ),
+      'orders_placed_ck',
+      'batas waktu tidak setelah placed_at',
     );
     await rejects(
       () => insertOrder(F.A1, { createdBy: ACTOR }),
@@ -756,6 +900,64 @@ test('AT-CHK-M4: orders — total, aktor, hash, immutable, DELETE ditolak', asyn
       'DELETE',
     );
 
+    // Order manual (setelah S5): DRAFT mendapat nomor dan waktu saat ditempatkan.
+    const draft = randomUUID();
+    await db.query(
+      `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
+          customer_account_id, shipping_method_id, status, subtotal_amount, discount_amount,
+          prices_include_tax, total_amount, snapshot, created_actor_type, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'SO-2026-700001', $6, $7, 'DRAFT', 1000, 0, false, 1000, '{}',
+          'STAFF', $8)`,
+      [
+        draft,
+        F.A1.tenant,
+        F.A1.co,
+        F.A1.storefront,
+        F.A1.channel,
+        F.A1.customer,
+        F.A1.pickup,
+        ACTOR,
+      ],
+    );
+    await rejects(
+      () => db.query(`UPDATE orders SET discount_amount = 2000 WHERE id = $1`, [draft]),
+      'orders_immutable',
+      'ubah diskon DRAFT',
+    );
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
+              customer_account_id, shipping_method_id, status, subtotal_amount, discount_amount,
+              prices_include_tax, total_amount, snapshot, created_actor_type, created_by)
+           VALUES ($1, $2, $3, $4, $5, 'SO-2026-700009', $6, $7, 'DRAFT', 1000, 2000, false, 0,
+              '{}', 'STAFF', $8)`,
+          [
+            randomUUID(),
+            F.A1.tenant,
+            F.A1.co,
+            F.A1.storefront,
+            F.A1.channel,
+            F.A1.customer,
+            F.A1.pickup,
+            ACTOR,
+          ],
+        ),
+      'orders_amounts_ck',
+      'diskon melebihi subtotal',
+    );
+    await db.query(
+      `UPDATE orders SET status = 'PLACED', order_number = 'SO-2026-700002', placed_at = now(),
+          payment_deadline_at = now() + interval '6 hours'
+        WHERE id = $1`,
+      [draft],
+    );
+    await rejects(
+      () => db.query(`UPDATE orders SET order_number = 'SO-2026-700003' WHERE id = $1`, [draft]),
+      'orders_immutable',
+      'nomor order PLACED',
+    );
+
     // Index parsial batas guest (hanya PLACED) dapat dipakai; tabel kecil membuat planner bebas memilih yang mana.
     await db.query('SET LOCAL enable_seqscan = off');
     const { rows } = await db.query(
@@ -777,18 +979,37 @@ test('AT-CHK-09: order_lines dan riwayat append-only; price_source; gudang; gros
     const l = await insertLine(F.A1, o);
     await rejects(
       () => db.query(`UPDATE order_lines SET qty = 1 WHERE id = $1`, [l]),
-      'order_append_only',
+      'order_lines_immutable',
       'ubah line',
     );
     await rejects(
       () => db.query(`DELETE FROM order_lines WHERE id = $1`, [l]),
-      'order_append_only',
+      'order_lines_immutable',
       'hapus line',
     );
     await rejects(
       () => insertLine(F.A1, o, { lineNo: 1 }),
       'order_lines_line_no_uq',
       'nomor line ganda',
+    );
+    // Item price list dari list lain (company sama).
+    const otherList = randomUUID();
+    const otherItem = randomUUID();
+    await db.query(
+      `INSERT INTO price_lists (id, tenant_id, company_id, channel_id, name, status, activated_at, created_by)
+       VALUES ($1, $2, $3, NULL, 'PL2', 'ACTIVE', now(), $4)`,
+      [otherList, F.A1.tenant, F.A1.co, ACTOR],
+    );
+    await db.query(
+      `INSERT INTO price_list_items (id, tenant_id, company_id, price_list_id, sku_id, price,
+          effective_from, created_by)
+       VALUES ($1, $2, $3, $4, $5, 20000, now() - interval '1 day', $6)`,
+      [otherItem, F.A1.tenant, F.A1.co, otherList, F.A1.sku, ACTOR],
+    );
+    await rejects(
+      () => insertLine(F.A1, o, { lineNo: 2, priceItem: otherItem }),
+      'order_lines_price_list_item_fk',
+      'item milik list lain',
     );
     await rejects(
       () => insertLine(F.A1, o, { lineNo: 2, source: 'CHANNEL_LIST' }),
@@ -893,6 +1114,27 @@ test('AT-CHK-M5: payments — satu per order, kode unik, kolom jumlah immutable'
       'payments_immutable',
       'ubah jumlah',
     );
+    for (const [col, val] of [
+      ['unique_code_mode', `'ADD_1_999', unique_code = 5`],
+      ['deadline_at', `now() + interval '1 day'`],
+    ]) {
+      await rejects(
+        () => db.query(`UPDATE payments SET ${col} = ${val} WHERE id = $1`, [p]),
+        'payments_immutable',
+        `ubah ${col}`,
+      );
+    }
+    await rejects(
+      () => db.query(`UPDATE payments SET method = 'QRIS' WHERE id = $1`, [p]),
+      'payments_immutable',
+      'ubah metode',
+    );
+    const o2 = await insertOrder(F.A1);
+    await rejects(
+      () => db.query(`UPDATE payments SET order_id = $1 WHERE id = $2`, [o2, p]),
+      'payments_immutable',
+      'pindah order',
+    );
     await rejects(
       () => db.query(`UPDATE payments SET status = 'LUNAS' WHERE id = $1`, [p]),
       'payments_status_ck',
@@ -973,18 +1215,23 @@ test('AT-CHK-M7: grant app_rw dan tidak ada SECURITY DEFINER baru', async () => 
   const privs = Object.fromEntries(rows.map((r) => [r.table_name, r.privs]));
   assert.equal(privs.carts, 'DELETE,INSERT,SELECT,UPDATE');
   assert.equal(privs.cart_lines, 'DELETE,INSERT,SELECT,UPDATE');
-  assert.equal(privs.order_lines, 'INSERT,SELECT');
-  assert.equal(privs.order_status_history, 'INSERT,SELECT');
-  for (const t of ['customer_accounts', 'shipping_methods', 'orders', 'payments']) {
-    assert.equal(privs[t], 'INSERT,SELECT,UPDATE', t);
+  assert.equal(privs.shipping_methods, 'INSERT,SELECT,UPDATE');
+  for (const t of [
+    'customer_accounts',
+    'orders',
+    'order_lines',
+    'order_status_history',
+    'payments',
+  ]) {
+    assert.equal(privs[t], 'INSERT,SELECT', t);
   }
 
   const { rows: definers } = await db.query(
     `SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname = 'public' AND p.prosecdef
-        AND p.proname IN ('cart_lines_max_lines', 'carts_identity_immutable',
+        AND p.proname IN ('cart_lines_guard', 'carts_identity_immutable',
           'cart_lines_identity_immutable', 'customer_accounts_identity_immutable',
-          'orders_immutable', 'order_append_only', 'payments_immutable')`,
+          'orders_immutable', 'order_lines_immutable', 'order_append_only', 'payments_immutable')`,
   );
   assert.deepEqual(definers, []);
 
@@ -1002,6 +1249,56 @@ test('AT-CHK-M7: grant app_rw dan tidak ada SECURITY DEFINER baru', async () => 
       () => db.query(`DELETE FROM order_lines`),
       '42501',
       'app_rw DELETE order_lines',
+    );
+  });
+});
+
+test('AT-CHK-M8: customer_accounts — email, telepon, kind, identitas immutable', async () => {
+  await inTx(async () => {
+    const ins = (email, norm, phone = null, kind = 'GUEST', fx = F.A1) =>
+      db.query(
+        `INSERT INTO customer_accounts (id, tenant_id, company_id, email_normalized, email,
+            full_name, phone, kind)
+         VALUES ($1, $2, $3, $4, $5, 'Sari Contoh', $6, $7) RETURNING id`,
+        [randomUUID(), fx.tenant, fx.co, norm, email, phone, kind],
+      );
+    await rejects(
+      () => ins('Sari@Contoh.Test', 'Sari@Contoh.Test'),
+      'customer_accounts_email_ck',
+      'tidak dinormalkan',
+    );
+    await rejects(
+      () => ins('bukan-email', 'bukan-email'),
+      'customer_accounts_email_ck',
+      'format email',
+    );
+    await rejects(
+      () => ins('a@b.test', 'a@b.test', '081234567890'),
+      'customer_accounts_phone_ck',
+      'telepon lokal',
+    );
+    await rejects(
+      () => ins('a@b.test', 'a@b.test', null, 'REGISTERED'),
+      'customer_accounts_kind_ck',
+      'kind S2b',
+    );
+    const { rows } = await ins(' Sari@Contoh.Test ', 'sari@contoh.test', '+6281234567890');
+    await rejects(
+      () => ins('SARI@contoh.test', 'sari@contoh.test'),
+      'customer_accounts_email_uq',
+      'email ganda',
+    );
+    // Email sama di company lain boleh.
+    await ins('sari@contoh.test', 'sari@contoh.test', null, 'GUEST', F.A2);
+    await rejects(
+      () =>
+        db.query(
+          `UPDATE customer_accounts SET email_normalized = 'lain@contoh.test', email = 'lain@contoh.test'
+            WHERE id = $1`,
+          [rows[0].id],
+        ),
+      'customer_accounts_identity_immutable',
+      'ganti email',
     );
   });
 });

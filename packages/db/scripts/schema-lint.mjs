@@ -249,8 +249,8 @@ const APPEND_ONLY_TABLES = new Set([
   'company_policy_approvals',
   'journal_entries',
   'journal_lines',
-  // R1a S4a: riwayat status order dan line order (kontrak r1a 09 §2.5–§2.6).
-  'order_lines',
+  // R1a S4a: riwayat status order (kontrak r1a 09 §2.6). order_lines memakai trigger
+  // immutable dengan daftar kolom (S5 menambah kolom pembatalan), bukan append-only.
   'order_status_history',
 ]);
 

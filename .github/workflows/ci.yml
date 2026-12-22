@@ -815,7 +815,7 @@ jobs:
           pnpm --filter @solva/db test:storefront-public
 
       # R1a S4a: cart, checkout, order, payment (migration 0016, kontrak r1a 09 §2).
-      - name: Gate checkout 0016 (S4a) — WAJIB 9/9
+      - name: Gate checkout 0016 (S4a) — WAJIB 10/10
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
         run: |

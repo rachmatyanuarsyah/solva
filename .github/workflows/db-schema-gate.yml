@@ -144,7 +144,7 @@ jobs:
       - name: Gate storefront publik 0015 (S2a) — WAJIB 6/6
         run: node --test packages/db/tests/0015_storefront_public.test.mjs
 
-      - name: Gate checkout 0016 (S4a) — WAJIB 9/9
+      - name: Gate checkout 0016 (S4a) — WAJIB 10/10
         run: node --test packages/db/tests/0016_checkout.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1

@@ -53,6 +53,15 @@ Pembaruan schema-lint di PR migration yang sama:
 
 `CREATED_BY_EXEMPT` sebelumnya hanya berisi tabel sistem. Tabel di atas dimasukkan karena pembuatnya customer tanpa akun staf; alasan ini ditulis sebagai komentar di daftar schema-lint.
 
+Penjaga lain di migration 0016:
+
+- Grant `app_rw` di S4a: SELECT + INSERT untuk semua tabel baru; UPDATE hanya `carts`, `cart_lines`, `shipping_methods`; DELETE hanya `carts`, `cart_lines`. UPDATE untuk `orders`, `payments`, `customer_accounts` diberikan di migration S5/S2b yang membutuhkannya.
+- `order_lines` memakai trigger immutable dengan daftar kolom yang boleh berubah (kosong di S4a; S5 menambah kolom pembatalan), bukan daftar append-only schema-lint.
+- `orders`: checkout customer wajib `total_amount > 0` (payment transfer selalu > 0); status `DRAFT` boleh mendapat `order_number`, `placed_at`, `payment_deadline_at` saat ditempatkan (order manual, setelah S5).
+- `payments.deadline_at` immutable seperti `orders.payment_deadline_at`; keduanya dibuka bersama bila S5 perlu.
+- `order_lines.price_list_item_id` wajib milik `price_list_id` line (FK komposit ke constraint baru `price_list_items_list_id_uq`).
+- Baris cart dari cart `CONVERTED` tidak dapat ditambah, diubah, atau dihapus (kecuali cascade saat cart dihapus). Batas 50 baris mengandalkan transaksi READ COMMITTED; upsert SKU yang sudah ada tidak dihitung.
+
 ### 2.0 Hash identitas dan token
 
 - **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, ≥ 32 byte, beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.

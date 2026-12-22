@@ -5,15 +5,16 @@
 --
 -- Isi:
 --   1. Assert migrator (superuser/BYPASSRLS).
---   2. storefronts: UNIQUE (tenant_id, company_id, id, channel_id) — target FK order (ADR-012).
+--   2. storefronts: UNIQUE (tenant_id, company_id, id, channel_id) — target FK order (ADR-012);
+--      price_list_items: UNIQUE (tenant_id, company_id, price_list_id, id) — item milik list line.
 --   3. customer_accounts (guest; tidak pernah ditimpa checkout, 09 §2.1).
 --   4. carts, cart_lines (maks. 50 baris, qty bulat 1–999, 09 §2.2).
 --   5. shipping_methods (PICKUP / FLAT_RATE per storefront, 09 §2.3).
 --   6. orders, order_lines, order_status_history (09 §2.4–§2.6).
 --   7. payments (09 §2.7).
 --   8. cash_bank_accounts.show_for_transfer + account_holder (09 §2.8).
---   9. Trigger penjaga: batas baris cart, kolom order immutable, line immutable,
---      riwayat append-only.
+--   9. Trigger penjaga: baris cart (maks. 50, cart CONVERTED terkunci), kolom order
+--      immutable, line immutable, riwayat append-only, kolom payment immutable.
 --  10. RLS FORCE + grant app_rw.
 --
 -- Nama constraint/trigger dikunci: dipetakan ke kode error di domain S4a.
@@ -46,6 +47,13 @@ BEGIN
   ) THEN
     ALTER TABLE storefronts
       ADD CONSTRAINT storefronts_channel_uq UNIQUE (tenant_id, company_id, id, channel_id);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'price_list_items_list_id_uq' AND conrelid = 'price_list_items'::regclass
+  ) THEN
+    ALTER TABLE price_list_items
+      ADD CONSTRAINT price_list_items_list_id_uq UNIQUE (tenant_id, company_id, price_list_id, id);
   END IF;
 END;
 $$;
@@ -242,7 +250,9 @@ CREATE TABLE IF NOT EXISTS orders (
     (created_actor_type = 'CUSTOMER' AND created_by IS NULL)
     OR (created_actor_type = 'STAFF' AND created_by IS NOT NULL)
   ),
-  CONSTRAINT orders_snapshot_ck CHECK (jsonb_typeof(snapshot) = 'object')
+  CONSTRAINT orders_snapshot_ck CHECK (jsonb_typeof(snapshot) = 'object'),
+  -- Checkout customer selalu membuat payment transfer (amount_due > 0, 09 §2.7).
+  CONSTRAINT orders_customer_total_ck CHECK (created_actor_type <> 'CUSTOMER' OR total_amount > 0)
 );
 -- Batas order belum lunas (09 §4.2 butir 7, K-S4-1): hanya order PLACED.
 CREATE INDEX IF NOT EXISTS orders_unpaid_email_idx
@@ -289,8 +299,10 @@ CREATE TABLE IF NOT EXISTS order_lines (
     REFERENCES skus (tenant_id, company_id, product_id, id),
   CONSTRAINT order_lines_price_list_fk FOREIGN KEY (tenant_id, company_id, price_list_id)
     REFERENCES price_lists (tenant_id, company_id, id),
-  CONSTRAINT order_lines_price_list_item_fk FOREIGN KEY (tenant_id, company_id, price_list_item_id)
-    REFERENCES price_list_items (tenant_id, company_id, id),
+  -- Item wajib milik price list yang dicatat di line.
+  CONSTRAINT order_lines_price_list_item_fk
+    FOREIGN KEY (tenant_id, company_id, price_list_id, price_list_item_id)
+    REFERENCES price_list_items (tenant_id, company_id, price_list_id, id),
   CONSTRAINT order_lines_warehouse_fk FOREIGN KEY (tenant_id, company_id, warehouse_id)
     REFERENCES warehouses (tenant_id, company_id, id),
   CONSTRAINT order_lines_line_no_ck CHECK (line_no >= 1),
@@ -413,30 +425,47 @@ CREATE INDEX IF NOT EXISTS cash_bank_accounts_transfer_idx
 -- 9. Trigger penjaga
 -- ---------------------------------------------------------------------------
 
--- 9a. Maks. 50 baris per cart (09 §2.2). Kunci baris cart supaya dua insert
--- paralel tidak sama-sama lolos.
-CREATE OR REPLACE FUNCTION cart_lines_max_lines() RETURNS trigger
+-- 9a. Baris cart (09 §2.2): cart CONVERTED tidak dapat diubah, maks. 50 baris.
+-- Baris cart dikunci FOR UPDATE supaya dua insert paralel tidak sama-sama lolos.
+-- Asumsi: transaksi READ COMMITTED (default; domain tidak menaikkan isolasi). Di
+-- REPEATABLE READ hitungan memakai snapshot lama dan dapat melewati 50.
+-- Upsert pada SKU yang sudah ada tidak menambah baris, jadi tidak dihitung.
+-- Hapus cart (job pembersihan) men-cascade baris; saat itu cart induk sudah tidak
+-- terlihat, jadi DELETE baris tetap lolos.
+CREATE OR REPLACE FUNCTION cart_lines_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  r cart_lines;
+  cart_status text;
   n integer;
 BEGIN
-  PERFORM 1 FROM carts
-   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.cart_id
+  IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
+  SELECT status INTO cart_status FROM carts
+   WHERE tenant_id = r.tenant_id AND company_id = r.company_id AND id = r.cart_id
    FOR UPDATE;
-  SELECT count(*) INTO n FROM cart_lines
-   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND cart_id = NEW.cart_id;
-  IF n >= 50 THEN
-    RAISE EXCEPTION 'cart_lines: maksimal 50 baris per cart'
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_lines_max_lines';
+  IF FOUND AND cart_status <> 'ACTIVE' THEN
+    RAISE EXCEPTION 'cart_lines: cart % tidak dapat diubah', cart_status
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_lines_cart_active';
   END IF;
-  RETURN NEW;
+  IF TG_OP = 'INSERT' THEN
+    SELECT count(*) INTO n FROM cart_lines
+     WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND cart_id = NEW.cart_id
+       AND sku_id <> NEW.sku_id;
+    IF n >= 50 THEN
+      RAISE EXCEPTION 'cart_lines: maksimal 50 baris per cart'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_lines_max_lines';
+    END IF;
+  END IF;
+  RETURN r;
 END;
 $$;
 
 DROP TRIGGER IF EXISTS cart_lines_max_lines ON cart_lines;
-CREATE TRIGGER cart_lines_max_lines
-  BEFORE INSERT ON cart_lines
-  FOR EACH ROW EXECUTE FUNCTION cart_lines_max_lines();
+DROP TRIGGER IF EXISTS cart_lines_guard ON cart_lines;
+CREATE TRIGGER cart_lines_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON cart_lines
+  FOR EACH ROW EXECUTE FUNCTION cart_lines_guard();
+DROP FUNCTION IF EXISTS cart_lines_max_lines();
 
 -- 9b. Cart dan baris tidak berpindah cart/storefront/company.
 CREATE OR REPLACE FUNCTION carts_identity_immutable() RETURNS trigger
@@ -497,13 +526,18 @@ CREATE TRIGGER customer_accounts_identity_immutable
 -- Transisi status ditegakkan domain (S5); trigger ini menjaga snapshot dan angka.
 CREATE OR REPLACE FUNCTION orders_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  mutable text[] := ARRAY['status', 'updated_at', 'access_token_hash'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'orders: DELETE ditolak'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'orders_immutable';
   END IF;
-  IF (to_jsonb(NEW) - ARRAY['status', 'updated_at', 'access_token_hash'])
-     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['status', 'updated_at', 'access_token_hash']) THEN
+  -- DRAFT (order manual, setelah S5) mendapat nomor dan waktu saat ditempatkan.
+  IF OLD.status = 'DRAFT' THEN
+    mutable := mutable || ARRAY['order_number', 'placed_at', 'payment_deadline_at'];
+  END IF;
+  IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
     RAISE EXCEPTION 'orders: hanya status dan token akses yang dapat diubah'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'orders_immutable';
   END IF;
@@ -525,7 +559,32 @@ CREATE TRIGGER orders_immutable
   BEFORE UPDATE OR DELETE ON orders
   FOR EACH ROW EXECUTE FUNCTION orders_immutable();
 
--- 9e. order_lines immutable (09 §2.5); kolom pembatalan ditambahkan S5.
+-- 9e. order_lines immutable (09 §2.5). Daftar kolom yang boleh berubah kosong di
+-- S4a; S5 menambahkan kolom pembatalan ke daftar ini (CREATE OR REPLACE), tanpa
+-- melonggarkan daftar append-only schema-lint.
+CREATE OR REPLACE FUNCTION order_lines_immutable() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  mutable text[] := ARRAY[]::text[];
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'order_lines: DELETE ditolak'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
+    RAISE EXCEPTION 'order_lines: baris order tidak dapat diubah'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS order_lines_append_only ON order_lines;
+DROP TRIGGER IF EXISTS order_lines_immutable ON order_lines;
+CREATE TRIGGER order_lines_immutable
+  BEFORE UPDATE OR DELETE ON order_lines
+  FOR EACH ROW EXECUTE FUNCTION order_lines_immutable();
+
 -- 9f. order_status_history append-only (09 §2.6, AT-CHK-09).
 CREATE OR REPLACE FUNCTION order_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -539,7 +598,7 @@ DO $$
 DECLARE
   t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['order_lines', 'order_status_history'] LOOP
+  FOREACH t IN ARRAY ARRAY['order_status_history'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', t || '_append_only', t);
     EXECUTE format(
       'CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION order_append_only()',
@@ -560,8 +619,10 @@ BEGIN
   IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.company_id <> OLD.company_id
      OR NEW.order_id <> OLD.order_id OR NEW.method <> OLD.method
      OR NEW.amount_due <> OLD.amount_due OR NEW.unique_code_mode <> OLD.unique_code_mode
-     OR NEW.unique_code IS DISTINCT FROM OLD.unique_code OR NEW.created_at <> OLD.created_at THEN
-    RAISE EXCEPTION 'payments: hanya status, batas waktu, dan tanda penerimaan yang dapat diubah'
+     OR NEW.unique_code IS DISTINCT FROM OLD.unique_code OR NEW.created_at <> OLD.created_at
+     -- Sama dengan orders.payment_deadline_at (immutable); keduanya dibuka bersama bila S5 perlu.
+     OR NEW.deadline_at <> OLD.deadline_at THEN
+    RAISE EXCEPTION 'payments: hanya status dan tanda penerimaan yang dapat diubah'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
   END IF;
   RETURN NEW;
@@ -594,10 +655,12 @@ BEGIN
       IF t IN ('carts', 'cart_lines') THEN
         -- qty 0 menghapus baris; job pembersihan menghapus cart kedaluwarsa (09 §2.2).
         EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO app_rw', t);
-      ELSIF t IN ('order_lines', 'order_status_history') THEN
-        EXECUTE format('GRANT SELECT, INSERT ON TABLE public.%I TO app_rw', t);
-      ELSE
+      ELSIF t = 'shipping_methods' THEN
         EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE public.%I TO app_rw', t);
+      ELSE
+        -- S4a hanya INSERT; UPDATE (status order/payment, pencabutan token, profil
+        -- customer) diberikan di migration S5/S2b yang membutuhkannya.
+        EXECUTE format('GRANT SELECT, INSERT ON TABLE public.%I TO app_rw', t);
       END IF;
     END IF;
   END LOOP;
