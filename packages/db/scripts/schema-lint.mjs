@@ -264,6 +264,9 @@ const SECDEF_ALLOWLIST = new Map([
   ['resolve_storefront_by_host(text)', { appRw: true }],
   ['auth_find_session(text)', { appRw: true }],
   ['auth_resolve_staff_memberships(uuid)', { appRw: false }],
+  // 0015 — disetujui pemilik produk 2026-12-22 (DEC-R1A-17, DEC-R1A-18, PR #132).
+  ['resolve_storefront_by_host_v2(text)', { appRw: true }],
+  ['outbox_pending_tenants(integer)', { appRw: true }],
 ]);
 const SECDEF_SEARCH_PATH = 'search_path=pg_catalog, public, pg_temp';
 
