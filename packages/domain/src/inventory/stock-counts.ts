@@ -23,7 +23,7 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
-import { countActivePermissionHolders } from '../rbac/enforce.js';
+import { countOtherWarehouseHolders } from '../rbac/enforce.js';
 import { normalizeDecimal, parseScaled } from './decimal.js';
 import { postInventory } from './posting.js';
 import { warehouseSet } from './read.js';
@@ -200,7 +200,7 @@ const headerOf = (r: HeaderRow) => ({
 async function linesOf(tx: PoolClient, scope: CompanyScope, id: string): Promise<LineRow[]> {
   const { rows } = await tx.query<LineRow>(
     `SELECT ${LINE_COLUMNS} FROM stock_count_lines
-      WHERE stock_count_id = $1 AND company_id = $2 ORDER BY created_at, id`,
+      WHERE stock_count_id = $1 AND company_id = $2 ORDER BY created_at, sku_id, location_id`,
     [id, scope.companyId],
   );
   return rows;
@@ -262,30 +262,41 @@ async function reread(
   return loadCount(tx, call, scope, rows[0] as HeaderRow);
 }
 
+/** Otorisasi sebelum klaim idempotency (review #121 P1); salah satu permission cukup. */
+function authorizeCount(call: DomainCall, raw: unknown, permissions: readonly string[]) {
+  return async (tx: PoolClient, scope: CompanyScope): Promise<void> => {
+    const sets: Awaited<ReturnType<typeof warehouseSet>>[] = [];
+    for (const p of permissions) sets.push(await warehouseSet(tx, call.ctx, scope, p));
+    if (sets.every((x) => x === undefined)) {
+      throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
+    }
+    if (typeof raw !== 'string' || !isUuid(raw))
+      throw notFound(scope.correlationId, 'Stock opname');
+    const { rows } = await tx.query<{ warehouse_id: string }>(
+      `SELECT warehouse_id FROM stock_counts WHERE id = $1 AND company_id = $2`,
+      [raw.toLowerCase(), scope.companyId],
+    );
+    const w = rows[0]?.warehouse_id;
+    if (w === undefined) throw notFound(scope.correlationId, 'Stock opname');
+    if (!sets.some((x) => covers(x, w))) {
+      throw forbidden(scope.correlationId, 'Tidak berhak atas gudang ini');
+    }
+  };
+}
+
 async function lockCount(
   tx: PoolClient,
-  call: DomainCall,
   scope: CompanyScope,
   input: { stockCountId: unknown; expectedUpdatedAt: unknown },
-  permissions: readonly string[],
-): Promise<{ h: HeaderRow; permission: string }> {
-  const sets: { p: string; set: Awaited<ReturnType<typeof warehouseSet>> }[] = [];
-  for (const p of permissions) sets.push({ p, set: await warehouseSet(tx, call.ctx, scope, p) });
-  if (sets.every((s) => s.set === undefined)) {
-    throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
-  }
-  const raw = input.stockCountId;
-  if (typeof raw !== 'string' || !isUuid(raw)) throw notFound(scope.correlationId, 'Stock opname');
+): Promise<HeaderRow> {
   const { rows } = await tx.query<HeaderRow>(
     `SELECT ${HEADER_COLUMNS} FROM stock_counts WHERE id = $1 AND company_id = $2 FOR UPDATE`,
-    [raw.toLowerCase(), scope.companyId],
+    [String(input.stockCountId).toLowerCase(), scope.companyId],
   );
   const h = rows[0];
   if (h === undefined) throw notFound(scope.correlationId, 'Stock opname');
-  const held = sets.find((s) => covers(s.set, h.warehouse_id));
-  if (held === undefined) throw forbidden(scope.correlationId, 'Tidak berhak atas gudang ini');
   checkVersion(scope.correlationId, h.updated_at, String(input.expectedUpdatedAt));
-  return { h, permission: held.p };
+  return h;
 }
 
 const touch = async (
@@ -326,12 +337,14 @@ export function createStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
       authorize: async (tx, scope) => {
         if ((await warehouseSet(tx, call.ctx, scope, CREATE)) === undefined) {
           throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
         }
-        warehouseId = await requireDocumentWarehouse(tx, scope, input.warehouseId);
-        await requireWarehouseGrant(tx, call, scope, CREATE, warehouseId);
+        warehouseId = await requireDocumentWarehouse(tx, scope, input.warehouseId, (id) =>
+          requireWarehouseGrant(tx, call, scope, CREATE, id),
+        );
       },
     },
     async (tx, scope) => {
@@ -406,9 +419,11 @@ export function startStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [CREATE]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [CREATE]);
+      const h = await lockCount(tx, scope, input);
       if (h.status !== 'DRAFT') throw invalidState(scope.correlationId, 'Opname sudah dimulai');
       await touch(
         tx,
@@ -457,9 +472,11 @@ export function recordStockCounts(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [CREATE]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [CREATE]);
+      const h = await lockCount(tx, scope, input);
       if (h.status !== 'COUNTING') {
         throw invalidState(scope.correlationId, 'Hasil hitung hanya dapat diisi saat menghitung');
       }
@@ -502,9 +519,10 @@ export function recordStockCounts(
         }
         let cost: string | null | undefined;
         if (c?.fallbackUnitCost !== undefined) {
+          // Mengisi ATAU mengosongkan nilai pool baru sama-sama hak inventory.cost.set (P2).
+          wantsCost = true;
           if (c.fallbackUnitCost === null) cost = null;
           else {
-            wantsCost = true;
             cost = checkDecimal(
               errors,
               f('fallbackUnitCost'),
@@ -536,6 +554,10 @@ export function recordStockCounts(
           if (locs.byId.get(c.locationId)?.active !== true) {
             e2.add(`counts.${String(counts.indexOf(c))}.locationId`, 'Lokasi tidak aktif');
           }
+          // Opname parsial: barang temuan hanya untuk SKU dalam scope (review #121 P5).
+          if (h.scope_sku_ids !== null && !h.scope_sku_ids.includes(c.skuId)) {
+            e2.add(`counts.${String(counts.indexOf(c))}.skuId`, 'SKU di luar scope opname ini');
+          }
         }
         e2.throwIfAny(scope.correlationId);
         await requireTrackedSkus(
@@ -545,6 +567,25 @@ export function recordStockCounts(
           (id) => `counts.${String(counts.findIndex((c) => c.skuId === id))}.skuId`,
         );
       }
+      // Koreksi tanpa recount hanya oleh penghitung yang sama: penghitung lain wajib
+      // menghitung ulang, supaya maker-checker (DEC-R1A-10) tidak kehilangan jejak
+      // penghitung (review #121 N6).
+      const e3 = new FieldErrors();
+      counts.forEach((c, i) => {
+        const ex = existing.get(`${c.skuId}|${c.locationId}`);
+        if (
+          ex !== undefined &&
+          ex.counted_qty !== null &&
+          !c.recount &&
+          ex.counted_by !== scope.userId
+        ) {
+          e3.add(
+            `counts.${String(i)}.recount`,
+            'Dihitung pengguna lain; tandai sebagai hitung ulang',
+          );
+        }
+      });
+      e3.throwIfAny(scope.correlationId);
       // On-hand detail saat dihitung, di bawah FOR SHARE pool (urut gudang, SKU) — DEC-R1A-09.
       const needSystem = counts.filter((c) => {
         const ex = existing.get(`${c.skuId}|${c.locationId}`);
@@ -634,9 +675,11 @@ export function submitStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [SUBMIT]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [SUBMIT]);
+      const h = await lockCount(tx, scope, input);
       if (h.status !== 'COUNTING')
         throw invalidState(scope.correlationId, 'Opname belum/sudah tidak dihitung');
       const rows = await linesOf(tx, scope, h.id);
@@ -688,9 +731,11 @@ export function approveStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [APPROVE]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [APPROVE]);
+      const h = await lockCount(tx, scope, input);
       if (h.status !== 'SUBMITTED')
         throw invalidState(scope.correlationId, 'Hanya opname yang sudah diajukan');
       const rows = await linesOf(tx, scope, h.id);
@@ -700,9 +745,14 @@ export function approveStockCount(
       ]);
       let self = false;
       if (makers.has(scope.userId)) {
-        if (
-          (await countActivePermissionHolders(tx, scope.tenantId, scope.companyId, APPROVE)) > 1
-        ) {
+        const others = await countOtherWarehouseHolders(tx, {
+          tenantId: scope.tenantId,
+          companyId: scope.companyId,
+          actorId: scope.userId,
+          permission: APPROVE,
+          warehouseId: h.warehouse_id,
+        });
+        if (others > 0) {
           throw forbidden(
             scope.correlationId,
             'Opname harus disetujui selain pengaju dan penghitung',
@@ -736,9 +786,11 @@ export function postStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [POST]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [POST]);
+      const h = await lockCount(tx, scope, input);
       if (h.status !== 'APPROVED')
         throw invalidState(scope.correlationId, 'Hanya opname yang sudah disetujui');
       const rows = (await linesOf(tx, scope, h.id)).filter(
@@ -818,9 +870,11 @@ export function cancelStockCount(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeCount(call, input.stockCountId, [CREATE, APPROVE]),
     },
     async (tx, scope) => {
-      const { h } = await lockCount(tx, call, scope, input, [CREATE, APPROVE]);
+      const h = await lockCount(tx, scope, input);
       const need = h.status === 'DRAFT' || h.status === 'COUNTING' ? CREATE : APPROVE;
       if (h.status === 'POSTED' || h.status === 'CANCELLED') {
         throw invalidState(scope.correlationId, 'Opname sudah final');

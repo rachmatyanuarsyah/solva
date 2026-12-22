@@ -97,11 +97,15 @@ export async function requireWarehouseGrant(
   }
 }
 
-/** Gudang dokumen: ada (NOT_FOUND), fisik + aktif (VALIDATION_FAILED). */
+/**
+ * Gudang dokumen (kontrak 04 §6.2): ada (NOT_FOUND) → hak gudang (`grant`, FORBIDDEN) →
+ * fisik + aktif (VALIDATION_FAILED). Status gudang tidak terungkap ke yang tak berhak.
+ */
 export async function requireDocumentWarehouse(
   tx: PoolClient,
   scope: CompanyScope,
   raw: unknown,
+  grant: (warehouseId: string) => Promise<void>,
 ): Promise<string> {
   if (typeof raw !== 'string' || !isUuid(raw)) throw notFound(scope.correlationId, 'Gudang');
   const id = raw.toLowerCase();
@@ -111,6 +115,7 @@ export async function requireDocumentWarehouse(
   );
   const w = rows[0];
   if (w === undefined) throw notFound(scope.correlationId, 'Gudang');
+  await grant(id);
   if (w.warehouse_type !== 'PHYSICAL' || w.status !== 'ACTIVE') {
     const errors = new FieldErrors();
     errors.add('warehouseId', 'Gudang wajib fisik dan aktif');
@@ -299,6 +304,7 @@ export async function postingJournals(
   );
   const numbers = await journalNumbersOf(
     tx,
+    scope.companyId,
     rows.map((r) => r.journal_entry_id).filter((v): v is string => v !== null),
   );
   return rows.map((r) => ({

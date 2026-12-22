@@ -12,6 +12,8 @@
  *   AT-ADJ-05  fallbackUnitCost: tanpa inventory.cost.set → FORBIDDEN; delta negatif →
  *              VALIDATION_FAILED; submit baris masuk pool tanpa riwayat tanpa nilai →
  *              VALIDATION_FAILED; nilai dari fallback.
+ *   AT-ADJ-06  Tanpa pengesahan / tanpa akuntansi / mapping hilang → ditolak, tetap PENDING.
+ *   AT-ADJ-09  Nilai 0 → POSTED dengan link NO_GL_IMPACT tanpa jurnal.
  *   AT-ADJ-07  Approve paralel → satu POSTED, lainnya INVALID_STATE_TRANSITION/CONFLICT;
  *              replay key sama → hasil asal; expectedUpdatedAt basi → CONFLICT.
  *   AT-ADJ-08  Update hanya DRAFT + hanya pembuat; gudang IN_TRANSIT ditolak; company lain
@@ -153,7 +155,7 @@ async function member(co, grants, scopeType = 'COMPANY', warehouseId = null) {
   return userId;
 }
 
-async function companyFixture() {
+async function companyFixture({ approve = true, provision = true } = {}) {
   const companyId = randomUUID();
   const owner = randomUUID();
   const c = await admin.connect();
@@ -164,14 +166,22 @@ async function companyFixture() {
        VALUES ($1, $2, $3, $3, 'ACTIVE', $4)`,
       [companyId, tenantId, `PT DOC ${companyId.slice(0, 8)}`, owner],
     );
-    await c.query(`SELECT accounting_provision_company($1, $2, $3)`, [tenantId, companyId, owner]);
-    await c.query(
-      `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id, approval_kind,
-         approved_by, signer_title, build_ref, checklist_ref, created_by)
-       SELECT $1, $2, $3, v.id, 'INTERNAL', $4, 'Direktur', 'test', 'C.1 sintetis', $4
-         FROM posting_policy_versions v WHERE v.version_no = 1`,
-      [randomUUID(), tenantId, companyId, owner],
-    );
+    if (provision) {
+      await c.query(`SELECT accounting_provision_company($1, $2, $3)`, [
+        tenantId,
+        companyId,
+        owner,
+      ]);
+    }
+    if (approve) {
+      await c.query(
+        `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id, approval_kind,
+           approved_by, signer_title, build_ref, checklist_ref, created_by)
+         SELECT $1, $2, $3, v.id, 'INTERNAL', $4, 'Direktur', 'test', 'C.1 sintetis', $4
+           FROM posting_policy_versions v WHERE v.version_no = 1`,
+        [randomUUID(), tenantId, companyId, owner],
+      );
+    }
     const wh = await ensureCompanyWarehouses(c, { tenantId, companyId, createdBy: owner });
     const w2 = randomUUID();
     await c.query(
@@ -234,8 +244,8 @@ async function companyFixture() {
 }
 
 /** Company dengan pembuat, approver kedua, dan stok awal SKU 0 = 10 @ 100 di W1 MAIN. */
-async function setup({ stock = true } = {}) {
-  const co = await companyFixture();
+async function setup({ stock = true, approve = true, provision = true } = {}) {
+  const co = await companyFixture({ approve, provision });
   co.maker = await member(co, MANAGER);
   co.checker = await member(co, MANAGER);
   if (stock) {
@@ -361,6 +371,20 @@ describe('S3b adjustment', () => {
       [co.companyId, p.id],
     );
     assert.equal(rows[0].n, 1);
+    const { rows: ev } = await admin.query(
+      `SELECT payload FROM outbox_events WHERE company_id = $1 AND event_type = 'inventory.adjustment.posted'
+         AND aggregate_id = $2`,
+      [co.companyId, p.id],
+    );
+    const payload = ev[0].payload.payload ?? ev[0].payload;
+    assert.equal(payload.postingId, done.postingId);
+    assert.deepEqual(
+      payload.lines.map((l) => [l.skuId, Number(l.qtyDelta), Number(l.valueDelta)]).sort(),
+      [
+        [co.skus[0], -3, -300],
+        [co.skus[1], 4, 100],
+      ].sort(),
+    );
     // Tanpa inventory.cost.read: nilai disembunyikan.
     const plain = await getAdjustment(call(co, co.maker, ['inventory.read@COMPANY']), {
       adjustmentId: p.id,
@@ -410,6 +434,83 @@ describe('S3b adjustment', () => {
     });
     assert.equal(rej.status, 'REJECTED');
     assert.equal(rej.selfApproved, true);
+    // Approver lain ber-scope WAREHOUSE atas gudang dokumen → pembuat bukan satu-satunya.
+    await member(solo, ['inventory.adjustment.approve@WAREHOUSE'], 'WAREHOUSE', solo.w1);
+    const sp3 = await pending(solo, [{ skuId: solo.skus[0], quantityDelta: '-1' }]);
+    await rejectsCode(
+      approveAdjustment(call(solo, solo.maker, MANAGER), {
+        adjustmentId: sp3.id,
+        expectedUpdatedAt: sp3.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'FORBIDDEN',
+      'approver WAREHOUSE lain ada',
+    );
+  });
+
+  it('AT-ADJ-06: tanpa pengesahan / mapping hilang / tanpa akuntansi → ditolak, tetap PENDING', async () => {
+    const tryApprove = async (co, code, label) => {
+      const p = await pending(co, [
+        { skuId: co.skus[0], quantityDelta: '1', fallbackUnitCost: '10' },
+      ]);
+      await rejectsCode(
+        approveAdjustment(call(co, co.checker, MANAGER), {
+          adjustmentId: p.id,
+          expectedUpdatedAt: p.updatedAt,
+          idempotencyKey: key(),
+        }),
+        code,
+        label,
+      );
+      const after = await getAdjustment(call(co, co.maker, MANAGER), { adjustmentId: p.id });
+      assert.equal(after.status, 'PENDING_APPROVAL', label);
+      assert.equal(await count('inventory_postings', co.companyId), 0, label);
+    };
+    await tryApprove(
+      await setup({ stock: false, approve: false }),
+      'POLICY_APPROVAL_REQUIRED',
+      'tanpa pengesahan',
+    );
+    await tryApprove(
+      await setup({ stock: false, provision: false }),
+      'ACCOUNT_MAPPING_MISSING',
+      'tanpa akuntansi',
+    );
+    const co = await setup({ stock: false });
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      await c.query(
+        `DELETE FROM account_mappings WHERE company_id = $1 AND purpose = 'INVENTORY_ADJUSTMENT'`,
+        [co.companyId],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await tryApprove(co, 'ACCOUNT_MAPPING_MISSING', 'mapping hilang');
+  });
+
+  it('AT-ADJ-09: adjustment bernilai 0 → POSTED, link NO_GL_IMPACT tanpa jurnal', async () => {
+    const co = await setup({ stock: false });
+    const p = await pending(
+      co,
+      [{ skuId: co.skus[0], quantityDelta: '5', fallbackUnitCost: '0' }],
+      {
+        reason: 'FOUND',
+      },
+    );
+    const done = await approveAdjustment(call(co, co.checker, MANAGER), {
+      adjustmentId: p.id,
+      expectedUpdatedAt: p.updatedAt,
+      idempotencyKey: key(),
+    });
+    assert.equal(done.status, 'POSTED');
+    assert.deepEqual(done.journals, [
+      { postingPurpose: 'P-12', journalEntryId: null, journalNumber: null },
+    ]);
+    assert.equal(await count('journal_entries', co.companyId), 0);
   });
 
   it('AT-ADJ-03: requires_approval = false → submit langsung POSTED', async () => {
@@ -492,23 +593,31 @@ describe('S3b adjustment', () => {
     const co = await setup();
     const p = await pending(co, [{ skuId: co.skus[0], quantityDelta: '-1' }]);
     const args = { adjustmentId: p.id, expectedUpdatedAt: p.updatedAt };
-    const k = key();
-    const results = await Promise.allSettled([
-      approveAdjustment(call(co, co.checker, MANAGER), { ...args, idempotencyKey: k }),
-      approveAdjustment(call(co, co.checker, MANAGER), { ...args, idempotencyKey: key() }),
-    ]);
+    const keys = [key(), key()];
+    const results = await Promise.allSettled(
+      keys.map((k) =>
+        approveAdjustment(call(co, co.checker, MANAGER), { ...args, idempotencyKey: k }),
+      ),
+    );
     const ok = results.filter((r) => r.status === 'fulfilled');
     assert.equal(ok.length, 1, 'tepat satu approve berhasil');
     const err = results.find((r) => r.status === 'rejected').reason;
     assert.ok(['CONFLICT', 'INVALID_STATE_TRANSITION'].includes(err.code), err.code);
     assert.equal(await count('inventory_postings', co.companyId), 2);
-    if (results[0].status === 'fulfilled') {
-      const replay = await approveAdjustment(call(co, co.checker, MANAGER), {
+    const winner = results.findIndex((r) => r.status === 'fulfilled');
+    const replay = await approveAdjustment(call(co, co.checker, MANAGER), {
+      ...args,
+      idempotencyKey: keys[winner],
+    });
+    assert.equal(replay.updatedAt, results[winner].value.updatedAt, 'replay = hasil asal');
+    await rejectsCode(
+      approveAdjustment(call(co, co.checker, ['inventory.read@COMPANY']), {
         ...args,
-        idempotencyKey: k,
-      });
-      assert.equal(replay.updatedAt, results[0].value.updatedAt, 'replay = hasil asal');
-    }
+        idempotencyKey: keys[winner],
+      }),
+      'FORBIDDEN',
+      'replay tanpa izin',
+    );
     await rejectsCode(
       submitAdjustment(call(co, co.maker, MANAGER), {
         adjustmentId: p.id,
@@ -670,6 +779,12 @@ describe('S3b stock opname', () => {
     assert.equal(done.status, 'POSTED');
     assert.equal(done.postingId, null);
     assert.equal(await count('inventory_postings', co.companyId), before);
+    const part = await startCount(co, co.maker, MANAGER, { skuIds: [co.skus[0]] });
+    await rejectsCode(
+      record(co, co.maker, part, [{ skuId: co.skus[1], locationId: co.w1Main, countedQty: '1' }]),
+      'VALIDATION_FAILED',
+      'SKU di luar scope',
+    );
   });
 
   it('AT-CNT-03: lebih dan kurang → dua jurnal; replay post', async () => {
@@ -681,9 +796,15 @@ describe('S3b stock opname', () => {
     ]);
     const sub = await step(submitStockCount, co, co.maker, counted);
     const app = await step(approveStockCount, co, co.checker, sub);
-    const k = key();
-    const args = { stockCountId: app.id, expectedUpdatedAt: app.updatedAt, idempotencyKey: k };
-    const done = await postStockCount(C(co, co.checker), args);
+    const base = { stockCountId: app.id, expectedUpdatedAt: app.updatedAt };
+    const keys = [key(), key()];
+    const results = await Promise.allSettled(
+      keys.map((k) => postStockCount(C(co, co.checker), { ...base, idempotencyKey: k })),
+    );
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, 'satu post berhasil');
+    const winner = results.findIndex((r) => r.status === 'fulfilled');
+    const args = { ...base, idempotencyKey: keys[winner] };
+    const done = results[winner].value;
     assert.deepEqual(
       done.journals.map((j) => j.postingPurpose),
       ['P-12', 'P-13'],
@@ -753,7 +874,7 @@ describe('S3b stock opname', () => {
 
   it('AT-CNT-06: maker-checker penghitung, recount, cancel, baris temuan', async () => {
     const co = await setup();
-    const counter = await member(co, CREATOR);
+    const counter = await member(co, [...CREATOR, 'inventory.stockCount.approve@COMPANY']);
     const sc = await startCount(co);
     let cur = await record(
       co,
@@ -794,15 +915,43 @@ describe('S3b stock opname', () => {
       'VALIDATION_FAILED',
       'temuan tanpa fallback',
     );
+    await rejectsCode(
+      record(co, co.maker, cur, [
+        { skuId: co.skus[2], locationId: co.w1Main, countedQty: '3', fallbackUnitCost: '40' },
+      ]),
+      'VALIDATION_FAILED',
+      'koreksi hitungan orang lain',
+    );
+    await rejectsCode(
+      record(
+        co,
+        counter,
+        cur,
+        [{ skuId: co.skus[2], locationId: co.w1Main, countedQty: '3', fallbackUnitCost: null }],
+        CREATOR,
+      ),
+      'FORBIDDEN',
+      'kosongkan fallback tanpa cost.set',
+    );
     cur = await record(co, co.maker, cur, [
-      { skuId: co.skus[2], locationId: co.w1Main, countedQty: '3', fallbackUnitCost: '40' },
+      {
+        skuId: co.skus[2],
+        locationId: co.w1Main,
+        countedQty: '3',
+        recount: true,
+        fallbackUnitCost: '40',
+      },
     ]);
     // co.maker kini penghitung juga → tidak boleh approve; co.checker boleh.
     const sub = await step(submitStockCount, co, co.maker, cur);
+    await rejectsCode(step(approveStockCount, co, co.maker, sub), 'FORBIDDEN', 'pengaju approve');
     await rejectsCode(
-      step(approveStockCount, co, co.maker, sub),
+      step(approveStockCount, co, counter, sub, [
+        ...CREATOR,
+        'inventory.stockCount.approve@COMPANY',
+      ]),
       'FORBIDDEN',
-      'penghitung approve',
+      'penghitung (bukan pengaju) approve',
     );
     const app = await step(approveStockCount, co, co.checker, sub);
     await rejectsCode(

@@ -22,7 +22,7 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
-import { countActivePermissionHolders } from '../rbac/enforce.js';
+import { countOtherWarehouseHolders } from '../rbac/enforce.js';
 import { postInventory } from './posting.js';
 import { adjustmentRequiresApproval } from './adjustment-approval.js';
 import { warehouseSet } from './read.js';
@@ -220,28 +220,42 @@ async function loadAdjustment(
   };
 }
 
-/** Kunci dokumen (kontrak 04 §5.7 langkah 1), cek versi, cek hak gudang. */
+/**
+ * Otorisasi sebelum klaim idempotency (review #121 P1): tanpa permission → FORBIDDEN
+ * (sebelum keberadaan dokumen terungkap), dokumen tidak ada → NOT_FOUND, gudang di luar
+ * himpunan → FORBIDDEN. Gudang dokumen tidak pernah berubah (trigger 0013), jadi hasil
+ * ini tetap berlaku setelah dokumen dikunci.
+ */
+function authorizeAdjustment(call: DomainCall, raw: unknown, permission: string) {
+  return async (tx: PoolClient, scope: CompanyScope): Promise<void> => {
+    const set = await warehouseSet(tx, call.ctx, scope, permission);
+    if (set === undefined) {
+      throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
+    }
+    if (typeof raw !== 'string' || !isUuid(raw)) throw notFound(scope.correlationId, 'Adjustment');
+    const { rows } = await tx.query<{ warehouse_id: string }>(
+      `SELECT warehouse_id FROM inventory_adjustments WHERE id = $1 AND company_id = $2`,
+      [raw.toLowerCase(), scope.companyId],
+    );
+    const w = rows[0]?.warehouse_id;
+    if (w === undefined) throw notFound(scope.correlationId, 'Adjustment');
+    if (!covers(set, w)) throw forbidden(scope.correlationId, 'Tidak berhak atas gudang ini');
+  };
+}
+
+/** Kunci dokumen (kontrak 04 §5.7 langkah 1) lalu cek versi; otorisasi sudah di `authorize`. */
 async function lockAdjustment(
   tx: PoolClient,
-  call: DomainCall,
   scope: CompanyScope,
   input: { adjustmentId: unknown; expectedUpdatedAt: unknown },
-  permission: string,
 ): Promise<HeaderRow> {
-  // Tanpa permission sama sekali → FORBIDDEN sebelum keberadaan dokumen terungkap.
-  if ((await warehouseSet(tx, call.ctx, scope, permission)) === undefined) {
-    throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
-  }
-  const raw = input.adjustmentId;
-  if (typeof raw !== 'string' || !isUuid(raw)) throw notFound(scope.correlationId, 'Adjustment');
   const { rows } = await tx.query<HeaderRow>(
     `SELECT ${HEADER_COLUMNS} FROM inventory_adjustments
       WHERE id = $1 AND company_id = $2 FOR UPDATE`,
-    [raw.toLowerCase(), scope.companyId],
+    [String(input.adjustmentId).toLowerCase(), scope.companyId],
   );
   const h = rows[0];
   if (h === undefined) throw notFound(scope.correlationId, 'Adjustment');
-  await requireWarehouseGrant(tx, call, scope, permission, h.warehouse_id);
   checkVersion(scope.correlationId, h.updated_at, String(input.expectedUpdatedAt));
   return h;
 }
@@ -313,11 +327,13 @@ async function normalizeLines(
   errors.throwIfAny(scope.correlationId);
   // 3.1.14.2: hanya pemegang inventory.cost.set yang dapat memasukkan nilai pool baru.
   if (wantsCost) await requireWarehouseGrant(tx, call, scope, COST_SET, warehouseId);
+  const rawLines = raw as { skuId?: unknown }[];
   await requireTrackedSkus(
     tx,
     scope,
     lines.map((x) => x.skuId),
-    (id) => `lines.${String(lines.findIndex((x) => x.skuId === id))}.skuId`,
+    (id) =>
+      `lines.${String(rawLines.findIndex((x) => String(x?.skuId ?? '').toLowerCase() === id))}.skuId`,
   );
   return lines;
 }
@@ -398,12 +414,14 @@ export function createAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
       authorize: async (tx, scope) => {
         if ((await warehouseSet(tx, call.ctx, scope, CREATE)) === undefined) {
           throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
         }
-        warehouseId = await requireDocumentWarehouse(tx, scope, input.warehouseId);
-        await requireWarehouseGrant(tx, call, scope, CREATE, warehouseId);
+        warehouseId = await requireDocumentWarehouse(tx, scope, input.warehouseId, (id) =>
+          requireWarehouseGrant(tx, call, scope, CREATE, id),
+        );
       },
     },
     async (tx, scope) => {
@@ -461,9 +479,11 @@ export function updateAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeAdjustment(call, input.adjustmentId, CREATE),
     },
     async (tx, scope) => {
-      const h = await lockAdjustment(tx, call, scope, input, CREATE);
+      const h = await lockAdjustment(tx, scope, input);
       if (h.status !== 'DRAFT')
         throw invalidState(scope.correlationId, 'Hanya draf yang dapat diubah');
       if (h.created_by !== scope.userId) {
@@ -521,9 +541,11 @@ export function cancelAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeAdjustment(call, input.adjustmentId, CREATE),
     },
     async (tx, scope) => {
-      const h = await lockAdjustment(tx, call, scope, input, CREATE);
+      const h = await lockAdjustment(tx, scope, input);
       if (h.status !== 'DRAFT')
         throw invalidState(scope.correlationId, 'Hanya draf yang dapat dibatalkan');
       if (h.created_by !== scope.userId) {
@@ -581,7 +603,7 @@ async function postAdjustment(
     payloadLines: result.lines.map((l) => ({
       skuId: l.skuId,
       locationId: l.locationId,
-      quantityDelta: l.quantityDelta,
+      qtyDelta: l.quantityDelta,
       valueDelta: l.valueDelta,
     })),
   };
@@ -636,9 +658,11 @@ export function submitAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeAdjustment(call, input.adjustmentId, CREATE),
     },
     async (tx, scope) => {
-      const h = await lockAdjustment(tx, call, scope, input, CREATE);
+      const h = await lockAdjustment(tx, scope, input);
       if (h.status !== 'DRAFT')
         throw invalidState(scope.correlationId, 'Hanya draf yang dapat diajukan');
       await requireFallbackCosts(tx, scope, h);
@@ -686,9 +710,14 @@ function postedEvent(h: HeaderRow, posted: { postingId: string; payloadLines: un
 /** Maker-checker 3.1.2.4: `true` bila keputusan oleh pembuat yang satu-satunya pemegang. */
 async function makerChecker(tx: PoolClient, scope: CompanyScope, h: HeaderRow): Promise<boolean> {
   if (h.created_by !== scope.userId) return false;
-  if ((await countActivePermissionHolders(tx, scope.tenantId, scope.companyId, APPROVE)) > 1) {
-    throw forbidden(scope.correlationId, 'Adjustment harus diputuskan pengguna lain');
-  }
+  const others = await countOtherWarehouseHolders(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    actorId: scope.userId,
+    permission: APPROVE,
+    warehouseId: h.warehouse_id,
+  });
+  if (others > 0) throw forbidden(scope.correlationId, 'Adjustment harus diputuskan pengguna lain');
   return true;
 }
 
@@ -706,9 +735,11 @@ export function approveAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeAdjustment(call, input.adjustmentId, APPROVE),
     },
     async (tx, scope) => {
-      const h = await lockAdjustment(tx, call, scope, input, APPROVE);
+      const h = await lockAdjustment(tx, scope, input);
       if (h.status !== 'PENDING_APPROVAL') {
         throw invalidState(scope.correlationId, 'Hanya adjustment yang menunggu persetujuan');
       }
@@ -743,9 +774,11 @@ export function rejectAdjustment(
       idempotencyKey,
       payload,
       mapError: mapDocumentError,
+      concurrency: 'inventory',
+      authorize: authorizeAdjustment(call, input.adjustmentId, APPROVE),
     },
     async (tx, scope) => {
-      const h = await lockAdjustment(tx, call, scope, input, APPROVE);
+      const h = await lockAdjustment(tx, scope, input);
       if (h.status !== 'PENDING_APPROVAL') {
         throw invalidState(scope.correlationId, 'Hanya adjustment yang menunggu persetujuan');
       }
