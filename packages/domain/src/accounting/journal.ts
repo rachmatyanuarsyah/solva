@@ -243,7 +243,7 @@ async function lockPeriod(tx: PoolClient, scope: JournalScope, periodId: string)
   return p.fiscal_year;
 }
 
-async function nextJournalNumber(
+export async function nextJournalNumber(
   tx: PoolClient,
   scope: JournalScope,
   fiscalYear: number,
