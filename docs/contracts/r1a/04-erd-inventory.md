@@ -2,7 +2,7 @@
 
 > Bagian dari [R1a Technical Contract Pack](README.md) · Kontrak R1a-05 · Status: DRAFT
 > Sumber: requirements [3.1.12](../../requirements/12-inventory.md), [3.1.14](../../requirements/14-costing.md) (WAC, presisi, periode), [3.1.15](../../requirements/15-akuntansi.md) (P-12/P-13, invariant jurnal), [3.1.10.2](../../requirements/10-fulfillment-pengiriman.md) (alokasi gudang), [3.1.1.5](../../requirements/01-platform-tenancy.md) (provisioning), [3.1.2.4](../../requirements/02-identity-akses.md) (maker-checker); data-model 9.3, 9.6; ADR-008/009/010/011/017; kontrak R0 `01` (role_assignments), `04` (event), `05` (matriks, P-05); roadmap 17.4 (AT-INV).
-> Materialisasi: S3a migration `0009_inventory_core.sql`, `0010_inventory_reversal_unique.sql`, dan `0011_inventory_warehouse_manage.sql`; S3b migration (setelah S6) untuk adjustment, stock opname, dan FK periode.
+> Materialisasi: S3a migration `0009_inventory_core.sql`, `0010_inventory_reversal_unique.sql`, dan `0011_inventory_warehouse_manage.sql`; S3b migration `0013_inventory_documents.sql` (§8) untuk adjustment, stock opname, dan FK periode/jurnal.
 
 ## 0. Pembagian slice (DEC-R1A-03, diputuskan pemilik produk 2026-12-18)
 
@@ -133,11 +133,26 @@ Kolom mengikuti 9.6, dengan perubahan berikut:
 
 Kolom 3.1.12.5 butir 2: `id`, `tenant_id`, `company_id`, `warehouse_id`, `sku_id`, `source_type` (`ORDER_LINE`; nilai R3/R5 ada di `CHECK`), `source_id`, `quantity`, `quantity_consumed`, `quantity_released`, `quantity_remaining` (generated), `status`, `expires_at` NULL, `created_by`, `created_at`, `updated_at`.
 
-### 4.5 Adjustment (S3b)
+### 4.5 Adjustment (S3b, dirinci 2026-12-22)
 
-`inventory_adjustments`: `id`, nomor dokumen (sequence `INV_ADJ`), `warehouse_id`, `reason` (`COUNT_DIFFERENCE`, `DAMAGE`, `EXPIRED`, `FOUND`, `OTHER`), `note` (wajib untuk `OTHER`), `status` (`DRAFT`, `PENDING_APPROVAL`, `POSTED`, `REJECTED`, `CANCELLED`), `created_by`, `submitted_at`, `approved_by` NULL, `approved_at` NULL, `self_approved`, `inventory_posting_id` NULL, `updated_at`.
+`inventory_adjustments`:
 
-`inventory_adjustment_lines`: `adjustment_id`, `sku_id`, `location_id`, `quantity_delta` (≠ 0), `unit_cost` NULL (hanya untuk masuk ke pool dengan `last_cost_ledger_id IS NULL`, permission `inventory.cost.set`).
+| Kolom | Aturan |
+|---|---|
+| `id`, `tenant_id`, `company_id` | PK + `UNIQUE (tenant_id, company_id, id)` (L-7) |
+| `adjustment_number` | `ADJ-{YYYY}-{6 digit}` dari `document_sequences` (`doc_type = 'INV_ADJ'`, `period_key` = tahun kalender `document_date`), dialokasikan saat `create`; boleh berlubang (ADR-0035). Unik per company |
+| `warehouse_id` | FK komposit ke `warehouses`; wajib `PHYSICAL` (trigger `inventory_adjustment_warehouse`) |
+| `reason` | `COUNT_DIFFERENCE`, `DAMAGE`, `EXPIRED`, `FOUND`, `OTHER` (3.1.12.1) |
+| `note` | Wajib bila `reason = 'OTHER'` (`CHECK`), ≤ 500 karakter |
+| `document_date` | Tanggal dokumen (zona waktu company), default hari ini; tidak boleh di masa depan (DEF-R1A-41) |
+| `status` | `DRAFT`, `PENDING_APPROVAL`, `POSTED`, `REJECTED`, `CANCELLED` |
+| `submitted_by`, `submitted_at` | Diisi saat `submit` |
+| `decided_by`, `decided_at`, `decision_reason` | Diisi saat `approve`/`reject` (`reject` wajib alasan); `cancel` mengisi `decision_reason` |
+| `self_approved` | `true` hanya bila approver = pembuat dan ia satu-satunya pemegang aktif `inventory.adjustment.approve` di company (3.1.2.4); ditulis bersama audit `SELF_APPROVED` |
+| `inventory_posting_id` | FK komposit; wajib `NOT NULL` tepat bila `status = 'POSTED'` (`CHECK`) |
+| `created_by`, `created_at`, `updated_at` | L-10; `updated_at` untuk optimistic concurrency (`expectedUpdatedAt`) |
+
+`inventory_adjustment_lines`: `id`, `tenant_id`, `company_id`, `adjustment_id` (FK komposit, `ON DELETE CASCADE` hanya selama `DRAFT`, dijaga trigger), `sku_id`, `location_id` (FK komposit; wajib lokasi milik `warehouse_id` header, trigger), `quantity_delta` (`NUMERIC(20,6)`, ≠ 0), `fallback_unit_cost` NULL (`NUMERIC(24,8)`, ≥ 0, hanya untuk `quantity_delta > 0`), `note` NULL, `created_by`, `created_at`. `UNIQUE (adjustment_id, sku_id, location_id)`. Baris hanya dapat ditambah/diubah/dihapus selama header `DRAFT` (trigger `inventory_adjustment_lines_draft_only`).
 
 ```text
 DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ POSTED
@@ -145,18 +160,38 @@ DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ POSTED
   └─cancel─▶ CANCELLED
 ```
 
-Bila `inventory.adjustment_requires_approval = false`, `submit` langsung memposting (`DRAFT → POSTED`). Approver ≠ pembuat, kecuali company hanya punya satu pemegang `inventory.adjustment.approve` (3.1.2.4; `self_approved = true` + audit `SELF_APPROVED`).
+- `submit` mensyaratkan ≥ 1 baris. Bila `inventory.adjustment_requires_approval = false` (parameter company), `submit` langsung memposting (`DRAFT → POSTED`, `decided_by` = pengaju, `self_approved = false`).
+- `approve`: approver ≠ pembuat, kecuali company hanya punya satu pemegang aktif `inventory.adjustment.approve` (`self_approved = true`). Hitungan pemegang sama dengan S6a (`countActivePermissionHolders`).
+- Posting terjadi di transaksi `approve` (atau `submit` tanpa approval): satu `postInventory` `postingType = 'ADJUSTMENT'`, `sourceType = 'INVENTORY_ADJUSTMENT'`, `sourceId = adjustment.id`, `idempotencyKey = 'INV_ADJ:' || id`, `documentDate = document_date`, satu baris per baris dokumen (`ADJUSTMENT_IN` untuk delta positif, `ADJUSTMENT_OUT` untuk negatif, `quantity = |delta|`, `fallbackUnitCost` diteruskan). Gagal posting (stok kurang, periode, mapping, pengesahan) → seluruh transaksi batal, dokumen tetap `PENDING_APPROVAL`.
+- `fallback_unit_cost` hanya boleh diisi pemegang `inventory.cost.set` (dicek saat `create`/`update`; nilai milik dokumen tidak berubah setelah `DRAFT`). Dipakai mesin hanya bila pool belum punya average cost saat posting (§5.1, DEF-R1A-42).
+- Tidak ada reversal adjustment di R1a; koreksi = adjustment baru (3.1.12.3 butir 2).
 
-### 4.6 Stock opname (S3b)
+### 4.6 Stock opname (S3b, dirinci 2026-12-22)
 
-`stock_counts`: nomor dokumen (`INV_CNT`), `warehouse_id` (wajib `PHYSICAL`), `status` (`DRAFT`, `COUNTING`, `SUBMITTED`, `APPROVED`, `POSTED`, `CANCELLED`), `counting_started_at`, `submitted_by`, `approved_by`, `posted_by`, `inventory_posting_id`, `document_date`, `updated_at`.
+`stock_counts`:
 
-`stock_count_lines`: `sku_id`, `location_id`, `snapshot_qty` (on-hand detail saat `COUNTING` dimulai), `snapshot_last_movement_id`, `counted_qty` NULL.
+| Kolom | Aturan |
+|---|---|
+| `id`, `tenant_id`, `company_id` | Seperti adjustment |
+| `count_number` | `CNT-{YYYY}-{6 digit}` (`doc_type = 'INV_CNT'`) |
+| `warehouse_id` | Wajib `PHYSICAL` |
+| `document_date` | Tanggal hitung, tidak di masa depan |
+| `scope_sku_ids` | `uuid[]` NULL = semua SKU bersaldo di gudang; selain itu daftar SKU yang dihitung (≤ 500) |
+| `note` | NULL, ≤ 500 |
+| `status` | `DRAFT`, `COUNTING`, `SUBMITTED`, `APPROVED`, `POSTED`, `CANCELLED` |
+| `counting_started_by/_at`, `submitted_by/_at`, `approved_by/_at`, `posted_by/_at`, `cancelled_by/_at`, `cancel_reason` | Diisi per transisi |
+| `inventory_posting_id` | NULL; terisi saat `POSTED` dan selisih ≠ 0. Opname tanpa selisih → `POSTED` tanpa posting (tidak ada movement nol) |
+| `created_by`, `created_at`, `updated_at` | L-10 |
 
-- `DRAFT → COUNTING`: snapshot per SKU/lokasi diambil di bawah lock pool.
+`stock_count_lines`: `id`, `tenant_id`, `company_id`, `stock_count_id`, `sku_id`, `location_id` (milik gudang header), `snapshot_qty` (`NUMERIC(20,6)`, on-hand detail saat baris dibuat), `counted_qty` NULL (≥ 0), `fallback_unit_cost` NULL, `variance_qty` NULL (diisi saat `POSTED`), `counted_by`, `counted_at`, `created_by`, `created_at`. `UNIQUE (stock_count_id, sku_id, location_id)`.
+
+- `DRAFT → COUNTING` (`start`): satu baris per `(sku, location)` di `inventory_balance_details` gudang itu dengan on-hand ≠ 0 (difilter `scope_sku_ids` bila ada), dibaca di bawah `FOR SHARE` baris `inventory_balances` pool terkait (urut `(warehouse_id, sku_id)`). SKU dalam scope yang tidak bersaldo tidak dibuatkan baris.
+- `recordCounts` (hanya `COUNTING`): mengisi `counted_qty` baris yang ada, atau menambah baris baru `(sku, location)` yang ditemukan fisik (SKU `track_inventory`, lokasi `ACTIVE` gudang itu) dengan `snapshot_qty` = on-hand detail saat itu.
 - `COUNTING → SUBMITTED`: semua baris wajib punya `counted_qty`.
-- `SUBMITTED → APPROVED → POSTED`: selisih = `counted_qty − (snapshot_qty + SUM(movement lokasi itu sesudah snapshot))`; selisih ≠ 0 diposting sebagai `ADJUSTMENT_IN`/`ADJUSTMENT_OUT` alasan `COUNT_DIFFERENCE` dalam satu posting `STOCK_COUNT` (satu baris movement per SKU/lokasi, unique key DEF-R1A-16).
-- `CANCELLED` dari `DRAFT`, `COUNTING`, atau `SUBMITTED`. Posting ke periode `CLOSING` mulai R1b.
+- `SUBMITTED → APPROVED → POSTED`. Selisih dihitung saat `post`, di bawah lock pool mesin: `variance = counted_qty − on_hand_detail_sekarang`. Karena quantity hanya berubah lewat movement (3.1.12.3 butir 1), `on_hand_detail_sekarang = snapshot_qty + SUM(movement lokasi itu sesudah snapshot)`, persis rumus 3.1.12.1 (DEF-R1A-43). Selisih ≠ 0 → satu posting `STOCK_COUNT` (`sourceType = 'STOCK_COUNT'`, `idempotencyKey = 'INV_CNT:' || id`), satu baris `ADJUSTMENT_IN`/`ADJUSTMENT_OUT` per `(sku, location)`; selisih dihitung oleh service lalu dicek ulang di bawah lock (lihat §5.1 `expectedOnHand`).
+- Selisih keluar tunduk pada aturan stok mesin (§5.3 langkah 7): bila kekurangan fisik melebihi `quantity_available` karena stok sudah direservasi, `post` gagal `INSUFFICIENT_STOCK` dan reservasi harus dilepas/dipenuhi lebih dulu (invariant `reserved ≤ on_hand`, 3.1.12.5).
+- `CANCELLED` dari `DRAFT`, `COUNTING`, atau `SUBMITTED` (wajib alasan). Posting ke periode `CLOSING` mulai R1b.
+- Tidak ada maker-checker opname: 3.1.2.4 dan matriks R0 `05` §5 tidak mendaftarnya. Pemisahan tugas datang dari permission berbeda (`submit` vs `approve`/`post`), dan semua transisi diaudit.
 
 ## 5. Mesin posting (S3a)
 
@@ -179,6 +214,8 @@ interface InventoryPostingRequest {
     quantity: string;            // > 0, desimal ≤ 6 digit; arah dari movementType
     inValue?: string;            // wajib untuk RECEIPT_IN/OPENING_IN (qty × harga); dilarang untuk keluar
     unitCost?: string;           // ADJUSTMENT_IN ke pool tanpa average cost (3.1.14.2)
+    fallbackUnitCost?: string;   // S3b: ADJUSTMENT_IN; dipakai hanya bila pool belum punya average cost
+    expectedOnHand?: string;     // S3b (opname): on-hand detail yang diasumsikan service; beda di bawah lock → CONFLICT
     consumeReservationId?: string; // ISSUE_OUT yang mengonsumsi reservasinya sendiri
   }>;
   reversalOfPostingId?: string;  // hanya untuk REVERSAL; baris diturunkan dari posting asal
@@ -187,14 +224,15 @@ interface InventoryPostingRequest {
 
 - `request_hash` = SHA-256 dari JSON kanonik `{postingType, sourceType, sourceId, documentDate, occurredAt, lines, reversalOfPostingId}`: kunci objek diurutkan, baris diurutkan `(warehouseId, locationId, skuId, movementType, sourceLineId)`, angka desimal dinormalisasi (tanpa nol di belakang koma), `locationId` kosong diisi default sebelum hash.
 - Nilai masuk `ADJUSTMENT_IN` = average cost pool × qty (3.1.14.2); bila `last_cost_ledger_id IS NULL`, `unitCost` wajib (tanpanya `VALIDATION_FAILED`).
+- **S3b:** `fallbackUnitCost` (eksklusif dengan `unitCost`) dipakai hanya bila pool belum punya average cost saat dikunci; bila pool sudah punya average cost nilainya diabaikan dan baris dinilai average cost (3.1.14.2). Dengan begitu dokumen yang disetujui belakangan tidak gagal hanya karena pool sudah terisi (DEF-R1A-42). `expectedOnHand` dicek terhadap on-hand detail `(warehouse, location, sku)` di bawah lock pool; beda → `CONFLICT` (`detail.reason = 'ON_HAND_CHANGED'`), service opname menghitung ulang lalu mencoba sekali lagi. Keduanya ikut `request_hash`.
 - **Reversal** (3.1.14.6): mengembalikan qty dan nilai persis posting asal dengan `reversal_of_id`. Reversal transaksi masuk ditolak `REVERSAL_NOT_ALLOWED` bila sejak posting asal ada movement keluar dari pool yang sama (dibandingkan urutan `inventory_cost_ledger.id`) atau `quantity_available` < qty yang dibalik.
 
 ### 5.2 Port dan cara penyuntikan
 
 | Port | Pemilik | Implementasi produksi S3a | S3b |
 |---|---|---|---|
-| `resolvePostingPeriod` | Accounting | Melempar `ACCOUNT_MAPPING_MISSING` dengan `detail.reason = 'ACCOUNTING_NOT_AVAILABLE'` | Periode `OPEN`/`CLOSING` (3.1.14.8); kode untuk "periode tidak ada" ditetapkan di kontrak S3b |
-| `writeInventoryJournal` | Accounting | Tidak pernah tercapai (port periode sudah menolak) | Jurnal P-12/P-13 dst. per `posting_purpose`, atau `NO_GL_IMPACT` |
+| `resolvePostingPeriod` | Accounting | Melempar `ACCOUNT_MAPPING_MISSING` dengan `detail.reason = 'ACCOUNTING_NOT_AVAILABLE'` | §5.6 |
+| `writeInventoryJournal` | Accounting | Tidak pernah tercapai (port periode sudah menolak) | §5.6 |
 
 - API publik `@solva/domain`: `postInventory(tx, request)` **tanpa parameter port**; ia memakai port produksi yang di-wire di dalam modul.
 - Factory ber-port `createInventoryPoster(ports)` hanya diekspor dari entry terpisah `@solva/domain/testing`. Aturan ESLint `no-restricted-imports` menolak impor `@solva/domain/testing` dari `apps/*/src`, dan uji menolak modul `packages/domain/src/**` selain entry testing mengimpor berkas factory. Penjaga utamanya tetap di database: `inventory_posting_gl_required` (§3) — port uji wajib menulis link `NO_GL_IMPACT`.
@@ -235,6 +273,20 @@ Replay membangun ulang bentuk ini dari `inventory_movements` + `inventory_cost_l
 - Unit-of-work (runner mutation procedure, kontrak R0 `03`) yang memanggil posting/reservasi menjalankan `SET LOCAL lock_timeout = '5s'` dan `SET LOCAL statement_timeout = '30s'` di awal transaksi.
 - Runner yang sama mengulang **seluruh transaksi** pada `40P01`/`55P03` hingga 3 kali dengan backoff + jitter dan idempotency key yang sama, lalu `CONCURRENCY_RETRY_EXHAUSTED`.
 
+### 5.6 Port produksi S3b (dirinci 2026-12-22)
+
+Mengikuti pemetaan kontrak `06` §5.1. Jenis posting yang belum punya tabel posting akuntansi tetap ditolak seperti S3a.
+
+| `postingType` | `resolvePostingPeriod` | `writeInventoryJournal` |
+|---|---|---|
+| `ADJUSTMENT`, `STOCK_COUNT` | `assertPolicyApproved` lalu `resolvePeriod(mode = 'CURRENT')` → `periodId`. `BEFORE_FIRST_PERIOD` → `VALIDATION_FAILED`, periode tidak `OPEN` → `PERIOD_CLOSED`, tanpa pengesahan → `POLICY_APPROVAL_REQUIRED`. Semua sebelum lock pool, tanpa baris tertinggal | Baris dikelompokkan per arah: `valueDelta > 0` → **P-12** (Debit `INVENTORY` dengan `warehouseId`, Kredit `INVENTORY_ADJUSTMENT`), `valueDelta < 0` → **P-13** (Debit `INVENTORY_ADJUSTMENT`, Kredit `INVENTORY` dengan `warehouseId`). Satu `postSystemJournal` per purpose yang punya baris: `sourceType = 'INVENTORY_POSTING'`, `sourceId = postingId`, `documentTotal` = jumlah `|valueDelta|` purpose itu, `anchorSide` = sisi `INVENTORY` (P-12 `DEBIT`, P-13 `CREDIT`). Hasil `SKIPPED` atau purpose dengan total 0 → link `NO_GL_IMPACT` untuk purpose itu. Posting tanpa baris bernilai sama sekali tetap menulis satu link `NO_GL_IMPACT` (`posting_purpose = 'P-12'`) agar `inventory_posting_gl_required` terpenuhi |
+| `REVERSAL` dari posting `ADJUSTMENT`/`STOCK_COUNT` | Sama | Satu `reverseSystemJournal` per link asal yang punya jurnal (`postingPurpose` = purpose asal, `sourceId` = posting reversal); link asal `NO_GL_IMPACT` → link reversal `NO_GL_IMPACT` dengan purpose yang sama. Tidak ada procedure reversal adjustment/opname di R1a; jalur ini dipakai uji dan slice berikutnya |
+| `ISSUE`, `RECEIPT`, `OPENING_BALANCE`, `REVERSAL` posting lain | `ACCOUNT_MAPPING_MISSING`, `detail.reason = 'POSTING_TYPE_NOT_AVAILABLE'` (S7/S8/S10 menambahkannya) | — |
+
+- Mapping hilang → `ACCOUNT_MAPPING_MISSING` dari mesin jurnal (setelah movement ditulis; transaksi batal seluruhnya, AT-INV-24 S3b).
+- Urutan lock tetap kontrak `06` §5.3: periode (`FOR SHARE`) sebelum lock pool; mapping, akun, counter jurnal sesudahnya.
+- AT-POST-01 S3a (port produksi selalu menolak) diganti AT-POST-01b: `ISSUE`/`RECEIPT`/`OPENING_BALANCE` tetap ditolak tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal.
+
 ## 6. Scope `WAREHOUSE` (P-05)
 
 Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.stockCount.*`) dengan scope `W`. Aturan di slice ini:
@@ -253,16 +305,20 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 - Migration `0011` (DEC-R1A-04) mem-backfill permission `inventory.warehouse.manage` ke role template `OWNER` (`TENANT`) dan `INVENTORY_MANAGER` (`COMPANY`) milik tenant yang sudah ada; tenant baru mendapatkannya lewat provisioning. Migrator wajib superuser/`BYPASSRLS` (AT-WM-01, AT-WM-02).
 - Sebelum menambah FK `role_assignments.warehouse_id`, migration `RAISE EXCEPTION` bila sudah ada baris scope `WAREHOUSE` (tidak mungkin valid tanpa tabel gudang).
 
-## 8. Migration S3b
+## 8. Migration S3b (`0013_inventory_documents.sql`)
 
-- Menambah FK `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries` (komposit), serta `CHECK` daftar nilai `posting_purpose` (P-12, P-13, …).
-- **Gagal bila `inventory_postings` berisi baris** (`count > 0`), tanpa pengecualian. Konsekuensinya: uji yang meng-commit posting (AT-POST-02/04, AT-RSV-04, AT-INV-07/24) hanya boleh berjalan di database sekali pakai yang dibuat ulang per job CI, bukan di database pengembangan/staging persisten.
+- Tabel §4.5–§4.6 dengan RLS `FORCE` (pola tenant + company), FK komposit, `created_by NOT NULL`, grant `app_rw` `SELECT, INSERT, UPDATE` (baris dokumen: juga `DELETE`, dijaga trigger hanya `DRAFT`/`COUNTING`).
+- FK komposit `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries`; `CHECK inventory_posting_gl_links.posting_purpose IN ('P-12', 'P-13')` (slice berikutnya memperluas lewat migration).
+- **Gagal bila `inventory_postings` berisi baris** (`count > 0`), tanpa pengecualian. Di produksi tabel itu pasti kosong (port S3a selalu menolak). Konsekuensinya: uji yang meng-commit posting (AT-POST-02/04, AT-RSV-04, AT-INV-07/24) hanya boleh berjalan di database sekali pakai yang dibuat ulang per job CI, bukan di database pengembangan/staging persisten.
+- Permission `inventory.cost.set` (DEF-R1A-12, DEC-R1A-08): didaftarkan di registry, ditambahkan ke template role, dan di-backfill ke role template tenant yang sudah ada (pola `0011`; migrator superuser/`BYPASSRLS`).
+- `document_sequences` untuk `INV_ADJ`/`INV_CNT` tidak dibuat di migration: service memanggil `ensureDocumentSequence` (idempoten) per tahun sebelum alokasi.
 
 ## 9. Lint dan katalog yang diperluas
 
 | Daftar | Tambahan |
 |---|---|
 | `CREATED_BY_REQUIRED` (L-10) | `warehouses`, `warehouse_locations`, `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links`, `inventory_reservations`; S3b: `inventory_adjustments`, `inventory_adjustment_lines`, `stock_counts`, `stock_count_lines` |
+| `MONEY_COLUMNS` (S3b) | `fallback_unit_cost` (`NUMERIC(24,8)`) di baris adjustment dan opname |
 | `APPEND_ONLY_TABLES` (A-1) | `inventory_postings`, `inventory_movements`, `inventory_cost_ledger`, `inventory_posting_gl_links` |
 | `MONEY_COLUMNS` | `inventory_value`, `value_delta`, `balance_value_after`; cost: `average_cost`, `unit_cost`, `average_cost_after` (`NUMERIC(24,8)`) |
 | `EVENT_CATALOG` (`packages/domain/src/outbox/outbox.ts`) | S3a: `inventory.reserved`, `inventory.reservation_released`, `inventory.cost.updated`; S3b: `inventory.adjustment.posted`, `inventory.stock_count.posted` — semuanya sudah ada di katalog modul architecture 7.7 dan 7.7.5; tidak ada event baru |

@@ -139,6 +139,7 @@ Kolom **R** = rilis pertama yang memakai. Permission bertanda `R0` wajib ada di 
 |---|---|
 | `inventory.read` | R1a |
 | `inventory.cost.read` | R1a |
+| `inventory.cost.set` | R1a |
 | `inventory.warehouse.manage` | R1a |
 | `inventory.adjustment.create` | R1a |
 | `inventory.adjustment.approve` | R1a |
@@ -305,6 +306,7 @@ Legenda: **T** = TENANT · **C** = COMPANY · **B** = BRANCH · **W** = WAREHOUS
 | **Inventory & costing** | | | | | | | | | |
 | `inventory.read` | T | T | C | C | W | C | C | C | C | T |
 | `inventory.cost.read` | T | — | C | C | — | — | — | — | — | T |
+| `inventory.cost.set` | T | — | C | C | — | — | — | — | — | — |
 | `inventory.warehouse.manage` | T | — | — | C | — | — | — | — | — | — |
 | `inventory.adjustment.create` | T | — | — | C | — | — | — | — | — | — |
 | `inventory.adjustment.approve` | T | — | C | C | — | — | — | — | — | — |
