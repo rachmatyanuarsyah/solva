@@ -748,7 +748,8 @@ export function approveStockCount(
         const others = await countOtherWarehouseHolders(tx, {
           tenantId: scope.tenantId,
           companyId: scope.companyId,
-          actorId: scope.userId,
+          // DEC-R1A-11: pemegang lain dihitung di luar seluruh pembuat.
+          excludeUserIds: [...makers].filter((id) => id !== ''),
           permission: APPROVE,
           warehouseId: h.warehouse_id,
         });

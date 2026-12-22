@@ -160,6 +160,12 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | Koreksi hasil hitung opname tanpa `recount` hanya oleh penghitung baris itu; barang temuan opname parsial wajib dalam scope; mengosongkan `fallbackUnitCost` butuh `inventory.cost.set` | kontrak R1a `04` §4.6, `05` §2.3 |
 | Pengecualian satu approver (`self_approved`) untuk dokumen gudang dihitung dari pemegang lain yang mencakup gudang dokumen (scope TENANT/COMPANY/BRANCH/WAREHOUSE), bukan hanya pemegang company-wide | kontrak R1a `04` §4.5–§4.6, `05` §2.3, AT-ADJ-02 |
-| DEF-R1A-44 (terbuka, issue #123): bila semua pemegang lain `inventory.stockCount.approve` juga pembuat dokumen (pengaju/penghitung), tidak ada yang dapat menyetujui. Usulan: hitung pemegang lain di luar seluruh pembuat; nol → `self_approved`. Menunggu keputusan pemilik | kontrak R1a `04` §4.6 |
+| DEF-R1A-44 (issue #123): bila semua pemegang lain `inventory.stockCount.approve` juga pembuat dokumen (pengaju/penghitung), tidak ada yang dapat menyetujui. Diputuskan di A.18 (DEC-R1A-11) | kontrak R1a `04` §4.6 |
 | Parameter `inventory.adjustment_requires_approval` memakai nilai default (`true`) di R1a karena belum ada penyimpanan nilai parameter company | parameters.md (tanpa perubahan) |
 
+### A.18 Keputusan DEF-R1A-44 (2026-12-22)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-11: `approve` opname menghitung pemegang lain `inventory.stockCount.approve` di luar seluruh pembuat (pengaju dan semua penghitung). Bila nol, salah satu pembuat boleh menyetujui; dokumen ditandai `self_approved` dan audit `SELF_APPROVED` (DEF-R1A-44, issue #123) | kontrak R1a `04` §4.6, `05` §2.3, §7, AT-CNT-07 |
+| Catatan: pengecualian ini khusus dokumen gudang (A.17 per gudang, A.18 di luar pembuat opname) dan merinci aturan satu-approver 3.1.2.4 untuk dokumen dengan lebih dari satu pembuat; teks 3.1.2.4 dan matriks R0 `05` tidak berubah | 3.1.2.4 |

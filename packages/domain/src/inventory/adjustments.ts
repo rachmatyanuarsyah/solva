@@ -713,7 +713,7 @@ async function makerChecker(tx: PoolClient, scope: CompanyScope, h: HeaderRow): 
   const others = await countOtherWarehouseHolders(tx, {
     tenantId: scope.tenantId,
     companyId: scope.companyId,
-    actorId: scope.userId,
+    excludeUserIds: [scope.userId],
     permission: APPROVE,
     warehouseId: h.warehouse_id,
   });
