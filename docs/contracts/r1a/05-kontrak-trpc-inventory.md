@@ -12,7 +12,7 @@
 | `inventory.warehouse.manage` | Membuat/mengubah gudang dan lokasi (K-S3-3, DEC-R1A-04) | S3a | **Baru** (DEC-R1A-04, 2026-12-19): Owner `T`, Inventory Manager `C`; didaftarkan di registry permission dan template role di S3a. `company.manage` tetap "Ubah profil company" (R1b) |
 | `inventory.adjustment.create` / `.approve` | Adjustment (3.1.12.1 menyebutnya `inventory.adjust`; matriks R0 `05` yang berlaku) | S3b | Ada |
 | `inventory.stockCount.create` / `.submit` / `.approve` / `.post` | Stock opname | S3b | Ada |
-| `inventory.cost.set` | Mengisi `fallbackUnitCost` baris masuk adjustment/opname untuk pool tanpa average cost (3.1.14.2) | S3b | **Baru** (DEF-R1A-12, DEC-R1A-08): usulan Owner `T`, Finance `C`, Inventory Manager `C`. Baris matriks R0 `05`, katalog permission yang digenerate, template role, dan backfill masuk bersama migration `0013` (PR kode S3b pertama) setelah keputusan |
+| `inventory.cost.set` | Mengisi `fallbackUnitCost` baris masuk adjustment/opname untuk pool tanpa average cost (3.1.14.2) | S3b | **Baru** (DEF-R1A-12, DEC-R1A-08): usulan Owner `T`, Inventory Manager `C`. Baris matriks R0 `05`, katalog permission yang digenerate, template role, dan backfill masuk bersama migration `0013` (PR kode S3b pertama) setelah keputusan |
 
 ## 2. Procedure (semua `companyProcedure` + `permission(...)`)
 
@@ -73,12 +73,12 @@ Semua mutation membawa `idempotencyKey`; mutation atas dokumen yang ada membawa 
 |---|---|---|---|
 | `inventory.stockCount.create` | `inventory.stockCount.create` | `warehouseId`, `documentDate?`, `skuIds?`, `note?` | `DRAFT` + nomor |
 | `inventory.stockCount.start` | `inventory.stockCount.create` | `stockCountId`, `expectedUpdatedAt` | `DRAFT → COUNTING`, snapshot baris |
-| `inventory.stockCount.recordCounts` | `inventory.stockCount.create` | `stockCountId`, `expectedUpdatedAt`, `counts[{ skuId, locationId, countedQty, fallbackUnitCost? }]` (≤ 500) | Hanya `COUNTING`; upsert per `(sku, location)` dan catat `system_qty_at_count`; `fallbackUnitCost` butuh `inventory.cost.set` |
+| `inventory.stockCount.recordCounts` | `inventory.stockCount.create` | `stockCountId`, `expectedUpdatedAt`, `counts[{ skuId, locationId, countedQty, recount?, fallbackUnitCost? }]` (≤ 500) | Hanya `COUNTING`; upsert per `(sku, location)`; `system_qty_at_count` dicatat saat hitungan pertama dan hanya diperbarui bila `recount = true` (koreksi salah ketik tidak menggeser acuan); `fallbackUnitCost` butuh `inventory.cost.set` |
 | `inventory.stockCount.submit` | `inventory.stockCount.submit` | `stockCountId`, `expectedUpdatedAt` | `COUNTING → SUBMITTED`; baris tanpa `counted_qty` → `VALIDATION_FAILED` (daftar baris di `fieldErrors`) |
-| `inventory.stockCount.approve` | `inventory.stockCount.approve` | `stockCountId`, `expectedUpdatedAt` | `SUBMITTED → APPROVED`; approver ≠ `submitted_by` kecuali satu pemegang (`self_approved`, audit `SELF_APPROVED`; DEC-R1A-10) |
+| `inventory.stockCount.approve` | `inventory.stockCount.approve` | `stockCountId`, `expectedUpdatedAt` | `SUBMITTED → APPROVED`; approver bukan `submitted_by` dan bukan `counted_by` baris mana pun, kecuali satu pemegang (`self_approved`, audit `SELF_APPROVED`; DEC-R1A-10) |
 | `inventory.stockCount.post` | `inventory.stockCount.post` | `stockCountId`, `expectedUpdatedAt` | `APPROVED → POSTED`; posting `STOCK_COUNT` atas `variance_qty` bila ada selisih (DEC-R1A-09), event `inventory.stock_count.posted` |
 | `inventory.stockCount.cancel` | `inventory.stockCount.create` (dari `DRAFT`/`COUNTING`), `inventory.stockCount.approve` (dari `SUBMITTED`/`APPROVED`) | `stockCountId`, `expectedUpdatedAt`, `reason` | → `CANCELLED` |
-| `inventory.stockCount.list` / `.get` | `inventory.read` | Seperti adjustment | `get` memuat baris, `snapshotQty`, `countedQty`, `varianceQty` (setelah `POSTED`) |
+| `inventory.stockCount.list` / `.get` | `inventory.read` | Seperti adjustment | `get` memuat baris, `snapshotQty`, `countedQty`, `systemQtyAtCount`, `varianceQty` (tersedia sejak dihitung; final saat `POSTED`) |
 
 ## 3. Event
 
@@ -164,12 +164,12 @@ Semua state wajib (kosong, memuat, error, tanpa izin) seperti S1. Gudang `IN_TRA
 | AT-ADJ-06 | Tanpa pengesahan kebijakan → `POLICY_APPROVAL_REQUIRED`; mapping `INVENTORY_ADJUSTMENT` hilang → `ACCOUNT_MAPPING_MISSING`; keduanya tanpa baris tertinggal | S3b |
 | AT-ADJ-07 | Approve paralel dua kali → satu posting; replay key sama → hasil asal; `expectedUpdatedAt` basi → `CONFLICT` | S3b |
 | AT-ADJ-08 | Update/hapus baris setelah `DRAFT` ditolak trigger; gudang `IN_TRANSIT` ditolak; RLS lintas company `NOT_FOUND` | S3b |
-| AT-ADJ-09 | Adjustment bernilai 0 (masuk ke pool dengan average cost 0): `postSystemJournal` tetap dipanggil (mapping dicek), link `NO_GL_IMPACT`; tanggal sebelum `first_period_start` tidak relevan (periode dari waktu posting) tetapi company tanpa periode awal → `VALIDATION_FAILED` `BEFORE_FIRST_PERIOD` | S3b |
+| AT-ADJ-09 | Adjustment bernilai 0 (masuk ke pool dengan average cost 0): `postSystemJournal` tetap dipanggil (mapping dicek), link `NO_GL_IMPACT`; waktu posting sebelum `first_period_start` → `VALIDATION_FAILED` `BEFORE_FIRST_PERIOD`; company tanpa akuntansi ter-provision → `ACCOUNT_MAPPING_MISSING` `ACCOUNTING_NOT_PROVISIONED` | S3b |
 | AT-CNT-01 | Alur penuh: snapshot, movement sebelum barang dihitung, hitung (`system_qty_at_count` = snapshot + movement itu), movement sesudah dihitung, posting; selisih = `counted − system_qty_at_count`, on-hand akhir = on-hand terkini + selisih | S3b |
 | AT-CNT-02 | Submit dengan baris belum dihitung → `VALIDATION_FAILED`; opname tanpa selisih → `POSTED` tanpa posting | S3b |
 | AT-CNT-03 | Opname dengan baris lebih dan kurang sekaligus → dua jurnal (P-12 dan P-13); `post` paralel → satu posting; replay key sama → hasil asal | S3b |
 | AT-CNT-04 | Scope `WAREHOUSE`: operator W1 membuat/mengisi opname W1, `FORBIDDEN` untuk W2; tidak dapat `approve`/`post` | S3b |
-| AT-CNT-06 | Maker-checker `approve` (DEC-R1A-10); `cancel` dari `SUBMITTED`/`APPROVED` hanya pemegang `approve`; filter `scope_sku_ids`; baris temuan di pool tanpa riwayat biaya wajib `fallbackUnitCost` saat `submit` | S3b |
+| AT-CNT-06 | Maker-checker `approve` termasuk penghitung yang bukan pengaju (DEC-R1A-10); koreksi tanpa `recount` tidak menggeser `system_qty_at_count`; `cancel` dari `SUBMITTED`/`APPROVED` hanya pemegang `approve`; filter `scope_sku_ids`; baris temuan di pool tanpa riwayat biaya wajib `fallbackUnitCost` saat `submit` | S3b |
 | AT-CNT-05 | Kekurangan fisik pada stok yang direservasi → `INSUFFICIENT_STOCK` | S3b |
 | AT-INV-24 (S3b) | Kegagalan dipaksa setelah insert jurnal: rollback penuh tanpa movement, jurnal, link, outbox, dan status dokumen tidak berubah | S3b |
 | AT-POST-01b | Port produksi S3b: `ISSUE`/`RECEIPT`/`OPENING_BALANCE` ditolak `ACCOUNT_MAPPING_MISSING` (`POSTING_TYPE_NOT_AVAILABLE`) tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal | S3b |
@@ -185,4 +185,4 @@ Ditugaskan ke slice lain: AT-INV-04, AT-INV-05, AT-INV-06 (rekonsiliasi, rebuild
 | DEC-R1A-04 | Apakah pengelolaan gudang/lokasi perlu permission sendiri | **Diputuskan 2026-12-19:** permission baru `inventory.warehouse.manage` (Owner `T`, Inventory Manager `C`); `company.manage` tidak dipakai untuk gudang | — |
 | DEC-R1A-08 | Siapa pemegang `inventory.cost.set` | **Usulan, menunggu pemilik:** Owner `T`, Inventory Manager `C`. Nilai hanya diisi saat membuat adjustment/mengisi hitungan opname; Finance tidak memegang `adjustment.create`/`stockCount.create`, sehingga pemberian ke Finance tidak terpakai | Menentukan siapa yang dapat memasukkan nilai pool baru |
 | DEC-R1A-09 | Dasar selisih opname | **Usulan, menunggu pemilik:** `counted − system_qty_at_count` (on-hand saat barang itu dihitung = on-hand saat `COUNTING` dimulai + movement sampai dihitung), diposting sebagai delta. Alternatif harfiah `counted − on-hand saat posting` salah bila ada movement antara hitung dan posting (mis. penjualan selama menunggu approval) | Ketepatan stok setelah opname |
-| DEC-R1A-10 | Maker-checker opname | **Usulan, menunggu pemilik:** `approve` ≠ `submitted_by` kecuali satu pemegang (`SELF_APPROVED`), karena selisih opname adalah adjustment `COUNT_DIFFERENCE` (3.1.12.1) dan adjustment wajib maker-checker (3.1.2.4) | Pemisahan tugas atas perubahan nilai persediaan |
+| DEC-R1A-10 | Maker-checker opname | **Usulan, menunggu pemilik:** approver bukan `submitted_by` dan bukan `counted_by` baris mana pun, kecuali satu pemegang (`SELF_APPROVED`), karena selisih opname adalah adjustment `COUNT_DIFFERENCE` (3.1.12.1) dan adjustment wajib maker-checker (3.1.2.4) | Pemisahan tugas atas perubahan nilai persediaan |
