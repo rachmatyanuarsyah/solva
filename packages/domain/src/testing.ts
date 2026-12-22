@@ -8,3 +8,5 @@
  */
 export { createInventoryPoster } from './inventory/posting.js';
 export type { InventoryPostingPorts, GlOutcome, PostedLine } from './inventory/posting.js';
+/** Port produksi S3b, untuk uji yang membungkusnya (mis. gagal setelah insert jurnal). */
+export { PRODUCTION_PORTS } from './inventory/gl-ports.js';

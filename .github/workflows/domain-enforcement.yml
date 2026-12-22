@@ -269,6 +269,14 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:accounting
 
+      # R1a S3b: port produksi Accounting untuk posting inventory (P-12/P-13, reversal,
+      # gerbang pengesahan, rollback setelah jurnal; kontrak r1a 04 §5.6).
+      - name: Integrasi port jurnal inventory (S3b) — WAJIB 6/6
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:inventory:gl
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10

@@ -5,9 +5,10 @@
  * membuka, mengulang, atau mengatur timeout transaksi (§5.5 — itu tugas
  * `runInventoryUnit`). Urutan langkah dikunci di §5.3.
  *
- * Port periode dan jurnal milik modul Accounting (S6). Implementasi produksi S3a
- * SELALU menolak `ACCOUNT_MAPPING_MISSING` sebelum menulis apa pun, sehingga
- * tidak ada posting tanpa periode dan jurnal (DEC-R1A-03). Factory ber-port
+ * Port periode dan jurnal milik modul Accounting. Implementasi produksi ada di
+ * `gl-ports.ts` (S3b, kontrak 04 §5.6): ADJUSTMENT/STOCK_COUNT (dan reversal-nya)
+ * menulis jurnal P-12/P-13; jenis lain tetap ditolak `ACCOUNT_MAPPING_MISSING`
+ * sebelum menulis apa pun sampai slicenya (S7/S8/S10). Factory ber-port
  * `createInventoryPoster` hanya diekspor lewat `@solva/domain/testing`; database
  * menegakkan hal yang sama lewat constraint trigger `inventory_posting_gl_required`.
  */
@@ -15,6 +16,7 @@ import type { PoolClient } from 'pg';
 import { AppError, requestHash, uuidv7 } from '@solva/shared';
 import { lockSkusForInventory } from '../catalog/inventory-lock.js';
 import { appendEvent } from '../outbox/outbox.js';
+import { PRODUCTION_PORTS } from './gl-ports.js';
 import {
   COST_SCALE,
   QTY_SCALE,
@@ -48,6 +50,11 @@ export interface InventoryPostingLine {
   readonly inValue?: string;
   /** ADJUSTMENT_IN ke pool tanpa average cost (3.1.14.2). */
   readonly unitCost?: string;
+  /**
+   * S3b (kontrak 04 §5.1, DEF-R1A-42): ADJUSTMENT_IN; dipakai hanya bila pool belum
+   * pernah punya riwayat biaya saat dikunci, selain itu diabaikan (average cost).
+   */
+  readonly fallbackUnitCost?: string;
   readonly consumeReservationId?: string;
 }
 
@@ -106,6 +113,11 @@ export interface GlOutcome {
   readonly skipReason: 'NO_GL_IMPACT' | null;
 }
 
+/**
+ * Port Accounting (kontrak 04 §5.2). S3b memperluas input: data posting asal untuk
+ * REVERSAL diisi mesin inventory, sehingga Accounting tidak membaca tabel inventory
+ * (architecture 7.4).
+ */
 export interface InventoryPostingPorts {
   resolvePostingPeriod(
     tx: PoolClient,
@@ -113,6 +125,8 @@ export interface InventoryPostingPorts {
       readonly scope: PostingScope;
       readonly postingType: InventoryPostingType;
       readonly documentDate: string;
+      readonly reversalOfPostingId?: string;
+      readonly originPostingType?: string;
     },
   ): Promise<string>;
   writeInventoryJournal(
@@ -121,30 +135,15 @@ export interface InventoryPostingPorts {
       readonly scope: PostingScope;
       readonly postingId: string;
       readonly postingType: InventoryPostingType;
+      readonly documentDate: string;
       readonly effectivePeriodId: string;
       readonly lines: readonly PostedLine[];
+      readonly reversalOfPostingId?: string;
+      readonly originPostingType?: string;
+      readonly originGlOutcomes?: readonly GlOutcome[];
     },
   ): Promise<readonly GlOutcome[]>;
 }
-
-// ---------------------------------------------------------------------------
-// Port produksi S3a: Accounting belum ada (S6) → selalu menolak.
-// ---------------------------------------------------------------------------
-
-const accountingNotAvailable = (correlationId: string): AppError =>
-  new AppError(
-    'ACCOUNT_MAPPING_MISSING',
-    'Akuntansi belum tersedia; posting inventory belum dapat dilakukan',
-    correlationId,
-    { reason: 'ACCOUNTING_NOT_AVAILABLE' },
-  );
-
-const PRODUCTION_PORTS: InventoryPostingPorts = {
-  resolvePostingPeriod: (_tx, input) =>
-    Promise.reject(accountingNotAvailable(input.scope.correlationId)),
-  writeInventoryJournal: (_tx, input) =>
-    Promise.reject(accountingNotAvailable(input.scope.correlationId)),
-};
 
 // ---------------------------------------------------------------------------
 // Validasi dan normalisasi
@@ -252,6 +251,14 @@ function validateShape(req: InventoryPostingRequest, correlationId: string): voi
       if (c === null || c < 0n)
         e.add(f('unitCost'), 'Desimal ≥ 0, maksimal 8 angka di belakang koma');
     }
+    if (l.fallbackUnitCost !== undefined) {
+      if (l.movementType !== 'ADJUSTMENT_IN')
+        e.add(f('fallbackUnitCost'), 'Hanya untuk ADJUSTMENT_IN');
+      if (l.unitCost !== undefined) e.add(f('fallbackUnitCost'), 'Eksklusif dengan unitCost');
+      const c = parseScaled(l.fallbackUnitCost, COST_SCALE);
+      if (c === null || c < 0n)
+        e.add(f('fallbackUnitCost'), 'Desimal ≥ 0, maksimal 8 angka di belakang koma');
+    }
     if (l.consumeReservationId !== undefined) {
       if (l.movementType !== 'ISSUE_OUT') e.add(f('consumeReservationId'), 'Hanya untuk ISSUE_OUT');
       if (!UUID_RE.test(l.consumeReservationId)) e.add(f('consumeReservationId'), 'UUID tidak sah');
@@ -304,6 +311,9 @@ async function normalize(
       inValue: l.inValue === undefined ? null : normalizeDecimal(l.inValue, VALUE_SCALE),
       unitCost: l.unitCost === undefined ? null : normalizeDecimal(l.unitCost, COST_SCALE),
       consumeReservationId: l.consumeReservationId?.toLowerCase() ?? null,
+      ...(l.fallbackUnitCost === undefined
+        ? {}
+        : { fallbackUnitCost: normalizeDecimal(l.fallbackUnitCost, COST_SCALE) }),
     }))
     // Urut berdasarkan seluruh isi baris: hasil tidak bergantung urutan input.
     .map((l) => ({ l, key: JSON.stringify(l) }))
@@ -504,11 +514,28 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
       });
       e.throwIfAny(scope.correlationId);
 
-      // 3. Periode efektif.
+      // 3. Periode efektif. REVERSAL: jenis posting asal dibaca lebih dulu (SELECT
+      //    biasa) agar port dapat menolak jenis yang belum didukung tanpa baris
+      //    tertinggal (kontrak 04 §5.2).
+      let originPostingType: string | undefined;
+      if (req.postingType === 'REVERSAL') {
+        const { rows: o } = await tx.query<{ posting_type: string }>(
+          `SELECT posting_type FROM inventory_postings WHERE id = $1 AND company_id = $2`,
+          [req.reversalOfPostingId, scope.companyId],
+        );
+        if (o[0] === undefined) {
+          throw new AppError('NOT_FOUND', 'Posting asal tidak ditemukan', scope.correlationId);
+        }
+        originPostingType = o[0].posting_type;
+      }
       const effectivePeriodId = await ports.resolvePostingPeriod(tx, {
         scope,
         postingType: req.postingType,
         documentDate: req.documentDate,
+        ...(req.reversalOfPostingId === undefined
+          ? {}
+          : { reversalOfPostingId: req.reversalOfPostingId }),
+        ...(originPostingType === undefined ? {} : { originPostingType }),
       });
 
       // 4. Header (klaim idempotency). Nol baris = request bersamaan menang.
@@ -538,7 +565,7 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
       );
       if (inserted.rowCount === 0) continue;
 
-      return execute(tx, scope, req, postingId, effectivePeriodId, lines, ports);
+      return execute(tx, scope, req, postingId, effectivePeriodId, lines, ports, originPostingType);
     }
     throw new AppError(
       'CONFLICT',
@@ -556,6 +583,7 @@ async function execute(
   effectivePeriodId: string,
   requestLines: NormalLine[],
   ports: InventoryPostingPorts,
+  originPostingType: string | undefined,
 ): Promise<InventoryPostingResult> {
   const cid = scope.correlationId;
 
@@ -762,6 +790,10 @@ async function execute(
         valueDelta = -src.value; // kebalikan persis (src keluar → value negatif)
       } else if (line.inValue !== undefined) {
         valueDelta = parseScaled(line.inValue, VALUE_SCALE) as bigint;
+      } else if (line.fallbackUnitCost !== undefined) {
+        valueDelta = p.hasCostHistory
+          ? valueOf(qty, p.avg)
+          : valueOf(qty, parseScaled(line.fallbackUnitCost, COST_SCALE) as bigint);
       } else if (line.unitCost !== undefined) {
         if (p.hasCostHistory) {
           throw new AppError('VALIDATION_FAILED', 'Input posting tidak sah', cid, {
@@ -1032,12 +1064,35 @@ async function execute(
   }
 
   // 10. Jurnal (port) → gl links.
+  let originGlOutcomes: GlOutcome[] | undefined;
+  if (req.postingType === 'REVERSAL') {
+    const { rows: links } = await tx.query<{
+      posting_purpose: string;
+      journal_entry_id: string | null;
+      skip_reason: 'NO_GL_IMPACT' | null;
+    }>(
+      `SELECT posting_purpose, journal_entry_id, skip_reason FROM inventory_posting_gl_links
+        WHERE inventory_posting_id = $1 AND company_id = $2 ORDER BY posting_purpose`,
+      [req.reversalOfPostingId, scope.companyId],
+    );
+    originGlOutcomes = links.map((l) => ({
+      postingPurpose: l.posting_purpose,
+      journalEntryId: l.journal_entry_id,
+      skipReason: l.skip_reason,
+    }));
+  }
   const outcomes = await ports.writeInventoryJournal(tx, {
     scope,
     postingId,
     postingType: req.postingType,
+    documentDate: req.documentDate,
     effectivePeriodId,
     lines: posted,
+    ...(req.reversalOfPostingId === undefined
+      ? {}
+      : { reversalOfPostingId: req.reversalOfPostingId }),
+    ...(originPostingType === undefined ? {} : { originPostingType }),
+    ...(originGlOutcomes === undefined ? {} : { originGlOutcomes }),
   });
   if (outcomes.length === 0) {
     throw new AppError('INTERNAL_ERROR', 'Port jurnal tidak mengembalikan hasil', cid);
