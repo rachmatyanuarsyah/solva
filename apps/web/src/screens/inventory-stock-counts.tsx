@@ -32,7 +32,8 @@ import {
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
-import { AsyncBoundary, Badge } from '../components/states.js';
+import { AsyncBoundary, Badge, Banner } from '../components/states.js';
+import { fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 import { SkuPicker } from '../components/sku-picker.js';
@@ -262,11 +263,21 @@ function StockCountForm({
         <fieldset className="stack-sm doc-line">
           <legend className="small">Cakupan</legend>
           <label className="row small">
-            <input type="radio" checked={!partial} onChange={() => setPartial(false)} />
+            <input
+              type="radio"
+              name="cnt-scope"
+              checked={!partial}
+              onChange={() => setPartial(false)}
+            />
             Semua SKU bersaldo di gudang
           </label>
           <label className="row small">
-            <input type="radio" checked={partial} onChange={() => setPartial(true)} />
+            <input
+              type="radio"
+              name="cnt-scope"
+              checked={partial}
+              onChange={() => setPartial(true)}
+            />
             SKU tertentu (opname parsial)
           </label>
           {partial && (
@@ -327,7 +338,12 @@ interface CountDraft {
   readonly fallbackUnitCost: string;
 }
 
+const lineLabel = (l: StockCountLine): string =>
+  `${l.skuCode ?? l.skuId.slice(0, 8)} @ ${l.locationCode ?? '—'}`;
+
 const lineKey = (l: { skuId: string; locationId: string }): string => `${l.skuId}|${l.locationId}`;
+
+const NO_FOUND = { sku: null, locationId: '', qty: '', cost: '' } as const;
 
 type Pending = 'start' | 'submit' | 'approve' | 'post' | 'cancel' | null;
 
@@ -349,11 +365,10 @@ function StockCountDetail({
     sku: { id: string; label: string } | null;
     locationId: string;
     qty: string;
-  }>({
-    sku: null,
-    locationId: '',
-    qty: '',
-  });
+    cost: string;
+  }>(NO_FOUND);
+  /** Label baris per indeks payload `counts[]` terakhir (pesan error server per baris). */
+  const [sentLabels, setSentLabels] = useState<readonly string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const locations = useQueryProcedure<Location[]>(
@@ -402,12 +417,20 @@ function StockCountDetail({
     }
   };
 
+  // Penghitung lain menyimpan lebih dulu (CONFLICT): muat versi terbaru, isian tetap ada.
+  const recordError = record.error;
+  const reloadDoc = doc.reload;
+  useEffect(() => {
+    if (isApiError(recordError) && recordError.code === 'CONFLICT') reloadDoc();
+  }, [recordError, reloadDoc]);
+
   const dirty = Object.keys(drafts).length > 0 || found.sku !== null;
 
   const saveCounts = async (): Promise<void> => {
     if (c === null) return;
     setLocalError(null);
     const counts: Record<string, unknown>[] = [];
+    const labels: string[] = [];
     for (const l of c.lines) {
       const d = drafts[lineKey(l)];
       if (d === undefined) continue;
@@ -419,7 +442,8 @@ function StockCountDetail({
         skuId: l.skuId,
         locationId: l.locationId,
         countedQty: qty,
-        recount: d.recount,
+        // Baris yang sudah dihitung orang lain (mis. sejak draf dibuat) wajib hitung ulang.
+        recount: d.recount || (l.countedBy !== null && l.countedBy !== myId),
       };
       if (canCost && d.fallbackUnitCost.trim() !== '') {
         const cost = parseDecimalInput(d.fallbackUnitCost, 4);
@@ -427,19 +451,35 @@ function StockCountDetail({
         entry.fallbackUnitCost = cost;
       }
       counts.push(entry);
+      labels.push(lineLabel(l));
     }
     if (found.sku !== null) {
       const qty = parseDecimalInput(found.qty);
       if (found.locationId === '') return setLocalError('Barang temuan: pilih lokasi.');
       if (qty === null || Number(qty) < 0)
         return setLocalError('Barang temuan: hasil hitung wajib angka ≥ 0.');
-      counts.push({ skuId: found.sku.id, locationId: found.locationId, countedQty: qty });
+      const entry: Record<string, unknown> = {
+        skuId: found.sku.id,
+        locationId: found.locationId,
+        countedQty: qty,
+      };
+      if (canCost && found.cost.trim() !== '') {
+        const cost = parseDecimalInput(found.cost, 4);
+        if (cost === null) return setLocalError('Barang temuan: biaya satuan tidak valid.');
+        entry.fallbackUnitCost = cost;
+      }
+      counts.push(entry);
+      labels.push(`${found.sku.label} (temuan)`);
     }
     if (counts.length === 0) return;
+    setSentLabels(labels);
     const saved = await record.run({ stockCountId: c.id, expectedUpdatedAt: c.updatedAt, counts });
-    if (saved !== null) {
+    if (saved === null) {
+      return;
+    }
+    {
       setDrafts({});
-      setFound({ sku: null, locationId: '', qty: '' });
+      setFound(NO_FOUND);
       doc.reload();
     }
   };
@@ -459,7 +499,8 @@ function StockCountDetail({
   const isMaker =
     c !== null && (c.submittedBy === myId || c.lines.some((l) => l.countedBy === myId));
   const counting = c !== null && c.status === 'COUNTING';
-  const hasValues = c !== null && c.lines.some((l) => l.valueDelta !== undefined);
+  const hasValues =
+    c !== null && c.postingId !== null && c.lines.some((l) => l.valueDelta !== undefined);
   const locs = locations.data ?? [];
 
   return (
@@ -469,7 +510,7 @@ function StockCountDetail({
           Stock opname {c === null ? '' : <span className="mono">{c.countNumber}</span>}
         </h2>
         <div className="filter-bar">
-          <button type="button" className="btn btn-sm" onClick={doc.reload} disabled={dirty}>
+          <button type="button" className="btn btn-sm" onClick={doc.reload}>
             Muat ulang
           </button>
           <button type="button" className="btn btn-sm" onClick={onBack}>
@@ -635,10 +676,20 @@ function StockCountDetail({
                         value={found.qty}
                         onChange={(e) => setFound((f) => ({ ...f, qty: e.target.value }))}
                       />
+                      {canCost && (
+                        <input
+                          aria-label="Biaya satuan cadangan barang temuan"
+                          className="input"
+                          inputMode="decimal"
+                          placeholder="Biaya cadangan"
+                          value={found.cost}
+                          onChange={(e) => setFound((f) => ({ ...f, cost: e.target.value }))}
+                        />
+                      )}
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => setFound({ sku: null, locationId: '', qty: '' })}
+                        onClick={() => setFound(NO_FOUND)}
                       >
                         Hapus
                       </button>
@@ -650,7 +701,13 @@ function StockCountDetail({
               {counting && (
                 <div className="stack-sm">
                   {localError !== null && <p className="field-error">{localError}</p>}
-                  <FormError error={record.error} fields={[]} />
+                  <RowErrors error={record.error} prefix="counts" labels={sentLabels} />
+                  {isApiError(record.error) && record.error.code === 'CONFLICT' && (
+                    <p className="small">
+                      Data opname sudah dimuat ulang karena ada simpanan lain. Isian Anda masih ada;
+                      tekan Simpan lagi.
+                    </p>
+                  )}
                   <div className="row">
                     <button
                       type="button"
@@ -666,7 +723,7 @@ function StockCountDetail({
                         className="btn"
                         onClick={() => {
                           setDrafts({});
-                          setFound({ sku: null, locationId: '', qty: '' });
+                          setFound(NO_FOUND);
                         }}
                       >
                         Buang perubahan
@@ -719,7 +776,8 @@ function StockCountDetail({
                   )}
                   {(c.status === 'DRAFT' ||
                     c.status === 'COUNTING' ||
-                    c.status === 'SUBMITTED') && (
+                    c.status === 'SUBMITTED' ||
+                    c.status === 'APPROVED') && (
                     <button
                       type="button"
                       className="btn btn-danger"
@@ -758,13 +816,21 @@ function StockCountDetail({
                 />
               )}
               {pending === 'submit' && (
+                <RowErrors
+                  error={submitM.error}
+                  prefix="lines"
+                  labels={c.lines.map(lineLabel)}
+                  only
+                />
+              )}
+              {pending === 'submit' && (
                 <ConfirmBar
                   title="Ajukan hasil hitung?"
                   impact={['Hasil hitung terkunci dan menunggu persetujuan orang lain.']}
                   confirmLabel="Ajukan"
                   pendingLabel="Mengajukan…"
                   pending={submitM.pending}
-                  error={submitM.error}
+                  error={hasRowErrors(submitM.error, 'lines') ? null : submitM.error}
                   onConfirm={() => void act(submitM)}
                   onCancel={() => setPending(null)}
                 />
@@ -882,7 +948,7 @@ function CountRow({
         <td>
           <div className="row">
             <input
-              aria-label={`Hasil hitung ${l.skuCode ?? ''}`}
+              aria-label={`Hasil hitung ${lineLabel(l)}`}
               className="input"
               inputMode="decimal"
               value={base.countedQty}
@@ -895,7 +961,7 @@ function CountRow({
               >
                 <input
                   type="checkbox"
-                  checked={base.recount}
+                  checked={base.recount || othersCount}
                   disabled={othersCount}
                   onChange={(e) => update({ recount: e.target.checked })}
                 />
@@ -904,7 +970,7 @@ function CountRow({
             )}
             {canCost && (
               <input
-                aria-label={`Biaya satuan cadangan ${l.skuCode ?? ''}`}
+                aria-label={`Biaya satuan cadangan ${lineLabel(l)}`}
                 className="input"
                 inputMode="decimal"
                 placeholder="Biaya cadangan"
@@ -921,5 +987,46 @@ function CountRow({
         </td>
       )}
     </tr>
+  );
+}
+
+function hasRowErrors(error: unknown, prefix: string): boolean {
+  return Object.keys(fieldErrorsOf(error)).some((k) => k.startsWith(`${prefix}.`));
+}
+
+/**
+ * Error per baris dari server (`counts.N.*` / `lines.N.*`) ditampilkan dengan label
+ * SKU @ lokasi, bukan indeks mentah. `only` = tampilkan hanya bila ada error baris.
+ */
+function RowErrors({
+  error,
+  prefix,
+  labels,
+  only = false,
+}: {
+  readonly error: unknown;
+  readonly prefix: string;
+  readonly labels: readonly string[];
+  readonly only?: boolean;
+}): JSX.Element | null {
+  if (error === null || error === undefined) return null;
+  if (!hasRowErrors(error, prefix)) {
+    return only ? null : <FormError error={error} fields={[]} />;
+  }
+  const rows = Object.entries(fieldErrorsOf(error)).map(([key, messages]) => {
+    const m = new RegExp(`^${prefix}\\.(\\d+)\\.?(.*)$`).exec(key);
+    const label = m === null ? key : (labels[Number(m[1])] ?? `baris ${Number(m[1]) + 1}`);
+    return { key, label, messages };
+  });
+  return (
+    <Banner tone="danger" title="Ada baris yang perlu diperbaiki">
+      <ul>
+        {rows.map((r) => (
+          <li key={r.key}>
+            <span className="mono">{r.label}</span>: {r.messages.join(', ')}
+          </li>
+        ))}
+      </ul>
+    </Banner>
   );
 }

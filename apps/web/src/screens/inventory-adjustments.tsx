@@ -256,10 +256,12 @@ function AdjustmentForm({
     { idempotent: true },
   );
   const mutation = initial === null ? create : update;
+  // Biaya lama hilang saat menyimpan bila pengguna tidak dapat mengirimnya kembali:
+  // tanpa `cost.set`, atau biaya tidak terbaca (tanpa `cost.read`, field tidak dikirim).
   const hiddenCost =
-    !canCost &&
     initial !== null &&
-    initial.lines.some((l) => (l.fallbackUnitCost ?? null) !== null);
+    ((!canCost && initial.lines.some((l) => (l.fallbackUnitCost ?? null) !== null)) ||
+      (canCost && initial.lines.some((l) => l.fallbackUnitCost === undefined)));
 
   const patch = (key: string, next: Partial<DraftLine>): void =>
     setLines((all) => all.map((l) => (l.key === key ? { ...l, ...next } : l)));
@@ -373,8 +375,8 @@ function AdjustmentForm({
         {hiddenCost && (
           <Banner tone="warning" title="Biaya satuan akan terhapus">
             <p>
-              Draf ini memuat biaya satuan yang diisi pemegang izin biaya. Menyimpan perubahan
-              mengganti semua baris tanpa biaya itu; pengajuan akan meminta biaya lagi.
+              Biaya satuan cadangan di draf ini tidak dapat Anda lihat atau kirim ulang. Menyimpan
+              perubahan mengganti semua baris tanpa biaya itu; pengajuan akan meminta biaya lagi.
             </p>
           </Banner>
         )}

@@ -107,7 +107,8 @@ export function ReasonConfirm({
   const [reason, setReason] = useState('');
   return (
     <div className="stack-sm">
-      <Field id={`${idPrefix}-reason`} label="Alasan" error={error}>
+      {/* Error (termasuk field `reason`) ditampilkan sekali oleh ConfirmBar. */}
+      <Field id={`${idPrefix}-reason`} label="Alasan">
         <input
           id={`${idPrefix}-reason`}
           className="input"
