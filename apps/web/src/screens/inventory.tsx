@@ -44,7 +44,7 @@ const TABS: readonly { readonly key: Tab; readonly label: string }[] = [
 const PAGE_SIZE = 50;
 
 /** Tumpukan cursor: maju menyimpan cursor halaman berikutnya, mundur membuangnya. */
-function useCursorPager(resetKey: string): {
+export function useCursorPager(resetKey: string): {
   readonly cursor: string | undefined;
   readonly page: number;
   readonly next: (cursor: string) => void;
@@ -69,7 +69,7 @@ function useCursorPager(resetKey: string): {
   return { cursor: stack[stack.length - 1], page: stack.length + 1, next, prev };
 }
 
-function Pager({
+export function Pager({
   page,
   nextCursor,
   onNext,
