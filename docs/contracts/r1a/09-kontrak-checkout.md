@@ -175,6 +175,7 @@ Append-only (trigger menolak UPDATE/DELETE): `order_id`, `from_status` NULL, `to
 | `shipping.method.list`               | `storefront.read`   |                                                                                                                                                         |
 | `shipping.method.create` / `.update` | `storefront.manage` | idempotency; perubahan tarif tidak mengubah order lama; `code` dan `method_type` tidak dapat diubah; tarif rupiah bulat                                 |
 | `accounting.cashBank.update`         | (S6a, sudah ada)    | ditambah `showForTransfer`, `accountHolder`                                                                                                             |
+| `shipping.storefrontList`            | `storefront.read`   | storefront company (id, nama, status) untuk pemilih di layar metode kirim                                                                               |
 
 Scope `order.read` mengikuti matriks R0 `05`: `T`/`C` melihat semua order company; **`W`** (Warehouse Operator) hanya order yang punya minimal satu line dengan `warehouse_id` di gudang yang ditugaskan kepadanya, dan line gudang lain tidak ditampilkan. Filter diterapkan di query domain, bukan di UI.
 
@@ -245,6 +246,7 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 - **Order**: daftar (nomor, tanggal, customer, total, status order/payment, batas waktu) dan detail (line dengan harga, sumber harga, estimasi cost hanya untuk `inventory.cost.read`, snapshot alamat dan metode kirim, riwayat status).
 - **Metode kirim** per storefront: daftar, tambah, ubah tarif/status.
 - **Kas/bank**: tanda "tampil di instruksi transfer" + nama pemilik rekening.
+- Implementasi: layar "Pesanan" (tab Pesanan dan Metode kirim) dan form kas/bank di Akuntansi. `order.list` difilter status, storefront, rentang tanggal (Asia/Jakarta), dan awalan nomor, dengan paginasi kursor. Order dengan scope gudang hanya terlihat bila punya line di gudang tersebut; order tanpa line ber-stok tidak terlihat oleh scope gudang.
 
 ## 6. Captcha (DEC-R1A-21)
 

@@ -17,8 +17,10 @@ import { CatalogScreen } from '../screens/catalog.js';
 import { PricingScreen } from '../screens/pricing.js';
 import { InventoryScreen } from '../screens/inventory.js';
 import { AccountingScreen } from '../screens/accounting.js';
+import { OrdersScreen } from '../screens/orders.js';
 
-type ScreenKey = 'dashboard' | 'users' | 'catalog' | 'pricing' | 'inventory' | 'accounting';
+type ScreenKey =
+  'dashboard' | 'users' | 'catalog' | 'pricing' | 'inventory' | 'orders' | 'accounting';
 
 interface NavItem {
   readonly key: ScreenKey;
@@ -35,6 +37,8 @@ const NAV_ITEMS: readonly NavItem[] = [
   // tidak membawa `inventory.read` di `context.me`, jadi menu tidak dikunci di
   // sini; layar menampilkan state "tanpa izin" dari jawaban server.
   { key: 'inventory', label: 'Stok & gudang', permission: null },
+  // Seperti stok: `order.read` scope gudang tidak tampil di `context.me`; server yang menentukan.
+  { key: 'orders', label: 'Pesanan', permission: null },
   { key: 'accounting', label: 'Akuntansi', permission: 'accounting.read' },
 ];
 
@@ -195,6 +199,8 @@ function ScreenBoundary({ screen }: { readonly screen: ScreenKey }): ReactNode {
       return <PricingScreen />;
     case 'inventory':
       return <InventoryScreen />;
+    case 'orders':
+      return <OrdersScreen />;
     case 'accounting':
       return <AccountingScreen />;
     default:

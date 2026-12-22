@@ -32,6 +32,10 @@ export interface CashBankAccount {
   readonly name: string;
   readonly bankName: string | null;
   readonly accountNumber: string | null;
+  /** Nama pemilik rekening untuk instruksi transfer (kontrak R1a 09 §2.8). */
+  readonly accountHolder: string | null;
+  /** Tampil di instruksi transfer checkout. */
+  readonly showForTransfer: boolean;
   readonly status: 'ACTIVE' | 'INACTIVE';
   readonly accountId: string | null;
   readonly accountCode: string | null;

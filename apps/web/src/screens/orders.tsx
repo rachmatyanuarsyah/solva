@@ -1,0 +1,788 @@
+/**
+ * Layar admin S4a — kontrak R1a `09` §5.
+ *
+ * Tab:
+ *  - "Pesanan": daftar (nomor, tanggal, customer, total, status order/payment, batas waktu)
+ *    dengan filter status/nomor/tanggal + paginasi kursor, dan detail (line, sumber harga,
+ *    estimasi cost bila boleh, alamat + metode kirim dari snapshot, riwayat status).
+ *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status.
+ *
+ * Hak akses ditegakkan server: scope gudang hanya melihat order gudangnya, payment butuh
+ * `payment.read`, PII asli butuh `customer.read`, cost butuh `inventory.cost.read`. Layar
+ * menampilkan apa yang dikirim server dan state "tanpa izin" dari jawabannya.
+ */
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import {
+  ORDER_PROCEDURES,
+  ORDER_STATUS_LABEL,
+  PAYMENT_STATUS_LABEL,
+  PRICE_SOURCE_LABEL,
+} from '../lib/contracts-orders.js';
+import type {
+  OrderDetail,
+  OrderListResult,
+  ShippingMethod,
+  StorefrontOption,
+} from '../lib/contracts-orders.js';
+import { formatDateTime, formatQuantity, formatRupiah, parseRupiahInput } from '../lib/format.js';
+import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
+import { useSession } from '../lib/session.js';
+import { useCompanyTimeZone } from '../lib/company.js';
+import { AsyncBoundary, Badge, Banner } from '../components/states.js';
+import { Field, FormError, SubmitButton } from '../components/form.js';
+import { Pager, useCursorPager } from '../components/pager.js';
+
+const STOREFRONT_MANAGE = 'storefront.manage';
+
+type Tab = 'orders' | 'shipping';
+
+export function OrdersScreen(): JSX.Element {
+  const [tab, setTab] = useState<Tab>('orders');
+  const timeZone = useCompanyTimeZone();
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Pesanan</h1>
+          <p className="page-subtitle">
+            Pesanan dari toko online dan metode kirim per storefront. Pembayaran diverifikasi di S5;
+            pengiriman di S7.
+          </p>
+        </div>
+      </div>
+      <div className="row" role="tablist" aria-label="Bagian pesanan">
+        {(
+          [
+            ['orders', 'Pesanan'],
+            ['shipping', 'Metode kirim'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`orders-tab-${key}`}
+            aria-controls="orders-tabpanel"
+            aria-selected={tab === key}
+            className={tab === key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id="orders-tabpanel" aria-labelledby={`orders-tab-${tab}`}>
+        {timeZone === null ? (
+          <Banner tone="warning" title="Zona waktu company tidak diketahui">
+            <p>Pilih company aktif lebih dulu.</p>
+          </Banner>
+        ) : tab === 'orders' ? (
+          <OrdersTab timeZone={timeZone} />
+        ) : (
+          <ShippingTab />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pesanan
+// ---------------------------------------------------------------------------
+
+function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
+  const [status, setStatus] = useState('');
+  const [orderNumber, setOrderNumber] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const filter = {
+    ...(status === '' ? {} : { status }),
+    ...(orderNumber.trim() === '' ? {} : { orderNumber: orderNumber.trim().toUpperCase() }),
+    ...(from === '' ? {} : { from }),
+    ...(to === '' ? {} : { to }),
+  };
+  const pager = useCursorPager(JSON.stringify(filter));
+  const list = useQueryProcedure<OrderListResult>(ORDER_PROCEDURES.orderList, {
+    ...filter,
+    ...(pager.cursor === undefined ? {} : { cursor: pager.cursor }),
+    limit: 50,
+  });
+  const items = list.data?.items ?? [];
+  return (
+    <div className="stack">
+      <section className="card">
+        <div className="card-head">
+          <h2 className="card-title">Daftar pesanan</h2>
+          <div className="filter-bar">
+            <label className="small" htmlFor="ord-status">
+              Status
+            </label>
+            <select
+              id="ord-status"
+              className="input"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="">Semua</option>
+              {Object.entries(ORDER_STATUS_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            <input
+              className="input mono"
+              aria-label="Nomor pesanan"
+              placeholder="SO-2026-…"
+              value={orderNumber}
+              onChange={(e) => setOrderNumber(e.target.value)}
+            />
+            <input
+              className="input"
+              type="date"
+              aria-label="Dari tanggal"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+            <input
+              className="input"
+              type="date"
+              aria-label="Sampai tanggal"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+            />
+            <button type="button" className="btn btn-sm" onClick={list.reload}>
+              Muat ulang
+            </button>
+          </div>
+        </div>
+        <div className="card-body stack">
+          <AsyncBoundary
+            loading={list.loading && list.data === null}
+            error={list.error}
+            isEmpty={items.length === 0}
+            emptyTitle="Belum ada pesanan"
+            emptyText="Pesanan dari checkout toko online tampil di sini."
+            onRetry={list.reload}
+          >
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Nomor</th>
+                    <th scope="col">Tanggal</th>
+                    <th scope="col">Customer</th>
+                    <th scope="col" className="num">
+                      Total
+                    </th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Pembayaran</th>
+                    <th scope="col">Batas bayar</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((o) => (
+                    <tr key={o.id} aria-selected={selected === o.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm mono"
+                          onClick={() => setSelected(o.id)}
+                        >
+                          {o.orderNumber}
+                        </button>
+                      </td>
+                      <td className="small">{formatDateTime(o.placedAt, timeZone)}</td>
+                      <td>{o.customerName}</td>
+                      <td className="num">{formatRupiah(o.totalAmount)}</td>
+                      <td>
+                        <Badge tone={o.status === 'PLACED' ? 'warning' : 'neutral'}>
+                          {ORDER_STATUS_LABEL[o.status] ?? o.status}
+                        </Badge>
+                      </td>
+                      <td className="small">
+                        {o.paymentStatus === null
+                          ? '—'
+                          : (PAYMENT_STATUS_LABEL[o.paymentStatus] ?? o.paymentStatus)}
+                      </td>
+                      <td className="small">{formatDateTime(o.paymentDeadlineAt, timeZone)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={pager.page}
+              nextCursor={list.data?.nextCursor}
+              onNext={pager.next}
+              onPrev={pager.prev}
+            />
+          </AsyncBoundary>
+        </div>
+      </section>
+      {selected !== null && (
+        <OrderDetailCard orderId={selected} timeZone={timeZone} onClose={() => setSelected(null)} />
+      )}
+    </div>
+  );
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function OrderDetailCard({
+  orderId,
+  timeZone,
+  onClose,
+}: {
+  readonly orderId: string;
+  readonly timeZone: string;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const detail = useQueryProcedure<OrderDetail>(ORDER_PROCEDURES.orderGet, { orderId });
+  const o = detail.data;
+  const showCost = o?.lines.some((l) => 'estimatedUnitCost' in l) ?? false;
+  return (
+    <section className="card" aria-label="Detail pesanan">
+      <div className="card-head">
+        <h2 className="card-title">{o === null ? 'Detail pesanan' : o.orderNumber}</h2>
+        <button type="button" className="btn btn-sm" onClick={onClose}>
+          Tutup
+        </button>
+      </div>
+      <div className="card-body stack">
+        <AsyncBoundary
+          loading={detail.loading && o === null}
+          error={detail.error}
+          isEmpty={false}
+          emptyTitle=""
+          emptyText=""
+          onRetry={detail.reload}
+        >
+          {o !== null && (
+            <>
+              <div className="grid-2">
+                <div className="stack-sm">
+                  <h3 className="card-title">Customer</h3>
+                  <p>
+                    {o.customer.fullName}
+                    <br />
+                    <span className="small">{o.customer.email}</span>
+                    <br />
+                    <span className="small mono">{o.customer.phone}</span>
+                  </p>
+                  {!o.customer.unmasked && (
+                    <p className="small muted">Data kontak disamarkan (butuh customer.read).</p>
+                  )}
+                </div>
+                <div className="stack-sm">
+                  <h3 className="card-title">Pengiriman</h3>
+                  <p>
+                    {text(o.shippingMethod?.['name'])}{' '}
+                    <span className="small muted">({text(o.shippingMethod?.['methodType'])})</span>
+                    <br />
+                    <span className="small">
+                      Ongkir {formatRupiah(o.totals.shipping)}
+                      {text(o.shippingMethod?.['pickupNote']) !== '' &&
+                        ` · ${text(o.shippingMethod?.['pickupNote'])}`}
+                    </span>
+                  </p>
+                  {o.address !== null && (
+                    <p className="small">
+                      {[
+                        text(o.address['recipientName']),
+                        text(o.address['line1']),
+                        text(o.address['line2']),
+                        text(o.address['district']),
+                        text(o.address['city']),
+                        text(o.address['province']),
+                        text(o.address['postalCode']),
+                      ]
+                        .filter((x) => x !== '')
+                        .join(', ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">Produk</th>
+                      <th scope="col" className="num">
+                        Qty
+                      </th>
+                      <th scope="col" className="num">
+                        Harga
+                      </th>
+                      <th scope="col">Sumber harga</th>
+                      <th scope="col" className="num">
+                        Jumlah
+                      </th>
+                      {showCost && (
+                        <th scope="col" className="num">
+                          Estimasi cost
+                        </th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {o.lines.map((l) => (
+                      <tr key={l.lineNo}>
+                        <td>{l.lineNo}</td>
+                        <td>
+                          {l.productName} — {l.skuName}
+                          <br />
+                          <span className="small mono muted">{l.skuCode}</span>
+                        </td>
+                        <td className="num">{formatQuantity(l.qty)}</td>
+                        <td className="num">{formatRupiah(l.unitPrice)}</td>
+                        <td className="small">
+                          {PRICE_SOURCE_LABEL[l.priceSource] ?? l.priceSource}
+                        </td>
+                        <td className="num">{formatRupiah(l.lineGrossAmount)}</td>
+                        {showCost && (
+                          <td className="num">
+                            {'estimatedUnitCost' in l
+                              ? l.estimatedUnitCost === null
+                                ? 'belum ada'
+                                : formatRupiah(l.estimatedUnitCost)
+                              : '—'}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {o.hiddenLineCount > 0 && (
+                <p className="small muted">
+                  {o.hiddenLineCount} baris di gudang lain disembunyikan (scope gudang).
+                </p>
+              )}
+              <dl className="grid-2 small">
+                <dt>Subtotal</dt>
+                <dd>{formatRupiah(o.totals.subtotal)}</dd>
+                <dt>Ongkir</dt>
+                <dd>{formatRupiah(o.totals.shipping)}</dd>
+                <dt>Pajak{o.totals.pricesIncludeTax ? ' (termasuk dalam harga)' : ''}</dt>
+                <dd>{formatRupiah(o.totals.tax)}</dd>
+                <dt>Total</dt>
+                <dd>
+                  <strong>{formatRupiah(o.totals.total)}</strong>
+                </dd>
+                <dt>Pembayaran</dt>
+                <dd>
+                  {o.payment === null
+                    ? '— (butuh payment.read)'
+                    : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
+                </dd>
+              </dl>
+              <div className="stack-sm">
+                <h3 className="card-title">Riwayat status</h3>
+                <ul className="small">
+                  {o.history.map((h) => (
+                    <li key={`${h.occurredAt}-${h.toStatus}`}>
+                      {formatDateTime(h.occurredAt, timeZone)} —{' '}
+                      {h.fromStatus === null
+                        ? ''
+                        : `${ORDER_STATUS_LABEL[h.fromStatus] ?? h.fromStatus} → `}
+                      {ORDER_STATUS_LABEL[h.toStatus] ?? h.toStatus} ({h.actorType})
+                      {h.reason !== null && ` · ${h.reason}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </>
+          )}
+        </AsyncBoundary>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Metode kirim
+// ---------------------------------------------------------------------------
+
+function ShippingTab(): JSX.Element {
+  const { hasPermission } = useSession();
+  const canManage = hasPermission(STOREFRONT_MANAGE);
+  const storefronts = useQueryProcedure<StorefrontOption[]>(
+    ORDER_PROCEDURES.shippingStorefronts,
+    {},
+  );
+  const [picked, setPicked] = useState<string | null>(null);
+  const storefrontId = picked ?? storefronts.data?.[0]?.id ?? null;
+  const methods = useQueryProcedure<ShippingMethod[]>(
+    ORDER_PROCEDURES.shippingList,
+    { storefrontId },
+    storefrontId !== null,
+  );
+  const [editing, setEditing] = useState<string | null>(null);
+  const items = methods.data ?? [];
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2 className="card-title">Metode kirim</h2>
+        <div className="filter-bar">
+          <label className="small" htmlFor="ship-sf">
+            Storefront
+          </label>
+          <select
+            id="ship-sf"
+            className="input"
+            value={storefrontId ?? ''}
+            onChange={(e) => {
+              setPicked(e.target.value);
+              setEditing(null);
+            }}
+          >
+            {(storefronts.data ?? []).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+                {s.status === 'ACTIVE' ? '' : ' (nonaktif)'}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="btn btn-sm" onClick={methods.reload}>
+            Muat ulang
+          </button>
+        </div>
+      </div>
+      <div className="card-body stack">
+        <AsyncBoundary
+          loading={
+            (storefronts.loading && storefronts.data === null) ||
+            (methods.loading && methods.data === null)
+          }
+          error={storefronts.error ?? methods.error}
+          isEmpty={items.length === 0}
+          emptyTitle="Belum ada metode kirim"
+          emptyText="Tanpa metode kirim aktif, pembeli tidak dapat checkout."
+          onRetry={methods.reload}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Kode</th>
+                  <th scope="col">Nama</th>
+                  <th scope="col">Jenis</th>
+                  <th scope="col" className="num">
+                    Ongkir
+                  </th>
+                  <th scope="col">Status</th>
+                  {canManage && <th scope="col">Aksi</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((m) => (
+                  <tr key={m.id}>
+                    <td className="mono">{m.code}</td>
+                    <td>
+                      {m.name}
+                      {m.pickupNote !== null && (
+                        <>
+                          <br />
+                          <span className="small muted">{m.pickupNote}</span>
+                        </>
+                      )}
+                    </td>
+                    <td className="small">
+                      {m.methodType === 'PICKUP' ? 'Ambil sendiri' : 'Tarif tetap'}
+                    </td>
+                    <td className="num">
+                      {m.methodType === 'PICKUP' ? 'Gratis' : formatRupiah(m.flatFee)}
+                    </td>
+                    <td>
+                      <Badge tone={m.status === 'ACTIVE' ? 'success' : 'neutral'}>
+                        {m.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
+                      </Badge>
+                    </td>
+                    {canManage && (
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setEditing(m.id)}
+                        >
+                          Ubah
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </AsyncBoundary>
+        {canManage && editing !== null && items.some((m) => m.id === editing) && (
+          <EditMethodForm
+            key={editing}
+            method={items.find((m) => m.id === editing) as ShippingMethod}
+            onDone={() => {
+              setEditing(null);
+              methods.reload();
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        )}
+        {canManage && storefrontId !== null && (
+          <CreateMethodForm
+            key={storefrontId}
+            storefrontId={storefrontId}
+            onDone={methods.reload}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function CreateMethodForm({
+  storefrontId,
+  onDone,
+}: {
+  readonly storefrontId: string;
+  readonly onDone: () => void;
+}): JSX.Element {
+  const create = useMutationProcedure<Record<string, unknown>, ShippingMethod>(
+    ORDER_PROCEDURES.shippingCreate,
+    { idempotent: true },
+  );
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [methodType, setMethodType] = useState<'PICKUP' | 'FLAT_RATE'>('FLAT_RATE');
+  const [fee, setFee] = useState('');
+  const [note, setNote] = useState('');
+  const parsedFee = parseRupiahInput(fee);
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    const done = await create.run({
+      storefrontId,
+      code: code.trim().toUpperCase(),
+      name: name.trim(),
+      methodType,
+      ...(methodType === 'FLAT_RATE' ? { flatFee: parsedFee ?? fee } : { pickupNote: note.trim() }),
+    });
+    if (done !== null) {
+      setCode('');
+      setName('');
+      setFee('');
+      setNote('');
+      onDone();
+    }
+  };
+  const touch = (): void => create.resetKey();
+  return (
+    <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
+      <h3 className="card-title">Tambah metode kirim</h3>
+      <div className="grid-2">
+        <Field
+          id="smc-code"
+          name="code"
+          label="Kode"
+          hint="Huruf besar/angka, mis. KURIR"
+          error={create.error}
+        >
+          <input
+            id="smc-code"
+            className="input mono"
+            value={code}
+            onChange={(e) => {
+              setCode(e.target.value);
+              touch();
+            }}
+          />
+        </Field>
+        <Field id="smc-name" name="name" label="Nama" error={create.error}>
+          <input
+            id="smc-name"
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              touch();
+            }}
+          />
+        </Field>
+        <Field id="smc-type" name="methodType" label="Jenis" error={create.error}>
+          <select
+            id="smc-type"
+            className="input"
+            value={methodType}
+            onChange={(e) => {
+              setMethodType(e.target.value === 'PICKUP' ? 'PICKUP' : 'FLAT_RATE');
+              touch();
+            }}
+          >
+            <option value="FLAT_RATE">Tarif tetap per pesanan</option>
+            <option value="PICKUP">Ambil sendiri</option>
+          </select>
+        </Field>
+        {methodType === 'FLAT_RATE' ? (
+          <Field id="smc-fee" name="flatFee" label="Ongkir (Rp, bulat)" error={create.error}>
+            <input
+              id="smc-fee"
+              className="input"
+              inputMode="numeric"
+              value={fee}
+              onChange={(e) => {
+                setFee(e.target.value);
+                touch();
+              }}
+            />
+          </Field>
+        ) : (
+          <Field
+            id="smc-note"
+            name="pickupNote"
+            label="Alamat/instruksi ambil"
+            error={create.error}
+          >
+            <input
+              id="smc-note"
+              className="input"
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+                touch();
+              }}
+            />
+          </Field>
+        )}
+      </div>
+      <FormError
+        error={create.error}
+        fields={['code', 'name', 'methodType', 'flatFee', 'pickupNote']}
+      />
+      <div className="row">
+        <SubmitButton
+          pending={create.pending}
+          disabled={code.trim() === '' || name.trim() === ''}
+          label="Tambah"
+          pendingLabel="Menyimpan…"
+        />
+      </div>
+    </form>
+  );
+}
+
+function EditMethodForm({
+  method,
+  onDone,
+  onCancel,
+}: {
+  readonly method: ShippingMethod;
+  readonly onDone: () => void;
+  readonly onCancel: () => void;
+}): JSX.Element {
+  const update = useMutationProcedure<Record<string, unknown>, ShippingMethod>(
+    ORDER_PROCEDURES.shippingUpdate,
+    { idempotent: true },
+  );
+  const [name, setName] = useState(method.name);
+  const [fee, setFee] = useState(
+    method.flatFee === null ? '' : formatRupiah(method.flatFee).replace(/^Rp/, ''),
+  );
+  const [note, setNote] = useState(method.pickupNote ?? '');
+  const [status, setStatus] = useState(method.status);
+  const touch = (): void => update.resetKey();
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    const done = await update.run({
+      shippingMethodId: method.id,
+      name: name.trim(),
+      status,
+      ...(method.methodType === 'FLAT_RATE'
+        ? { flatFee: parseRupiahInput(fee) ?? fee }
+        : { pickupNote: note.trim() }),
+      expectedUpdatedAt: method.updatedAt,
+    });
+    if (done !== null) onDone();
+  };
+  return (
+    <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
+      <h3 className="card-title">Ubah {method.code}</h3>
+      <p className="small muted">Perubahan tarif hanya berlaku untuk pesanan baru.</p>
+      <div className="grid-2">
+        <Field id="sme-name" name="name" label="Nama" error={update.error}>
+          <input
+            id="sme-name"
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              touch();
+            }}
+          />
+        </Field>
+        <Field id="sme-status" name="status" label="Status" error={update.error}>
+          <select
+            id="sme-status"
+            className="input"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE');
+              touch();
+            }}
+          >
+            <option value="ACTIVE">Aktif</option>
+            <option value="INACTIVE">Nonaktif</option>
+          </select>
+        </Field>
+        {method.methodType === 'FLAT_RATE' ? (
+          <Field id="sme-fee" name="flatFee" label="Ongkir (Rp, bulat)" error={update.error}>
+            <input
+              id="sme-fee"
+              className="input"
+              inputMode="numeric"
+              value={fee}
+              onChange={(e) => {
+                setFee(e.target.value);
+                touch();
+              }}
+            />
+          </Field>
+        ) : (
+          <Field
+            id="sme-note"
+            name="pickupNote"
+            label="Alamat/instruksi ambil"
+            error={update.error}
+          >
+            <input
+              id="sme-note"
+              className="input"
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+                touch();
+              }}
+            />
+          </Field>
+        )}
+      </div>
+      <FormError
+        error={update.error}
+        fields={['name', 'status', 'flatFee', 'pickupNote', 'expectedUpdatedAt']}
+      />
+      <div className="row">
+        <SubmitButton
+          pending={update.pending}
+          disabled={name.trim() === ''}
+          label="Simpan"
+          pendingLabel="Menyimpan…"
+        />
+        <button type="button" className="btn" onClick={onCancel}>
+          Batal
+        </button>
+      </div>
+    </form>
+  );
+}

@@ -1,0 +1,138 @@
+/**
+ * Tipe kontrak R1a S4a admin — `docs/contracts/r1a/09-kontrak-checkout.md` §3.2 dan bentuk
+ * keluaran handler domain (`packages/domain/src/order/admin.ts`,
+ * `.../fulfillment/shipping-methods.ts`). Uang = STRING desimal (ADR-011).
+ */
+
+export const ORDER_PROCEDURES = {
+  orderList: 'order.list',
+  orderGet: 'order.get',
+  shippingStorefronts: 'shipping.storefrontList',
+  shippingList: 'shipping.method.list',
+  shippingCreate: 'shipping.method.create',
+  shippingUpdate: 'shipping.method.update',
+} as const;
+
+export const ORDER_STATUS_LABEL: Readonly<Record<string, string>> = {
+  DRAFT: 'Draf',
+  PLACED: 'Menunggu pembayaran',
+  CONFIRMED: 'Dikonfirmasi',
+  IN_FULFILLMENT: 'Diproses',
+  PARTIALLY_FULFILLED: 'Sebagian dikirim',
+  FULFILLED: 'Dikirim',
+  COMPLETED: 'Selesai',
+  EXPIRED: 'Kedaluwarsa',
+  CANCELLED: 'Dibatalkan',
+};
+
+export const PAYMENT_STATUS_LABEL: Readonly<Record<string, string>> = {
+  PENDING: 'Belum dibayar',
+  UNDER_REVIEW: 'Diperiksa',
+  PAID: 'Lunas',
+  EXPIRED: 'Kedaluwarsa',
+  CANCELLED: 'Dibatalkan',
+  PARTIALLY_REFUNDED: 'Refund sebagian',
+  REFUNDED: 'Refund',
+};
+
+export const PRICE_SOURCE_LABEL: Readonly<Record<string, string>> = {
+  CHANNEL: 'Price list channel',
+  DEFAULT: 'Price list default',
+  SKU_BASE: 'Harga dasar SKU',
+};
+
+export interface OrderListItem {
+  readonly id: string;
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly placedAt: string | null;
+  readonly paymentDeadlineAt: string | null;
+  readonly storefrontId: string;
+  readonly customerName: string;
+  readonly totalAmount: string;
+  readonly paymentStatus: string | null;
+}
+
+export interface OrderListResult {
+  readonly items: readonly OrderListItem[];
+  readonly nextCursor: string | null;
+}
+
+export interface OrderDetailLine {
+  readonly lineNo: number;
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly productName: string;
+  readonly skuName: string;
+  readonly qty: string;
+  readonly unitPrice: string;
+  readonly priceSource: string;
+  readonly priceListId: string | null;
+  readonly lineGrossAmount: string;
+  readonly taxAmount: string;
+  readonly lineNetAmount: string;
+  readonly warehouseId: string | null;
+  readonly estimatedUnitCost?: string | null;
+}
+
+export interface OrderDetail {
+  readonly id: string;
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly storefrontId: string;
+  readonly placedAt: string | null;
+  readonly paymentDeadlineAt: string | null;
+  readonly createdActorType: string;
+  readonly customer: {
+    readonly fullName: string;
+    readonly email: string;
+    readonly phone: string;
+    readonly unmasked: boolean;
+  };
+  readonly address: Readonly<Record<string, unknown>> | null;
+  readonly shippingMethod: Readonly<Record<string, unknown>> | null;
+  readonly totals: {
+    readonly subtotal: string;
+    readonly discount: string;
+    readonly tax: string;
+    readonly shipping: string;
+    readonly total: string;
+    readonly pricesIncludeTax: boolean;
+  };
+  readonly lines: readonly OrderDetailLine[];
+  readonly hiddenLineCount: number;
+  readonly history: readonly {
+    readonly fromStatus: string | null;
+    readonly toStatus: string;
+    readonly actorType: string;
+    readonly reason: string | null;
+    readonly occurredAt: string;
+  }[];
+  readonly payment: {
+    readonly id: string;
+    readonly status: string;
+    readonly amountDue: string;
+    readonly uniqueCodeMode: string;
+    readonly uniqueCode: number | null;
+    readonly deadlineAt: string;
+  } | null;
+}
+
+export interface StorefrontOption {
+  readonly id: string;
+  readonly name: string;
+  readonly status: string;
+}
+
+export interface ShippingMethod {
+  readonly id: string;
+  readonly storefrontId: string;
+  readonly code: string;
+  readonly name: string;
+  readonly methodType: 'PICKUP' | 'FLAT_RATE';
+  readonly flatFee: string | null;
+  readonly pickupNote: string | null;
+  readonly status: 'ACTIVE' | 'INACTIVE';
+  readonly sortOrder: number;
+  readonly updatedAt: string;
+}

@@ -749,6 +749,22 @@ describe('Router tRPC', () => {
     assert.equal(other.status, 422, 'alamat klien lain bucket sendiri');
   });
 
+  it('RTR-24: order admin dan storefront metode kirim lewat router', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const list = await ownA.call('order.list', {});
+    assert.equal(list.status, 200, JSON.stringify(list.error));
+    assert.ok(Array.isArray(list.data.items));
+    const missing = await ownA.call('order.get', { orderId: randomUUID() });
+    assert.equal(missing.status, 404);
+    const sfs = await ownA.call('shipping.storefrontList', {});
+    assert.equal(sfs.status, 200, JSON.stringify(sfs.error));
+    const { rows } = await admin.query(`SELECT id FROM storefronts WHERE tenant_id = $1`, [
+      a.tenantId,
+    ]);
+    assert.deepEqual(sfs.data.map((x) => x.id).sort(), rows.map((r) => r.id).sort());
+  });
+
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {
     const ownA = client();
     await ownA.call('auth.login', { email: a.email, password: PASSWORD });

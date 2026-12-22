@@ -142,6 +142,18 @@ export async function listCompanyStorefrontIds(tx: PoolClient): Promise<string[]
   return rows.map((r) => r.id);
 }
 
+/** Storefront company konteks (id, nama, status), urut nama. */
+export async function listCompanyStorefronts(
+  tx: PoolClient,
+): Promise<{ id: string; name: string; status: string }[]> {
+  const { rows } = await tx.query<{ id: string; name: string; status: string }>(
+    `SELECT id, name, status FROM storefronts
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+      ORDER BY name, id`,
+  );
+  return rows;
+}
+
 export interface StorefrontInfo {
   readonly storefrontId: string;
   readonly name: string;
