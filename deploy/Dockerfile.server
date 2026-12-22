@@ -32,8 +32,11 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY apps/${SERVER_DIR}/package.json apps/${SERVER_DIR}/
 COPY apps/web/package.json apps/web/
+COPY apps/worker/package.json apps/worker/
+COPY apps/storefront/package.json apps/storefront/
 COPY packages/config/package.json packages/config/
 COPY packages/db/package.json packages/db/
+COPY packages/domain/package.json packages/domain/
 COPY packages/shared/package.json packages/shared/
 
 # --frozen-lockfile: build gagal bila lockfile tidak sinkron, bukan diam-diam

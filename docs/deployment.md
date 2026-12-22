@@ -143,9 +143,18 @@ schema R0 dimiliki R0-06 (Data Engineer). Tidak ada schema karangan di sini.
 | redis | 128 MB | `maxmemory` 64 MB + overhead; `noeviction` karena menyimpan antrean BullMQ |
 | caddy | 96 MB | reverse proxy, tanpa TLS di dev |
 | api | 256 MB | server Node tanpa worker |
+| worker | 128 MB | relay outbox + invalidasi cache storefront (profil `app`) |
+| storefront | 192 MB | SSR React Router + cache HTML (profil `app`) |
 
-Total batas ±864 MB. Tanpa batas ini satu container bisa menghabiskan seluruh
-RAM droplet dan memicu OOM pada container lain.
+Total batas ±864 MB tanpa profil `app` tambahan; dengan worker dan storefront ±1,18 GB,
+sehingga swap 2 GB (13.3.1) wajib saat semua layanan dinyalakan di droplet 1 GB. Tanpa
+batas ini satu container bisa menghabiskan seluruh RAM droplet dan memicu OOM pada
+container lain.
+
+Cache HTML storefront memakai Redis yang sama dengan `noeviction` (antrean BullMQ tidak
+boleh diusir). Kunci cache ber-TTL 660 detik dan hanya dibentuk dari parameter yang
+dibaca halaman (kontrak R1a `08` §5), jadi ukurannya dibatasi lalu lintas; bila Redis
+penuh, penulisan cache gagal dan halaman tetap dirender tanpa cache (fail-open).
 
 #### 13.3.4 Nama folder server — `apps/server` (keputusan final)
 
@@ -200,6 +209,16 @@ Satu pintu masuk `http://localhost:8080`:
 | `/health`, `/healthz` | api | tanpa prefiks |
 | `/api/*` | api | prefiks `/api` **dilepas** |
 | `*` | web (Vite di host) | WebSocket HMR ikut |
+
+Storefront di `http://<domain-toko>:8081` (domain dari `storefront_domains`, mis. lewat
+`/etc/hosts`). Header Host diteruskan apa adanya, karena storefront dan API menentukan
+toko dari Host (kontrak R1a `08` §3.1):
+
+| Path | Diteruskan ke | Catatan |
+|---|---|---|
+| `/api/trpc/storefront.*` | api | prefiks `/api` dilepas; data volatil `liveOffer` |
+| `/api/*` lainnya | — | 404; API admin tidak dilayani lewat domain toko |
+| `*` | storefront (`STOREFRONT_UPSTREAM`, default storefront di host :3100) | SSR + cache HTML |
 
 Pelepasan prefiks `/api` sama dengan proxy Vite (`apps/web/vite.config.ts`),
 jadi perilaku browser dan `curl` tidak berbeda. Server hanya melayani `/health`,

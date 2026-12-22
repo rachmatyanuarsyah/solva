@@ -45,3 +45,31 @@
 		format console
 	}
 }
+
+# Storefront (kontrak R1a 08 §3.1–§3.2). Host request diteruskan APA ADANYA (perilaku
+# default reverse_proxy): API dan storefront menentukan toko dari header Host. Untuk
+# mencoba, arahkan nama domain toko (storefront_domains) ke mesin ini lewat /etc/hosts.
+#   http://<domain-toko>:8081/api/trpc/storefront.*  -> api, prefiks /api DILEPAS
+#   http://<domain-toko>:8081/api/*                  -> 404 (API admin tidak lewat domain toko)
+#   http://<domain-toko>:8081/*                      -> storefront SSR
+:8081 {
+	encode zstd gzip
+
+	handle /api/trpc/storefront.* {
+		uri strip_prefix /api
+		reverse_proxy {$API_UPSTREAM}
+	}
+
+	handle /api/* {
+		respond "Not found" 404
+	}
+
+	handle {
+		reverse_proxy {$STOREFRONT_UPSTREAM}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
