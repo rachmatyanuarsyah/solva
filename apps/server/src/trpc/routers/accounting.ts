@@ -6,6 +6,10 @@
  */
 import {
   approveManualJournal,
+  cashBook,
+  exportAccounting,
+  generalLedger,
+  trialBalance,
   approveMapping,
   cancelManualJournal,
   createManualJournal,
@@ -115,5 +119,48 @@ export const accountingRouter = router({
     reverse: companyProcedure
       .input(input)
       .mutation(({ ctx, input: i }) => reverseManualJournal(call(ctx), i)),
+  }),
+  // S6b — laporan (kontrak 06 §8, 07 §2.2).
+  report: router({
+    generalLedger: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => generalLedger(call(ctx), i)),
+    trialBalance: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => trialBalance(call(ctx), i)),
+    cashBook: companyProcedure.input(input).query(({ ctx, input: i }) => cashBook(call(ctx), i)),
+  }),
+  // Ekspor CSV unduh langsung (DEC-R1A-12): lewat POST, tidak di-cache. Audit `audit_logs` di S10
+  // (DEF-R1A-46); sampai itu dicatat di log server terstruktur.
+  export: router({
+    create: companyProcedure.input(input).mutation(async ({ ctx, input: i }) => {
+      // Percobaan yang ditolak juga dicatat (3.1.2.4: ekspor adalah aksi audit).
+      const log = (outcome: string, rowCount: number | null): void => {
+        const req = i as { kind?: unknown; from?: unknown; to?: unknown };
+        process.stdout.write(
+          `${JSON.stringify({
+            level: 'info',
+            event: 'accounting.export.create',
+            outcome,
+            correlationId: ctx.request.correlationId,
+            userId: ctx.request.userId,
+            tenantId: ctx.request.tenantId,
+            companyId: ctx.request.companyId,
+            kind: typeof req.kind === 'string' ? req.kind.slice(0, 32) : null,
+            from: typeof req.from === 'string' ? req.from.slice(0, 10) : null,
+            to: typeof req.to === 'string' ? req.to.slice(0, 10) : null,
+            rowCount,
+          })}\n`,
+        );
+      };
+      try {
+        const result = await exportAccounting(call(ctx), i);
+        log('OK', result.rowCount);
+        return result;
+      } catch (error) {
+        log((error as { code?: string }).code ?? 'ERROR', null);
+        throw error;
+      }
+    }),
   }),
 });
