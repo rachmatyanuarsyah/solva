@@ -35,6 +35,7 @@
     "test:with-check": "node --test tests/0008_r0_with_check_company.test.mjs",
     "test:inventory": "node --test tests/0009_inventory_core.test.mjs tests/0009_backfill.test.mjs tests/0011_warehouse_manage.test.mjs",
     "test:accounting": "node --test tests/0012_accounting_core.test.mjs tests/0012_backfill.test.mjs",
+    "test:inventory-docs": "node --test tests/0013_inventory_documents.test.mjs",
     "test:retention": "pnpm --filter @solva/shared build && node --import tsx --test tests/0004_outbox_retention.test.mjs",
     "clean": "rm -rf dist .turbo"
   },

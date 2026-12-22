@@ -57,15 +57,25 @@ import { createInventoryPoster } from '../../dist/testing.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
-const PERIOD = '01900000-0000-7000-8000-0000000000aa';
+// S3b (0013): effective_period_id ber-FK ke accounting_periods → port uji membaca
+// periode nyata company (disiapkan accounting_provision_company di fixture).
+async function testPeriod(tx, { scope }) {
+  const { rows } = await tx.query(
+    `SELECT id FROM accounting_periods
+      WHERE tenant_id = $1 AND company_id = $2 AND start_date <= current_date
+      ORDER BY start_date DESC LIMIT 1`,
+    [scope.tenantId, scope.companyId],
+  );
+  return rows[0].id;
+}
 
 let admin;
 let pool;
 
 const okPorts = {
-  resolvePostingPeriod: async () => PERIOD,
+  resolvePostingPeriod: testPeriod,
   writeInventoryJournal: async () => [
-    { postingPurpose: 'TEST', journalEntryId: null, skipReason: 'NO_GL_IMPACT' },
+    { postingPurpose: 'P-12', journalEntryId: null, skipReason: 'NO_GL_IMPACT' },
   ],
 };
 const post = createInventoryPoster(okPorts);
@@ -123,6 +133,11 @@ async function companyFixture(opts = {}) {
        VALUES ($1, $2, $3, $3, 'ACTIVE', $4)`,
       [companyId, tenantId, `PT INV ${companyId.slice(0, 8)}`, userId],
     );
+    await client.query(`SELECT accounting_provision_company($1, $2, $3)`, [
+      tenantId,
+      companyId,
+      userId,
+    ]);
     const wh = await ensureCompanyWarehouses(client, { tenantId, companyId, createdBy: userId });
     const uom = randomUUID();
     const prod = randomUUID();

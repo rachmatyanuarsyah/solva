@@ -133,6 +133,11 @@ const TRANSACTION_TABLES = new Set([
   'journal_entries',
   'journal_lines',
   'journal_number_counters',
+  // R1a S3b: dokumen adjustment dan stock opname (kontrak r1a 04 §4.5–§4.6).
+  'inventory_adjustments',
+  'inventory_adjustment_lines',
+  'stock_counts',
+  'stock_count_lines',
 ]);
 
 /**
@@ -184,6 +189,11 @@ const CREATED_BY_REQUIRED = new Set([
   'company_policy_approvals',
   'journal_entries',
   'journal_lines',
+  // R1a S3b (kontrak r1a 04 §9).
+  'inventory_adjustments',
+  'inventory_adjustment_lines',
+  'stock_counts',
+  'stock_count_lines',
 ]);
 
 /**
@@ -237,6 +247,8 @@ const MONEY_COLUMNS = new Set([
   'average_cost_after',
   'debit',
   'credit',
+  // R1a S3b: unit cost cadangan baris adjustment/opname (kontrak r1a 04 §9).
+  'fallback_unit_cost',
 ]);
 
 /** Role yang wajib ada dan diperiksa S1/S2. */
