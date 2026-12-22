@@ -284,6 +284,66 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
 }
 
 // ---------------------------------------------------------------------------
+// Idempotency: hash permintaan (K-S4-7)
+// ---------------------------------------------------------------------------
+
+/** Hash kanonis: tanpa `captchaToken` (sekali pakai), baris `expected` diurut per SKU. */
+function checkoutRequestHash(storefrontId: string, parsed: ParsedInput): string {
+  const { captchaToken: _captcha, ...rest } = parsed;
+  return requestHash({
+    storefrontId,
+    payload: {
+      ...rest,
+      expected: {
+        lines: [...rest.expected.lines.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, v]) => [k, v.toString()]),
+        shippingAmount: rest.expected.shippingAmount.toString(),
+        total: rest.expected.total.toString(),
+      },
+    },
+  });
+}
+
+/**
+ * Replay tanpa captcha: token captcha sekali pakai, jadi klien yang mengulang setelah timeout
+ * dengan token yang sama tetap mendapat hasil asal (api.md 10.4). Hanya hasil COMPLETED dengan
+ * hash sama; selain itu jalur normal (klaim di transaksi) yang memutuskan.
+ */
+async function findCompletedReplay(
+  call: CheckoutCall,
+  parsed: ParsedInput,
+  hash: string,
+): Promise<CheckoutResult | null> {
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const { rows } = await tx.query<{ response_body: StoredResult }>(
+      `SELECT response_body FROM idempotency_records
+        WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3 AND request_hash = $4
+          AND status = 'COMPLETED' AND expires_at > now()`,
+      [call.site.tenantId, OPERATION, parsed.idempotencyKey, hash],
+    );
+    const stored = rows[0]?.response_body;
+    return stored === undefined ? null : replayResult(tx, call, stored);
+  });
+}
+
+/** Hasil asal + token diturunkan ulang + rekening transfer terkini (bukan salinan lama). */
+async function replayResult(
+  tx: PoolClient,
+  call: CheckoutCall,
+  stored: StoredResult,
+): Promise<CheckoutResult> {
+  return {
+    ...stored,
+    instructions: { ...stored.instructions, accounts: await listTransferAccounts(tx) },
+    orderToken: orderAccessToken(call.secrets, {
+      tenantId: call.site.tenantId,
+      orderId: stored.orderId,
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Captcha (sebelum transaksi)
 // ---------------------------------------------------------------------------
 
@@ -296,8 +356,21 @@ async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<v
   // ADAPTIVE dinilai penuh (kedekatan batas, laju) saat penyedia dipilih (DEF-R1A-57); sampai
   // itu verifier yang terpasang diperlakukan wajib untuk ADAPTIVE dan ALWAYS.
   if (effectiveCaptchaMode(params.captcha, verifier) === 'OFF') return;
-  const ok =
-    parsed.captchaToken !== null && (await verifier.verify(parsed.captchaToken, call.clientIp));
+  let ok = false;
+  if (parsed.captchaToken !== null) {
+    try {
+      ok = await verifier.verify(parsed.captchaToken, call.clientIp);
+    } catch (error) {
+      process.stderr.write(
+        `[${call.correlationId}] captcha: ${error instanceof Error ? error.name : 'Error'}\n`,
+      );
+      throw new AppError(
+        'PROVIDER_UNAVAILABLE',
+        'Verifikasi sedang tidak tersedia; coba lagi',
+        call.correlationId,
+      );
+    }
+  }
   if (!ok) {
     throw new AppError('VALIDATION_FAILED', 'Verifikasi captcha gagal', call.correlationId, {
       fieldErrors: { captchaToken: ['Verifikasi captcha gagal; ulangi'] },
@@ -332,6 +405,7 @@ async function enforceUnpaidLimits(
   ];
   // Urutan kunci tetap (email → perangkat → IP) supaya dua checkout tidak saling deadlock.
   for (const d of dims) {
+    if (d.limit === 0) continue; // 0 = tanpa batas: tanpa kunci (hanya IP)
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
       `${sf}:${d.dim}:${hashes[d.dim].toString('hex')}`,
     ]);
@@ -388,32 +462,19 @@ async function placeInTx(
     new AppError(code, message, cid, details);
 
   // 1. Idempotency (api.md 10.4, K-S4-7).
-  const { captchaToken: _captcha, ...hashed } = parsed;
   const claim = {
     tenantId,
     companyId,
     operation: OPERATION,
     idempotencyKey: parsed.idempotencyKey,
-    requestHash: requestHash({
-      storefrontId,
-      payload: {
-        ...hashed,
-        expected: {
-          lines: [...hashed.expected.lines.entries()].map(([k, v]) => [k, v.toString()]),
-          shippingAmount: hashed.expected.shippingAmount.toString(),
-          total: hashed.expected.total.toString(),
-        },
-      },
-    }),
+    requestHash: checkoutRequestHash(storefrontId, parsed),
   };
   const outcome = await claimIdempotencyKey(tx, claim, cid);
   if (outcome.kind === 'REPLAY') {
-    const stored = outcome.record.responseBody as StoredResult;
-    return {
-      ...stored,
-      orderToken: orderAccessToken(call.secrets, { tenantId, orderId: stored.orderId }),
-    };
+    return replayResult(tx, call, outcome.record.responseBody as StoredResult);
   }
+  // Tunggu lock singkat: banyak pembeli dapat berbagi satu IP (CGNAT) dan satu kunci advisory.
+  await tx.query(`SET LOCAL lock_timeout = '3s'`);
 
   // 2. Checkout guest aktif.
   const params = await readCheckoutParameters(tx, storefrontId);
@@ -452,16 +513,6 @@ async function placeInTx(
       });
     }
   }
-
-  // 7. Batas order belum lunas (advisory lock + hitung).
-  const hash = (dimension: IdentityDimension, value: string) =>
-    identityHash(call.secrets, { tenantId, storefrontId, dimension, value });
-  const hashes: Record<IdentityDimension, Buffer> = {
-    EMAIL: hash('EMAIL', normalizeEmail(parsed.customer.email)),
-    DEVICE: hash('DEVICE', parsed.deviceId),
-    IP: hash('IP', call.clientIp),
-  };
-  await enforceUnpaidLimits(tx, call, params, hashes);
 
   // 8. Repricing (3.1.3.5).
   const skus = await describeCartSkus(tx, {
@@ -580,6 +631,18 @@ async function placeInTx(
     });
   }
 
+  // 7. Batas order belum lunas (advisory lock + hitung). Dijalankan SETELAH repricing:
+  // permintaan dengan `expected` salah berhenti di PRICE_CHANGED tanpa menyentuh batas, jadi
+  // probe email murah tidak membedakan email yang punya order belum lunas (DEF-R1A-65).
+  const hash = (dimension: IdentityDimension, value: string) =>
+    identityHash(call.secrets, { tenantId, storefrontId, dimension, value });
+  const hashes: Record<IdentityDimension, Buffer> = {
+    EMAIL: hash('EMAIL', normalizeEmail(parsed.customer.email)),
+    DEVICE: hash('DEVICE', parsed.deviceId),
+    IP: hash('IP', call.clientIp),
+  };
+  await enforceUnpaidLimits(tx, call, params, hashes);
+
   // 9. Rekening transfer (09 §4.3).
   const accounts = await listTransferAccounts(tx);
   if (accounts.length === 0) {
@@ -618,6 +681,13 @@ async function placeInTx(
       if (error instanceof AppError && error.code === 'INSUFFICIENT_STOCK') {
         const skuId = (error.details as { skuId?: string } | undefined)?.skuId;
         throw fail('INSUFFICIENT_STOCK', 'Stok tidak mencukupi', { skuId });
+      }
+      if (error instanceof AppError) {
+        // Pesan reservasi dapat memuat id gudang/SKU internal (09 §4.5): catat, jangan teruskan.
+        process.stderr.write(`[${cid}] order.checkout reserve: ${error.code}\n`);
+        throw fail('VALIDATION_FAILED', 'Produk sedang tidak dapat dipesan; muat ulang keranjang', {
+          fieldErrors: { cartToken: ['Produk sedang tidak dapat dipesan'] },
+        });
       }
       throw error;
     }
@@ -658,8 +728,17 @@ async function placeInTx(
     uniqueCodeMode: 'NONE',
     paymentDeadlineAt: deadline.toISOString(),
     policy: { postingPolicyVersionId: policyVersionId },
-    pricing: { channelId, pricedAt: now.toISOString() },
-    tax: { pricesIncludeTax: params.pricesIncludeTax, isZeroTax: tax.isZeroTax, taxPointDate },
+    pricing: {
+      channelId,
+      pricedAt: now.toISOString(),
+      priceListIds: [...new Set(lines.map((l) => l.priceListId).filter((x) => x !== null))].sort(),
+    },
+    tax: {
+      pricesIncludeTax: params.pricesIncludeTax,
+      isZeroTax: tax.isZeroTax,
+      taxPointDate,
+      modules: [...new Set(tax.lines.flatMap((t) => t.appliedModules))].sort(),
+    },
     storefrontId,
   };
   await tx.query(
@@ -794,8 +873,22 @@ export async function placeGuestOrder(
   input: CheckoutInput,
 ): Promise<CheckoutResult> {
   const parsed = parseInput(call, input);
-  await verifyCaptcha(call, parsed);
-  return withStorefrontWriteContext(call.pool, call.site, call.correlationId, (tx) =>
-    placeInTx(tx, call, parsed),
+  const replay = await findCompletedReplay(
+    call,
+    parsed,
+    checkoutRequestHash(call.site.storefrontId, parsed),
   );
+  if (replay !== null) return replay;
+  await verifyCaptcha(call, parsed);
+  try {
+    return await withStorefrontWriteContext(call.pool, call.site, call.correlationId, (tx) =>
+      placeInTx(tx, call, parsed),
+    );
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === '55P03' || code === '57014' || code === '40P01') {
+      throw new AppError('CONFLICT', 'Toko sedang ramai; coba lagi', call.correlationId);
+    }
+    throw error;
+  }
 }

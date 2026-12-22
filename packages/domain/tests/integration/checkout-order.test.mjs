@@ -24,9 +24,16 @@
  *                 memuat identitas yang diisi.
  *   AT-CHK-13     SKU tanpa lacak stok tanpa reservasi (gudang NULL); tanpa gudang sellable →
  *                 INTEGRATION_NOT_CONFIGURED.
- *   AT-CHK-15     order.view tersamar; token dicabut/status akhir + 30 hari → NOT_FOUND.
+ *   AT-CHK-15     order.view tersamar; token dicabut/status akhir + 30 hari (dihitung dari
+ *                 riwayat status) → NOT_FOUND.
  *   AT-CHK-16     checkout.options: metode kirim, mode captcha efektif OFF tanpa verifier,
- *                 transferReady; captcha wajib dengan verifier → VALIDATION_FAILED.
+ *                 transferReady; captcha wajib dengan verifier → VALIDATION_FAILED; penyedia
+ *                 error → PROVIDER_UNAVAILABLE; replay dengan token captcha bekas → hasil asal.
+ *   AT-CHK-17     Pajak (modul tax.vat aktif): harga belum termasuk pajak → pajak ditambahkan;
+ *                 termasuk pajak → total tidak berubah (tanpa pajak ganda).
+ *   AT-CHK-18     Probe batas: `expected` salah dengan email yang sudah di batas →
+ *                 PRICE_CHANGED (bukan UNPAID_ORDER_LIMIT_REACHED); urutan baris `expected`
+ *                 tidak mengubah hash idempotency.
  *
  * Data sintetis. Prasyarat: migration 0001…0016, role app_rw.
  */
@@ -848,16 +855,128 @@ describe('S4a checkout guest', () => {
       'NOT_FOUND',
       'token salah bentuk',
     );
-    // Status akhir lebih dari 30 hari → NOT_FOUND.
+    // Status akhir: masa tenggang dari riwayat status, bukan updated_at.
+    await q(`UPDATE orders SET status = 'EXPIRED', updated_at = now() WHERE id = $1`, [
+      res.orderId,
+    ]);
     await q(
-      `UPDATE orders SET status = 'EXPIRED', updated_at = now() - interval '31 days' WHERE id = $1`,
-      [res.orderId],
+      `INSERT INTO order_status_history (id, tenant_id, company_id, order_id, from_status, to_status,
+          actor_type, occurred_at)
+       VALUES ($1, $2, $3, $4, 'PLACED', 'EXPIRED', 'SYSTEM', now() - interval '31 days')`,
+      [randomUUID(), A.tenantId, A.co, res.orderId],
     );
     await rejectsCode(
       viewGuestOrder(sfCall(A.site), { orderToken: res.orderToken }),
       'NOT_FOUND',
       'status akhir > 30 hari',
     );
+  });
+
+  it('AT-CHK-15b: token dicabut → NOT_FOUND', async () => {
+    const fx = await company();
+    const s1 = await sku(fx, { track: false });
+    const res = await placeGuestOrder(
+      coCall(fx.site),
+      checkoutInput(await cartWith(fx, [[s1, 1]]), [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+        shippingMethodId: fx.pickup,
+      }),
+    );
+    await viewGuestOrder(sfCall(fx.site), { orderToken: res.orderToken });
+    await q(`UPDATE orders SET access_token_hash = NULL WHERE id = $1`, [res.orderId]);
+    await rejectsCode(
+      viewGuestOrder(sfCall(fx.site), { orderToken: res.orderToken }),
+      'NOT_FOUND',
+      'token dicabut',
+    );
+  });
+
+  it('AT-CHK-17: pajak tanpa hitung ganda', async () => {
+    for (const includeTax of [false, true]) {
+      const fx = await company();
+      await q(
+        `INSERT INTO module_settings (id, tenant_id, company_id, module_key, state, created_by)
+         VALUES ($1, $2, $3, 'tax.vat', 'ACTIVE', $4)`,
+        [randomUUID(), fx.tenantId, fx.co, ACTOR],
+      );
+      for (const [k, v] of [
+        ['tax.vat_rate', '0.11'],
+        ['tax.prices_include_tax', includeTax],
+      ]) {
+        await q(
+          `INSERT INTO config_parameters (id, tenant_id, company_id, parameter_key, value, version,
+              created_by)
+           VALUES ($1, $2, $3, $4, $5::jsonb, 1, $6)`,
+          [randomUUID(), fx.tenantId, fx.co, k, JSON.stringify(v), ACTOR],
+        );
+      }
+      const s1 = await sku(fx, { price: '10000', track: false });
+      const token = await cartWith(fx, [[s1, 3]]);
+      const goods = includeTax ? 30000 : 33300;
+      const res = await placeGuestOrder(
+        coCall(fx.site),
+        checkoutInput(token, [{ skuId: s1, unitPrice: '10000', qty: 3 }], {
+          shippingMethodId: fx.flat,
+          shippingAmount: '15000',
+          total: String(goods + 15000),
+          extra: { address: ADDRESS },
+        }),
+      );
+      assert.equal(res.totals.pricesIncludeTax, includeTax);
+      assert.equal(res.totals.tax, includeTax ? '2973.0000' : '3300.0000', 'ongkir di luar DPP');
+      assert.equal(res.totals.total, `${String(goods + 15000)}.0000`);
+      const { rows } = await q(
+        `SELECT tax_amount, line_net_amount FROM order_lines WHERE order_id = $1`,
+        [res.orderId],
+      );
+      assert.deepEqual(rows[0], {
+        tax_amount: includeTax ? '2973.0000' : '3300.0000',
+        line_net_amount: includeTax ? '27027.0000' : '30000.0000',
+      });
+      assert.deepEqual((await orderRow(res.orderId)).snapshot.tax.modules, ['tax.vat']);
+    }
+  });
+
+  it('AT-CHK-18: probe batas murah tidak membedakan email; urutan expected', async () => {
+    const fx = await company();
+    const s1 = await sku(fx, { price: '1000', track: false });
+    const s2 = await sku(fx, { price: '2000', track: false });
+    const email = `korban-${randomUUID().slice(0, 6)}@contoh.test`;
+    for (let i = 0; i < 2; i += 1) {
+      const input = checkoutInput(
+        await cartWith(fx, [[s1, 1]]),
+        [{ skuId: s1, unitPrice: '1000', qty: 1 }],
+        { shippingMethodId: fx.pickup },
+      );
+      input.customer.email = email;
+      await placeGuestOrder(coCall(fx.site), input);
+    }
+    const probe = checkoutInput(
+      await cartWith(fx, [[s1, 1]]),
+      [{ skuId: s1, unitPrice: '1', qty: 1 }],
+      { shippingMethodId: fx.pickup },
+    );
+    probe.customer.email = email;
+    await rejectsCode(placeGuestOrder(coCall(fx.site), probe), 'PRICE_CHANGED', 'expected salah');
+
+    const token = await cartWith(fx, [
+      [s1, 1],
+      [s2, 1],
+    ]);
+    const input = checkoutInput(
+      token,
+      [
+        { skuId: s1, unitPrice: '1000', qty: 1 },
+        { skuId: s2, unitPrice: '2000', qty: 1 },
+      ],
+      { shippingMethodId: fx.pickup },
+    );
+    const call = coCall(fx.site);
+    const first = await placeGuestOrder(call, input);
+    const reordered = {
+      ...input,
+      expected: { ...input.expected, lines: [...input.expected.lines].reverse() },
+    };
+    assert.equal((await placeGuestOrder(call, reordered)).orderId, first.orderId);
   });
 
   it('AT-CHK-16: checkout.options dan captcha', async () => {
@@ -904,5 +1023,35 @@ describe('S4a checkout guest', () => {
     });
     assert.ok(ok.orderId);
     assert.deepEqual(seen.at(-1), ['lolos', '198.51.100.9'], 'IP mentah ke penyedia');
+    // Retry setelah timeout dengan token captcha yang sama (sekali pakai): hasil asal.
+    const used = {
+      async verify() {
+        return false;
+      },
+    };
+    const again = await placeGuestOrder(coCall(fx.site, { captcha: used }), {
+      ...input,
+      captchaToken: 'lolos',
+    });
+    assert.equal(again.orderId, ok.orderId);
+    assert.equal(again.orderToken, ok.orderToken);
+    // Penyedia tidak terjangkau → PROVIDER_UNAVAILABLE.
+    const down = {
+      async verify() {
+        throw new Error('timeout');
+      },
+    };
+    const t3 = await cartWith(fx, [[s1, 1]]);
+    await rejectsCode(
+      placeGuestOrder(
+        coCall(fx.site, { captcha: down }),
+        checkoutInput(t3, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+          shippingMethodId: fx.pickup,
+          extra: { captchaToken: 'x' },
+        }),
+      ),
+      'PROVIDER_UNAVAILABLE',
+      'penyedia error',
+    );
   });
 });

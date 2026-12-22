@@ -732,6 +732,21 @@ describe('Router tRPC', () => {
     const blocked = await hostCall(domainA, 'storefront.order.checkout', {}, limited);
     assert.equal(blocked.status, 429);
     assert.equal(blocked.error.code, 'RATE_LIMITED');
+    // Entri kiri X-Forwarded-For ditulis klien: tidak memindahkan bucket.
+    const spoof = await hostCall(
+      domainA,
+      'storefront.order.checkout',
+      {},
+      { 'x-forwarded-for': '1.2.3.4, 203.0.113.89' },
+    );
+    assert.equal(spoof.status, 429, 'header palsu di kiri tetap bucket yang sama');
+    const other = await hostCall(
+      domainA,
+      'storefront.order.checkout',
+      {},
+      { 'x-forwarded-for': '203.0.113.90' },
+    );
+    assert.equal(other.status, 422, 'alamat klien lain bucket sendiri');
   });
 
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {

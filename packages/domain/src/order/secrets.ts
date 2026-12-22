@@ -42,10 +42,12 @@ export function readCheckoutSecrets(
     onMissing(name);
     return randomBytes(32);
   };
-  return {
-    identityKey: load('CHECKOUT_IDENTITY_HASH_KEY', env['CHECKOUT_IDENTITY_HASH_KEY']),
-    orderTokenKey: load('ORDER_ACCESS_TOKEN_KEY', env['ORDER_ACCESS_TOKEN_KEY']),
-  };
+  const identityKey = load('CHECKOUT_IDENTITY_HASH_KEY', env['CHECKOUT_IDENTITY_HASH_KEY']);
+  const orderTokenKey = load('ORDER_ACCESS_TOKEN_KEY', env['ORDER_ACCESS_TOKEN_KEY']);
+  if (identityKey.equals(orderTokenKey)) {
+    throw new Error('CHECKOUT_IDENTITY_HASH_KEY dan ORDER_ACCESS_TOKEN_KEY wajib berbeda');
+  }
+  return { identityKey, orderTokenKey };
 }
 
 /** HMAC identitas: `{tenant}:{storefront}:{dimensi}:{nilai}` (09 §2.0). 32 byte. */

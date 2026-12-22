@@ -110,12 +110,17 @@ export function viewGuestOrder(
     );
     const o = rows[0];
     if (o === undefined) throw notFound();
-    const now = call.at ?? new Date();
-    if (
-      FINAL_STATUSES.has(o.status) &&
-      now.getTime() - o.updated_at.getTime() > TOKEN_GRACE_DAYS * 86_400_000
-    ) {
-      throw notFound();
+    if (FINAL_STATUSES.has(o.status)) {
+      // Masa tenggang dihitung dari transisi ke status akhir (riwayat append-only), bukan
+      // `updated_at` yang dapat berubah oleh tulis lain.
+      const { rows: fin } = await tx.query<{ at: Date | null }>(
+        `SELECT max(occurred_at) AS at FROM order_status_history
+          WHERE order_id = $1 AND to_status = $2`,
+        [o.id, o.status],
+      );
+      const since = fin[0]?.at ?? o.updated_at;
+      const now = call.at ?? new Date();
+      if (now.getTime() - since.getTime() > TOKEN_GRACE_DAYS * 86_400_000) throw notFound();
     }
     const { rows: lines } = await tx.query<{
       product_name: string;
