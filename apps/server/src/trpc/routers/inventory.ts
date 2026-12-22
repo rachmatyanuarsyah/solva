@@ -4,10 +4,28 @@
  *
  * Router tipis: permission, himpunan gudang (kontrak 04 §6), validasi, dan RLS
  * ada di handler domain (`@solva/domain`, `inventory/read.ts`,
- * `inventory/warehouse-admin.ts`). Mutation gudang/lokasi memakai
- * `inventory.warehouse.manage` (DEC-R1A-04).
+ * `inventory/warehouse-admin.ts`, S3b: `inventory/adjustments.ts`,
+ * `inventory/stock-counts.ts`). Mutation gudang/lokasi memakai
+ * `inventory.warehouse.manage` (DEC-R1A-04). Adjustment dan stock opname: kontrak §2.3.
  */
 import {
+  approveAdjustment,
+  approveStockCount,
+  cancelAdjustment,
+  cancelStockCount,
+  createAdjustment,
+  createStockCount,
+  getAdjustment,
+  getStockCount,
+  listAdjustments,
+  listStockCounts,
+  postStockCount,
+  recordStockCounts,
+  rejectAdjustment,
+  startStockCount,
+  submitAdjustment,
+  submitStockCount,
+  updateAdjustment,
   createLocation,
   createWarehouse,
   getInventoryBalance,
@@ -80,6 +98,53 @@ export const inventoryRouter = router({
     list: companyProcedure
       .input(input)
       .query(({ ctx, input: i }) => listInventoryReservations(call(ctx), i)),
+  }),
+  adjustment: router({
+    list: companyProcedure.input(input).query(({ ctx, input: i }) => listAdjustments(call(ctx), i)),
+    get: companyProcedure.input(input).query(({ ctx, input: i }) => getAdjustment(call(ctx), i)),
+    create: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createAdjustment(call(ctx), i)),
+    update: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => updateAdjustment(call(ctx), i)),
+    cancel: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => cancelAdjustment(call(ctx), i)),
+    submit: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => submitAdjustment(call(ctx), i)),
+    approve: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => approveAdjustment(call(ctx), i)),
+    reject: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => rejectAdjustment(call(ctx), i)),
+  }),
+  stockCount: router({
+    list: companyProcedure.input(input).query(({ ctx, input: i }) => listStockCounts(call(ctx), i)),
+    get: companyProcedure.input(input).query(({ ctx, input: i }) => getStockCount(call(ctx), i)),
+    create: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createStockCount(call(ctx), i)),
+    start: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => startStockCount(call(ctx), i)),
+    recordCounts: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => recordStockCounts(call(ctx), i)),
+    submit: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => submitStockCount(call(ctx), i)),
+    approve: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => approveStockCount(call(ctx), i)),
+    post: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => postStockCount(call(ctx), i)),
+    cancel: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => cancelStockCount(call(ctx), i)),
   }),
 });
 

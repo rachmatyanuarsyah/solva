@@ -328,3 +328,51 @@ export async function countActivePermissionHolders(
     return rows[0]?.n ?? 0;
   }
 }
+
+/**
+ * Jumlah user aktif SELAIN `actorId` yang memegang `permission` atas gudang tertentu
+ * (scope efektif mencakup gudang itu: assignment TENANT/COMPANY dengan grant ≥ COMPANY,
+ * BRANCH cabang gudang, atau WAREHOUSE gudang itu). Dasar pengecualian satu approver
+ * dokumen gudang (3.1.2.4, `SELF_APPROVED`): self hanya bila hasilnya 0 (review #121 P3).
+ * Konteks company dikosongkan sementara seperti `countActivePermissionHolders`.
+ */
+export async function countOtherWarehouseHolders(
+  tx: PoolClient,
+  input: {
+    tenantId: string;
+    companyId: string;
+    actorId: string;
+    permission: string;
+    warehouseId: string;
+  },
+): Promise<number> {
+  const { rows: saved } = await tx.query<{ v: string | null }>(
+    `SELECT current_setting('app.company_id', true) AS v`,
+  );
+  await tx.query(`SELECT set_config('app.company_id', '', true)`);
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(DISTINCT ra.user_id)::int AS n
+       FROM role_assignments ra
+       JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
+       JOIN users u ON u.id = ra.user_id AND u.status = 'ACTIVE'
+       JOIN tenant_memberships tm
+         ON tm.tenant_id = ra.tenant_id AND tm.user_id = ra.user_id AND tm.status = 'ACTIVE'
+       JOIN company_memberships cm
+         ON cm.tenant_id = ra.tenant_id AND cm.company_id = $2 AND cm.user_id = ra.user_id
+        AND cm.status = 'ACTIVE'
+       JOIN warehouses w ON w.tenant_id = ra.tenant_id AND w.company_id = $2 AND w.id = $5
+      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL AND ra.user_id <> $3
+        AND rp.permission_key = $4
+        AND (
+          ((ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))
+             AND rp.scope IN ('TENANT', 'COMPANY'))
+          OR (ra.scope_type = 'BRANCH' AND ra.company_id = $2 AND ra.branch_id = w.branch_id
+             AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH'))
+          OR (ra.scope_type = 'WAREHOUSE' AND ra.company_id = $2 AND ra.warehouse_id = w.id
+             AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH', 'WAREHOUSE'))
+        )`,
+    [input.tenantId, input.companyId, input.actorId, input.permission, input.warehouseId],
+  );
+  await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
+  return rows[0]?.n ?? 0;
+}

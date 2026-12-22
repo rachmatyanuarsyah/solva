@@ -154,7 +154,17 @@ export interface MutationSpec {
   readonly authorize?: (tx: PoolClient, scope: CompanyScope) => Promise<void>;
   /** Pemetaan error database khusus modul (default `mapDatabaseError`). */
   readonly mapError?: (error: unknown, correlationId: string) => never;
+  /**
+   * `'inventory'`: aturan transaksi posting inventory (kontrak R1a 04 §5.5) — `lock_timeout`
+   * 5s, `statement_timeout` 30s, dan seluruh transaksi diulang (maks. 3×, backoff) pada
+   * deadlock/lock timeout, lalu `CONCURRENCY_RETRY_EXHAUSTED`.
+   */
+  readonly concurrency?: 'inventory';
 }
+
+const RETRYABLE = new Set(['40P01', '55P03']);
+const MAX_RETRIES = 3;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function runValidation(
   validate: ((errors: FieldErrors) => void) | undefined,
@@ -188,38 +198,56 @@ export async function runMutation<T>(
     // permintaan berbeda, bukan replay.
     requestHash: requestHash({ companyId: scope.companyId, payload: spec.payload }),
   };
-  try {
-    return await withResolvedContext(call.pool, call.ctx, async (tx) => {
-      if (spec.authorize !== undefined) {
-        await spec.authorize(tx, scope);
-        runValidation(spec.validate, scope.correlationId);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await withResolvedContext(call.pool, call.ctx, async (tx) => {
+        if (spec.concurrency === 'inventory') {
+          await tx.query(`SET LOCAL lock_timeout = '5s'`);
+          await tx.query(`SET LOCAL statement_timeout = '30s'`);
+        }
+        if (spec.authorize !== undefined) {
+          await spec.authorize(tx, scope);
+          runValidation(spec.validate, scope.correlationId);
+        }
+        const outcome = await claimIdempotencyKey(tx, claim, scope.correlationId);
+        if (outcome.kind === 'REPLAY') {
+          return outcome.record.responseBody as T;
+        }
+        const { result, events = [] } = await fn(tx, scope);
+        const occurredAt = new Date();
+        for (const event of events) {
+          await appendEvent(tx, {
+            eventId: uuidv7(),
+            eventName: event.eventName,
+            occurredAt,
+            tenantId: scope.tenantId,
+            companyId: scope.companyId,
+            aggregateType: event.aggregateType,
+            aggregateId: event.aggregateId,
+            correlationId: scope.correlationId,
+            idempotencyKey: spec.idempotencyKey,
+            actor: { type: 'USER', id: scope.userId },
+            payload: event.payload,
+          });
+        }
+        await recordIdempotentResult(tx, claim, 200, result);
+        return result;
+      });
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (spec.concurrency === 'inventory' && code !== undefined && RETRYABLE.has(code)) {
+        if (attempt >= MAX_RETRIES) {
+          throw new AppError(
+            'CONCURRENCY_RETRY_EXHAUSTED',
+            'Bentrok dengan transaksi lain; coba lagi',
+            scope.correlationId,
+          );
+        }
+        await sleep(25 * 2 ** attempt + Math.floor(Math.random() * 25));
+        continue;
       }
-      const outcome = await claimIdempotencyKey(tx, claim, scope.correlationId);
-      if (outcome.kind === 'REPLAY') {
-        return outcome.record.responseBody as T;
-      }
-      const { result, events = [] } = await fn(tx, scope);
-      const occurredAt = new Date();
-      for (const event of events) {
-        await appendEvent(tx, {
-          eventId: uuidv7(),
-          eventName: event.eventName,
-          occurredAt,
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          aggregateType: event.aggregateType,
-          aggregateId: event.aggregateId,
-          correlationId: scope.correlationId,
-          idempotencyKey: spec.idempotencyKey,
-          actor: { type: 'USER', id: scope.userId },
-          payload: event.payload,
-        });
-      }
-      await recordIdempotentResult(tx, claim, 200, result);
-      return result;
-    });
-  } catch (error) {
-    return (spec.mapError ?? mapDatabaseError)(error, scope.correlationId);
+      return (spec.mapError ?? mapDatabaseError)(error, scope.correlationId);
+    }
   }
 }
 
