@@ -286,6 +286,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:inventory:docs
 
+      # R1a S6b: jurnal MANUAL + reversal manual (kontrak r1a 06 §7, 07 §2.2) lewat app_rw.
+      - name: Integrasi jurnal manual (S6b) — WAJIB 4/4
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:accounting:manual
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10

@@ -49,7 +49,7 @@ const PURPOSE_SET: ReadonlySet<string> = new Set(ACCOUNTING_PURPOSES);
 // Utilitas
 // ---------------------------------------------------------------------------
 
-function mapError(error: unknown, correlationId: string): never {
+export function mapAccountingError(error: unknown, correlationId: string): never {
   if (error instanceof AppError) throw error;
   const mapped = mapAccountingDbError(error, correlationId);
   if (mapped !== null) throw mapped;
@@ -58,6 +58,9 @@ function mapError(error: unknown, correlationId: string): never {
     case '23505':
       throw new AppError('CONFLICT', 'Data bentrok dengan data yang sudah ada', correlationId);
     case '23514':
+    case '22003':
+    case '22007':
+    case '22008':
     case '22P02':
     case '22021':
     case '22P05':
@@ -309,7 +312,7 @@ export function createAccount(call: DomainCall, input: AccountCreateInput): Prom
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         if (typeof input.code !== 'string' || !ACCOUNT_CODE_RE.test(input.code)) {
           errors.add('code', 'Format k-nnnn, kelompok 1–6 atau 8');
@@ -404,7 +407,7 @@ export function updateAccount(call: DomainCall, input: AccountUpdateInput): Prom
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         checkUuidField(errors, 'accountId', input.accountId, true);
         checkText(errors, 'name', input.name, 120, false);
@@ -686,7 +689,7 @@ export function createCashBankAccount(
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         if (typeof input.code !== 'string' || !CASH_BANK_CODE_RE.test(input.code)) {
           errors.add('code', 'Huruf besar/angka/_/-, maks 32');
@@ -756,7 +759,7 @@ export function updateCashBankAccount(
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         checkUuidField(errors, 'cashBankAccountId', input.cashBankAccountId, true);
         checkText(errors, 'name', input.name, 120, false);
@@ -1014,7 +1017,7 @@ export function proposeMapping(
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => checkKeyInput(errors, input),
     },
     async (tx, scope) => {
@@ -1100,7 +1103,7 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => checkDecide(errors, input),
     },
     async (tx, scope) => {
@@ -1196,7 +1199,7 @@ export function decideMappingRequest(
       permission: MANAGE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         checkDecide(errors, input);
         checkText(errors, 'reason', input.reason, 500, true);
@@ -1439,7 +1442,7 @@ export function approvePolicy(
       permission: POLICY_APPROVE,
       idempotencyKey,
       payload,
-      mapError,
+      mapError: mapAccountingError,
       validate: (errors) => {
         checkUuidField(errors, 'policyVersionId', input.policyVersionId, true);
         if (input.approvalKind !== 'INTERNAL' && input.approvalKind !== 'PRE_SIGNOFF_TEST') {
@@ -1520,6 +1523,15 @@ export interface JournalSummary {
   readonly reversedByEntryId: string | null;
   readonly totalDebit: string;
   readonly periodStart: string | null;
+  readonly accountingDate: string | null;
+  readonly createdBy: string;
+  readonly updatedAt: string;
+  readonly submittedBy: string | null;
+  readonly submittedAt: string | null;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
+  readonly decisionReason: string | null;
+  readonly approvalFlag: string | null;
 }
 
 export interface JournalLine {
@@ -1537,7 +1549,6 @@ export interface JournalLine {
 
 export interface JournalEntry extends JournalSummary {
   readonly policyVersionId: string | null;
-  readonly createdBy: string;
   readonly lines: readonly JournalLine[];
 }
 
@@ -1557,6 +1568,15 @@ interface SummaryRow {
   total_debit: string;
   period_start: string | null;
   created_at: Date;
+  accounting_date: string | null;
+  created_by: string;
+  updated_at: Date;
+  submitted_by: string | null;
+  submitted_at: Date | null;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_reason: string | null;
+  approval_flag: string | null;
 }
 
 const SUMMARY_SELECT = `
@@ -1572,7 +1592,9 @@ const SUMMARY_SELECT = `
          (SELECT to_char(p.start_date, 'YYYY-MM-DD') FROM accounting_periods p
            WHERE p.tenant_id = e.tenant_id AND p.company_id = e.company_id AND p.id = e.effective_period_id)
            AS period_start,
-         e.created_at
+         e.created_at, to_char(e.accounting_date, 'YYYY-MM-DD') AS accounting_date, e.created_by,
+         e.updated_at, e.submitted_by, e.submitted_at, e.decided_by, e.decided_at, e.decision_reason,
+         e.approval_flag
     FROM journal_entries e`;
 
 function toSummary(r: SummaryRow): JournalSummary {
@@ -1591,11 +1613,24 @@ function toSummary(r: SummaryRow): JournalSummary {
     reversedByEntryId: r.reversed_by_entry_id,
     totalDebit: r.total_debit,
     periodStart: r.period_start,
+    accountingDate: r.accounting_date,
+    createdBy: r.created_by,
+    updatedAt: iso(r.updated_at) as string,
+    submittedBy: r.submitted_by,
+    submittedAt: iso(r.submitted_at),
+    decidedBy: r.decided_by,
+    decidedAt: iso(r.decided_at),
+    decisionReason: r.decision_reason,
+    approvalFlag: r.approval_flag,
   };
 }
 
+const JOURNAL_STATUSES = ['DRAFT', 'PENDING_APPROVAL', 'POSTED', 'REJECTED', 'CANCELLED'];
+
 export interface JournalListInput {
   entryType?: 'SYSTEM' | 'MANUAL';
+  status?: string;
+  createdBy?: 'me';
   sourceType?: string;
   from?: string;
   to?: string;
@@ -1625,6 +1660,8 @@ export function listJournals(
             AND ($5::date IS NULL OR e.document_date >= $5::date)
             AND ($6::date IS NULL OR e.document_date <= $6::date)
             AND ($7::uuid IS NULL OR e.id < $7::uuid)
+            AND ($9::text IS NULL OR e.status = $9)
+            AND ($10::uuid IS NULL OR e.created_by = $10::uuid)
           ORDER BY e.id DESC
           LIMIT $8`,
         [
@@ -1636,6 +1673,8 @@ export function listJournals(
           input.to ?? null,
           cursor?.[0] ?? null,
           limit + 1,
+          input.status ?? null,
+          input.createdBy === 'me' ? scope.userId : null,
         ],
       );
       const page = rows.slice(0, limit);
@@ -1668,6 +1707,11 @@ export function listJournals(
           errors.add(f, 'YYYY-MM-DD');
         }
       }
+      if (input.status !== undefined && !JOURNAL_STATUSES.includes(input.status)) {
+        errors.add('status', JOURNAL_STATUSES.join('/'));
+      }
+      if (input.createdBy !== undefined && input.createdBy !== 'me')
+        errors.add('createdBy', "'me'");
       limit = limitOf(errors, input.limit);
       cursor = decodeCursor(errors, input.cursor, 1);
       if (cursor !== null && !UUID_RE.test(cursor[0] as string)) {
@@ -1678,6 +1722,60 @@ export function listJournals(
   );
 }
 
+/** Header + baris + akun dalam transaksi yang sudah terbuka (dipakai juga oleh jurnal manual). */
+export async function getJournalIn(
+  tx: PoolClient,
+  scope: CompanyScope,
+  journalEntryId: string,
+): Promise<JournalEntry> {
+  const id = journalEntryId.toLowerCase();
+  const { rows } = await tx.query<SummaryRow & { policy_version_id: string | null }>(
+    `SELECT s.*, e.policy_version_id FROM (${SUMMARY_SELECT}
+         WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = $3) s
+         JOIN journal_entries e ON e.id = s.id`,
+    [scope.tenantId, scope.companyId, id],
+  );
+  const head = rows[0];
+  if (head === undefined) throw notFound(scope.correlationId, 'Jurnal');
+  const { rows: lines } = await tx.query<{
+    line_no: number;
+    account_id: string;
+    account_code: string;
+    account_name: string;
+    debit: string;
+    credit: string;
+    description: string | null;
+    warehouse_id: string | null;
+    cash_bank_account_id: string | null;
+    posting_purpose_line: string | null;
+  }>(
+    `SELECT l.line_no, l.account_id, a.code AS account_code, a.name AS account_name,
+              l.debit::text, l.credit::text, l.description, l.warehouse_id, l.cash_bank_account_id,
+              l.posting_purpose_line
+         FROM journal_lines l
+         JOIN accounts a ON a.tenant_id = l.tenant_id AND a.company_id = l.company_id AND a.id = l.account_id
+        WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.journal_entry_id = $3
+        ORDER BY l.line_no`,
+    [scope.tenantId, scope.companyId, id],
+  );
+  return {
+    ...toSummary(head),
+    policyVersionId: head.policy_version_id,
+    lines: lines.map((l) => ({
+      lineNo: l.line_no,
+      accountId: l.account_id,
+      accountCode: l.account_code,
+      accountName: l.account_name,
+      debit: l.debit,
+      credit: l.credit,
+      description: l.description,
+      warehouseId: l.warehouse_id,
+      cashBankAccountId: l.cash_bank_account_id,
+      postingPurpose: l.posting_purpose_line,
+    })),
+  };
+}
+
 /** `accounting.journal.get` — header + baris + akun. */
 export function getJournal(
   call: DomainCall,
@@ -1686,57 +1784,7 @@ export function getJournal(
   return runQuery(
     call,
     READ,
-    async (tx, scope) => {
-      const id = input.journalEntryId.toLowerCase();
-      const { rows } = await tx.query<
-        SummaryRow & { policy_version_id: string | null; created_by: string }
-      >(
-        `SELECT s.*, e.policy_version_id, e.created_by FROM (${SUMMARY_SELECT}
-           WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = $3) s
-           JOIN journal_entries e ON e.id = s.id`,
-        [scope.tenantId, scope.companyId, id],
-      );
-      const head = rows[0];
-      if (head === undefined) throw notFound(scope.correlationId, 'Jurnal');
-      const { rows: lines } = await tx.query<{
-        line_no: number;
-        account_id: string;
-        account_code: string;
-        account_name: string;
-        debit: string;
-        credit: string;
-        description: string | null;
-        warehouse_id: string | null;
-        cash_bank_account_id: string | null;
-        posting_purpose_line: string | null;
-      }>(
-        `SELECT l.line_no, l.account_id, a.code AS account_code, a.name AS account_name,
-                l.debit::text, l.credit::text, l.description, l.warehouse_id, l.cash_bank_account_id,
-                l.posting_purpose_line
-           FROM journal_lines l
-           JOIN accounts a ON a.tenant_id = l.tenant_id AND a.company_id = l.company_id AND a.id = l.account_id
-          WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.journal_entry_id = $3
-          ORDER BY l.line_no`,
-        [scope.tenantId, scope.companyId, id],
-      );
-      return {
-        ...toSummary(head),
-        policyVersionId: head.policy_version_id,
-        createdBy: head.created_by,
-        lines: lines.map((l) => ({
-          lineNo: l.line_no,
-          accountId: l.account_id,
-          accountCode: l.account_code,
-          accountName: l.account_name,
-          debit: l.debit,
-          credit: l.credit,
-          description: l.description,
-          warehouseId: l.warehouse_id,
-          cashBankAccountId: l.cash_bank_account_id,
-          postingPurpose: l.posting_purpose_line,
-        })),
-      };
-    },
+    (tx, scope) => getJournalIn(tx, scope, input.journalEntryId),
     (errors) => checkUuidField(errors, 'journalEntryId', input.journalEntryId, true),
   );
 }

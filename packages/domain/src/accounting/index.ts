@@ -4,6 +4,7 @@ export * from './journal.js';
 export * from './provision.js';
 export * from './errors.js';
 export * from './admin.js';
+export * from './manual.js';
 export {
   COA_TEMPLATE,
   type CoaTemplateAccount,

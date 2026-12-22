@@ -1,11 +1,18 @@
 /**
- * `accounting.*` — kontrak R1a `07-kontrak-trpc-akuntansi.md` §2.1 (S6a).
+ * `accounting.*` — kontrak R1a `07-kontrak-trpc-akuntansi.md` §2.1 (S6a), §2.2 (S6b).
  *
  * Router tipis: permission, validasi, RLS, dan aturan bisnis ada di handler domain
  * (`@solva/domain`, `accounting/admin.ts`).
  */
 import {
+  approveManualJournal,
   approveMapping,
+  cancelManualJournal,
+  createManualJournal,
+  rejectManualJournal,
+  reverseManualJournal,
+  submitManualJournal,
+  updateManualDraft,
   approvePolicy,
   cancelMapping,
   createAccount,
@@ -86,5 +93,27 @@ export const accountingRouter = router({
   journal: router({
     list: companyProcedure.input(input).query(({ ctx, input: i }) => listJournals(call(ctx), i)),
     get: companyProcedure.input(input).query(({ ctx, input: i }) => getJournal(call(ctx), i)),
+    // S6b — jurnal manual (kontrak 07 §2.2).
+    createManual: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createManualJournal(call(ctx), i)),
+    updateDraft: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => updateManualDraft(call(ctx), i)),
+    submit: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => submitManualJournal(call(ctx), i)),
+    cancel: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => cancelManualJournal(call(ctx), i)),
+    approve: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => approveManualJournal(call(ctx), i)),
+    reject: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => rejectManualJournal(call(ctx), i)),
+    reverse: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => reverseManualJournal(call(ctx), i)),
   }),
 });
