@@ -12,6 +12,10 @@ export const ignores = [
   // memeriksa JavaScript hasil build dan melaporkan `process`/`fetch` sebagai
   // undefined — kegagalan yang tidak ada hubungannya dengan kode sumber.
   '**/.test-dist/**',
+  // apps/storefront: hasil build React Router, server terkompilasi, tipe hasil typegen.
+  'apps/storefront/build/**',
+  'apps/storefront/dist-server/**',
+  'apps/storefront/.react-router/**',
   '**/.turbo/**',
   '**/coverage/**',
   '**/*.d.ts',
