@@ -22,6 +22,7 @@ export * from './catalog/public.js';
 export * from './seo/redirects.js';
 export * from './storefront/sites.js';
 export * from './storefront/storefront.js';
+export * from './storefront/cache.js';
 export * from './pricing/pricing.js';
 export * from './auth/totp-store.js';
 export * from './catalog/inventory-lock.js';

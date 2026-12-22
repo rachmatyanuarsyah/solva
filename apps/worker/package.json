@@ -1,0 +1,26 @@
+{
+  "name": "@solva/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Worker Solva: relay outbox + consumer (kontrak R0 04, R1a 08 §5.1)",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@solva/domain": "workspace:*",
+    "ioredis": "^6.2.0",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.7.3"
+  }
+}

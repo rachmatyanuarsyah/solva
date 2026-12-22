@@ -308,6 +308,15 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:storefront
 
+      # R1a S2a: relay outbox lintas tenant + invalidasi cache HTML (kontrak r1a 08 §5.1,
+      # DEC-R1A-17) lewat app_rw tanpa BYPASSRLS. Memproses outbox SEMUA tenant di DB uji:
+      # langkah sesudahnya tidak boleh bergantung pada baris outbox PENDING sebelumnya.
+      - name: Integrasi relay + cache storefront (S2a) — WAJIB 4/4
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:storefront:cache
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10
