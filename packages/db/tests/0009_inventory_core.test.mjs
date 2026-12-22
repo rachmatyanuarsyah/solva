@@ -23,7 +23,8 @@
  *              inventory_postings_reversal_uq).
  *   AT-INV-RLS RLS: tenant/company lain tidak terlihat dan tidak dapat ditulis.
  *
- * Prasyarat: bootstrap-roles + migration 0001…0010.
+ * Prasyarat: bootstrap-roles + migration 0001…0013 (sejak 0013 posting wajib menunjuk
+ * periode nyata: fixture memanggil accounting_provision_company).
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
  *     node --test tests/0009_inventory_core.test.mjs
  *
@@ -78,6 +79,8 @@ const tenantOf = (co) => (co === CO_B1 ? TENANT_B : TENANT_A);
 let seq = 100;
 const nextId = () => id(seq++);
 
+const PERIOD = {};
+
 before(async () => {
   db = new Client({ connectionString: url });
   await db.connect();
@@ -117,6 +120,15 @@ before(async () => {
        VALUES ($1, $2, $3, $4, 'KOPI-250', 'Kopi 250', $5, $6) ON CONFLICT (id) DO NOTHING`,
       [SKU[co], tenant, co, PROD[co], UOM[co], ACTOR],
     );
+    // S3b (0013): posting wajib menunjuk periode akuntansi nyata (FK komposit).
+    await q(`SELECT accounting_provision_company($1, $2, $3)`, [tenant, co, ACTOR]);
+    const { rows: per } = await q(
+      `SELECT id FROM accounting_periods
+        WHERE tenant_id = $1 AND company_id = $2 AND start_date <= current_date
+        ORDER BY start_date DESC LIMIT 1`,
+      [tenant, co],
+    );
+    PERIOD[co] = per[0].id;
     await insertWarehouse(WH[co], tenant, co, 'C09-W1', { isDefault: true, ifMissing: true });
     await insertLocation(LOC[co], tenant, co, WH[co], 'MAIN', { isDefault: true, ifMissing: true });
   }
@@ -202,6 +214,14 @@ async function freshCompany(tenant) {
      VALUES ($1, $2, $3, $4, 'X-1', 'X', $5, $6)`,
     [sku, tenant, co, prod, uom, ACTOR],
   );
+  await q(`SELECT accounting_provision_company($1, $2, $3)`, [tenant, co, ACTOR]);
+  const { rows: per } = await q(
+    `SELECT id FROM accounting_periods
+      WHERE tenant_id = $1 AND company_id = $2 AND start_date <= current_date
+      ORDER BY start_date DESC LIMIT 1`,
+    [tenant, co],
+  );
+  PERIOD[co] = per[0].id;
   return { co, sku };
 }
 
@@ -267,13 +287,13 @@ async function seedPosting(co, opts = {}) {
     `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
        idempotency_key, request_hash, occurred_at, document_date, effective_period_id, created_by, correlation_id)
      VALUES ($1::uuid, $2, $3, 'ADJUSTMENT', 'TEST', $1::uuid, $1::text, repeat('a', 64), now(), current_date, $4, $5, $1::uuid)`,
-    [postingId, tenant, co, id(999), ACTOR],
+    [postingId, tenant, co, PERIOD[co], ACTOR],
   );
   if (opts.glLink !== false) {
     await q(
       `INSERT INTO inventory_posting_gl_links (id, tenant_id, company_id, inventory_posting_id,
          posting_purpose, skip_reason, created_by)
-       VALUES ($1, $2, $3, $4, 'TEST', 'NO_GL_IMPACT', $5)`,
+       VALUES ($1, $2, $3, $4, 'P-12', 'NO_GL_IMPACT', $5)`,
       [nextId(), tenant, co, postingId, ACTOR],
     );
   }
@@ -831,7 +851,7 @@ test('AT-MOV-02: movement ke gudang/lokasi INACTIVE, SKU tanpa tracking, IN_TRAN
          idempotency_key, request_hash, occurred_at, document_date, effective_period_id, created_by, correlation_id)
        VALUES ($1::uuid, $2, $3, 'ADJUSTMENT', 'TEST', $1::uuid, $1::text, repeat('a', 64), now(), current_date,
                $4, $5, $1::uuid)`,
-      [coPosting, TENANT_A, co, id(999), ACTOR],
+      [coPosting, TENANT_A, co, PERIOD[co], ACTOR],
     );
     await rejectsSp(
       () =>
@@ -940,7 +960,7 @@ test('AT-POST-09: satu posting asal hanya punya satu reversal (0010)', async () 
            correlation_id, reversal_of_posting_id)
          VALUES ($1::uuid, $2, $3, 'REVERSAL', 'TEST', $1::uuid, $1::text, repeat('b', 64), now(),
                  current_date, $4, $5, $1::uuid, $6)`,
-        [rid, TENANT_A, CO_A1, id(999), ACTOR, postingId],
+        [rid, TENANT_A, CO_A1, PERIOD[CO_A1], ACTOR, postingId],
       );
     await reversal(nextId());
     await rejectsSp(
@@ -1004,7 +1024,7 @@ test('AT-INV-RLS: tenant/company lain tidak terlihat dan tidak dapat ditulis', a
     else r.id = nextId();
     if ('idempotency_key' in r) r.idempotency_key = nextId();
     if ('code' in r) r.code = `RLS-${nextId().slice(-4)}`;
-    if ('posting_purpose' in r) r.posting_purpose = `RLS-${nextId().slice(-4)}`;
+    if ('posting_purpose' in r) r.posting_purpose = 'P-13';
     if ('is_default' in r) r.is_default = false;
     const cols = Object.keys(r);
     await q(
