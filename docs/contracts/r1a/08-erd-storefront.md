@@ -165,6 +165,10 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 - Relay outbox polling (`PENDING`/`FAILED` → handler → `PUBLISHED`, at-least-once, kontrak R0 `04`), satu consumer `storefront.cache.invalidate`, dedup lewat `inbox_processed_events (consumer, event_id)`.
 - Consumer memeriksa ulang di transaksi berkonteks: `company_id` event milik `tenant_id` event (dibaca sebagai `app_rw` dengan konteks tenant event). Tidak cocok → event `DEAD_LETTER`, tidak ada cache dihapus (roadmap 17.x, R0 [K]).
 - **Peran database relay** — `outbox_events` berada di bawah RLS FORCE, sehingga `app_rw` tanpa `app.tenant_id` tidak melihat satu baris pun. Worker login sebagai `app_rw`, memanggil `outbox_pending_tenants` (§2.4, DEC-R1A-17), lalu menjalankan `runRelayOnce(pool, transport, limit, tenantId)` per tenant dengan `app.tenant_id` terpasang. Tidak ada role login baru dan tidak ada `BYPASSRLS` pada koneksi.
+- Relay menolak (DEAD_LETTER langsung, `PoisonEventError`) baris outbox yang envelope-nya tidak sama dengan kolom baris (`tenant_id`, `company_id`, `event_id`), karena consumer memakai envelope sedangkan RLS/FK menjaga kolom. Galat consumer yang pasti tidak akan berhasil (pasangan tenant/company tidak cocok, id bukan UUID) juga langsung DEAD_LETTER; `attempt_count` tetap jumlah percobaan nyata.
+- Klaim memberi lease 300 detik (`next_attempt_at`) dan pencatatan hasil hanya mengubah baris `PENDING`/`FAILED`, sehingga lebih dari satu replika worker tidak saling menimpa hasil.
+- Consumer cache mencatat `inbox_processed_events` **setelah** menghapus cache (menyimpang dari pola R0 `04` §4 yang mencatat sebelum efek): efeknya idempoten, dan mencatat lebih dulu membuat cache basi tidak terhapus bila penghapusan gagal.
+- Penghapusan digabung per putaran relay: storefront yang sudah dihapus cache-nya di putaran itu dilewati. Satu tenant yang gagal tidak menahan tenant lain. DEAD_LETTER dicatat log level `error` untuk alerting (R0 `04` §4).
 - Antrean BullMQ, job terjadwal lain, dan email masuk S2b/S5.
 
 ## 6. SEO (Bagian 15)

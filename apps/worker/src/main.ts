@@ -15,7 +15,20 @@ function required(name: string): string {
   return value;
 }
 
-const pool = new pg.Pool({ connectionString: required('APP_DATABASE_URL'), max: 4 });
+const pool = new pg.Pool({
+  connectionString: required('APP_DATABASE_URL'),
+  max: 4,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: 30_000,
+  query_timeout: 35_000,
+});
+// Client idle yang putus (restart/failover DB) memancarkan 'error'; tanpa listener
+// proses worker mati.
+pool.on('error', (error) => {
+  process.stdout.write(
+    `${JSON.stringify({ level: 'error', msg: 'pg.pool.error', error: error.message })}\n`,
+  );
+});
 const redis = new Redis(required('REDIS_URL'), { lazyConnect: false, maxRetriesPerRequest: 3 });
 const controller = new AbortController();
 

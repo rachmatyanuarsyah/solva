@@ -2,13 +2,20 @@
  * R1a S2a — relay outbox lintas tenant + consumer invalidasi cache HTML
  * (kontrak docs/contracts/r1a/08-erd-storefront.md §5, §5.1).
  *
- *   AT-SF-07     Event katalog/harga company → invalidator menerima semua storefront company
- *                itu saja; event lain dilewati; transport gagal → retry, bukan PUBLISHED.
- *   AT-SF-10 [K] Pasangan tenant/company tidak cocok atau company kosong → DEAD_LETTER pada
- *                percobaan pertama, tidak ada cache dihapus; event yang sama dua kali → satu
- *                efek (inbox_processed_events).
+ *   AT-SF-07     (sisi worker) Event katalog/harga company → invalidator menerima semua
+ *                storefront company itu saja; event lain dilewati; transport gagal → retry,
+ *                bukan PUBLISHED. Sisi cache SSR (respons kedua dari cache, Redis mati) di
+ *                PR apps/storefront.
+ *   AT-SF-10 [K] Pasangan tenant/company tidak cocok (envelope dirusak di baris outbox) atau
+ *                company kosong → DEAD_LETTER pada percobaan pertama (attempt_count 1),
+ *                tidak ada cache dihapus; event dikirim ulang lewat relay → satu efek.
  *   RELAY-01     runRelayForPendingTenants sebagai app_rw (tanpa BYPASSRLS) melihat dan
- *                memproses outbox tenant lewat outbox_pending_tenants + app.tenant_id.
+ *                memproses outbox tenant lewat outbox_pending_tenants + app.tenant_id;
+ *                hasil terlambat tidak menimpa PUBLISHED; lease klaim.
+ *
+ * CATATAN CI: RELAY-01 memproses outbox SEMUA tenant di DB uji bersama. Langkah ini
+ * wajib berurutan dan tidak boleh ada langkah sesudahnya yang bergantung pada baris
+ * outbox PENDING dari langkah sebelumnya.
  *
  * Data sintetis. Prasyarat: migration 0001…0015, role app_rw.
  */
@@ -24,6 +31,8 @@ import {
   htmlCachePrefix,
   HTML_CACHE_CONSUMER,
   PoisonEventError,
+  perTickInvalidator,
+  recordPublishResult,
   runRelayForPendingTenants,
   runRelayOnce,
 } from '../../dist/index.js';
@@ -201,13 +210,50 @@ describe('relay + invalidasi cache S2a', () => {
     );
     assert.deepEqual(r.calls, []);
 
+    // Envelope di baris outbox dirusak (tenant/company lain) walau kolom baris sah:
+    // relay menolak sebelum consumer, DEAD_LETTER percobaan pertama.
+    const tampered = envelopeOf(T1.tenantId, T1.companies[0].co);
+    const tamperedId = randomUUID();
+    await admin.query(
+      `INSERT INTO outbox_events (id, tenant_id, company_id, event_type, event_version,
+          aggregate_type, aggregate_id, payload, occurred_at)
+       VALUES ($1, $2, $3, 'product.updated', 1, 'product', $4, $5, now())`,
+      [
+        tamperedId,
+        T2.tenantId,
+        T2.companies[0].co,
+        randomUUID(),
+        JSON.stringify({ ...tampered, event_id: tamperedId }),
+      ],
+    );
+
     // Lewat relay: poison → DEAD_LETTER pada percobaan pertama.
     const ePoison = await emit(T2.tenantId, null, 'product.updated');
     const transport = consumersTransport([(env) => handleHtmlCacheEvent(pool, r.invalidator, env)]);
     const report = await runRelayOnce(pool, transport, 50, T2.tenantId);
-    assert.ok(report.deadLettered >= 1);
-    assert.equal((await status(ePoison)).status, 'DEAD_LETTER');
-    assert.deepEqual(r.calls, []);
+    assert.ok(report.deadLettered >= 2);
+    assert.deepEqual(await status(ePoison), { status: 'DEAD_LETTER', attempt_count: 1 });
+    assert.deepEqual(await status(tamperedId), { status: 'DEAD_LETTER', attempt_count: 1 });
+    assert.deepEqual(r.calls, [], 'tidak ada cache dihapus');
+    // Id bukan UUID → poison (bukan retry 12 kali).
+    await assert.rejects(
+      handleHtmlCacheEvent(pool, r.invalidator, envelopeOf('bukan-uuid', T2.companies[0].co)),
+      (e) => e instanceof PoisonEventError,
+    );
+
+    // Kirim ulang lewat relay (mis. proses mati setelah consumer, sebelum PUBLISHED).
+    const eAgain = await emit(T2.tenantId, T2.companies[0].co, 'product.updated');
+    await runRelayOnce(pool, transport, 50, T2.tenantId);
+    assert.equal(r.calls.length, 1);
+    await admin.query(
+      `UPDATE outbox_events SET status = 'PENDING', published_at = NULL, next_attempt_at = NULL
+        WHERE id = $1`,
+      [eAgain],
+    );
+    await runRelayOnce(pool, transport, 50, T2.tenantId);
+    assert.equal(r.calls.length, 1, 'kiriman ulang tidak menghapus cache lagi');
+    assert.equal((await status(eAgain)).status, 'PUBLISHED');
+    r.calls.length = 0;
 
     // Duplikat (at-least-once): envelope yang sama dua kali → satu invalidasi.
     const env = envelopeOf(T2.tenantId, T2.companies[0].co, 'product.slug_changed');
@@ -243,5 +289,52 @@ describe('relay + invalidasi cache S2a', () => {
     const flat = r.calls.map((x) => JSON.stringify(x));
     assert.ok(flat.includes(JSON.stringify(c1.storefronts)));
     assert.ok(flat.includes(JSON.stringify(T2.companies[0].storefronts)));
+
+    // Hasil terlambat (replika lain) tidak menimpa PUBLISHED.
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      const late = await recordPublishResult(c, a, 1, 'terlambat');
+      await c.query('COMMIT');
+      assert.deepEqual(late, { kind: 'STALE' });
+    } finally {
+      c.release();
+    }
+    assert.equal((await status(a)).status, 'PUBLISHED');
+
+    // Lease: event yang sedang diklaim tidak jatuh tempo untuk replika lain.
+    const leased = await emit(T1.tenantId, c1.co, 'product.updated');
+    let seenDuring = null;
+    await runRelayOnce(
+      pool,
+      async () => {
+        const { rows: due } = await admin.query(
+          `SELECT next_attempt_at > now() + interval '200 seconds' AS leased
+             FROM outbox_events WHERE id = $1`,
+          [leased],
+        );
+        seenDuring = due[0].leased;
+      },
+      50,
+      T1.tenantId,
+    );
+    assert.equal(seenDuring, true);
+    assert.equal((await status(leased)).status, 'PUBLISHED');
+  });
+
+  it('perTickInvalidator: satu penghapusan per storefront per putaran', async () => {
+    const r = recorder();
+    const tick = perTickInvalidator(r.invalidator);
+    await tick.invalidateStorefronts(['a', 'b']);
+    await tick.invalidateStorefronts(['b', 'c']);
+    await tick.invalidateStorefronts(['a']);
+    assert.deepEqual(r.calls, [['a', 'b'], ['c']]);
+    // Gagal → tidak ditandai selesai.
+    const failing = perTickInvalidator({
+      async invalidateStorefronts() {
+        throw new Error('x');
+      },
+    });
+    await assert.rejects(failing.invalidateStorefronts(['z']));
   });
 });

@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings=0",
     "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
-    "start": "node --env-file=../../.env dist/main.js",
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {

@@ -11,6 +11,7 @@
  * tenant event; tidak cocok → `PoisonEventError` (DEAD_LETTER, AT-SF-10).
  */
 import type { Pool, PoolClient } from 'pg';
+import { isUuid } from '@solva/shared';
 import { PoisonEventError } from '../outbox/outbox.js';
 import type { EventEnvelope } from '../outbox/outbox.js';
 import { listCompanyStorefrontIds } from './sites.js';
@@ -63,8 +64,12 @@ async function inTenant<T>(
 /**
  * Proses satu event untuk consumer cache. Urutan: periksa dedup + pasangan
  * tenant/company → hapus cache (di luar transaksi) → catat `inbox_processed_events`.
- * Bila proses mati sebelum pencatatan, event diproses ulang; menghapus cache dua kali
- * tidak berbahaya.
+ *
+ * Menyimpang dari pola R0 `04` §4 (catat inbox sebelum efek samping) dengan sengaja:
+ * efeknya (hapus cache) idempoten, dan mencatat dulu berarti cache basi tidak pernah
+ * dihapus bila penghapusan gagal setelah pencatatan. Bila proses mati sebelum
+ * pencatatan, event diproses ulang; menghapus cache dua kali tidak berbahaya (kontrak
+ * R1a `08` §5.1).
  */
 export async function handleHtmlCacheEvent(
   pool: Pool,
@@ -75,6 +80,9 @@ export async function handleHtmlCacheEvent(
   const companyId = envelope.company_id;
   if (companyId === null) {
     throw new PoisonEventError(`${envelope.event_name} tanpa company_id`);
+  }
+  if (!isUuid(envelope.tenant_id) || !isUuid(companyId) || !isUuid(envelope.event_id)) {
+    throw new PoisonEventError(`${envelope.event_name}: id envelope bukan UUID`);
   }
 
   const plan = await inTenant(pool, envelope.tenant_id, null, async (tx) => {
@@ -116,5 +124,23 @@ export function consumersTransport(
 ): (envelope: EventEnvelope) => Promise<void> {
   return async (envelope) => {
     for (const consume of consumers) await consume(envelope);
+  };
+}
+
+/**
+ * Bungkus penghapus untuk SATU putaran relay: storefront yang sudah dihapus cache-nya
+ * di putaran ini dilewati. Aman karena semua event satu tenant diklaim (sudah commit)
+ * sebelum diproses, sehingga halaman yang dirender setelah penghapusan pertama sudah
+ * memuat perubahan event berikutnya di putaran yang sama. Buat baru setiap putaran.
+ */
+export function perTickInvalidator(base: HtmlCacheInvalidator): HtmlCacheInvalidator {
+  const done = new Set<string>();
+  return {
+    async invalidateStorefronts(ids) {
+      const fresh = ids.filter((id) => !done.has(id));
+      if (fresh.length === 0) return;
+      await base.invalidateStorefronts(fresh);
+      for (const id of fresh) done.add(id);
+    },
   };
 }

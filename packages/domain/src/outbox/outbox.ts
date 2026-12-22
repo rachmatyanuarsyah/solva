@@ -20,6 +20,9 @@ import { AppError, canonicalize } from '@solva/shared';
 /** Batas percobaan sebelum DLQ. Angka ini bagian dari kontrak, bukan tuning. */
 export const MAX_PUBLISH_ATTEMPTS = 12;
 
+/** Lama lease klaim relay (detik) — lihat `claimPendingEvents`. */
+export const CLAIM_LEASE_SECONDS = 300;
+
 /** Backoff dasar. Percobaan ke-n menunggu `BASE * 2^(n-1)`, dibatasi `CAP`. */
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_CAP_MS = 60 * 60 * 1000;
@@ -234,6 +237,18 @@ export async function claimPendingEvents(
     [limit, tenantId],
   );
 
+  // Lease: baris yang diklaim tidak jatuh tempo lagi selama transport berjalan, sehingga
+  // replika worker lain tidak mengklaimnya (klaim commit sebelum transport). Bila worker
+  // mati di tengah, baris jatuh tempo lagi setelah lease habis (at-least-once).
+  if (rows.length > 0) {
+    await tx.query(
+      `UPDATE outbox_events
+          SET next_attempt_at = now() + make_interval(secs => $2)
+        WHERE id = ANY($1::uuid[])`,
+      [rows.map((r) => r.id), CLAIM_LEASE_SECONDS],
+    );
+  }
+
   return rows.map((row) => ({
     id: row.id,
     tenantId: row.tenant_id,
@@ -260,38 +275,42 @@ export async function recordPublishResult(
   eventId: string,
   attempt: number,
   error: string | null,
-): Promise<PublishOutcome> {
+  forceDeadLetter = false,
+): Promise<PublishOutcome | { readonly kind: 'STALE' }> {
+  // Hanya baris yang masih menunggu yang dicatat: hasil terlambat dari replika lain
+  // tidak boleh menimpa PUBLISHED/DEAD_LETTER.
+  const pending = `id = $1 AND status IN ('PENDING', 'FAILED')`;
   if (error === null) {
-    await tx.query(
+    const r = await tx.query(
       `UPDATE outbox_events
           SET status = 'PUBLISHED', published_at = now(), attempt_count = $2,
               last_error = NULL, next_attempt_at = NULL
-        WHERE id = $1`,
+        WHERE ${pending}`,
       [eventId, attempt],
     );
-    return { kind: 'PUBLISHED' };
+    return r.rowCount === 0 ? { kind: 'STALE' } : { kind: 'PUBLISHED' };
   }
 
-  if (attempt >= MAX_PUBLISH_ATTEMPTS) {
-    await tx.query(
+  if (forceDeadLetter || attempt >= MAX_PUBLISH_ATTEMPTS) {
+    const r = await tx.query(
       `UPDATE outbox_events
           SET status = 'DEAD_LETTER', attempt_count = $2, last_error = $3,
               next_attempt_at = NULL
-        WHERE id = $1`,
+        WHERE ${pending}`,
       [eventId, attempt, error],
     );
-    return { kind: 'DEAD_LETTER', attempt };
+    return r.rowCount === 0 ? { kind: 'STALE' } : { kind: 'DEAD_LETTER', attempt };
   }
 
   const nextAttemptAt = new Date(Date.now() + backoffDelayMs(attempt));
-  await tx.query(
+  const r = await tx.query(
     `UPDATE outbox_events
         SET status = 'FAILED', attempt_count = $2, last_error = $3,
             next_attempt_at = $4
-      WHERE id = $1`,
+      WHERE ${pending}`,
     [eventId, attempt, error, nextAttemptAt],
   );
-  return { kind: 'RETRY', attempt, nextAttemptAt };
+  return r.rowCount === 0 ? { kind: 'STALE' } : { kind: 'RETRY', attempt, nextAttemptAt };
 }
 
 export type EventTransport = (envelope: EventEnvelope) => Promise<void>;
@@ -358,6 +377,15 @@ export async function runRelayOnce(
     let error: string | null = null;
     let poison = false;
     try {
+      // Envelope (jsonb) wajib sama dengan kolom baris yang dijaga RLS/FK; consumer
+      // memakai envelope, jadi isi yang tidak cocok tidak pernah diteruskan.
+      if (
+        row.envelope.tenant_id !== row.tenantId ||
+        (row.envelope.company_id ?? null) !== row.companyId ||
+        row.envelope.event_id !== row.id
+      ) {
+        throw new PoisonEventError(`envelope tidak cocok dengan baris outbox ${row.id}`);
+      }
       await transport(row.envelope);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
@@ -368,14 +396,17 @@ export async function runRelayOnce(
     try {
       await resultClient.query('BEGIN');
       await scope(resultClient);
-      const attempt = poison
-        ? Math.max(MAX_PUBLISH_ATTEMPTS, row.attemptCount + 1)
-        : row.attemptCount + 1;
-      const outcome = await recordPublishResult(resultClient, row.id, attempt, error);
+      const outcome = await recordPublishResult(
+        resultClient,
+        row.id,
+        row.attemptCount + 1,
+        error,
+        poison,
+      );
       await resultClient.query('COMMIT');
       if (outcome.kind === 'PUBLISHED') published += 1;
       else if (outcome.kind === 'RETRY') retried += 1;
-      else deadLettered += 1;
+      else if (outcome.kind === 'DEAD_LETTER') deadLettered += 1;
     } catch (caught) {
       await resultClient.query('ROLLBACK').catch(() => {});
       throw caught;
@@ -513,6 +544,8 @@ export function envelopeFingerprint(envelope: EventEnvelope): string {
 
 export interface TenantRelayReport extends RelayReport {
   readonly tenants: number;
+  /** Tenant yang putarannya gagal (dicatat lewat `onTenantError`, tenant lain lanjut). */
+  readonly tenantErrors: number;
 }
 
 /**
@@ -525,7 +558,12 @@ export interface TenantRelayReport extends RelayReport {
 export async function runRelayForPendingTenants(
   pool: Pool,
   transport: EventTransport,
-  options: { readonly tenantLimit?: number; readonly batchPerTenant?: number } = {},
+  options: {
+    readonly tenantLimit?: number;
+    readonly batchPerTenant?: number;
+    readonly signal?: AbortSignal;
+    readonly onTenantError?: (tenantId: string, error: unknown) => void;
+  } = {},
 ): Promise<TenantRelayReport> {
   const { rows } = await pool.query<{ t: string }>(
     `SELECT t FROM outbox_pending_tenants($1) AS t`,
@@ -534,11 +572,21 @@ export async function runRelayForPendingTenants(
   let published = 0;
   let retried = 0;
   let deadLettered = 0;
+  let tenantErrors = 0;
+  let tenants = 0;
   for (const { t } of rows) {
-    const r = await runRelayOnce(pool, transport, options.batchPerTenant ?? 50, t);
-    published += r.published;
-    retried += r.retried;
-    deadLettered += r.deadLettered;
+    if (options.signal?.aborted === true) break;
+    tenants += 1;
+    try {
+      const r = await runRelayOnce(pool, transport, options.batchPerTenant ?? 50, t);
+      published += r.published;
+      retried += r.retried;
+      deadLettered += r.deadLettered;
+    } catch (error) {
+      // Satu tenant gagal (mis. DB sesaat) tidak boleh menahan tenant lain.
+      tenantErrors += 1;
+      options.onTenantError?.(t, error);
+    }
   }
-  return { tenants: rows.length, published, retried, deadLettered };
+  return { tenants, tenantErrors, published, retried, deadLettered };
 }
