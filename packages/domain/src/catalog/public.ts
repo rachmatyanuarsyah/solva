@@ -481,3 +481,69 @@ export async function filterSellableSkus(
     gtin13: null,
   }));
 }
+
+/** SKU di cart/checkout (kontrak R1a `09` §3.1): termasuk yang tidak lagi dapat dijual. */
+export interface CartSku {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly productId: string;
+  readonly productName: string;
+  readonly productSlug: string;
+  readonly image: PublicMedia | null;
+  readonly trackInventory: boolean;
+  readonly taxCategory: 'STANDARD' | 'EXEMPT';
+  /** SKU dan produk ACTIVE, tidak dihapus, dan punya harga di channel pada waktu `at`. */
+  readonly sellable: boolean;
+}
+
+/**
+ * Detail SKU untuk cart dan checkout. SKU company lain tersembunyi lewat RLS dan tidak
+ * dikembalikan. Harga tidak dikembalikan: pemanggil memakai `resolvePricesInTx`.
+ */
+export async function describeCartSkus(
+  tx: PoolClient,
+  input: PricingAt & { readonly skuIds: readonly string[] },
+): Promise<CartSku[]> {
+  if (input.skuIds.length === 0) return [];
+  const { rows } = await tx.query<{
+    id: string;
+    sku_code: string;
+    name: string;
+    product_id: string;
+    product_name: string;
+    product_slug: string;
+    image: PublicMedia | null;
+    track_inventory: boolean;
+    tax_category: 'STANDARD' | 'EXEMPT';
+    sellable: boolean;
+  }>(
+    `SELECT s.id, s.sku_code, s.name, p.id AS product_id, p.name AS product_name,
+            p.slug AS product_slug, s.track_inventory, s.tax_category,
+            (SELECT json_build_object('objectKey', m.object_key, 'altText', m.alt_text,
+                                      'skuId', m.sku_id)
+               FROM product_media m
+              WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id
+                AND m.product_id = p.id AND (m.sku_id IS NULL OR m.sku_id = s.id)
+              ORDER BY (m.sku_id IS NULL), m.sort_order, m.created_at, m.id LIMIT 1) AS image,
+            (p.status = 'ACTIVE' AND p.deleted_at IS NULL AND ${SKU_SELLABLE('$1', '$2')})
+              AS sellable
+       FROM skus s
+       JOIN products p ON p.tenant_id = s.tenant_id AND p.company_id = s.company_id
+                      AND p.id = s.product_id
+      WHERE s.id = ANY($3::uuid[])`,
+    [input.channelId, input.at, input.skuIds],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.sku_code,
+    name: r.name,
+    productId: r.product_id,
+    productName: r.product_name,
+    productSlug: r.product_slug,
+    image: r.image,
+    trackInventory: r.track_inventory,
+    taxCategory: r.tax_category,
+    sellable: r.sellable === true,
+  }));
+}

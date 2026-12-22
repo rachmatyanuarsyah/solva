@@ -16,7 +16,7 @@
 | Admin: daftar + detail order, metode kirim, tanda rekening transfer                                              | ✔   |     | Pembatalan: S5                                                  |
 | Port captcha (`CaptchaVerifier`)                                                                                 | ✔   |     | Penyedia: DEF-R1A-57                                            |
 | Alamat klien lewat `apps/storefront` + batas laju cart/checkout (ADR-0046)                                       | ✔   | ✔   | S4b: storefront menambahkan `X-Forwarded-For`                   |
-| Job pembersihan cart kedaluwarsa (worker)                                                                        | ✔   |     |                                                                 |
+| Pembersihan cart kedaluwarsa (oportunistik, DEF-R1A-63)                                                          | ✔   |     |                                                                 |
 | Halaman keranjang, checkout, dan halaman order (instruksi bayar) di `apps/storefront`                            |     | ✔   |                                                                 |
 | Akun customer, login, klaim order guest, batas customer terdaftar (FR-028)                                       |     |     | S2b                                                             |
 | Order manual admin (FR-063)                                                                                      |     |     | Setelah S5 (DEF-R1A-60)                                         |
@@ -81,14 +81,14 @@ Guest checkout membuat record tanpa kredensial bila email belum ada (3.1.3.3), d
 
 ### 2.2 `carts` dan `cart_lines`
 
-| Kolom                            | Aturan                                                                                                                                                     |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `carts.storefront_id`            | FK komposit ke `storefronts`                                                                                                                               |
-| `carts.token_hash`               | SHA-256 dari token acak 32 byte; unik global. Token mentah hanya di cookie `httpOnly` milik `apps/storefront`                                              |
-| `carts.customer_account_id` NULL | diisi S2b saat login (penggabungan); `converted_at` wajib terisi tepat saat `CONVERTED`; cart `CONVERTED` tidak dapat diubah (trigger)                     |
-| `carts.status`                   | `ACTIVE`, `CONVERTED`                                                                                                                                      |
-| `carts.expires_at`               | `updated_at + 30 hari` (3.1.3.5); cart kedaluwarsa diperlakukan tidak ada; dihapus job worker harian (cart `ACTIVE` kedaluwarsa dan `CONVERTED` > 30 hari) |
-| `cart_lines.sku_id`, `qty`       | qty bilangan bulat 1–999 dalam UOM dasar; unik `(cart_id, sku_id)`; maks. 50 baris per cart                                                                |
+| Kolom                            | Aturan                                                                                                                                                                                                                                 |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `carts.storefront_id`            | FK komposit ke `storefronts`                                                                                                                                                                                                           |
+| `carts.token_hash`               | SHA-256 dari token acak 32 byte; unik global. Token mentah hanya di cookie `httpOnly` milik `apps/storefront`                                                                                                                          |
+| `carts.customer_account_id` NULL | diisi S2b saat login (penggabungan); `converted_at` wajib terisi tepat saat `CONVERTED`; cart `CONVERTED` tidak dapat diubah (trigger)                                                                                                 |
+| `carts.status`                   | `ACTIVE`, `CONVERTED`                                                                                                                                                                                                                  |
+| `carts.expires_at`               | `updated_at + 30 hari` (3.1.3.5); cart kedaluwarsa diperlakukan tidak ada; dihapus saat cart baru dibuat di company yang sama (oportunistik, maks. 20 per pembuatan; DEF-R1A-63) (cart `ACTIVE` kedaluwarsa dan `CONVERTED` > 30 hari) |
+| `cart_lines.sku_id`, `qty`       | qty bilangan bulat 1–999 dalam UOM dasar; unik `(cart_id, sku_id)`; maks. 50 baris per cart                                                                                                                                            |
 
 Cart tidak menyimpan harga: harga selalu dihitung ulang saat dibaca dan saat checkout.
 
@@ -153,14 +153,15 @@ Append-only (trigger menolak UPDATE/DELETE): `order_id`, `from_status` NULL, `to
 
 ### 3.1 Storefront (`storefrontProcedure`, konteks dari Host)
 
-| Procedure          | Input                                              | Output                                                                          |
-| ------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `cart.get`         | `{ cartToken? }`                                   | `Cart` (baris dengan harga terkini, ketersediaan, `sellable`), atau cart kosong |
-| `cart.setLine`     | `{ cartToken?, skuId, qty }` (`qty = 0` menghapus) | `{ cartToken, cart }`; token baru bila belum ada/kedaluwarsa                    |
-| `checkout.options` | `{ cartToken }`                                    | metode kirim `ACTIVE` storefront, mode captcha efektif                          |
-| `order.checkout`   | §4                                                 | `{ orderId, orderNumber, orderToken, totals, paymentDeadlineAt, instructions }` |
-| `order.view`       | `{ orderToken }`                                   | §3.3                                                                            |
+| Procedure                     | Input                                              | Output                                                                                                            |
+| ----------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `storefront.cart.get`         | `{ cartToken? }`                                   | `Cart` (baris dengan harga terkini, ketersediaan, `sellable`), atau cart kosong                                   |
+| `storefront.cart.setLine`     | `{ cartToken?, skuId, qty }` (`qty = 0` menghapus) | `{ cartToken, cart }`; token baru bila belum ada/kedaluwarsa/`CONVERTED`; `cartToken: null` bila qty 0 tanpa cart |
+| `storefront.checkout.options` | `{ cartToken }`                                    | metode kirim `ACTIVE` storefront, mode captcha efektif                                                            |
+| `storefront.order.checkout`   | §4                                                 | `{ orderId, orderNumber, orderToken, totals, paymentDeadlineAt, instructions }`                                   |
+| `storefront.order.view`       | `{ orderToken }`                                   | §3.3                                                                                                              |
 
+- Semua procedure di bawah namespace `storefront.` (Caddy dev/production hanya meneruskan `/api/trpc/storefront.*` untuk host toko, kontrak `08` §3.2).
 - `cartToken`/`orderToken` dikirim `apps/storefront` dari cookie `httpOnly` (server ke server); browser tidak memegang token di JavaScript.
 - Batas laju (ADR-0046): `cart.setLine` per alamat klien dan per cart token; `order.checkout` per alamat klien. Melewati batas → `RATE_LIMITED` (kontrak R0 `03`).
 - `cart.setLine` menolak SKU yang tidak dapat dijual di storefront (`VALIDATION_FAILED`), qty di luar 1–999, dan lebih dari 50 baris. `checkout.guest.max_qty_per_sku` ditegakkan di checkout, bukan di cart (cart tetap dapat diedit).
@@ -172,7 +173,7 @@ Append-only (trigger menolak UPDATE/DELETE): `order_id`, `from_status` NULL, `to
 | `order.list`                         | `order.read`        | filter status, storefront, tanggal, nomor; paginasi kursor                                                                                              |
 | `order.get`                          | `order.read`        | line, snapshot, riwayat status; payment hanya dengan `payment.read`; email/telepon/alamat customer hanya dengan `customer.read` (selain itu disamarkan) |
 | `shipping.method.list`               | `storefront.read`   |                                                                                                                                                         |
-| `shipping.method.create` / `.update` | `storefront.manage` | idempotency; perubahan tarif tidak mengubah order lama                                                                                                  |
+| `shipping.method.create` / `.update` | `storefront.manage` | idempotency; perubahan tarif tidak mengubah order lama; `code` dan `method_type` tidak dapat diubah; tarif rupiah bulat                                 |
 | `accounting.cashBank.update`         | (S6a, sudah ada)    | ditambah `showForTransfer`, `accountHolder`                                                                                                             |
 
 Scope `order.read` mengikuti matriks R0 `05`: `T`/`C` melihat semua order company; **`W`** (Warehouse Operator) hanya order yang punya minimal satu line dengan `warehouse_id` di gudang yang ditugaskan kepadanya, dan line gudang lain tidak ditampilkan. Filter diterapkan di query domain, bukan di UI.

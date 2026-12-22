@@ -6,6 +6,8 @@
  * Semua dipanggil lewat POST (server tidak menerima GET, `app.ts`).
  */
 import {
+  enforceRateLimit,
+  getCart,
   getCategoryPage,
   getHomePage,
   getLiveOffers,
@@ -13,11 +15,14 @@ import {
   getSitemap,
   getStorefrontContext,
   searchStorefront,
+  setCartLine,
+  isCartTokenShape,
   type StorefrontCall,
   type StorefrontSite,
 } from '@solva/domain';
 import { objectInput, router, storefrontProcedure } from '../trpc.js';
 import type { ServerContext } from '../context.js';
+import { clientAddress } from '../client-ip.js';
 
 type Ctx = ServerContext & { site: StorefrontSite };
 
@@ -35,6 +40,26 @@ const searchInput = objectInput<{
 }>();
 const sitemapInput = objectInput<{ page?: number }>();
 const liveOfferInput = objectInput<{ skuIds: string[] }>();
+const cartInput = objectInput<{ cartToken?: string }>();
+const setLineInput = objectInput<{ cartToken?: string; skuId: string; qty: number }>();
+
+/**
+ * ADR-0046: `cart.setLine` dibatasi per alamat klien dan per cart token. Alamat klien dari
+ * aturan ADR-0045 (`apps/storefront` termasuk proxy tepercaya dan menambahkan
+ * `X-Forwarded-For`).
+ */
+function throttleCartWrite(ctx: Ctx, cartToken: unknown): void {
+  const limiter = ctx.deps.authDeps.rateLimiter;
+  enforceRateLimit(
+    limiter,
+    'storefront.cart.ip',
+    clientAddress(ctx.req, ctx.deps.trustedProxies),
+    ctx.correlationId,
+  );
+  if (isCartTokenShape(cartToken)) {
+    enforceRateLimit(limiter, 'storefront.cart.token', cartToken, ctx.correlationId);
+  }
+}
 
 export const storefrontRouter = router({
   context: router({
@@ -57,5 +82,13 @@ export const storefrontRouter = router({
     liveOffer: storefrontProcedure
       .input(liveOfferInput)
       .query(({ ctx, input: i }) => getLiveOffers(call(ctx), i)),
+  }),
+  /** Kontrak R1a `09` §3.1. Token dikirim `apps/storefront` dari cookie httpOnly. */
+  cart: router({
+    get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),
+    setLine: storefrontProcedure.input(setLineInput).mutation(({ ctx, input: i }) => {
+      throttleCartWrite(ctx, i.cartToken);
+      return setCartLine(call(ctx), i);
+    }),
   }),
 });

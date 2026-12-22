@@ -510,6 +510,101 @@ describe('Router tRPC', () => {
     assert.equal(bad.error.code, 'BAD_REQUEST');
   });
 
+  it('RTR-21: cart storefront, metode kirim, tanda rekening transfer lewat router', async () => {
+    const domainOf = async (tenantId) =>
+      (
+        await admin.query(
+          `SELECT domain FROM storefront_domains WHERE tenant_id = $1 AND is_primary`,
+          [tenantId],
+        )
+      ).rows[0].domain;
+    const domainA = await domainOf(a.tenantId);
+    const domainB = await domainOf(b.tenantId);
+    const { rows: sf } = await admin.query(
+      `SELECT s.id, s.company_id FROM storefronts s
+         JOIN storefront_domains d ON d.storefront_id = s.id WHERE d.domain = $1`,
+      [domainA],
+    );
+    const co = sf[0].company_id;
+    const uom = randomUUID();
+    const product = randomUUID();
+    const skuId = randomUUID();
+    await admin.query(
+      `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by)
+       VALUES ($1, $2, $3, 'RTRU', 'RTRU', $4)`,
+      [uom, a.tenantId, co, a.userId],
+    );
+    await admin.query(
+      `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+       VALUES ($1, $2, $3, 'Kopi RTR', $4, 'ACTIVE', $5)`,
+      [product, a.tenantId, co, `kopi-rtr-${product.slice(0, 6)}`, a.userId],
+    );
+    await admin.query(
+      `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id,
+          base_price, track_inventory, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'Kopi', $6, 25000, false, $7)`,
+      [skuId, a.tenantId, co, product, `RTR-${skuId.slice(0, 6)}`, uom, a.userId],
+    );
+
+    const set = await hostCall(domainA, 'storefront.cart.setLine', { skuId, qty: 2 });
+    assert.equal(set.status, 200, JSON.stringify(set.error));
+    assert.equal(set.data.cart.subtotal, '50000.0000');
+    const token = set.data.cartToken;
+    const got = await hostCall(domainA, 'storefront.cart.get', { cartToken: token });
+    assert.equal(got.data.lines.length, 1);
+    const foreign = await hostCall(domainB, 'storefront.cart.get', { cartToken: token });
+    assert.equal(foreign.status, 200);
+    assert.deepEqual(foreign.data.lines, [], 'token A tidak terbaca di host B');
+    const bad = await hostCall(domainA, 'storefront.cart.setLine', { skuId, qty: 1000 });
+    assert.equal(bad.status, 422);
+
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const m = await ownA.call('shipping.method.create', {
+      storefrontId: sf[0].id,
+      code: 'KURIR',
+      name: 'Kurir',
+      methodType: 'FLAT_RATE',
+      flatFee: '15000',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(m.status, 200, JSON.stringify(m.error));
+    const list = await ownA.call('shipping.method.list', { storefrontId: sf[0].id });
+    assert.deepEqual(
+      list.data.map((x) => x.code),
+      ['KURIR'],
+    );
+    const upd = await ownA.call('shipping.method.update', {
+      shippingMethodId: m.data.id,
+      flatFee: '20000',
+      expectedUpdatedAt: m.data.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(upd.data.flatFee, '20000.0000');
+    const cb = client();
+    await cb.call('auth.login', { email: b.email, password: PASSWORD });
+    const steal = await cb.call('shipping.method.update', {
+      shippingMethodId: m.data.id,
+      name: 'Bajak',
+      expectedUpdatedAt: upd.data.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(steal.status, 404);
+
+    const accounts = await ownA.call('accounting.cashBank.list', {});
+    assert.equal(accounts.status, 200, JSON.stringify(accounts.error));
+    const bank = accounts.data.find((x) => x.kind === 'BANK');
+    if (bank !== undefined) {
+      const noHolder = await ownA.call('accounting.cashBank.update', {
+        cashBankAccountId: bank.id,
+        showForTransfer: true,
+        expectedUpdatedAt: bank.updatedAt,
+        idempotencyKey: randomUUID(),
+      });
+      assert.equal(noHolder.status, 422);
+    }
+  });
+
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {
     const ownA = client();
     await ownA.call('auth.login', { email: a.email, password: PASSWORD });

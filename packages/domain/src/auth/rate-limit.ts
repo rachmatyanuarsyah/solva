@@ -24,7 +24,13 @@ export type RateLimitedOperation =
   /** Semua percobaan faktor kedua per USER (bukan per challenge) — review #81 S2. */
   | 'auth.mfa.user'
   /** Login + faktor kedua per ALAMAT KLIEN (ADR-0045). */
-  | 'auth.ip';
+  | 'auth.ip'
+  /** `cart.setLine` per alamat klien (ADR-0046). */
+  | 'storefront.cart.ip'
+  /** `cart.setLine` per cart token (ADR-0046). */
+  | 'storefront.cart.token'
+  /** `order.checkout` per alamat klien (ADR-0046). */
+  | 'storefront.checkout.ip';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -48,7 +54,15 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   // satu kantor di belakang NAT berbagi bucket ini, dan login ber-MFA memakai
   // dua panggilan (login + verify); semua panggilan dihitung.
   'auth.ip': { maxAttempts: 100, windowSeconds: 300 },
+  // ADR-0046: angka tetap, longgar untuk NAT bersama. Batas bisnis 3.1.3.4 (order belum
+  // lunas per IP) yang menentukan; bucket ini hanya memutus penyemprotan.
+  'storefront.cart.ip': { maxAttempts: 300, windowSeconds: 300 },
+  'storefront.cart.token': { maxAttempts: 120, windowSeconds: 300 },
+  'storefront.checkout.ip': { maxAttempts: 20, windowSeconds: 600 },
 };
+
+/** Sapu bucket kedaluwarsa setiap N panggilan supaya peta tidak tumbuh tanpa batas. */
+const SWEEP_EVERY = 1000;
 
 export interface RateLimitDecision {
   readonly allowed: boolean;
@@ -68,17 +82,26 @@ export function rateLimitKey(identity: string): string {
 export function createInMemoryRateLimiter(
   policies: Readonly<Record<RateLimitedOperation, RateLimitPolicy>> = DEFAULT_RATE_LIMITS,
 ): RateLimiter {
-  const buckets = new Map<string, { count: number; windowStartMs: number }>();
+  const buckets = new Map<string, { count: number; windowStartMs: number; windowMs: number }>();
+  let calls = 0;
+
+  function sweep(nowMs: number): void {
+    for (const [key, b] of buckets) {
+      if (nowMs - b.windowStartMs >= b.windowMs) buckets.delete(key);
+    }
+  }
 
   return {
     check(operation, identity, nowMs = Date.now()): RateLimitDecision {
+      calls += 1;
+      if (calls % SWEEP_EVERY === 0) sweep(nowMs);
       const policy = policies[operation];
       const key = `${operation}:${rateLimitKey(identity)}`;
       const existing = buckets.get(key);
       const windowMs = policy.windowSeconds * 1000;
 
       if (existing === undefined || nowMs - existing.windowStartMs >= windowMs) {
-        buckets.set(key, { count: 1, windowStartMs: nowMs });
+        buckets.set(key, { count: 1, windowStartMs: nowMs, windowMs });
         return { allowed: true, retryAfterSeconds: 0 };
       }
 

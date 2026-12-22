@@ -318,6 +318,14 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:storefront:cache
 
+      # R1a S4a: cart, metode kirim, rekening transfer, parameter checkout, batas laju
+      # (kontrak r1a 09 §2–§4, ADR-0046) lewat app_rw.
+      - name: Integrasi cart + metode kirim (S4a) — WAJIB 7/7
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:checkout:cart
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10

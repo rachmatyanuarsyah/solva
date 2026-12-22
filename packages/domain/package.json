@@ -41,7 +41,8 @@
     "test:accounting:manual": "node --test tests/integration/accounting-manual.test.mjs",
     "test:accounting:reports": "node --test tests/integration/accounting-reports.test.mjs",
     "test:storefront": "node --test tests/integration/storefront-public.test.mjs",
-    "test:storefront:cache": "node --test tests/integration/storefront-cache.test.mjs"
+    "test:storefront:cache": "node --test tests/integration/storefront-cache.test.mjs",
+    "test:checkout:cart": "node --test tests/integration/checkout-cart.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
