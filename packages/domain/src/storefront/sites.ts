@@ -78,16 +78,40 @@ export async function resolveStorefrontHost(
  * Transaksi baca publik: READ ONLY, konteks tenant/company storefront terpasang lewat
  * `SET LOCAL` (RLS aktif), tanpa aktor.
  */
-export async function withStorefrontContext<T>(
+export function withStorefrontContext<T>(
   pool: Pool,
   site: StorefrontSite,
   correlationId: string,
   fn: (tx: PoolClient) => Promise<T>,
 ): Promise<T> {
+  return storefrontTx(pool, site, correlationId, 'READ ONLY', fn);
+}
+
+/**
+ * Transaksi tulis publik (cart, checkout — kontrak R1a `09` §3.1): sama dengan
+ * `withStorefrontContext`, tetapi READ WRITE. Pemanggil wajib sudah melewati batas laju
+ * (ADR-0046) dan hanya menulis tabel milik modulnya.
+ */
+export function withStorefrontWriteContext<T>(
+  pool: Pool,
+  site: StorefrontSite,
+  correlationId: string,
+  fn: (tx: PoolClient) => Promise<T>,
+): Promise<T> {
+  return storefrontTx(pool, site, correlationId, 'READ WRITE', fn);
+}
+
+async function storefrontTx<T>(
+  pool: Pool,
+  site: StorefrontSite,
+  correlationId: string,
+  mode: 'READ ONLY' | 'READ WRITE',
+  fn: (tx: PoolClient) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN READ ONLY');
-    // Endpoint publik tanpa login dan belum ada batas laju (DEF-R1A-54): batasi kueri.
+    await client.query(mode === 'READ ONLY' ? 'BEGIN READ ONLY' : 'BEGIN READ WRITE');
+    // Endpoint publik tanpa login: batasi kueri.
     await client.query(`SET LOCAL statement_timeout = '5s'`);
     await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', site.tenantId]);
     await client.query('SELECT set_config($1, $2, true)', ['app.company_id', site.companyId]);

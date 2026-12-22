@@ -30,6 +30,7 @@ import { catalogRouter, pricingRouter } from './routers/catalog.js';
 import { accountingRouter } from './routers/accounting.js';
 import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js';
 import { storefrontRouter } from './routers/storefront.js';
+import { shippingRouter } from './routers/shipping.js';
 
 export const appRouter = router({
   auth: authRouter,
@@ -40,6 +41,7 @@ export const appRouter = router({
   accounting: accountingRouter,
   inventoryCosting: inventoryCostingRouter,
   storefront: storefrontRouter,
+  shipping: shippingRouter,
 });
 
 export type AppRouter = typeof appRouter;

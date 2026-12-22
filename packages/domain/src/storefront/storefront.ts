@@ -149,12 +149,12 @@ function sortOf<S extends PublicSort>(
 // ---------------------------------------------------------------------------
 // Perakitan harga + ketersediaan
 // ---------------------------------------------------------------------------
-interface Offer {
+export interface Offer {
   readonly price: string;
   readonly availability: Availability;
 }
 
-async function offersFor(
+export async function offersFor(
   tx: PoolClient,
   call: StorefrontCall,
   skus: readonly PublicSkuRef[],

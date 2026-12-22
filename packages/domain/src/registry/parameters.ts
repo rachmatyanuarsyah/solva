@@ -508,3 +508,74 @@ export async function setParameter(
     version: Number(saved?.version ?? '1'),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Pembaca parameter checkout (kontrak R1a `09` §4.4)
+// ---------------------------------------------------------------------------
+
+export type CaptchaMode = 'OFF' | 'ADAPTIVE' | 'ALWAYS';
+
+export interface CheckoutParameters {
+  readonly guestEnabled: boolean;
+  readonly maxUnpaidOrders: number;
+  /** 0 = tanpa batas. */
+  readonly maxUnpaidOrdersPerIp: number;
+  /** Nilai efektif: min(storefront, `payments.manual_transfer.deadline_hours`). */
+  readonly paymentDeadlineHours: number;
+  /** 0 = tanpa batas. */
+  readonly maxQtyPerSku: number;
+  readonly captcha: CaptchaMode;
+}
+
+const CHECKOUT_KEYS = [
+  'checkout.guest.enabled',
+  'checkout.guest.max_unpaid_orders',
+  'checkout.guest.max_unpaid_orders_per_ip',
+  'checkout.guest.payment_deadline_hours',
+  'checkout.guest.max_qty_per_sku',
+  'checkout.guest.captcha',
+  'payments.manual_transfer.deadline_hours',
+] as const;
+
+/**
+ * Nilai efektif parameter checkout untuk satu storefront: baris tersimpan (scope STOREFRONT
+ * memakai baris storefront ini, scope COMPANY memakai baris company) > default registry. Dijalankan di transaksi berkonteks company (RLS). Nilai tersimpan yang
+ * tidak lolos validasi registry diabaikan (default dipakai), tidak pernah dipercaya mentah.
+ */
+export async function readCheckoutParameters(
+  tx: PoolClient,
+  storefrontId: string,
+): Promise<CheckoutParameters> {
+  const { rows } = await tx.query<{
+    parameter_key: string;
+    storefront_id: string | null;
+    value: unknown;
+  }>(
+    `SELECT parameter_key, storefront_id, value FROM config_parameters
+      WHERE parameter_key = ANY($1::text[])
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND (storefront_id = $2 OR storefront_id IS NULL)`,
+    [CHECKOUT_KEYS, storefrontId],
+  );
+  const value = (key: (typeof CHECKOUT_KEYS)[number]): unknown => {
+    const def = PARAMETER_DEFINITIONS.find((d) => d.parameterKey === key);
+    if (def === undefined) throw new Error(`Parameter ${key} tidak terdaftar`);
+    const pick =
+      rows.find((r) => r.parameter_key === key && r.storefront_id === storefrontId) ??
+      rows.find((r) => r.parameter_key === key && r.storefront_id === null);
+    if (pick === undefined) return def.defaultValue;
+    return validateParameterValue(def, pick.value).length === 0 ? pick.value : def.defaultValue;
+  };
+  const deadline = Math.min(
+    value('checkout.guest.payment_deadline_hours') as number,
+    value('payments.manual_transfer.deadline_hours') as number,
+  );
+  return {
+    guestEnabled: value('checkout.guest.enabled') as boolean,
+    maxUnpaidOrders: value('checkout.guest.max_unpaid_orders') as number,
+    maxUnpaidOrdersPerIp: value('checkout.guest.max_unpaid_orders_per_ip') as number,
+    paymentDeadlineHours: deadline,
+    maxQtyPerSku: value('checkout.guest.max_qty_per_sku') as number,
+    captcha: value('checkout.guest.captcha') as CaptchaMode,
+  };
+}

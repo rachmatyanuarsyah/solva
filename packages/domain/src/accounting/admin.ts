@@ -459,6 +459,10 @@ export interface CashBankAccount {
   readonly name: string;
   readonly bankName: string | null;
   readonly accountNumber: string | null;
+  /** Nama pemilik rekening untuk instruksi transfer (09 §2.8). */
+  readonly accountHolder: string | null;
+  /** Tampil di instruksi transfer checkout (09 §2.8). */
+  readonly showForTransfer: boolean;
   readonly status: 'ACTIVE' | 'INACTIVE';
   readonly accountId: string | null;
   readonly accountCode: string | null;
@@ -473,6 +477,8 @@ interface CashBankRow {
   name: string;
   bank_name: string | null;
   account_number: string | null;
+  account_holder: string | null;
+  show_for_transfer: boolean;
   status: CashBankAccount['status'];
   account_id: string | null;
   account_code: string | null;
@@ -481,7 +487,8 @@ interface CashBankRow {
 }
 
 const CASH_BANK_SELECT = `
-  SELECT cb.id, cb.code, cb.kind, cb.name, cb.bank_name, cb.account_number, cb.status, cb.updated_at,
+  SELECT cb.id, cb.code, cb.kind, cb.name, cb.bank_name, cb.account_number, cb.account_holder,
+         cb.show_for_transfer, cb.status, cb.updated_at,
          m.account_id, a.code AS account_code,
          (SELECT r.id FROM account_mapping_change_requests r
            WHERE r.tenant_id = cb.tenant_id AND r.company_id = cb.company_id
@@ -500,6 +507,8 @@ function toCashBank(r: CashBankRow): CashBankAccount {
     name: r.name,
     bankName: r.bank_name,
     accountNumber: r.account_number,
+    accountHolder: r.account_holder,
+    showForTransfer: r.show_for_transfer,
     status: r.status,
     accountId: r.account_id,
     accountCode: r.account_code,
@@ -742,11 +751,19 @@ export interface CashBankUpdateInput {
   name?: string;
   bankName?: string | null;
   accountNumber?: string | null;
+  accountHolder?: string | null;
+  showForTransfer?: boolean;
   status?: 'ACTIVE' | 'INACTIVE';
   expectedUpdatedAt: string;
   idempotencyKey: string;
 }
 
+/**
+ * `accounting.cashBank.update`. Menonaktifkan rekening sekaligus mengosongkan
+ * `show_for_transfer` (09 §2.8). Tanda transfer hanya untuk rekening BANK ACTIVE dengan
+ * nama bank, nomor, dan nama pemilik (CHECK 0016).
+ * Audit perubahan rekening tujuan transfer menyusul audit log tenant (S10, DEF-R1A-64).
+ */
 export function updateCashBankAccount(
   call: DomainCall,
   input: CashBankUpdateInput,
@@ -765,6 +782,10 @@ export function updateCashBankAccount(
         checkText(errors, 'name', input.name, 120, false);
         checkOptionalText(errors, 'bankName', input.bankName, 120);
         checkOptionalText(errors, 'accountNumber', input.accountNumber, 64);
+        checkOptionalText(errors, 'accountHolder', input.accountHolder, 120);
+        if (input.showForTransfer !== undefined && typeof input.showForTransfer !== 'boolean') {
+          errors.add('showForTransfer', 'Boolean');
+        }
         checkStatus(errors, input.status);
         checkInstant(errors, 'expectedUpdatedAt', input.expectedUpdatedAt);
       },
@@ -772,40 +793,68 @@ export function updateCashBankAccount(
     async (tx, scope) => {
       const cid = scope.correlationId;
       const id = input.cashBankAccountId.toLowerCase();
-      const { rows } = await tx.query<{ updated_at: Date; kind: string }>(
-        `SELECT updated_at, kind FROM cash_bank_accounts
+      const { rows } = await tx.query<{ updated_at: Date; kind: string; status: string }>(
+        `SELECT updated_at, kind, status FROM cash_bank_accounts
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE`,
         [scope.tenantId, scope.companyId, id],
       );
       const current = rows[0];
       if (current === undefined) throw notFound(cid, 'Kas/bank');
       checkVersion(cid, current.updated_at, input.expectedUpdatedAt, 'Kas/bank');
-      if (current.kind === 'CASH' && (input.bankName || input.accountNumber)) {
-        throw new AppError('VALIDATION_FAILED', 'Nama bank/nomor rekening hanya untuk BANK', cid, {
-          fieldErrors: { bankName: ['Hanya untuk BANK'] },
+      if (current.kind === 'CASH') {
+        const bankOnly = (['bankName', 'accountNumber', 'accountHolder'] as const).filter((k) =>
+          Boolean(input[k]),
+        );
+        if (bankOnly.length > 0) {
+          throw new AppError('VALIDATION_FAILED', 'Data rekening hanya untuk BANK', cid, {
+            fieldErrors: Object.fromEntries(bankOnly.map((k) => [k, ['Hanya untuk BANK']])),
+          });
+        }
+      }
+      if (input.showForTransfer === true && (input.status ?? current.status) === 'INACTIVE') {
+        throw new AppError('VALIDATION_FAILED', 'Rekening nonaktif tidak dapat ditampilkan', cid, {
+          fieldErrors: { showForTransfer: ['Rekening nonaktif tidak dapat ditampilkan'] },
         });
       }
       const has = (k: keyof CashBankUpdateInput) => Object.prototype.hasOwnProperty.call(input, k);
-      await tx.query(
-        `UPDATE cash_bank_accounts
-            SET name = coalesce($4, name),
-                bank_name = CASE WHEN $5 THEN $6 ELSE bank_name END,
-                account_number = CASE WHEN $7 THEN $8 ELSE account_number END,
-                status = coalesce($9, status),
-                updated_at = now()
-          WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
-        [
-          scope.tenantId,
-          scope.companyId,
-          id,
-          input.name?.trim() ?? null,
-          has('bankName'),
-          input.bankName?.trim() || null,
-          has('accountNumber'),
-          input.accountNumber?.trim() || null,
-          input.status ?? null,
-        ],
-      );
+      try {
+        await tx.query(
+          `UPDATE cash_bank_accounts
+              SET name = coalesce($4, name),
+                  bank_name = CASE WHEN $5 THEN $6 ELSE bank_name END,
+                  account_number = CASE WHEN $7 THEN $8 ELSE account_number END,
+                  account_holder = CASE WHEN $10 THEN $11 ELSE account_holder END,
+                  status = coalesce($9, status),
+                  show_for_transfer = CASE
+                    WHEN coalesce($9, status) = 'INACTIVE' THEN false
+                    ELSE coalesce($12, show_for_transfer) END,
+                  updated_at = now()
+            WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
+          [
+            scope.tenantId,
+            scope.companyId,
+            id,
+            input.name?.trim() ?? null,
+            has('bankName'),
+            input.bankName?.trim() || null,
+            has('accountNumber'),
+            input.accountNumber?.trim() || null,
+            input.status ?? null,
+            has('accountHolder'),
+            input.accountHolder?.trim() || null,
+            input.showForTransfer ?? null,
+          ],
+        );
+      } catch (error) {
+        if ((error as { constraint?: string }).constraint === 'cash_bank_accounts_transfer_ck') {
+          throw new AppError('VALIDATION_FAILED', 'Rekening belum dapat ditampilkan', cid, {
+            fieldErrors: {
+              showForTransfer: ['Hanya rekening BANK aktif dengan nama bank, nomor, dan pemilik'],
+            },
+          });
+        }
+        throw error;
+      }
       return { result: await loadCashBank(tx, scope, id) };
     },
   );
@@ -1787,4 +1836,36 @@ export function getJournal(
     (tx, scope) => getJournalIn(tx, scope, input.journalEntryId),
     (errors) => checkUuidField(errors, 'journalEntryId', input.journalEntryId, true),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Rekening transfer untuk instruksi bayar checkout (kontrak R1a `09` §4.3)
+// ---------------------------------------------------------------------------
+
+export interface TransferAccount {
+  readonly bankName: string;
+  readonly accountNumber: string;
+  readonly accountHolder: string;
+}
+
+/**
+ * Rekening `show_for_transfer` company konteks (RLS). Dipanggil dari transaksi checkout
+ * berkonteks storefront; tanpa aktor dan tanpa permission (data publik untuk pembeli).
+ */
+export async function listTransferAccounts(tx: PoolClient): Promise<TransferAccount[]> {
+  const { rows } = await tx.query<{
+    bank_name: string;
+    account_number: string;
+    account_holder: string;
+  }>(
+    `SELECT bank_name, account_number, account_holder FROM cash_bank_accounts
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND show_for_transfer AND status = 'ACTIVE' AND kind = 'BANK'
+      ORDER BY code`,
+  );
+  return rows.map((r) => ({
+    bankName: r.bank_name,
+    accountNumber: r.account_number,
+    accountHolder: r.account_holder,
+  }));
 }
