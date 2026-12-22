@@ -324,7 +324,7 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 - Tabel §4.5–§4.6 dengan RLS `FORCE` (pola tenant + company), FK komposit, `created_by NOT NULL`, grant `app_rw` `SELECT, INSERT, UPDATE` (baris dokumen: juga `DELETE`, dijaga trigger hanya `DRAFT`/`COUNTING`).
 - FK komposit `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries`; `CHECK inventory_posting_gl_links.posting_purpose IN ('P-12', 'P-13')` (slice berikutnya memperluas lewat migration).
 - **Gagal bila `inventory_postings` berisi baris** (`count > 0`), tanpa pengecualian. Di produksi tabel itu pasti kosong (port S3a selalu menolak). Konsekuensinya: uji yang meng-commit posting (AT-POST-02/04, AT-RSV-04, AT-INV-07/24) hanya boleh berjalan di database sekali pakai yang dibuat ulang per job CI, bukan di database pengembangan/staging persisten.
-- Permission `inventory.cost.set` (DEF-R1A-12, setelah keputusan DEC-R1A-08): baris matriks R0 `05`, katalog yang digenerate, template role, dan backfill ke role template tenant yang sudah ada (pola `0011`; migrator superuser/`BYPASSRLS`).
+- Permission `inventory.cost.set` (DEF-R1A-12, DEC-R1A-08; matriks dan katalog sudah di PR keputusan): `INSERT permissions … ON CONFLICT DO NOTHING` dan backfill grant ke role template tenant yang sudah ada (pola `0011`; migrator superuser/`BYPASSRLS`). Sampai `0013` berjalan, `seedRegistry` wajib dijalankan sebelum provisioning tenant baru.
 - `document_sequences` untuk `INV_ADJ`/`INV_CNT` tidak dibuat di migration: service memanggil `ensureDocumentSequence` (idempoten) per tahun sebelum alokasi.
 
 ## 9. Lint dan katalog yang diperluas
