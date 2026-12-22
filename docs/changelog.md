@@ -218,4 +218,5 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | `PRICE_CHANGED` di storefront: ringkasan server (termasuk pajak) ditampilkan, pembeli mengonfirmasi ulang dengan `idempotencyKey` yang sama | `09` §5.2 |
 | Storefront menambahkan alamat socket ke `X-Forwarded-For`; compose memberi Caddy dan storefront IP tetap dan mengisi `TRUSTED_PROXY_CIDRS` api (ADR-0046) | `09` §5.2, deployment.md |
 | §5 kontrak checkout dipecah: 5.1 admin S4a, 5.2 storefront S4b | `09` §5 |
+| Review independen PR #143: cookie order `Path=/` (navigasi `.data`), `STOREFRONT_PUBLIC_SCHEME`, Origin dicocokkan penuh (skema + host + port), ringkasan dimuat ulang setelah `PRICE_CHANGED`, error field tanpa input ditampilkan, tambah ke keranjang berhenti bila jumlah sekarang tidak terbaca | `09` §5.2, deployment.md |
 

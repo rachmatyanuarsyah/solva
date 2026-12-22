@@ -8,14 +8,21 @@
  *    `PRICE_CHANGED`.
  * 2. Action memanggil `order.checkout`. `PRICE_CHANGED` → form tampil lagi dengan ringkasan
  *    terbaru dari server dan `expected` baru, key yang sama; pembeli mengonfirmasi ulang.
- * 3. Sukses → token order ke cookie `httpOnly` (Path=/pesanan), cookie cart dihapus,
+ * 3. Sukses → token order ke cookie `httpOnly` (Path=/), cookie cart dihapus,
  *    redirect 303 ke `/pesanan`. Token tidak pernah masuk URL.
  *
  * `deviceId` dari cookie `solva_device` (dibuat di action bila belum ada). Captcha: penyedia
  * belum dipilih (DEF-R1A-57), jadi `captchaToken` selalu null.
  */
 import { randomUUID } from 'node:crypto';
-import { Form, Link, data, redirect, useNavigation } from 'react-router';
+import {
+  Form,
+  Link,
+  data,
+  redirect,
+  useNavigation,
+  type ShouldRevalidateFunctionArgs,
+} from 'react-router';
 import { actionError, strField, type ActionError } from '../lib/checkout.server';
 import {
   CART_COOKIE,
@@ -167,7 +174,6 @@ export async function action({ context, request }: Route.ActionArgs) {
       setCookie(ORDER_COOKIE, res.data.orderToken, {
         maxAgeSeconds: ORDER_MAX_AGE,
         secure: context.secureCookies,
-        path: '/pesanan',
       }),
     );
     headers.append('set-cookie', clearCookie(CART_COOKIE, context.secureCookies));
@@ -217,8 +223,38 @@ export function headers() {
   return { 'Cache-Control': 'no-store' };
 }
 
+/**
+ * React Router tidak memuat ulang loader setelah action 4xx. Setelah `PRICE_CHANGED` cart
+ * (harga baris) harus segar supaya ringkasan sesuai total server.
+ */
+export function shouldRevalidate({
+  actionResult,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  const code = (actionResult as { error?: { code?: string } } | undefined)?.error?.code;
+  if (code === 'PRICE_CHANGED' || code === 'INSUFFICIENT_STOCK' || code === 'QTY_LIMIT_EXCEEDED') {
+    return true;
+  }
+  return defaultShouldRevalidate;
+}
+
 export function meta() {
   return [{ title: 'Checkout' }, { name: 'robots', content: 'noindex' }];
+}
+
+/** Field yang punya input sendiri; error lain (cartToken, address, expected.*) di alert. */
+const INPUT_FIELDS = new Set([
+  'customer.email',
+  'customer.fullName',
+  'customer.phone',
+  'shippingMethodId',
+  ...ADDRESS_FIELDS.map((f) => `address.${f}`),
+]);
+
+function otherErrors(error: ActionError): string[] {
+  return Object.entries(error.fieldErrors)
+    .filter(([k]) => !INPUT_FIELDS.has(k))
+    .flatMap(([, v]) => v);
 }
 
 function FieldError({ errors, name }: { errors: ActionError | undefined; name: string }) {
@@ -275,6 +311,13 @@ export default function CheckoutPage({ loaderData, actionData }: Route.Component
       {error !== undefined && (
         <p role="alert" className="alert">
           {error.message}
+          {otherErrors(error).length > 0 && ` ${otherErrors(error).join(' ')}`}
+          {(error.fieldErrors as Readonly<Record<string, unknown>>)['cartToken'] !== undefined && (
+            <>
+              {' '}
+              <Link to="/keranjang">Periksa keranjang</Link>
+            </>
+          )}
         </p>
       )}
       <Form method="post" className="checkout-form" noValidate={false}>

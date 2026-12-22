@@ -53,3 +53,5 @@ export function clearCookie(name: string, secure: boolean, path = '/'): string {
 export const CART_MAX_AGE = 30 * 24 * 3600;
 export const DEVICE_MAX_AGE = 365 * 24 * 3600;
 export const ORDER_MAX_AGE = 30 * 24 * 3600;
+// Semua cookie Path=/: navigasi klien React Router mengambil `/pesanan.data`, yang tidak
+// cocok dengan Path=/pesanan (RFC 6265 §5.1.4).

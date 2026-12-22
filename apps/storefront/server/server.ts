@@ -379,18 +379,17 @@ export function createStorefrontHandler(
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      // CSRF: form hanya dari origin toko ini.
+      // CSRF: form hanya dari origin publik toko ini (skema + host + port), sama dengan
+      // pemeriksaan React Router, supaya ditolak bersih dengan 403.
       const originHeader = request.headers.get('origin');
-      if (originHeader !== null && originHeader !== 'null') {
-        let originHost: string | null = null;
+      if (originHeader !== null) {
+        let originValue: string | null = null;
         try {
-          originHost = new URL(originHeader).hostname.toLowerCase();
+          originValue = originHeader === 'null' ? null : new URL(originHeader).origin;
         } catch {
-          originHost = null;
+          originValue = null;
         }
-        if (originHost !== host) return text(403, 'Forbidden');
-      } else if (originHeader === 'null') {
-        return text(403, 'Forbidden');
+        if (originValue !== `${scheme}://${url.host}`) return text(403, 'Forbidden');
       }
     }
     if (isPrivatePath(url.pathname)) {

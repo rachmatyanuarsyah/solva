@@ -45,7 +45,12 @@ export async function action({ context, request }: Route.ActionArgs) {
       let current = 0;
       if (token !== null) {
         const res = await context.api.call<Cart>(context.host, 'cart.get', { cartToken: token });
-        if (res.ok) current = res.data.lines.find((l) => l.skuId === skuId)?.qty ?? 0;
+        // Tanpa jumlah sekarang, setLine bisa menurunkan jumlah: hentikan.
+        if (!res.ok) {
+          if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
+          return data({ error: actionError(res) }, { status: 502 });
+        }
+        current = res.data.lines.find((l) => l.skuId === skuId)?.qty ?? 0;
       }
       qty = Math.min(999, current + add);
     }

@@ -628,8 +628,9 @@ describe('storefront SSR', () => {
     assert.equal(second.status, 303);
     assert.equal(second.headers.get('location'), '/pesanan');
     const cookies = second.headers.getSetCookie();
+    // Path=/ (bukan /pesanan): navigasi klien mengambil /pesanan.data (RFC 6265 path-match).
     assert.ok(
-      cookies.some((c) => c.startsWith(`solva_order=${ORDER_TOKEN};`) && /Path=\/pesanan/.test(c)),
+      cookies.some((c) => c.startsWith(`solva_order=${ORDER_TOKEN};`) && /Path=\/;/.test(c)),
     );
     assert.ok(cookies.some((c) => c.startsWith('solva_cart=;') && /Max-Age=0/.test(c)));
     assert.ok(!cookies.some((c) => c.startsWith('solva_device=')), 'perangkat lama dipakai');
@@ -719,5 +720,135 @@ describe('storefront SSR', () => {
     assert.match(html, /1234567890/);
     assert.match(html, /ri\*\*\*@contoh\.test/);
     assert.match(html, /24 Des 2026/);
+  });
+
+  it('SSR-13: skema http, Origin null, alamat FLAT_RATE, alur .data, cart.get gagal', async () => {
+    const FLAT = '0192f0a0-0000-7000-8000-0000000000d2';
+    const api = checkoutApi({
+      'checkout.options': () => ({
+        ok: true,
+        data: {
+          guestCheckoutEnabled: true,
+          captchaMode: 'OFF',
+          transferReady: true,
+          shippingMethods: [
+            {
+              id: FLAT,
+              code: 'KURIR',
+              name: 'Kurir',
+              methodType: 'FLAT_RATE',
+              fee: '15000.0000',
+              pickupNote: null,
+              requiresAddress: true,
+            },
+          ],
+          maxQtyPerSku: 10,
+          paymentDeadlineHours: 24,
+          cart: cartView(),
+        },
+      }),
+      'order.checkout': () => ({
+        ok: true,
+        data: { orderId: 'o1', orderNumber: 'SO-2026-000002', orderToken: ORDER_TOKEN },
+      }),
+    });
+    // Dev compose: http di :8081. Origin http cocok, cookie tanpa Secure.
+    const http = createStorefrontHandler({
+      build,
+      api,
+      cache: fakeCache(),
+      assetsDir: join(root, 'build', 'client'),
+      cdnBaseUrl: 'https://cdn.test',
+      production: false,
+      scheme: 'http',
+      log: () => {},
+    });
+    const added = await post(
+      http,
+      'http://a.test:8081/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      { origin: 'http://a.test:8081' },
+    );
+    assert.equal(added.status, 303);
+    assert.doesNotMatch(added.headers.get('set-cookie'), /Secure/);
+    const wrongScheme = await post(
+      http,
+      'http://a.test:8081/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      { origin: 'https://a.test:8081' },
+    );
+    assert.equal(wrongScheme.status, 403);
+
+    const { h } = handlerWith({ api });
+    const nullOrigin = await post(
+      h,
+      'http://a.test/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      { origin: 'null' },
+    );
+    assert.equal(nullOrigin.status, 403);
+
+    // Alur dengan JS (.data): redirect ke /pesanan, cookie order Path=/ terkirim ke /pesanan.data.
+    const cookie = `solva_cart=${CART_TOKEN}`;
+    const html = await (await get(h, 'http://a.test/checkout', { headers: { cookie } })).text();
+    const key = /name="idempotencyKey" value="([0-9a-f-]{36})"/.exec(html)?.[1];
+    const expected = /name="expected" value="([^"]+)"/.exec(html)?.[1].replace(/&quot;/g, '"');
+    const res = await post(
+      h,
+      'http://a.test/checkout.data',
+      {
+        idempotencyKey: key,
+        expected,
+        'customer.email': 'rina@contoh.test',
+        'customer.fullName': 'Rina Anggraini',
+        'customer.phone': '081234567890',
+        shippingMethodId: FLAT,
+        requiresAddress: FLAT,
+        'address.recipientName': 'Rina',
+        'address.phone': '081234567890',
+        'address.line1': 'Jl. Contoh 1',
+        'address.line2': '',
+        'address.district': 'Kec. Contoh',
+        'address.city': 'Kota Contoh',
+        'address.province': 'Jawa Barat',
+        'address.postalCode': '40111',
+        'address.note': '',
+      },
+      { cookie },
+    );
+    assert.match(await res.text(), /\/pesanan/);
+    assert.ok(res.headers.getSetCookie().some((c) => /^solva_order=.*Path=\/;/.test(c)));
+    const call = api.calls.find((c) => c.procedure === 'order.checkout');
+    assert.deepEqual(call.input.address, {
+      recipientName: 'Rina',
+      phone: '081234567890',
+      line1: 'Jl. Contoh 1',
+      line2: null,
+      district: 'Kec. Contoh',
+      city: 'Kota Contoh',
+      province: 'Jawa Barat',
+      postalCode: '40111',
+      note: null,
+    });
+    assert.deepEqual(call.input.expected, {
+      lines: [{ skuId: SKU, unitPrice: '50000.0000' }],
+      shippingAmount: '15000.0000',
+      total: '115000.0000',
+    });
+
+    // cart.get gagal saat menambah → error, setLine tidak dipanggil (jumlah tidak turun).
+    const failing = handlerWith({
+      api: checkoutApi({ 'cart.get': () => ({ ok: false, status: 500, code: 'INTERNAL_ERROR' }) }),
+    });
+    const r = await post(
+      failing.h,
+      'http://a.test/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      {
+        cookie,
+      },
+    );
+    assert.equal(r.status, 502);
+    assert.ok(!failing.api.calls.some((c) => c.procedure === 'cart.setLine'));
   });
 });
