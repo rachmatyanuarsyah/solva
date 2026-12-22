@@ -169,3 +169,16 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | DEC-R1A-11: `approve` opname menghitung pemegang lain `inventory.stockCount.approve` di luar seluruh pembuat (pengaju dan semua penghitung). Bila nol, salah satu pembuat boleh menyetujui; dokumen ditandai `self_approved` dan audit `SELF_APPROVED` (DEF-R1A-44, issue #123) | kontrak R1a `04` §4.6, `05` §2.3, §7, AT-CNT-07 |
 | Catatan: pengecualian ini khusus dokumen gudang (A.17 per gudang, A.18 di luar pembuat opname) dan merinci aturan satu-approver 3.1.2.4 untuk dokumen dengan lebih dari satu pembuat; teks 3.1.2.4 dan matriks R0 `05` tidak berubah | 3.1.2.4 |
+
+### A.19 Kontrak S6b dirinci (2026-12-22)
+
+| Keputusan | Bagian |
+|---|---|
+| Jurnal manual: alur `DRAFT → PENDING_APPROVAL → POSTED`/`REJECTED` dan `DRAFT → CANCELLED` (DEC-R1A-13, migration 0014), ditegakkan trigger; kolom keputusan; dimensi kas/bank diisi server saat simpan dan submit; periode, nomor, `accounting_date` saat approve; outbox `journal.posted`/`journal.reversed` (event yang ada) | kontrak R1a `06` §7, `07` §2.2 |
+| Reversal jurnal manual = jurnal pembalik yang disetujui pemegang `accounting.journal.reverse` lain; reversal ditolak dapat diajukan ulang (DEF-R1A-47) | `06` §7.3 |
+| `accounting.manual_journal_requires_approval` memakai default `true` di R1a (DEC-R1A-14); jalur `false` ditunda (DEF-R1A-48) | `06` §7.2 |
+| GL, TB, buku kas/bank, ekspor berbasis `accounting_date` (kolom baru 0014, DEF-R1A-49); ekspor CSV unduh langsung, ≤ 366 hari dan ≤ 50.000 baris, anti formula injection (DEC-R1A-12, DEF-R1A-45) | `06` §8, `07` §2.2 |
+| Audit ekspor dan `SELF_APPROVED` ditunda ke S10 (DEF-R1A-46) | `06` §8 |
+| AT-ACC-11–13 dirinci, AT-ACC-15 baru | `06` §9 |
+| Status S3b: selesai | `00` |
+
