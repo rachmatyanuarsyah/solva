@@ -75,7 +75,7 @@ async function seed(c) {
   );
   await c.query(
     `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, timezone, created_by)
-     VALUES ($1, $2, 'PT MJ', 'PT MJ', 'ACTIVE', 'Asia/Jakarta', $3)`,
+     VALUES ($1, $2, 'PT MJ', 'PT MJ', 'ACTIVE', 'Pacific/Kiritimati', $3)`,
     [co, tenant, ACTOR],
   );
   await c.query(`SELECT accounting_provision_company($1, $2, $3)`, [tenant, co, ACTOR]);
@@ -212,6 +212,13 @@ after(async () => {
 
 test('AT-MJ-01: backfill accounting_date, idempotent, migrator wajib superuser', async () => {
   const sys = await systemJournal(db);
+  // posted_at tetap 2026-12-20 23:30 UTC = 2026-12-21 13:30 Kiritimati (UTC+14): zona salah
+  // (UTC/Jakarta) memberi tanggal 20 atau 21 06:30 — hanya zona company yang memberi 21.
+  await db.query(`ALTER TABLE journal_entries DISABLE TRIGGER journal_entries_guard`);
+  await db.query(`UPDATE journal_entries SET posted_at = '2026-12-20T23:30:00Z' WHERE id = $1`, [
+    sys,
+  ]);
+  await db.query(`ALTER TABLE journal_entries ENABLE TRIGGER journal_entries_guard`);
   // Migrator tanpa superuser/BYPASSRLS ditolak sebelum mengubah apa pun.
   const role = `mj_plain_${process.pid}`;
   await db.query(`CREATE ROLE ${role} LOGIN PASSWORD 'x'`);
@@ -229,12 +236,17 @@ test('AT-MJ-01: backfill accounting_date, idempotent, migrator wajib superuser',
   await db.query(migrationSql(FILE));
   await db.query(migrationSql(FILE));
   const { rows } = await db.query(
-    `SELECT accounting_date::text AS d,
-            ((posted_at AT TIME ZONE 'Asia/Jakarta')::date)::text AS expected
-       FROM journal_entries WHERE id = $1`,
+    `SELECT accounting_date::text AS d FROM journal_entries WHERE id = $1`,
     [sys],
   );
-  assert.equal(rows[0].d, rows[0].expected);
+  assert.equal(rows[0].d, '2026-12-21');
+  // Semua trigger jurnal aktif kembali setelah migration.
+  const { rows: trg } = await db.query(
+    `SELECT tgname, tgenabled FROM pg_trigger
+      WHERE tgrelid = 'journal_entries'::regclass AND NOT tgisinternal`,
+  );
+  assert.ok(trg.length >= 4);
+  for (const t of trg) assert.equal(t.tgenabled, 'O', t.tgname);
 });
 
 test('AT-MJ-02: alur MANUAL sampai POSTED; accounting_date dari trigger', async () => {
@@ -259,6 +271,28 @@ test('AT-MJ-02: alur MANUAL sampai POSTED; accounting_date dari trigger', async 
 });
 
 test('AT-MJ-03: transisi, header beku, CANCELLED/REJECTED, SYSTEM tanpa kolom keputusan', async () => {
+  // MANUAL wajib lahir DRAFT.
+  await rejects(
+    db.query(
+      `INSERT INTO journal_entries (id, tenant_id, company_id, entry_type, status, document_date,
+          description, submitted_at, decided_by, decided_at, decision_reason, correlation_id, created_by)
+       VALUES ($1, $2, $3, 'MANUAL', 'REJECTED', current_date, 'x', now(), $4, now(), 'x', $1, $4)`,
+      [randomUUID(), f.tenant, f.co, ACTOR],
+    ),
+    'journal_manual_transition',
+    'INSERT REJECTED',
+  );
+  // DRAFT tanpa kolom keputusan.
+  await rejects(
+    db.query(
+      `INSERT INTO journal_entries (id, tenant_id, company_id, entry_type, status, document_date,
+          description, decided_by, correlation_id, created_by)
+       VALUES ($1, $2, $3, 'MANUAL', 'DRAFT', current_date, 'x', $4, $1, $4)`,
+      [randomUUID(), f.tenant, f.co, ACTOR],
+    ),
+    'journal_entries_manual_decision_ck',
+    'DRAFT dengan decided_by',
+  );
   const id = await draft(db);
   // DRAFT → POSTED langsung ditolak.
   await rejects(approve(db, id), 'journal_manual_transition', 'DRAFT → POSTED');
@@ -268,11 +302,20 @@ test('AT-MJ-03: transisi, header beku, CANCELLED/REJECTED, SYSTEM tanpa kolom ke
     'journal_manual_transition',
     'PENDING → DRAFT',
   );
-  await rejects(
-    db.query(`UPDATE journal_entries SET description = 'ubah' WHERE id = $1`, [id]),
-    'journal_append_only',
-    'header PENDING beku',
-  );
+  for (const [col, val] of [
+    ['description', `'ubah'`],
+    ['document_date', `current_date - 1`],
+    ['reversal_of_entry_id', `'${randomUUID()}'`],
+    ['submitted_at', `now() - interval '1 day'`],
+    ['submitted_by', `'${CHECKER}'`],
+    ['company_id', `'${randomUUID()}'`],
+  ]) {
+    await rejects(
+      db.query(`UPDATE journal_entries SET ${col} = ${val} WHERE id = $1`, [id]),
+      'journal_append_only',
+      `header PENDING beku: ${col}`,
+    );
+  }
   await rejects(
     db.query(
       `UPDATE journal_entries SET status = 'REJECTED', decided_by = $2, decided_at = now()
@@ -281,6 +324,15 @@ test('AT-MJ-03: transisi, header beku, CANCELLED/REJECTED, SYSTEM tanpa kolom ke
     ),
     'journal_entries_manual_decision_ck',
     'REJECTED tanpa alasan',
+  );
+  await rejects(
+    db.query(
+      `UPDATE journal_entries SET status = 'REJECTED', decided_by = $2, decided_at = now(),
+          decision_reason = repeat('x', 501) WHERE id = $1`,
+      [id, CHECKER],
+    ),
+    'journal_entries_decision_reason_ck',
+    'alasan > 500',
   );
   await reject(db, id);
   await rejects(
@@ -364,6 +416,13 @@ test('AT-MJ-04: unik reversal parsial', async () => {
   await submit(db, r1);
   await reject(db, r1);
   // Reversal ditolak tidak menghalangi pengajuan ulang.
+  // Reversal draft yang dibatalkan juga tidak menghalangi.
+  const rc = await draft(db, { reversalOf: orig });
+  await db.query(
+    `UPDATE journal_entries SET status = 'CANCELLED', decided_by = $2, decided_at = now(),
+        decision_reason = 'batal' WHERE id = $1`,
+    [rc, ACTOR],
+  );
   const r2 = await draft(db, { reversalOf: orig });
   await submit(db, r2);
   // Reversal aktif kedua ditolak.

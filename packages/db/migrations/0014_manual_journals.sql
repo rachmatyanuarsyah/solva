@@ -30,6 +30,20 @@ BEGIN
 END;
 $$;
 
+-- Pra-syarat: belum ada jurnal MANUAL selain DRAFT (S6a tidak pernah menulis MANUAL), karena
+-- CHECK keputusan di bawah tidak dapat dipenuhi baris lama tanpa submitted_at/decided_*.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM journal_entries WHERE entry_type = 'MANUAL' AND status <> 'DRAFT'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'journal_entries_manual_decision_ck'
+  ) THEN
+    RAISE EXCEPTION '0014: ada jurnal MANUAL non-DRAFT sebelum 0014; periksa manual sebelum migrasi';
+  END IF;
+END;
+$$;
+
 -- 1. Kolom baru.
 ALTER TABLE journal_entries
   ADD COLUMN IF NOT EXISTS submitted_at timestamptz,
@@ -89,10 +103,31 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_manual_decision_ck CH
     AND (status NOT IN ('REJECTED', 'CANCELLED') OR decision_reason IS NOT NULL)
     AND (status <> 'CANCELLED' OR decided_by = created_by)
     AND (status <> 'POSTED' OR decided_by = approved_by)
+    AND (status <> 'DRAFT' OR (
+      submitted_by IS NULL AND submitted_at IS NULL AND approved_by IS NULL AND approval_flag IS NULL
+      AND decided_by IS NULL AND decided_at IS NULL AND decision_reason IS NULL
+    ))
   )
 );
 
+-- MANUAL selalu lahir sebagai DRAFT; status berikutnya hanya lewat UPDATE (guard di bawah).
+CREATE OR REPLACE FUNCTION journal_entries_insert_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.entry_type = 'MANUAL' AND NEW.status <> 'DRAFT' THEN
+    RAISE EXCEPTION 'jurnal MANUAL wajib dibuat sebagai DRAFT (bukan %)', NEW.status
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'journal_manual_transition';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS journal_entries_insert_guard ON journal_entries;
+CREATE TRIGGER journal_entries_insert_guard BEFORE INSERT ON journal_entries
+  FOR EACH ROW EXECUTE FUNCTION journal_entries_insert_guard();
+
 -- 4. Guard: POSTED/REJECTED/CANCELLED/SYSTEM beku; transisi MANUAL (06 §7.1).
+--    PENDING_APPROVAL → PENDING_APPROVAL tidak sah: service tidak pernah meng-UPDATE jurnal
+--    PENDING tanpa transisi (keputusan selalu mengubah status).
 CREATE OR REPLACE FUNCTION journal_entries_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -186,7 +221,16 @@ END;
 $$;
 
 -- 6. Unik reversal parsial (DEF-R1A-47).
-DROP INDEX IF EXISTS journal_entries_reversal_uq;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes WHERE indexname = 'journal_entries_reversal_uq'
+       AND indexdef LIKE '%REJECTED%'
+  ) THEN
+    DROP INDEX IF EXISTS journal_entries_reversal_uq;
+  END IF;
+END;
+$$;
 CREATE UNIQUE INDEX IF NOT EXISTS journal_entries_reversal_uq
   ON journal_entries (tenant_id, company_id, reversal_of_entry_id)
   WHERE reversal_of_entry_id IS NOT NULL AND status NOT IN ('REJECTED', 'CANCELLED');

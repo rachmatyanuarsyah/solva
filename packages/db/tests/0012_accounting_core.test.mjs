@@ -922,7 +922,8 @@ test('AT-ACC-07b: append-only tidak dapat diakali; SYSTEM lengkap; MANUAL maker-
         ),
       '23514',
       'MANUAL POSTED tanpa approval',
-      'journal_entries_manual_approval_ck',
+      // Sejak 0014 MANUAL wajib lahir sebagai DRAFT (trigger) sebelum CHECK approval.
+      'journal_manual_transition',
     );
     // Draft → baris ke akun yang kemudian menjadi control → POSTED ditolak.
     const m = nextId();
