@@ -241,12 +241,25 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 - Cart dan `checkout.options` belum memuat pajak: R1a memakai `tax.prices_include_tax = true` (default), jadi total = subtotal + ongkir. Saat R1b membuka `false`, view cart wajib menampilkan pajak dan total.
 - `storefront.checkout.options` mengembalikan `guestCheckoutEnabled`, `captchaMode` (efektif), `transferReady`, `shippingMethods` (`fee`, `requiresAddress`), `maxQtyPerSku`, `paymentDeadlineHours`, dan `cart`.
 
-## 5. Admin S4a (apps/web)
+## 5. Antarmuka
+
+### 5.1 Admin S4a (apps/web)
 
 - **Order**: daftar (nomor, tanggal, customer, total, status order/payment, batas waktu) dan detail (line dengan harga, sumber harga, estimasi cost hanya untuk `inventory.cost.read`, snapshot alamat dan metode kirim, riwayat status).
 - **Metode kirim** per storefront: daftar, tambah, ubah tarif/status.
 - **Kas/bank**: tanda "tampil di instruksi transfer" + nama pemilik rekening.
 - Implementasi: layar "Pesanan" (tab Pesanan dan Metode kirim) dan form kas/bank di Akuntansi. `order.list` difilter status, storefront, rentang tanggal (zona waktu company), dan awalan nomor, dengan paginasi kursor; order belum ditempatkan (DRAFT) tidak masuk daftar. Order dengan scope gudang hanya terlihat bila punya line di gudang tersebut; order tanpa line ber-stok tidak terlihat oleh scope gudang.
+
+### 5.2 Storefront S4b (apps/storefront)
+
+- **Rute**: `/keranjang` (lihat, ubah jumlah, hapus), `/checkout` (data pembeli, metode kirim, alamat untuk `FLAT_RATE`, ringkasan), `/pesanan` (status, instruksi transfer, rincian). Halaman produk memuat form "Tambah ke keranjang" (POST ke `/keranjang`, menambah jumlah yang sudah ada). Semua form berfungsi tanpa JavaScript.
+- **Cookie** (`HttpOnly`, `SameSite=Lax`, `Secure` di HTTPS): `solva_cart` (token cart, 30 hari, Path `/`), `solva_device` (UUID perangkat untuk batas order belum lunas, 365 hari, dibuat saat checkout pertama), `solva_order` (token order, 30 hari, Path `/pesanan`). Token tidak pernah masuk URL atau HTML. Checkout sukses menghapus `solva_cart`, lalu redirect 303 ke `/pesanan`. Membuka `/pesanan` tanpa cookie yang sah → 404 yang sama dengan token salah/dicabut/kedaluwarsa.
+- **Cache**: `/keranjang`, `/checkout`, `/pesanan` (termasuk `.data`) tidak memakai cache HTML dan selalu `Cache-Control: no-store`. Halaman produk tetap di-cache; form tambah tidak memuat data per pengunjung, dan header tidak menampilkan jumlah isi keranjang.
+- **CSRF**: POST dengan header `Origin` dari host lain (atau `null`) → 403 sebelum render; React Router juga mencocokkan `Origin` dengan origin request (storefront menyamakan skema request dengan skema publik di belakang Caddy).
+- **Alamat klien** (ADR-0046): `main.ts` menimpa header internal `x-solva-client-addr` dengan alamat socket; panggilan `cart.setLine` dan `order.checkout` membawa `X-Forwarded-For` = rantai masuk + alamat socket. Compose memberi Caddy dan storefront alamat tetap (`172.28.0.10`, `172.28.0.11`) dan mengisi `TRUSTED_PROXY_CIDRS` api dengan keduanya.
+- **`expected` dan `PRICE_CHANGED`**: form menghitung `expected` per metode kirim dari harga cart (subtotal + ongkir). Pajak di luar harga hanya diketahui server, jadi bila ada pajak atau harga berubah, kiriman pertama mendapat `PRICE_CHANGED`; form tampil lagi dengan ringkasan server (subtotal, ongkir, pajak, total) dan `expected` baru, dengan `idempotencyKey` yang sama, dan pembeli menekan "Konfirmasi total & buat pesanan". Order tidak dibuat tanpa total yang cocok dengan yang ditampilkan (AT-CHK-11).
+- **Pesan error**: ditulis storefront per kode (`VALIDATION_FAILED` dengan pesan per field, `PRICE_CHANGED`, `UNPAID_ORDER_LIMIT_REACHED` tanpa menyebut dimensi, `QTY_LIMIT_EXCEEDED`, `INSUFFICIENT_STOCK`, `POLICY_APPROVAL_REQUIRED`/`INTEGRATION_NOT_CONFIGURED` sebagai "toko belum siap", `RATE_LIMITED`, `CONFLICT`, `PROVIDER_UNAVAILABLE`, `IDEMPOTENCY_CONFLICT`); pesan API tidak diteruskan.
+- **Captcha**: sampai penyedia dipilih (DEF-R1A-57) storefront mengirim `captchaToken: null` dan tidak menampilkan widget (mode efektif `OFF`, §6).
 
 ## 6. Captcha (DEC-R1A-21)
 

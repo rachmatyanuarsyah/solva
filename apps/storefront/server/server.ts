@@ -9,6 +9,10 @@
  *  3. Miss → render, simpan bila 200/301/410. Redis gagal → render tanpa cache.
  *
  * `X-Forwarded-Host` tidak dibaca: host diambil dari header Host (K-S2-7).
+ *
+ * Halaman bercookie (keranjang, checkout, pesanan) tidak pernah di-cache dan selalu
+ * `no-store`. POST dari origin lain ditolak (CSRF; cookie juga `SameSite=Lax`). Panggilan ke
+ * API membawa `X-Forwarded-For` = header masuk + alamat socket (ADR-0046).
  */
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
@@ -53,6 +57,13 @@ const LIVE_OFFER_MAX_BYTES = 8192;
 const CACHEABLE = new Set([200, 301, 410]);
 const KEPT_HEADERS = ['content-type', 'location'];
 const LIVE_OFFER_PATH = '/api/trpc/storefront.catalog.liveOffer';
+/**
+ * Alamat socket klien, disetel `main.ts` dari `socket.remoteAddress` (selalu menimpa nilai
+ * kiriman klien). Hanya dipakai untuk `X-Forwarded-For` ke API.
+ */
+export const CLIENT_ADDR_HEADER = 'x-solva-client-addr';
+/** Halaman per pengunjung (cookie token): tanpa cache HTML (kontrak R1a 09 §5.2). */
+const PRIVATE_PATHS = ['/keranjang', '/checkout', '/pesanan'];
 const MIME: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -99,6 +110,20 @@ async function readCapped(request: Request, max: number): Promise<string | null>
 
 function hostOf(request: Request): string {
   return new URL(request.url).hostname.toLowerCase().replace(/\.$/, '');
+}
+
+function isPrivatePath(pathname: string): boolean {
+  return PRIVATE_PATHS.some(
+    (p) => pathname === p || pathname === `${p}.data` || pathname.startsWith(`${p}/`),
+  );
+}
+
+/** `X-Forwarded-For` ke API: rantai masuk + alamat socket (ADR-0046). */
+function forwardedFor(request: Request): string | undefined {
+  const addr = request.headers.get(CLIENT_ADDR_HEADER)?.trim();
+  if (addr === undefined || addr === '') return undefined;
+  const incoming = request.headers.get('x-forwarded-for')?.trim();
+  return incoming === undefined || incoming === '' ? addr : `${incoming}, ${addr}`;
 }
 
 export function createStorefrontHandler(
@@ -192,6 +217,18 @@ export function createStorefrontHandler(
 
   async function render(request: Request, host: string, info: SiteInfo): Promise<Response> {
     const origin = `${scheme}://${info.primaryDomain ?? host}`;
+    // Di belakang Caddy socket-nya HTTP; React Router mencocokkan header Origin form POST
+    // dengan origin `request.url`, jadi URL disamakan dengan skema publik.
+    const reqUrl = new URL(request.url);
+    if (reqUrl.protocol !== `${scheme}:`) {
+      reqUrl.protocol = `${scheme}:`;
+      request = new Request(reqUrl, {
+        method: request.method,
+        headers: request.headers,
+        ...(request.body === null ? {} : { body: request.body, duplex: 'half' }),
+        signal: request.signal,
+      } as RequestInit);
+    }
     const res = await handle(request, {
       api: opts.api,
       host,
@@ -199,6 +236,10 @@ export function createStorefrontHandler(
       origin,
       cdnBaseUrl: opts.cdnBaseUrl,
       noindex: !opts.production,
+      secureCookies: scheme === 'https',
+      ...(forwardedFor(request) === undefined
+        ? {}
+        : { forwardedFor: forwardedFor(request) as string }),
     });
     // Tenant ditangguhkan di tengah memo situs: halaman generik, tanpa data toko apa pun
     // (termasuk data hidrasi root) — 3.1.3.1.
@@ -316,6 +357,29 @@ export function createStorefrontHandler(
           'cache-control': 'public, max-age=3600',
         },
       });
+    }
+
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      // CSRF: form hanya dari origin toko ini.
+      const originHeader = request.headers.get('origin');
+      if (originHeader !== null && originHeader !== 'null') {
+        let originHost: string | null = null;
+        try {
+          originHost = new URL(originHeader).hostname.toLowerCase();
+        } catch {
+          originHost = null;
+        }
+        if (originHost !== host) return text(403, 'Forbidden');
+      } else if (originHeader === 'null') {
+        return text(403, 'Forbidden');
+      }
+    }
+    if (isPrivatePath(url.pathname)) {
+      const res = await render(request, host, info);
+      const out = new Response(res.body, res);
+      out.headers.set('cache-control', 'no-store');
+      out.headers.set('x-cache', 'BYPASS');
+      return out;
     }
 
     const cacheable =

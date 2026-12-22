@@ -10,17 +10,41 @@ import { request as httpsRequest } from 'node:https';
 
 export type ApiResult<T> =
   | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly status: number; readonly code: string };
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      /** `details` AppError (mis. `fieldErrors`, rincian `PRICE_CHANGED`); tidak pernah stack. */
+      readonly details?: Readonly<Record<string, unknown>>;
+    };
+
+export interface CallOptions {
+  /**
+   * Nilai `X-Forwarded-For` ke API: header masuk + alamat socket yang dilihat storefront
+   * (ADR-0046). API hanya membacanya karena storefront termasuk `TRUSTED_PROXY_CIDRS`.
+   */
+  readonly forwardedFor?: string;
+}
 
 export interface StorefrontApi {
-  call<T>(host: string, procedure: string, input?: unknown): Promise<ApiResult<T>>;
+  call<T>(
+    host: string,
+    procedure: string,
+    input?: unknown,
+    options?: CallOptions,
+  ): Promise<ApiResult<T>>;
 }
 
 export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi {
   const base = new URL(baseUrl);
   const send = base.protocol === 'https:' ? httpsRequest : httpRequest;
   return {
-    call<T>(host: string, procedure: string, input: unknown = {}): Promise<ApiResult<T>> {
+    call<T>(
+      host: string,
+      procedure: string,
+      input: unknown = {},
+      options: CallOptions = {},
+    ): Promise<ApiResult<T>> {
       const body = JSON.stringify({ json: input });
       const path = `${base.pathname.replace(/\/$/, '')}/trpc/storefront.${procedure}`;
       return new Promise((resolve, reject) => {
@@ -42,6 +66,9 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
               host,
               'content-type': 'application/json',
               'content-length': Buffer.byteLength(body),
+              ...(options.forwardedFor === undefined
+                ? {}
+                : { 'x-forwarded-for': options.forwardedFor }),
             },
           },
           (res) => {
@@ -66,13 +93,22 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
               }
               const p = parsed as {
                 result?: { data?: { json?: T } };
-                error?: { json?: { code?: string } };
+                error?: {
+                  json?: { code?: string; data?: { details?: Record<string, unknown> } };
+                };
               };
               finish(() =>
                 resolve(
                   status === 200 && p.result?.data !== undefined
                     ? { ok: true, data: p.result.data.json as T }
-                    : { ok: false, status, code: p.error?.json?.code ?? 'INTERNAL_ERROR' },
+                    : {
+                        ok: false,
+                        status,
+                        code: p.error?.json?.code ?? 'INTERNAL_ERROR',
+                        ...(p.error?.json?.data?.details === undefined
+                          ? {}
+                          : { details: p.error.json.data.details }),
+                      },
                 ),
               );
             });

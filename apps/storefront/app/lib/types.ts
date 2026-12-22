@@ -89,3 +89,98 @@ export interface SiteInfo {
   readonly primaryDomain: string | null;
   readonly isPrimaryHost: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// S4b — cart, checkout, order (kontrak R1a `09` §3)
+// ---------------------------------------------------------------------------
+
+export interface CartLine {
+  readonly skuId: string;
+  readonly productId: string;
+  readonly productName: string;
+  readonly productSlug: string;
+  readonly skuCode: string;
+  readonly skuName: string;
+  readonly image: Media | null;
+  readonly qty: number;
+  readonly unitPrice: string | null;
+  readonly lineTotal: string | null;
+  readonly sellable: boolean;
+  readonly availability: Availability;
+}
+
+export interface Cart {
+  readonly lines: readonly CartLine[];
+  readonly subtotal: string;
+  readonly hasUnsellable: boolean;
+  readonly expiresAt: string | null;
+}
+
+export interface CheckoutShippingMethod {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly methodType: 'PICKUP' | 'FLAT_RATE';
+  readonly fee: string;
+  readonly pickupNote: string | null;
+  readonly requiresAddress: boolean;
+}
+
+export interface CheckoutOptions {
+  readonly guestCheckoutEnabled: boolean;
+  readonly captchaMode: 'OFF' | 'ADAPTIVE' | 'ALWAYS';
+  readonly transferReady: boolean;
+  readonly shippingMethods: readonly CheckoutShippingMethod[];
+  readonly maxQtyPerSku: number;
+  readonly paymentDeadlineHours: number;
+  readonly cart: Cart;
+}
+
+export interface TransferAccount {
+  readonly bankName: string;
+  readonly accountNumber: string;
+  readonly accountHolder: string;
+}
+
+export interface CheckoutResult {
+  readonly orderId: string;
+  readonly orderNumber: string;
+  readonly orderToken: string;
+}
+
+export interface GuestOrder {
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly placedAt: string | null;
+  readonly paymentDeadlineAt: string | null;
+  readonly customer: { readonly email: string; readonly phone: string; readonly fullName: string };
+  readonly shipping: {
+    readonly name: string;
+    readonly methodType: string;
+    readonly fee: string;
+    readonly pickupNote: string | null;
+    readonly city: string | null;
+    readonly province: string | null;
+  };
+  readonly lines: readonly {
+    readonly productName: string;
+    readonly skuName: string;
+    readonly qty: number;
+    readonly unitPrice: string;
+    readonly lineTotal: string;
+  }[];
+  readonly totals: {
+    readonly subtotal: string;
+    readonly shipping: string;
+    readonly tax: string;
+    readonly total: string;
+    readonly pricesIncludeTax: boolean;
+  };
+  readonly payment: {
+    readonly status: string;
+    readonly amountDue: string;
+    readonly deadlineAt: string;
+    readonly reference: string;
+    readonly accounts: readonly TransferAccount[];
+  } | null;
+}

@@ -13,8 +13,14 @@
  *   SSR-06  X-Forwarded-Host diabaikan (AT-SF-08); JSON-LD tidak dapat menutup <script>.
  *   SSR-07  Proxy liveOffer hanya POST JSON, meneruskan Host; aset tidak dapat keluar dari
  *           build/client.
+ *   SSR-10  Keranjang (S4b, 09 §5.2): tambah dari halaman produk → cookie cart httpOnly,
+ *           X-Forwarded-For = rantai masuk + alamat socket (ADR-0046); halaman keranjang
+ *           no-store dan tidak di-cache; POST dari origin lain → 403.
+ *   SSR-11  Checkout: tanpa cart → ke /keranjang; PRICE_CHANGED → ringkasan server + key
+ *           sama; sukses → cookie order (Path=/pesanan), cart dihapus, 303 ke /pesanan.
+ *   SSR-12  /pesanan: token hanya dari cookie; tidak ada/tidak dikenal → 404; no-store.
  */
-/* global Request, setTimeout, Blob */
+/* global Request, setTimeout, Blob, URLSearchParams */
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { join, dirname } from 'node:path';
@@ -83,8 +89,8 @@ function fakeApi(overrides = {}) {
   };
   return {
     calls,
-    async call(host, procedure, input = {}) {
-      calls.push({ host, procedure, input });
+    async call(host, procedure, input = {}, options = {}) {
+      calls.push({ host, procedure, input, options });
       if (overrides[procedure]) return overrides[procedure](host, input);
       if (host === 'suspended.test') return { ok: false, status: 403, code: 'TENANT_SUSPENDED' };
       const site = sites[host];
@@ -189,7 +195,7 @@ describe('storefront SSR', () => {
     const r404 = await get(h, 'http://a.test/produk/tidak-ada');
     assert.equal(r404.status, 404);
     assert.equal(r404.headers.get('x-cache'), 'BYPASS');
-    assert.equal((await get(h, 'http://a.test/keranjang')).status, 404);
+    assert.equal((await get(h, 'http://a.test/akun')).status, 404);
     const keys = [...cache.map.keys()];
     assert.ok(keys.some((k) => k.endsWith('/produk/pindah?')));
     assert.ok(keys.some((k) => k.endsWith('/produk/hilang?')));
@@ -412,5 +418,295 @@ describe('storefront SSR', () => {
     upstream.close();
     silent.closeAllConnections();
     silent.close();
+  });
+
+  const CART_TOKEN = 'c'.repeat(43);
+  const ORDER_TOKEN = 'o'.repeat(43);
+  const SKU = '0192f0a0-0000-7000-8000-0000000000b1';
+  const PICKUP = '0192f0a0-0000-7000-8000-0000000000d1';
+  const cartView = (qty = 2) => ({
+    lines:
+      qty === 0
+        ? []
+        : [
+            {
+              skuId: SKU,
+              productId: 'p1',
+              productName: 'Kopi Gayo',
+              productSlug: 'kopi-gayo',
+              skuCode: 'KG-250',
+              skuName: '250 g',
+              image: null,
+              qty,
+              unitPrice: '50000.0000',
+              lineTotal: `${String(50000 * qty)}.0000`,
+              sellable: true,
+              availability: 'IN_STOCK',
+            },
+          ],
+    subtotal: `${String(50000 * qty)}.0000`,
+    hasUnsellable: false,
+    expiresAt: null,
+  });
+  const checkoutApi = (extra = {}) =>
+    fakeApi({
+      'cart.get': (_h, input) =>
+        input.cartToken === CART_TOKEN
+          ? { ok: true, data: cartView() }
+          : { ok: true, data: cartView(0) },
+      'cart.setLine': (_h, input) => ({
+        ok: true,
+        data: { cartToken: CART_TOKEN, cart: cartView(input.qty) },
+      }),
+      'checkout.options': () => ({
+        ok: true,
+        data: {
+          guestCheckoutEnabled: true,
+          captchaMode: 'OFF',
+          transferReady: true,
+          shippingMethods: [
+            {
+              id: PICKUP,
+              code: 'AMBIL',
+              name: 'Ambil di toko',
+              methodType: 'PICKUP',
+              fee: '0.0000',
+              pickupNote: 'Jl. Contoh 1',
+              requiresAddress: false,
+            },
+          ],
+          maxQtyPerSku: 10,
+          paymentDeadlineHours: 24,
+          cart: cartView(),
+        },
+      }),
+      ...extra,
+    });
+  const form = (fields) => new URLSearchParams(fields).toString();
+  const post = (h, url, fields, headers = {}) =>
+    h(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          origin: 'https://a.test',
+          ...headers,
+        },
+        body: form(fields),
+      }),
+    );
+
+  it('SSR-10: keranjang, cookie, X-Forwarded-For, tanpa cache', async () => {
+    const { h, api, cache } = handlerWith({ api: checkoutApi() });
+    const added = await post(
+      h,
+      'http://a.test/keranjang',
+      { intent: 'add', skuId: SKU, qty: '2' },
+      { 'x-forwarded-for': '203.0.113.9', 'x-solva-client-addr': '10.0.0.2' },
+    );
+    assert.equal(added.status, 303);
+    assert.equal(added.headers.get('location'), '/keranjang');
+    const cookie = added.headers.get('set-cookie');
+    assert.match(cookie, new RegExp(`^solva_cart=${CART_TOKEN};`));
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=Lax/);
+    assert.match(cookie, /Secure/);
+    const setLine = api.calls.find((c) => c.procedure === 'cart.setLine');
+    assert.deepEqual(setLine.input, { skuId: SKU, qty: 2 });
+    assert.equal(setLine.options.forwardedFor, '203.0.113.9, 10.0.0.2');
+    assert.equal(added.headers.get('cache-control'), 'no-store');
+
+    const page = await get(h, 'http://a.test/keranjang', {
+      headers: { cookie: `solva_cart=${CART_TOKEN}` },
+    });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.equal(page.headers.get('x-cache'), 'BYPASS');
+    const html = await page.text();
+    assert.match(html, /Kopi Gayo/);
+    assert.match(html, /Lanjut ke checkout/);
+    assert.ok(![...cache.map.keys()].some((k) => k.includes('keranjang')), 'tidak di-cache');
+
+    const evil = await post(
+      h,
+      'http://a.test/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      { origin: 'https://evil.test' },
+    );
+    assert.equal(evil.status, 403);
+    // Halaman produk (di-cache) memuat form tambah ke keranjang tanpa data per pengunjung.
+    const product = await (await get(h, 'http://a.test/produk/kopi-gayo')).text();
+    assert.match(product, /action="\/keranjang"/);
+  });
+
+  it('SSR-11: checkout, PRICE_CHANGED, sukses → /pesanan', async () => {
+    let attempt = 0;
+    const { h, api } = handlerWith({
+      api: checkoutApi({
+        'order.checkout': () => {
+          attempt += 1;
+          if (attempt === 1) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'PRICE_CHANGED',
+              details: {
+                lines: [{ skuId: SKU, unitPrice: '50000.0000', qty: 2 }],
+                subtotal: '100000.0000',
+                shipping: '0.0000',
+                tax: '11000.0000',
+                total: '111000.0000',
+                pricesIncludeTax: false,
+              },
+            };
+          }
+          return {
+            ok: true,
+            data: { orderId: 'o1', orderNumber: 'SO-2026-000001', orderToken: ORDER_TOKEN },
+          };
+        },
+      }),
+    });
+    const noCart = await get(h, 'http://a.test/checkout');
+    assert.equal(noCart.status, 303);
+    assert.equal(noCart.headers.get('location'), '/keranjang');
+
+    const cookie = `solva_cart=${CART_TOKEN}`;
+    const page = await get(h, 'http://a.test/checkout', { headers: { cookie } });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    const html = await page.text();
+    const key = /name="idempotencyKey" value="([0-9a-f-]{36})"/.exec(html)?.[1];
+    assert.ok(key, 'idempotencyKey ada di form');
+    const expected = /name="expected" value="([^"]+)"/.exec(html)?.[1].replace(/&quot;/g, '"');
+    assert.ok(expected);
+    const fields = {
+      idempotencyKey: key,
+      expected,
+      'customer.email': 'rina@contoh.test',
+      'customer.fullName': 'Rina Anggraini',
+      'customer.phone': '081234567890',
+      shippingMethodId: PICKUP,
+    };
+    const first = await post(h, 'http://a.test/checkout', fields, { cookie });
+    assert.equal(first.status, 409);
+    const firstHtml = await first.text();
+    assert.match(firstHtml, /Harga atau ongkir berubah/);
+    assert.match(firstHtml, /Konfirmasi total/);
+    assert.match(firstHtml, /111\.000/);
+    assert.match(firstHtml, new RegExp(`value="${key}"`), 'key sama dipakai ulang');
+    const call1 = api.calls.find((c) => c.procedure === 'order.checkout');
+    assert.deepEqual(call1.input.expected, {
+      lines: [{ skuId: SKU, unitPrice: '50000.0000' }],
+      shippingAmount: '0.0000',
+      total: '100000.0000',
+    });
+    assert.equal(call1.input.address, null);
+    assert.equal(call1.input.captchaToken, null);
+    assert.match(call1.input.deviceId, /^[0-9a-f-]{36}$/);
+
+    const expected2 = /name="expected" value="([^"]+)"/
+      .exec(firstHtml)?.[1]
+      .replace(/&quot;/g, '"');
+    const second = await post(
+      h,
+      'http://a.test/checkout',
+      { ...fields, expected: expected2 },
+      { cookie: `${cookie}; solva_device=${call1.input.deviceId}` },
+    );
+    assert.equal(second.status, 303);
+    assert.equal(second.headers.get('location'), '/pesanan');
+    const cookies = second.headers.getSetCookie();
+    assert.ok(
+      cookies.some((c) => c.startsWith(`solva_order=${ORDER_TOKEN};`) && /Path=\/pesanan/.test(c)),
+    );
+    assert.ok(cookies.some((c) => c.startsWith('solva_cart=;') && /Max-Age=0/.test(c)));
+    assert.ok(!cookies.some((c) => c.startsWith('solva_device=')), 'perangkat lama dipakai');
+    const call2 = api.calls.filter((c) => c.procedure === 'order.checkout')[1];
+    assert.equal(call2.input.expected.total, '111000.0000');
+    assert.equal(call2.input.idempotencyKey, key);
+    assert.equal(call2.input.deviceId, call1.input.deviceId);
+    assert.ok(!(second.headers.get('location') ?? '').includes(ORDER_TOKEN), 'token tidak di URL');
+  });
+
+  it('SSR-12: /pesanan dari cookie, 404 tanpa token', async () => {
+    const { h } = handlerWith({
+      api: fakeApi({
+        'order.view': (_h, input) =>
+          input.orderToken === ORDER_TOKEN
+            ? {
+                ok: true,
+                data: {
+                  orderNumber: 'SO-2026-000001',
+                  status: 'PLACED',
+                  placedAt: '2026-12-23T03:00:00.000Z',
+                  paymentDeadlineAt: '2026-12-24T03:00:00.000Z',
+                  customer: {
+                    email: 'ri***@contoh.test',
+                    phone: '+62***7890',
+                    fullName: 'Rina A.',
+                  },
+                  shipping: {
+                    name: 'Ambil di toko',
+                    methodType: 'PICKUP',
+                    fee: '0.0000',
+                    pickupNote: 'Jl. Contoh 1',
+                    city: null,
+                    province: null,
+                  },
+                  lines: [
+                    {
+                      productName: 'Kopi Gayo',
+                      skuName: '250 g',
+                      qty: 2,
+                      unitPrice: '50000.0000',
+                      lineTotal: '100000.0000',
+                    },
+                  ],
+                  totals: {
+                    subtotal: '100000.0000',
+                    shipping: '0.0000',
+                    tax: '0.0000',
+                    total: '100000.0000',
+                    pricesIncludeTax: true,
+                  },
+                  payment: {
+                    status: 'PENDING',
+                    amountDue: '100000.0000',
+                    deadlineAt: '2026-12-24T03:00:00.000Z',
+                    reference: 'SO-2026-000001',
+                    accounts: [
+                      {
+                        bankName: 'Bank Contoh',
+                        accountNumber: '1234567890',
+                        accountHolder: 'PT Contoh',
+                      },
+                    ],
+                  },
+                },
+              }
+            : { ok: false, status: 404, code: 'NOT_FOUND' },
+      }),
+    });
+    assert.equal((await get(h, 'http://a.test/pesanan')).status, 404);
+    assert.equal(
+      (
+        await get(h, 'http://a.test/pesanan', {
+          headers: { cookie: `solva_order=${'x'.repeat(43)}` },
+        })
+      ).status,
+      404,
+    );
+    const ok = await get(h, 'http://a.test/pesanan', {
+      headers: { cookie: `solva_order=${ORDER_TOKEN}` },
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+    const html = await ok.text();
+    assert.match(html, /SO-2026-000001/);
+    assert.match(html, /Menunggu pembayaran/);
+    assert.match(html, /1234567890/);
+    assert.match(html, /ri\*\*\*@contoh\.test/);
+    assert.match(html, /24 Des 2026/);
   });
 });

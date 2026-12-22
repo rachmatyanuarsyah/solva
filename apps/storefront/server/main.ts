@@ -15,7 +15,7 @@ import { Redis } from 'ioredis';
 import type { ServerBuild } from 'react-router';
 import { storefrontApi } from '../app/lib/api.server.js';
 import { redisStore } from './cache.js';
-import { createStorefrontHandler } from './server.js';
+import { CLIENT_ADDR_HEADER, createStorefrontHandler } from './server.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -49,7 +49,12 @@ const handler = createStorefrontHandler({
   production: process.env.DEPLOYMENT_ENV === 'production',
 });
 
-const server = createServer(UNSAFE_createFetchRequestListener(handler));
+const listener = UNSAFE_createFetchRequestListener(handler);
+// Alamat socket untuk X-Forwarded-For ke API (ADR-0046). Selalu menimpa header kiriman klien.
+const server = createServer((req, res) => {
+  req.headers[CLIENT_ADDR_HEADER] = req.socket.remoteAddress ?? '';
+  return listener(req, res);
+});
 server.listen(
   Number(process.env.STOREFRONT_PORT ?? 3100),
   process.env.STOREFRONT_HOST ?? '127.0.0.1',

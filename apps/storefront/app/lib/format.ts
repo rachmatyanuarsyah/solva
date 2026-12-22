@@ -28,3 +28,30 @@ export function truncate(text: string, max = 155): string {
   const space = cut.lastIndexOf(' ');
   return `${(space > 80 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
+
+/** Tanggal-waktu pembeli (WIB): "23 Des 2026 14.30 WIB". */
+export function formatDeadline(iso: string | null): string {
+  if (iso === null) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)} WIB`;
+}
+
+/** Jumlah string desimal (skala ≤ 4) tanpa pembulatan float; hasil skala 4. */
+export function sumDecimals(values: readonly string[]): string {
+  let acc = 0n;
+  for (const v of values) {
+    const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec(v);
+    if (m === null) throw new Error(`Nominal tidak sah: ${v}`);
+    acc += BigInt(m[1] as string) * 10000n + BigInt((m[2] ?? '').padEnd(4, '0'));
+  }
+  const s = acc.toString().padStart(5, '0');
+  return `${s.slice(0, -4)}.${s.slice(-4)}`;
+}
