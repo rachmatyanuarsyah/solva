@@ -863,3 +863,25 @@ a:hover {
   margin: 0 0 0 2.4rem;
   padding: 0;
 }
+
+/* Dokumen stok (SCR-019/020, S3b) */
+.doc-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.doc-meta dt {
+  color: var(--text-muted);
+}
+
+.doc-meta dd {
+  margin: 0;
+}
+
+.doc-line {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem;
+}
