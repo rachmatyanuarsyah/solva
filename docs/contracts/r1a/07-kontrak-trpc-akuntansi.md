@@ -28,13 +28,13 @@ Semua mutation: `idempotencyKey` (api.md 10.4); update memakai `expectedUpdatedA
 | `accounting.cashBank.list` | `accounting.read` | `{ includeInactive? }` | `CashBankAccount[]` | |
 | `accounting.cashBank.create` | `accounting.mapping.manage` | `{ code, kind, name, bankName?, accountNumber?, accountId, reason, idempotencyKey }` | `CashBankAccount` + usulan mapping `BANK` `PENDING` (kas/bank belum dapat dipakai posting sampai disetujui) | `VALIDATION_FAILED` (akun bukan ASSET detail), `CONFLICT` (akun sudah dipakai kas/bank lain) |
 | `accounting.cashBank.update` | `accounting.mapping.manage` | `{ cashBankAccountId, name?, bankName?, accountNumber?, status?, expectedUpdatedAt, idempotencyKey }` | `CashBankAccount` | |
-| `accounting.mapping.list` | `accounting.read` | `{ includeHistory? }` | `Mapping[]` (aktif; dengan histori bila diminta) + usulan `PENDING` | |
+| `accounting.mapping.list` | `accounting.read` | `{ includeHistory? }` | `{ mappings: Mapping[], pendingRequests: MappingChangeRequest[] }` (aktif; dengan histori bila diminta) | |
 | `accounting.mapping.propose` | `accounting.mapping.manage` | `{ purpose, accountId, warehouseId?, cashBankAccountId?, reason, idempotencyKey }` | `MappingChangeRequest` (`PENDING`) | `VALIDATION_FAILED` (tipe/kontra akun, purpose tak dikenal, dimensi salah), `INVALID_STATE_TRANSITION` (control/non-control campur), `CONFLICT` (sudah ada usulan `PENDING` untuk kunci itu) |
 | `accounting.mapping.approve` | `accounting.mapping.manage` | `{ requestId, expectedUpdatedAt, idempotencyKey }` | `Mapping` (versi baru) | `FORBIDDEN` (pengusul sendiri, bukan satu-approver), `INVALID_STATE_TRANSITION` (bukan `PENDING`; validasi ulang tipe/control gagal), `CONFLICT` (akun sudah dipakai kas/bank lain; usulan `BANK` lain ke akun sama sudah disetujui lebih dulu) |
 | `accounting.mapping.reject` / `.cancel` | `accounting.mapping.manage` (cancel: pengusul) | `{ requestId, reason, expectedUpdatedAt, idempotencyKey }` | `MappingChangeRequest` | `INVALID_STATE_TRANSITION` |
 | `accounting.period.list` | `accounting.read` | `{ fiscalYear? }` | `Period[]` | |
-| `accounting.policy.status` | `accounting.read` | `{}` | `{ activeVersion, reviewStatus, approval: { approvedBy, approvedAt } \| null, missingRequirements[] }` | |
-| `accounting.policy.approve` | `postingPolicy.approve` | `{ policyVersionId, approvalKind, signerTitle, checklistRef, aiReviewRef?, idempotencyKey }` (`buildRef` diisi server) | `PolicyApproval` | `INVALID_STATE_TRANSITION` (`missingRequirements` tidak kosong, untuk kedua jenis; versi sudah lewat), `VALIDATION_FAILED` (`PRE_SIGNOFF_TEST` tanpa flag atau di `DEPLOYMENT_ENV=production`), `CONFLICT` (jenis itu sudah dicatat untuk versi ini) |
+| `accounting.policy.status` | `accounting.read` | `{}` | `{ activeVersion, upcomingVersions[], reviewStatus, approvals[], approved, acceptedApprovalKinds[], missingRequirements[{ code, detail? }] }` (`code`: `MAPPING_MISSING`, `MAPPING_REQUEST_PENDING`, `BANK_ACCOUNT_NOT_RENAMED`) | |
+| `accounting.policy.approve` | `postingPolicy.approve` | `{ policyVersionId, approvalKind, signerTitle, checklistRef, aiReviewRef?, idempotencyKey }` (`buildRef` diisi server: `SOLVA_VERSION+SOLVA_RELEASE`) | `PolicyApproval` | `INVALID_STATE_TRANSITION` (`missingRequirements` tidak kosong, untuk kedua jenis; versi sudah lewat), `VALIDATION_FAILED` (`PRE_SIGNOFF_TEST` tanpa flag atau di `DEPLOYMENT_ENV=production`), `CONFLICT` (jenis itu sudah dicatat untuk versi ini) |
 | `accounting.journal.list` | `accounting.read` | `{ entryType?, sourceType?, from?, to?, cursor?, limit? }` | `Page<JournalSummary>` | |
 | `accounting.journal.get` | `accounting.read` | `{ journalEntryId }` | `JournalEntry` (header + baris + akun) | `NOT_FOUND` |
 
@@ -49,6 +49,8 @@ Semua mutation: `idempotencyKey` (api.md 10.4); update memakai `expectedUpdatedA
 | `accounting.export.create` | `accounting.export.create` | CSV jurnal/GL per rentang tanggal |
 
 Bentuk input/output S6b dirinci ulang di PR kontrak S6b sebelum implementasinya.
+
+Procedure S6a tidak menerbitkan event outbox baru (kontrak R0 `04`: event baru butuh ADR, pola K-S3-8). Jejak perubahan ada di `account_mapping_change_requests` (pengusul, pemutus, `SELF_APPROVED`) dan `company_policy_approvals`; audit log tenant dibangun di S10.
 
 ## 3. Port domain (bukan tRPC)
 
