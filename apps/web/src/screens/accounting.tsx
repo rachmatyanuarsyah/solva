@@ -1,5 +1,5 @@
 /**
- * SCR-026 bagian S6a — kontrak R1a `07-kontrak-trpc-akuntansi.md` §5 (DEF-R1A-32).
+ * SCR-026 — kontrak R1a `07-kontrak-trpc-akuntansi.md` §5 (S6a: DEF-R1A-32; S6b).
  *
  * Tab:
  *  - "COA & mapping": pohon akun (badge kontrol/purpose), tambah akun detail, ganti nama,
@@ -7,7 +7,8 @@
  *    (setujui/tolak/batal); kas/bank (rekening baru menunggu persetujuan mapping).
  *  - "Kebijakan posting": versi aktif/mendatang, status review akuntan, syarat sistem,
  *    form pengesahan Owner dengan checklist C.1 yang wajib dicentang semua.
- *  - "Jurnal": daftar + detail jurnal (baca).
+ *  - "Jurnal": daftar + detail + jurnal manual dan reversal (`accounting-journal.tsx`, S6b).
+ *  - "Laporan": GL, neraca saldo, buku kas/bank, ekspor CSV (`accounting-reports.tsx`, S6b).
  *
  * Semua aturan (maker-checker, SELF_APPROVED, akun bersaldo, syarat pengesahan) ditegakkan
  * server; layar menyembunyikan aksi yang pasti ditolak dan menampilkan pesan server.
@@ -26,15 +27,13 @@ import type {
   Account,
   ApprovalKind,
   CashBankAccount,
-  JournalEntry,
-  JournalSummary,
   Mapping,
   MappingChangeRequest,
   MappingList,
   PolicyApproval,
   PolicyStatus,
 } from '../lib/contracts-accounting.js';
-import { formatDateTime, formatDocumentDate, formatRupiah } from '../lib/format.js';
+import { formatDateTime } from '../lib/format.js';
 import { isApiError } from '../lib/errors.js';
 import { INVENTORY_PROCEDURES } from '../lib/contracts-inventory.js';
 import type { Warehouse } from '../lib/contracts-inventory.js';
@@ -43,16 +42,18 @@ import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
-import { Pager, useCursorPager } from '../components/pager.js';
+import { JournalTab } from './accounting-journal.js';
+import { ReportsTab } from './accounting-reports.js';
 
 const MANAGE = 'accounting.mapping.manage';
 const POLICY_APPROVE = 'postingPolicy.approve';
 
-type Tab = 'coa' | 'policy' | 'journal';
+type Tab = 'coa' | 'policy' | 'journal' | 'reports';
 const TABS: readonly { readonly key: Tab; readonly label: string }[] = [
   { key: 'coa', label: 'COA & mapping' },
   { key: 'policy', label: 'Kebijakan posting' },
   { key: 'journal', label: 'Jurnal' },
+  { key: 'reports', label: 'Laporan' },
 ];
 
 const purposeLabel = (p: string): string => PURPOSE_LABEL[p] ?? p;
@@ -96,8 +97,10 @@ export function AccountingScreen(): JSX.Element {
           <CoaTab />
         ) : tab === 'policy' ? (
           <PolicyTab timeZone={timeZone} />
-        ) : (
+        ) : tab === 'journal' ? (
           <JournalTab timeZone={timeZone} />
+        ) : (
+          <ReportsTab timeZone={timeZone} />
         )}
       </div>
     </div>
@@ -1823,154 +1826,3 @@ function ApproveForm({
 // ---------------------------------------------------------------------------
 // Jurnal
 // ---------------------------------------------------------------------------
-
-function JournalTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
-  const [selected, setSelected] = useState<string | null>(null);
-  const pager = useCursorPager('journal');
-  const list = useQueryProcedure<{ items: JournalSummary[]; nextCursor: string | null }>(
-    ACCOUNTING_PROCEDURES.journalList,
-    // S6a hanya jurnal SYSTEM (kontrak 07 §5); jurnal manual/draft masuk di S6b.
-    { entryType: 'SYSTEM', limit: 50, ...(pager.cursor ? { cursor: pager.cursor } : {}) },
-  );
-  const items = list.data?.items ?? [];
-  return (
-    <section className="card">
-      <div className="card-head">
-        <h2 className="card-title">Jurnal</h2>
-        <button type="button" className="btn btn-sm" onClick={list.reload}>
-          Muat ulang
-        </button>
-      </div>
-      <div className="card-body stack">
-        <AsyncBoundary
-          loading={list.loading && list.data === null}
-          error={list.error}
-          isEmpty={items.length === 0}
-          emptyTitle="Belum ada jurnal"
-          emptyText="Jurnal otomatis muncul setelah kebijakan disahkan dan transaksi diposting."
-          onRetry={list.reload}
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Nomor</th>
-                  <th scope="col">Tanggal dokumen</th>
-                  <th scope="col">Keterangan</th>
-                  <th scope="col">Sumber</th>
-                  <th scope="col" className="num">
-                    Nilai
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((j) => (
-                  <tr key={j.id}>
-                    <td className="mono">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setSelected(selected === j.id ? null : j.id)}
-                        aria-expanded={selected === j.id}
-                      >
-                        {j.journalNumber ?? '(draft)'}
-                      </button>
-                      {j.reversalOfEntryId !== null && <Badge tone="neutral">pembalik</Badge>}
-                      {j.reversedByEntryId !== null && <Badge tone="warning">dibalik</Badge>}
-                    </td>
-                    <td className="small">{formatDocumentDate(j.documentDate)}</td>
-                    <td>{j.description}</td>
-                    <td className="small mono">
-                      {j.entryType === 'SYSTEM'
-                        ? `${j.sourceType ?? ''} · ${j.postingPurpose ?? ''}`
-                        : 'Manual'}
-                    </td>
-                    <td className="num">{formatRupiah(j.totalDebit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pager
-            page={pager.page}
-            nextCursor={list.data?.nextCursor}
-            onNext={(c) => {
-              setSelected(null);
-              pager.next(c);
-            }}
-            onPrev={() => {
-              setSelected(null);
-              pager.prev();
-            }}
-          />
-        </AsyncBoundary>
-        {selected !== null && <JournalDetail key={selected} id={selected} timeZone={timeZone} />}
-      </div>
-    </section>
-  );
-}
-
-function JournalDetail({
-  id,
-  timeZone,
-}: {
-  readonly id: string;
-  readonly timeZone: string;
-}): JSX.Element {
-  const entry = useQueryProcedure<JournalEntry>(ACCOUNTING_PROCEDURES.journalGet, {
-    journalEntryId: id,
-  });
-  const e = entry.data;
-  return (
-    <AsyncBoundary
-      loading={entry.loading && e === null}
-      error={entry.error}
-      isEmpty={false}
-      emptyTitle=""
-      emptyText=""
-      onRetry={entry.reload}
-    >
-      {e !== null && (
-        <div className="stack-sm">
-          <h3 className="card-title">
-            Jurnal <span className="mono">{e.journalNumber}</span>
-          </h3>
-          <p className="small muted">
-            Diposting {formatDateTime(e.postedAt, timeZone)} · periode{' '}
-            {e.periodStart ? formatDocumentDate(e.periodStart) : '—'}
-          </p>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Akun</th>
-                  <th scope="col">Purpose</th>
-                  <th scope="col" className="num">
-                    Debit
-                  </th>
-                  <th scope="col" className="num">
-                    Kredit
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {e.lines.map((l) => (
-                  <tr key={l.lineNo}>
-                    <td>
-                      <span className="mono">{l.accountCode}</span> {l.accountName}
-                    </td>
-                    <td className="small">
-                      {l.postingPurpose ? purposeLabel(l.postingPurpose) : ''}
-                    </td>
-                    <td className="num">{Number(l.debit) === 0 ? '' : formatRupiah(l.debit)}</td>
-                    <td className="num">{Number(l.credit) === 0 ? '' : formatRupiah(l.credit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </AsyncBoundary>
-  );
-}
