@@ -5,7 +5,7 @@
  * tarif tidak mengubah order lama: order menyimpan snapshot metode + tarif (09 §2.4).
  */
 import type { PoolClient } from 'pg';
-import { AppError, isMoneyAmount, toScaledInteger, uuidv7 } from '@solva/shared';
+import { AppError, isMoneyAmount, isUuid, toScaledInteger, uuidv7 } from '@solva/shared';
 import {
   FieldErrors,
   checkInstant,
@@ -16,6 +16,7 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
+import { listCompanyStorefrontIds } from '../storefront/sites.js';
 
 export type ShippingMethodType = 'PICKUP' | 'FLAT_RATE';
 
@@ -115,10 +116,11 @@ export async function getCheckoutShippingMethod(
   tx: PoolClient,
   input: { storefrontId: string; shippingMethodId: string },
 ): Promise<CheckoutShippingMethod | null> {
+  if (!isUuid(input.shippingMethodId)) return null;
   const { rows } = await tx.query<Row>(
     `SELECT ${COLUMNS} FROM shipping_methods
       WHERE id = $1 AND storefront_id = $2 AND status = 'ACTIVE'`,
-    [input.shippingMethodId, input.storefrontId],
+    [input.shippingMethodId.toLowerCase(), input.storefrontId],
   );
   const row = rows[0];
   return row === undefined ? null : toCheckout(row);
@@ -239,8 +241,8 @@ export function createShippingMethod(
     },
     async (tx, scope) => {
       const storefrontId = input.storefrontId.toLowerCase();
-      const sf = await tx.query(`SELECT 1 FROM storefronts WHERE id = $1`, [storefrontId]);
-      if (!sf.rowCount) {
+      // Storefront milik company konteks (lewat fungsi modul storefront, ADR-001).
+      if (!(await listCompanyStorefrontIds(tx)).includes(storefrontId)) {
         throw new AppError('NOT_FOUND', 'Storefront tidak ditemukan', scope.correlationId);
       }
       const dup = await tx.query(

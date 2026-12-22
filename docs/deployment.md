@@ -41,7 +41,7 @@ flowchart LR
   U --> SP
 ```
 
-- Server menentukan alamat klien dari `X-Forwarded-For` hanya untuk request dari proxy tepercaya (ADR-0045). Production **wajib** mengisi `TRUSTED_PROXY_CIDRS` dengan alamat Caddy di jaringan Docker (satu IP tetap); server menolak start bila kosong.
+- Server menentukan alamat klien dari `X-Forwarded-For` hanya untuk request dari proxy tepercaya (ADR-0045). Production **wajib** mengisi `TRUSTED_PROXY_CIDRS` dengan alamat Caddy di jaringan Docker (satu IP tetap); server menolak start bila kosong. Sejak ADR-0046, alamat tetap container `apps/storefront` juga dimasukkan (`ipv4_address` compose), karena storefront memanggil server langsung dan menambahkan `X-Forwarded-For`. Sebelum storefront menambahkan header itu (S4b), semua pembeli berbagi satu bucket batas laju cart (alamat container storefront); jangan buka cart untuk publik sebelum S4b.
 - `DEPLOYMENT_ENV` (`production`/`staging`/`development`/`test`) **wajib** bila `NODE_ENV=production`, karena staging juga berjalan dengan `NODE_ENV=production`. Server menolak start bila kosong. `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true` (pengesahan uji pra-pengesahan, kontrak R1a `06` §4) hanya untuk `DEPLOYMENT_ENV` staging/development/test; production menolak start bila flag ini aktif.
 - Setiap proses yang memposting jurnal (server; kelak worker/CLI) wajib memanggil `configurePolicyGate(readPolicyGateConfig(env))` saat start. Tanpa itu gerbang memakai mode ketat (hanya pengesahan `INTERNAL`), sehingga staging dengan `PRE_SIGNOFF_TEST` akan menolak posting.
 - Seluruh state persisten berada di Managed PostgreSQL dan Spaces. Droplet aplikasi stateless sehingga dapat dibangun ulang dari CI.

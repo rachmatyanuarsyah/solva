@@ -320,7 +320,7 @@ jobs:
 
       # R1a S4a: cart, metode kirim, rekening transfer, parameter checkout, batas laju
       # (kontrak r1a 09 §2–§4, ADR-0046) lewat app_rw.
-      - name: Integrasi cart + metode kirim (S4a) — WAJIB 7/7
+      - name: Integrasi cart + metode kirim (S4a) — WAJIB 8/8
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

@@ -5,6 +5,7 @@
  *   AT-CHK-01 [K] (cart) Token cart storefront A tidak terbaca/terubah lewat storefront B
  *                 (company lain) atau storefront lain company yang sama; SKU company lain
  *                 ditolak.
+ *   AT-CHK-C1c    Dua setLine paralel pada cart 49 baris: satu lolos, total 50.
  *   AT-CHK-C1     cart.setLine: token baru, qty 0 menghapus, upsert, qty 1–999 bulat, SKU
  *                 tidak dapat dijual ditolak, 50 baris, cart kedaluwarsa/CONVERTED → token
  *                 baru; cart.get: harga terkini, baris tidak dapat dijual ditandai, tanpa
@@ -339,15 +340,44 @@ describe('S4a cart', () => {
     ]);
     assert.equal(gone.length, 0);
 
-    await q(`UPDATE carts SET status = 'CONVERTED', converted_at = now() WHERE token_hash = $1`, [
-      hashCartToken(renewed.cartToken),
-    ]);
+    await q(
+      `UPDATE carts SET status = 'CONVERTED', converted_at = now() - interval '31 days'
+        WHERE token_hash = $1`,
+      [hashCartToken(renewed.cartToken)],
+    );
     const after = await setCartLine(sfCall(A.site), {
       cartToken: renewed.cartToken,
       skuId: skus[1],
       qty: 1,
     });
     assert.notEqual(after.cartToken, renewed.cartToken, 'cart CONVERTED → token baru');
+
+    // Cart CONVERTED > 30 hari (masih berbaris) ikut dibersihkan saat cart baru dibuat.
+    const { rows: oldConv } = await q(`SELECT 1 FROM carts WHERE token_hash = $1`, [
+      hashCartToken(renewed.cartToken),
+    ]);
+    assert.equal(oldConv.length, 0, 'cart CONVERTED lama terhapus beserta barisnya');
+  });
+
+  it('AT-CHK-C1c: dua setLine paralel di cart 49 baris → satu lolos, total 50', async () => {
+    const skus = [];
+    for (let i = 0; i < 51; i += 1) skus.push(await sku(A, { price: '1000' }));
+    let token = null;
+    for (const s of skus.slice(0, 49)) {
+      ({ cartToken: token } = await setCartLine(sfCall(A.site), {
+        ...(token === null ? {} : { cartToken: token }),
+        skuId: s,
+        qty: 1,
+      }));
+    }
+    const results = await Promise.allSettled([
+      setCartLine(sfCall(A.site), { cartToken: token, skuId: skus[49], qty: 1 }),
+      setCartLine(sfCall(A.site), { cartToken: token, skuId: skus[50], qty: 1 }),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = results.find((r) => r.status === 'rejected');
+    assert.equal(rejected.reason.code, 'VALIDATION_FAILED');
+    assert.equal((await getCart(sfCall(A.site), { cartToken: token })).lines.length, 50);
   });
 });
 
@@ -472,6 +502,10 @@ describe('S4a metode kirim', () => {
       getCheckoutShippingMethod(tx, { storefrontId: A.sf, shippingMethodId: flat.id }),
     );
     assert.equal(foreign, null, 'metode company lain tidak terlihat');
+    const malformed = await withStorefrontContext(pool, A.site, randomUUID(), (tx) =>
+      getCheckoutShippingMethod(tx, { storefrontId: A.sf, shippingMethodId: 'bukan-uuid' }),
+    );
+    assert.equal(malformed, null, 'id salah bentuk → null, bukan error SQL');
 
     // Permission dan isolasi.
     await rejectsCode(
@@ -550,6 +584,37 @@ describe('S4a rekening transfer', () => {
     assert.deepEqual(listB, [], 'rekening company lain tidak terlihat');
 
     version = shown.updatedAt;
+    await assert.rejects(
+      updateCashBankAccount(staffCall(A, MANAGE), {
+        cashBankAccountId: bank,
+        status: 'INACTIVE',
+        showForTransfer: true,
+        expectedUpdatedAt: version,
+        idempotencyKey: randomUUID(),
+      }),
+      (e) => e.code === 'VALIDATION_FAILED' && 'showForTransfer' in e.details.fieldErrors,
+    );
+    const cash = randomUUID();
+    await q(
+      `INSERT INTO cash_bank_accounts (id, tenant_id, company_id, code, kind, name, created_by)
+       VALUES ($1, $2, $3, 'KAS-T', 'CASH', 'Kas', $4)`,
+      [cash, A.tenantId, A.co, ACTOR],
+    );
+    const { rows: cashRows } = await q(`SELECT updated_at FROM cash_bank_accounts WHERE id = $1`, [
+      cash,
+    ]);
+    await assert.rejects(
+      updateCashBankAccount(staffCall(A, MANAGE), {
+        cashBankAccountId: cash,
+        accountHolder: 'X',
+        expectedUpdatedAt: cashRows[0].updated_at.toISOString(),
+        idempotencyKey: randomUUID(),
+      }),
+      (e) =>
+        e.code === 'VALIDATION_FAILED' &&
+        'accountHolder' in e.details.fieldErrors &&
+        !('bankName' in e.details.fieldErrors),
+    );
     const off = await updateCashBankAccount(staffCall(A, MANAGE), {
       cashBankAccountId: bank,
       status: 'INACTIVE',

@@ -141,8 +141,9 @@ export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
   const { rowCount } = await tx.query(
     `DELETE FROM carts WHERE id IN (
        SELECT id FROM carts
-        WHERE (status = 'ACTIVE' AND expires_at <= now())
-           OR (status = 'CONVERTED' AND converted_at <= now() - make_interval(days => $1))
+        WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+          AND ((status = 'ACTIVE' AND expires_at <= now())
+           OR (status = 'CONVERTED' AND converted_at <= now() - make_interval(days => $1)))
         LIMIT $2)`,
     [CART_CONVERTED_RETENTION_DAYS, limit],
   );

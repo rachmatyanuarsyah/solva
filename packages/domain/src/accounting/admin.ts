@@ -762,7 +762,7 @@ export interface CashBankUpdateInput {
  * `accounting.cashBank.update`. Menonaktifkan rekening sekaligus mengosongkan
  * `show_for_transfer` (09 §2.8). Tanda transfer hanya untuk rekening BANK ACTIVE dengan
  * nama bank, nomor, dan nama pemilik (CHECK 0016).
- * Audit perubahan rekening tujuan transfer menyusul audit log tenant (S10).
+ * Audit perubahan rekening tujuan transfer menyusul audit log tenant (S10, DEF-R1A-64).
  */
 export function updateCashBankAccount(
   call: DomainCall,
@@ -793,20 +793,27 @@ export function updateCashBankAccount(
     async (tx, scope) => {
       const cid = scope.correlationId;
       const id = input.cashBankAccountId.toLowerCase();
-      const { rows } = await tx.query<{ updated_at: Date; kind: string }>(
-        `SELECT updated_at, kind FROM cash_bank_accounts
+      const { rows } = await tx.query<{ updated_at: Date; kind: string; status: string }>(
+        `SELECT updated_at, kind, status FROM cash_bank_accounts
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE`,
         [scope.tenantId, scope.companyId, id],
       );
       const current = rows[0];
       if (current === undefined) throw notFound(cid, 'Kas/bank');
       checkVersion(cid, current.updated_at, input.expectedUpdatedAt, 'Kas/bank');
-      if (
-        current.kind === 'CASH' &&
-        (input.bankName || input.accountNumber || input.accountHolder)
-      ) {
-        throw new AppError('VALIDATION_FAILED', 'Nama bank/nomor rekening hanya untuk BANK', cid, {
-          fieldErrors: { bankName: ['Hanya untuk BANK'] },
+      if (current.kind === 'CASH') {
+        const bankOnly = (['bankName', 'accountNumber', 'accountHolder'] as const).filter((k) =>
+          Boolean(input[k]),
+        );
+        if (bankOnly.length > 0) {
+          throw new AppError('VALIDATION_FAILED', 'Data rekening hanya untuk BANK', cid, {
+            fieldErrors: Object.fromEntries(bankOnly.map((k) => [k, ['Hanya untuk BANK']])),
+          });
+        }
+      }
+      if (input.showForTransfer === true && (input.status ?? current.status) === 'INACTIVE') {
+        throw new AppError('VALIDATION_FAILED', 'Rekening nonaktif tidak dapat ditampilkan', cid, {
+          fieldErrors: { showForTransfer: ['Rekening nonaktif tidak dapat ditampilkan'] },
         });
       }
       const has = (k: keyof CashBankUpdateInput) => Object.prototype.hasOwnProperty.call(input, k);

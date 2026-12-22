@@ -605,6 +605,65 @@ describe('Router tRPC', () => {
     }
   });
 
+  it('RTR-22: batas laju cart.setLine per alamat klien dan per token', async () => {
+    const { rows } = await admin.query(
+      `SELECT domain FROM storefront_domains WHERE tenant_id = $1 AND is_primary`,
+      [a.tenantId],
+    );
+    const domainA = rows[0].domain;
+    const skuId = randomUUID(); // qty 0 tanpa cart: tidak menulis apa pun, tetap dibatasi
+    const ip = '203.0.113.77';
+    for (let i = 0; i < 300; i += 1) {
+      const r = await hostCall(
+        domainA,
+        'storefront.cart.setLine',
+        { skuId, qty: 0 },
+        {
+          'x-forwarded-for': ip,
+        },
+      );
+      assert.equal(r.status, 200, `panggilan ${String(i + 1)}: ${JSON.stringify(r.error)}`);
+    }
+    const blocked = await hostCall(
+      domainA,
+      'storefront.cart.setLine',
+      { skuId, qty: 0 },
+      {
+        'x-forwarded-for': ip,
+      },
+    );
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.error.code, 'RATE_LIMITED');
+    const other = await hostCall(
+      domainA,
+      'storefront.cart.setLine',
+      { skuId, qty: 0 },
+      {
+        'x-forwarded-for': '203.0.113.78',
+      },
+    );
+    assert.equal(other.status, 200, 'alamat lain tidak terpengaruh');
+
+    const token = 'B'.repeat(43);
+    for (let i = 0; i < 120; i += 1) {
+      const r = await hostCall(
+        domainA,
+        'storefront.cart.setLine',
+        { cartToken: token, skuId, qty: 0 },
+        { 'x-forwarded-for': `198.18.${String(Math.floor(i / 250))}.${String((i % 250) + 1)}` },
+      );
+      assert.equal(r.status, 200, `token ${String(i + 1)}: ${JSON.stringify(r.error)}`);
+    }
+    const tokenBlocked = await hostCall(
+      domainA,
+      'storefront.cart.setLine',
+      { cartToken: token, skuId, qty: 0 },
+      { 'x-forwarded-for': '198.18.9.9' },
+    );
+    assert.equal(tokenBlocked.status, 429, 'bucket token');
+    assert.equal(tokenBlocked.error.code, 'RATE_LIMITED');
+  });
+
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {
     const ownA = client();
     await ownA.call('auth.login', { email: a.email, password: PASSWORD });

@@ -97,9 +97,12 @@ export async function cartView(
     const o = offers.get(s.id);
     const sellable = o !== undefined;
     if (!sellable) hasUnsellable = true;
-    const lineTotal =
-      o === undefined ? null : fromScaledInteger(toScaledInteger(o.price) * BigInt(l.qty));
-    if (lineTotal !== null) subtotal += toScaledInteger(lineTotal);
+    let lineTotal: string | null = null;
+    if (o !== undefined) {
+      const scaled = toScaledInteger(o.price) * BigInt(l.qty);
+      subtotal += scaled;
+      lineTotal = fromScaledInteger(scaled);
+    }
     lines.push({
       skuId: s.id,
       productId: s.productId,
