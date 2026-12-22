@@ -284,3 +284,27 @@ export async function loadActorWarehouseScopes(
   if (row === undefined || row.assignments === 0) return undefined;
   return new Set(row.warehouse_ids ?? []);
 }
+
+/**
+ * Jumlah user ACTIVE yang memegang `permission` dengan scope efektif ≥ COMPANY untuk company
+ * ini (assignment TENANT, atau COMPANY di company ini). Dipakai aturan satu approver
+ * (3.1.2.4, `SELF_APPROVED`). Milik modul Identity/RBAC (architecture 7.4).
+ */
+export async function countActivePermissionHolders(
+  tx: PoolClient,
+  tenantId: string,
+  companyId: string,
+  permission: string,
+): Promise<number> {
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(DISTINCT ra.user_id)::int AS n
+       FROM role_assignments ra
+       JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
+       JOIN users u ON u.id = ra.user_id AND u.status = 'ACTIVE'
+      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL
+        AND rp.permission_key = $3 AND rp.scope IN ('TENANT', 'COMPANY')
+        AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))`,
+    [tenantId, companyId, permission],
+  );
+  return rows[0]?.n ?? 0;
+}

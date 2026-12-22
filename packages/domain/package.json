@@ -35,7 +35,7 @@
     "test:inventory": "node --import tsx --test tests/integration/inventory-core.test.mjs",
     "test:inventory:read": "node --import tsx --test tests/integration/inventory-read.test.mjs",
     "test:inventory:admin": "node --import tsx --test tests/integration/inventory-warehouse-admin.test.mjs",
-    "test:accounting": "node --import tsx --test tests/integration/accounting-core.test.mjs"
+    "test:accounting": "node --import tsx --test tests/integration/accounting-core.test.mjs tests/integration/accounting-admin.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

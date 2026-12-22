@@ -35,6 +35,8 @@
  *           lokasi, saldo kosong; gudang tenant lain → 404 (AT-WH-07).
  *   RTR-18  Kelola gudang lewat router (DEC-R1A-04): owner membuat gudang + lokasi,
  *           kode ganda → 409, ubah gudang tenant lain → 404.
+ *   RTR-19  Akuntansi S6a lewat router: owner membaca COA dan status kebijakan, mengusulkan
+ *           mapping; usulan ke akun tenant lain → 404.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -465,6 +467,36 @@ describe('Router tRPC', () => {
       warehouseId: w.data.id,
       name: 'Bajak',
       expectedUpdatedAt: w.data.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(foreign.status, 404);
+  });
+
+  it('RTR-19: akuntansi S6a lewat router', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const acc = await ownA.call('accounting.account.list', {});
+    assert.equal(acc.status, 200, JSON.stringify(acc.error));
+    assert.equal(acc.data.length, 54);
+    const st = await ownA.call('accounting.policy.status', {});
+    assert.equal(st.status, 200, JSON.stringify(st.error));
+    assert.equal(st.data.approved, false);
+    const cogs = acc.data.find((x) => x.code === '5-1100');
+    const req = await ownA.call('accounting.mapping.propose', {
+      purpose: 'COGS',
+      accountId: cogs.id,
+      reason: 'Uji router',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(req.status, 200, JSON.stringify(req.error));
+    assert.equal(req.data.status, 'PENDING');
+
+    const cb = client();
+    await cb.call('auth.login', { email: b.email, password: PASSWORD });
+    const foreign = await cb.call('accounting.mapping.propose', {
+      purpose: 'COGS',
+      accountId: cogs.id,
+      reason: 'Bajak',
       idempotencyKey: randomUUID(),
     });
     assert.equal(foreign.status, 404);

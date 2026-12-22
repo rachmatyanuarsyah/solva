@@ -3,6 +3,7 @@ export * from './periods.js';
 export * from './journal.js';
 export * from './provision.js';
 export * from './errors.js';
+export * from './admin.js';
 export {
   COA_TEMPLATE,
   type CoaTemplateAccount,
