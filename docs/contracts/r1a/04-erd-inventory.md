@@ -104,7 +104,7 @@ RLS: pola company-scoped dengan `WITH CHECK` = `USING` (migration `0008`, gate W
 | `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked` (lokasi sistem tidak dapat diubah; `is_system` ⇔ gudang `IN_TRANSIT` saat insert); `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` yang saat commit memeriksa setiap gudang yang tersentuh punya **tepat satu** lokasi default `ACTIVE`. Service memindahkan default dengan dua statement (lepas lama, set baru) dalam satu transaksi; partial unique tetap mencegah dua default |
 | `skus` (**INV-C1/INV-C2 → trigger**, DEF-R1A-05) | — | `sku_inventory_fields_locked`: tolak ubah `track_inventory` atau `base_uom_id` bila SKU punya baris `inventory_movements` |
 
-Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun; trigger tidak memblokir `DELETE` gudang/lokasi/reservasi untuk role privileged (cleanup uji dan penghapusan company kelak, OD-12), sedangkan ledger tetap append-only untuk semua role. `warehouse_location_required` (deferred, pada `warehouses`) menolak commit gudang baru tanpa lokasi default. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
+Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun, kecuali `inventory_adjustment_lines` (S3b: ganti baris draf, dijaga trigger hanya `DRAFT`); trigger tidak memblokir `DELETE` gudang/lokasi/reservasi untuk role privileged (cleanup uji dan penghapusan company kelak, OD-12), sedangkan ledger tetap append-only untuk semua role. `warehouse_location_required` (deferred, pada `warehouses`) menolak commit gudang baru tanpa lokasi default. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
 
 **Race yang ditutup dengan lock, bukan hanya trigger:** trigger yang membaca saldo/reservasi tidak memegang lock. Karena itu mesin posting dan `reserve` mengambil `SELECT … FOR SHARE` pada baris `warehouses` (dan `warehouse_locations` yang dipakai) serta `skus` sebelum mengunci pool. `UPDATE` pada baris yang sama (nonaktifkan gudang/lokasi, ubah `is_sellable`, ubah `track_inventory`/`base_uom_id`) mengambil lock yang bentrok dengan `FOR SHARE`, sehingga menunggu transaksi posting/reservasi selesai lalu melihat saldo terbaru.
 
@@ -148,11 +148,11 @@ Kolom 3.1.12.5 butir 2: `id`, `tenant_id`, `company_id`, `warehouse_id`, `sku_id
 | `status` | `DRAFT`, `PENDING_APPROVAL`, `POSTED`, `REJECTED`, `CANCELLED` |
 | `submitted_by`, `submitted_at` | Diisi saat `submit` |
 | `decided_by`, `decided_at`, `decision_reason` | Diisi saat `approve`/`reject` (`reject` wajib alasan); `cancel` mengisi `decision_reason` |
-| `self_approved` | `true` hanya bila approver = pembuat dan ia satu-satunya pemegang aktif `inventory.adjustment.approve` di company (3.1.2.4); ditulis bersama audit `SELF_APPROVED` |
+| `self_approved` | `true` hanya bila pemutus (`approve` → `POSTED` atau `reject` → `REJECTED`) = pembuat dan ia satu-satunya pemegang aktif `inventory.adjustment.approve` di company (3.1.2.4); ditulis bersama audit `SELF_APPROVED` |
 | `inventory_posting_id` | FK komposit; wajib `NOT NULL` tepat bila `status = 'POSTED'` (`CHECK`) |
 | `created_by`, `created_at`, `updated_at` | L-10; `updated_at` untuk optimistic concurrency (`expectedUpdatedAt`) |
 
-`inventory_adjustment_lines`: `id`, `tenant_id`, `company_id`, `adjustment_id` (FK komposit, `ON DELETE CASCADE` hanya selama `DRAFT`, dijaga trigger), `sku_id`, `location_id` (FK komposit; wajib lokasi milik `warehouse_id` header, trigger), `quantity_delta` (`NUMERIC(20,6)`, ≠ 0), `fallback_unit_cost` NULL (`NUMERIC(24,8)`, ≥ 0, hanya untuk `quantity_delta > 0`), `note` NULL, `created_by`, `created_at`. `UNIQUE (adjustment_id, sku_id, location_id)`. Baris hanya dapat ditambah/diubah/dihapus selama header `DRAFT` (trigger `inventory_adjustment_lines_draft_only`).
+`inventory_adjustment_lines`: `id`, `tenant_id`, `company_id`, `adjustment_id` (FK komposit `(adjustment_id, warehouse_id)` ke header; tanpa cascade, header tidak pernah dihapus), `sku_id`, `location_id` (FK komposit; wajib lokasi milik `warehouse_id` header, trigger), `quantity_delta` (`NUMERIC(20,6)`, ≠ 0), `fallback_unit_cost` NULL (`NUMERIC(24,8)`, ≥ 0, hanya untuk `quantity_delta > 0`), `note` NULL, `created_by`, `created_at`. `UNIQUE (adjustment_id, sku_id, location_id)`. Baris hanya dapat ditambah/diubah/dihapus selama header `DRAFT` (trigger `inventory_adjustment_lines_draft_only`).
 
 ```text
 DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ POSTED
@@ -299,7 +299,7 @@ Transisi yang memposting (`adjustment.approve`/`submit` tanpa approval, `stockCo
 2. `postInventory`: periode `FOR SHARE` (+ advisory lock jalur lambat bila periode baru) → gudang/lokasi `FOR SHARE` → SKU (`lockSkusForInventory`) → pool `FOR UPDATE` urut `(warehouse_id, sku_id)` → mapping → akun → counter jurnal (kontrak `06` §5.3).
 3. Update status dokumen, audit, outbox.
 
-`stockCount.recordCounts`: dokumen `FOR UPDATE` → pool `FOR SHARE` urut `(warehouse_id, sku_id)`. `stockCount.start`: dokumen `FOR UPDATE` → satu `SELECT` tanpa lock pool. Pengecekan `submit` atas riwayat biaya pool memakai `SELECT` biasa (riwayat biaya tidak pernah hilang). Tidak ada jalur yang mengunci pool lalu dokumen, sehingga tidak ada siklus lock dengan mesin posting.
+`adjustment.create`/`update`/`cancel` dan semua transisi opname juga mengunci dokumen `FOR UPDATE` lebih dulu: trigger baris mengambil `FOR SHARE` header, sehingga menulis baris sebelum mengunci header berisiko deadlock karena upgrade lock. `stockCount.recordCounts`: dokumen `FOR UPDATE` → pool `FOR SHARE` urut `(warehouse_id, sku_id)`. `stockCount.start`: dokumen `FOR UPDATE` → satu `SELECT` tanpa lock pool. Pengecekan `submit` atas riwayat biaya pool memakai `SELECT` biasa (riwayat biaya tidak pernah hilang). Tidak ada jalur yang mengunci pool lalu dokumen, sehingga tidak ada siklus lock dengan mesin posting.
 
 ## 6. Scope `WAREHOUSE` (P-05)
 
@@ -321,10 +321,10 @@ Matriks R0 `05` memberi Warehouse Operator `inventory.read` (dan R1a `inventory.
 
 ## 8. Migration S3b (`0013_inventory_documents.sql`)
 
-- Tabel §4.5–§4.6 dengan RLS `FORCE` (pola tenant + company), FK komposit, `created_by NOT NULL`, grant `app_rw` `SELECT, INSERT, UPDATE` (baris dokumen: juga `DELETE`, dijaga trigger hanya `DRAFT`/`COUNTING`).
+- Tabel §4.5–§4.6 dengan RLS `FORCE` (pola tenant + company), FK komposit, `created_by NOT NULL`, grant `app_rw` `SELECT, INSERT, UPDATE` (baris adjustment: juga `DELETE`, dijaga trigger hanya `DRAFT`; baris opname tanpa `DELETE`, `recordCounts` hanya upsert).
 - FK komposit `inventory_postings.effective_period_id` → `accounting_periods` dan `inventory_posting_gl_links.journal_entry_id` → `journal_entries`; `CHECK inventory_posting_gl_links.posting_purpose IN ('P-12', 'P-13')` (slice berikutnya memperluas lewat migration).
 - **Gagal bila `inventory_postings` berisi baris** (`count > 0`), tanpa pengecualian. Di produksi tabel itu pasti kosong (port S3a selalu menolak). Konsekuensinya: uji yang meng-commit posting (AT-POST-02/04, AT-RSV-04, AT-INV-07/24) hanya boleh berjalan di database sekali pakai yang dibuat ulang per job CI, bukan di database pengembangan/staging persisten.
-- Permission `inventory.cost.set` (DEF-R1A-12, setelah keputusan DEC-R1A-08): baris matriks R0 `05`, katalog yang digenerate, template role, dan backfill ke role template tenant yang sudah ada (pola `0011`; migrator superuser/`BYPASSRLS`).
+- Permission `inventory.cost.set` (DEF-R1A-12, DEC-R1A-08; matriks dan katalog sudah di PR keputusan): `INSERT permissions … ON CONFLICT DO NOTHING` dan backfill grant ke role template tenant yang sudah ada (pola `0011`; migrator superuser/`BYPASSRLS`). Sampai `0013` berjalan, `seedRegistry` wajib dijalankan sebelum provisioning tenant baru.
 - `document_sequences` untuk `INV_ADJ`/`INV_CNT` tidak dibuat di migration: service memanggil `ensureDocumentSequence` (idempoten) per tahun sebelum alokasi.
 
 ## 9. Lint dan katalog yang diperluas

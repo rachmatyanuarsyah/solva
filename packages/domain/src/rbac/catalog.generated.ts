@@ -5,7 +5,7 @@
  * Regenerasi: node scripts/gen-permission-catalog.mjs
  * Verifikasi: node scripts/gen-permission-catalog.mjs --check
  *
- * 116 permission · 10 role tenant · 3 role platform.
+ * 117 permission · 10 role tenant · 3 role platform.
  */
 import type { PermissionScope } from './scope.js';
 
@@ -310,6 +310,13 @@ export const PERMISSION_CATALOG: readonly PermissionDefinition[] = [
     availableFrom: 'R1a',
     isPlatformOnly: false,
     description: 'inventory.cost.read',
+  },
+  {
+    key: 'inventory.cost.set',
+    category: 'Inventory & costing',
+    availableFrom: 'R1a',
+    isPlatformOnly: false,
+    description: 'inventory.cost.set',
   },
   {
     key: 'inventory.projection.rebuild',
@@ -897,6 +904,7 @@ export const TENANT_ROLE_TEMPLATES: readonly TenantRoleTemplate[] = [
       { permissionKey: 'inventory.adjustment.approve', scope: 'TENANT' },
       { permissionKey: 'inventory.adjustment.create', scope: 'TENANT' },
       { permissionKey: 'inventory.cost.read', scope: 'TENANT' },
+      { permissionKey: 'inventory.cost.set', scope: 'TENANT' },
       { permissionKey: 'inventory.projection.rebuild', scope: 'TENANT' },
       { permissionKey: 'inventory.read', scope: 'TENANT' },
       { permissionKey: 'inventory.reconciliation.read', scope: 'TENANT' },
@@ -1125,6 +1133,7 @@ export const TENANT_ROLE_TEMPLATES: readonly TenantRoleTemplate[] = [
       { permissionKey: 'inventory.adjustment.approve', scope: 'COMPANY' },
       { permissionKey: 'inventory.adjustment.create', scope: 'COMPANY' },
       { permissionKey: 'inventory.cost.read', scope: 'COMPANY' },
+      { permissionKey: 'inventory.cost.set', scope: 'COMPANY' },
       { permissionKey: 'inventory.read', scope: 'COMPANY' },
       { permissionKey: 'inventory.reconciliation.read', scope: 'COMPANY' },
       { permissionKey: 'inventory.reconciliation.run', scope: 'COMPANY' },
