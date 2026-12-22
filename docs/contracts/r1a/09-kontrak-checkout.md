@@ -26,10 +26,10 @@
 
 | Modul pemilik                | Tabel                                           | Fungsi publik dipakai checkout                                                        |
 | ---------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Customer (`customer/`)       | `customer_accounts`, `carts`, `cart_lines`      | `upsertGuestCustomer`, `loadCartForCheckout`, `convertCart`                           |
+| Customer (`customer/`)       | `customer_accounts`, `carts`, `cart_lines`      | `getOrCreateGuestCustomer`, `findActiveCart`, `convertCart`                           |
 | Fulfillment (`fulfillment/`) | `shipping_methods`                              | `getCheckoutShippingMethod`, `listCheckoutShippingMethods`                            |
 | Order (`order/`)             | `orders`, `order_lines`, `order_status_history` | pemilik alur checkout; nomor dari `document_sequences` (R0, ADR-035)                  |
-| Pembayaran (`payment/`)      | `payments`                                      | `createPendingManualTransfer`, `transferInstructions`                                 |
+| Pembayaran (`payment/`)      | `payments`                                      | `createPendingManualTransfer`, `getPaymentsForOrders`                                 |
 | Akuntansi                    | `cash_bank_accounts` (kolom baru §2.8)          | `listTransferAccounts`, `assertPolicyApproved` (S6a)                                  |
 | Pricing                      | —                                               | `resolvePricesInTx`                                                                   |
 | Registry                     | `config_parameters`, `idempotency_records`      | pembaca parameter (baru, §4.4), `claimIdempotencyKey`, `recordIdempotentResult`       |
@@ -64,7 +64,7 @@ Penjaga lain di migration 0016:
 
 ### 2.0 Hash identitas dan token
 
-- **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, ≥ 32 byte, beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.
+- **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, tepat 32 byte (base64), beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.
 - **Token order** = `base64url(HMAC-SHA256(ORDER_ACCESS_TOKEN_KEY, "{tenant_id}:{order_id}"))`. Token tidak disimpan; `orders.access_token_hash` = SHA-256 token untuk pencarian. Karena dapat diturunkan ulang, replay idempotency mengembalikan token yang sama tanpa menyimpannya di `idempotency_records`. Masa berlaku dan pencabutan: §3.3.
 - Kedua kunci masuk `.env.example` tanpa nilai.
 
@@ -203,8 +203,8 @@ Captcha (butir 6) diverifikasi lebih dulu, di luar transaksi. Butir lain berjala
 4. Cart `ACTIVE`, milik storefront, tidak kosong, belum kedaluwarsa; selain itu `VALIDATION_FAILED`.
 5. Qty per SKU ≤ `checkout.guest.max_qty_per_sku` (default 10; 0 = tanpa batas) → `QTY_LIMIT_EXCEEDED` dengan SKU dan batasnya.
 6. Captcha (§6; diverifikasi sebelum transaksi).
-7. `pg_advisory_xact_lock(hashtextextended('{storefront_id}:{dimensi}:{hash}', 0))` (bigint) per identitas dengan urutan tetap email → perangkat → IP, lalu hitung `orders` `PLACED` milik storefront dengan hash yang sama. Invarian: order `PLACED` ⇒ payment belum `PAID` (S5 memindahkan order ke `CONFIRMED` dalam transaksi yang sama dengan `PAID`), jadi modul order tidak membaca `payments` (ADR-001). Batas: email dan perangkat masing-masing ≥ `checkout.guest.max_unpaid_orders` (default 2), IP ≥ `checkout.guest.max_unpaid_orders_per_ip` (default 5; 0 = tanpa batas) → `UNPAID_ORDER_LIMIT_REACHED`. Ke caller publik `details` tidak menyebut dimensi (supaya keberadaan order untuk sebuah email tidak terungkap); dimensi dicatat di log server.
-8. Repricing (3.1.3.5): `resolvePricesInTx` channel storefront pada waktu checkout; SKU tidak dapat dijual → `VALIDATION_FAILED` (baris disebut); metode kirim `ACTIVE` milik storefront; ongkir; pajak lewat kalkulator inti untuk baris barang saja, `taxPointDate` = tanggal checkout `Asia/Jakarta` (estimasi; nol tanpa modul aktif). `TaxCalculationError` → `INTERNAL_ERROR`. Harga satuan line mana pun, ongkir, atau total berbeda dari `expected` → `PRICE_CHANGED` dengan rincian baru, tanpa perubahan apa pun.
+7. Repricing (3.1.3.5): `resolvePricesInTx` channel storefront pada waktu checkout; SKU tidak dapat dijual → `VALIDATION_FAILED` (baris disebut); metode kirim `ACTIVE` milik storefront; ongkir; pajak lewat kalkulator inti untuk baris barang saja, `taxPointDate` = tanggal checkout `Asia/Jakarta` (estimasi; nol tanpa modul aktif). `TaxCalculationError` → `INTERNAL_ERROR`. Harga satuan line mana pun, ongkir, atau total berbeda dari `expected` → `PRICE_CHANGED` dengan rincian baru, tanpa perubahan apa pun.
+8. Batas order belum lunas, **setelah** repricing (permintaan dengan `expected` salah berhenti di `PRICE_CHANGED` tanpa menyentuh batas; DEF-R1A-65): `pg_advisory_xact_lock(hashtextextended('{storefront_id}:{dimensi}:{hash}', 0))` (bigint) per identitas dengan urutan tetap email → perangkat → IP, lalu hitung `orders` `PLACED` milik storefront dengan hash yang sama. Invarian: order `PLACED` ⇒ payment belum `PAID` (S5 memindahkan order ke `CONFIRMED` dalam transaksi yang sama dengan `PAID`), jadi modul order tidak membaca `payments` (ADR-001). Batas: email dan perangkat masing-masing ≥ `checkout.guest.max_unpaid_orders` (default 2), IP ≥ `checkout.guest.max_unpaid_orders_per_ip` (default 5; 0 = tanpa batas) → `UNPAID_ORDER_LIMIT_REACHED`. Ke caller publik `details` tidak menyebut dimensi (supaya keberadaan order untuk sebuah email tidak terungkap); dimensi dicatat di log server. Kunci IP tidak diambil bila batas IP 0. Transaksi memakai `lock_timeout` 3 s; lock/statement timeout → `CONFLICT` (coba lagi). Banyak pembeli dapat berbagi satu IP (CGNAT), jadi batas IP sengaja longgar.
 9. Rekening transfer: tidak ada rekening `show_for_transfer` → `INTEGRATION_NOT_CONFIGURED` (§4.3).
 10. `customer_accounts`: ambil record email; buat `GUEST` bila belum ada (tidak memperbarui, §2.1).
 11. Alokasi gudang: gudang default sellable (DEF-R1A-51); tidak ada gudang sellable → `INTEGRATION_NOT_CONFIGURED` (toko belum siap). `reserve()` hanya line `track_inventory = true`, `sourceType = 'ORDER_LINE'`, `sourceId` = `order_lines.id` yang dibuat lebih dulu, `expiresAt = payment_deadline_at` → stok kurang = `INSUFFICIENT_STOCK` dengan SKU. Line `track_inventory = false` tidak direservasi dan `warehouse_id` NULL.
@@ -222,6 +222,24 @@ Jumlah = `total_amount` (mode `NONE`), batas waktu, nomor order sebagai berita t
 
 Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFRONT`; definisi sudah ada di `registry/parameters.ts`) dengan fallback ke default [parameters.md](../../requirements/parameters.md). S4a menambah fungsi baca di modul registry; API ubah parameter tetap di luar S4 (DEF-R1A-48). Nilai efektif `payment_deadline_hours` = min(nilai storefront, `payments.manual_transfer.deadline_hours`) sesuai batas di parameters.md (3.1.3.4).
 
+### 4.5 Catatan implementasi S4a
+
+- Telepon customer dan penerima diterima sebagai `+62…`, `62…`, atau `0…`, lalu disimpan E.164 `+62…`.
+- Field error memakai jalur titik (`customer.email`, `address.postalCode`, `expected.lines.0.unitPrice`).
+- SKU yang tidak lagi dapat dijual → `VALIDATION_FAILED` dengan `details.unsellableSkuIds`.
+- `PRICE_CHANGED`: `details` berisi `lines` (`skuId`, `unitPrice`, `qty`), `subtotal`, `shipping`, `tax`, `total`, `pricesIncludeTax`.
+- `INSUFFICIENT_STOCK`: `details` hanya `skuId` (tanpa id gudang).
+- Total ≤ 0 → `VALIDATION_FAILED` (CHECK `orders_customer_total_ck`).
+- Event `order.placed` memakai aktor `SYSTEM` (checkout customer tanpa user staf).
+- Pajak dibaca dengan resolver modul di transaksi checkout (`resolveActiveTaxModulesInTx`). Koneksi pool tanpa konteks tidak dipakai, karena akan membaca nol modul.
+- Snapshot order memuat juga `pricing.priceListIds` dan `tax.modules` (modul pajak yang menghasilkan pajak); id item price list per baris ada di `order_lines`.
+- Replay idempotency mengembalikan hasil asal dengan rekening transfer terkini (bukan salinan lama), dan dicek **sebelum** captcha: token captcha sekali pakai, jadi retry setelah timeout dengan token yang sama tetap mendapat hasil asal. Hash permintaan tidak memuat `captchaToken`, dan baris `expected` diurut per SKU.
+- Penyedia captcha error/timeout → `PROVIDER_UNAVAILABLE`.
+- Kedua kunci checkout wajib berbeda (server gagal start bila sama).
+- `order.view` menghitung masa tenggang 30 hari dari `occurred_at` transisi ke status akhir di `order_status_history`.
+- Cart dan `checkout.options` belum memuat pajak: R1a memakai `tax.prices_include_tax = true` (default), jadi total = subtotal + ongkir. Saat R1b membuka `false`, view cart wajib menampilkan pajak dan total.
+- `storefront.checkout.options` mengembalikan `guestCheckoutEnabled`, `captchaMode` (efektif), `transferReady`, `shippingMethods` (`fee`, `requiresAddress`), `maxQtyPerSku`, `paymentDeadlineHours`, dan `cart`.
+
 ## 5. Admin S4a (apps/web)
 
 - **Order**: daftar (nomor, tanggal, customer, total, status order/payment, batas waktu) dan detail (line dengan harga, sumber harga, estimasi cost hanya untuk `inventory.cost.read`, snapshot alamat dan metode kirim, riwayat status).
@@ -233,6 +251,7 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 - Port `CaptchaVerifier { verify(token, remoteIp): Promise<boolean> }` (penyedia seperti Turnstile/hCaptcha butuh IP mentah; IP tidak disimpan); implementasi penyedia belum ada (DEF-R1A-57).
 - Captcha wajib tetapi `captchaToken` kosong atau ditolak penyedia → `VALIDATION_FAILED` dengan field `captchaToken`. Penyedia tidak dapat dihubungi → `PROVIDER_UNAVAILABLE`; panggilan dilakukan **sebelum** transaksi dibuka (AGENTS §4), jadi butir 6 dijalankan di luar transaksi.
 - Mode efektif = `checkout.guest.captcha` bila penyedia terpasang; tanpa penyedia mode efektif `OFF` (dilaporkan di `checkout.options`), dan batas §4.2 butir 5 dan 7 tetap berlaku.
+- Sampai penyedia dipilih (DEF-R1A-57), verifier yang terpasang diperlakukan wajib untuk `ADAPTIVE` dan `ALWAYS`; tanpa verifier mode efektif `OFF`.
 - `ADAPTIVE` (setelah penyedia ada): wajib bila salah satu dimensi tinggal satu order dari batas, atau alamat klien sudah memakai ≥ 50% bucket checkout ADR-0046 di jendela berjalan.
 
 ## 7. Acceptance test
@@ -253,6 +272,9 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 | AT-CHK-13     | SKU `track_inventory = false` dapat di-checkout tanpa reservasi (`warehouse_id` NULL); tanpa gudang sellable → `INTEGRATION_NOT_CONFIGURED`                                                                                                                                                                                                                                                                | S4a   |
 | AT-CHK-14     | Batas laju: `cart.setLine` dan `order.checkout` melewati bucket ADR-0046 → `RATE_LIMITED`; pembersihan oportunistik menghapus cart kedaluwarsa dan cart `CONVERTED` > 30 hari (DEF-R1A-63)                                                                                                                                                                                                                 | S4a   |
 | AT-CHK-15     | `order.view`: field tersamar sesuai §3.3; token order setelah status akhir + 30 hari atau dicabut → `NOT_FOUND`                                                                                                                                                                                                                                                                                            | S4a   |
+| AT-CHK-16     | `storefront.checkout.options` (metode kirim, captcha efektif, `transferReady`); captcha wajib dengan verifier → `VALIDATION_FAILED`; penyedia error → `PROVIDER_UNAVAILABLE`; retry dengan token captcha bekas → hasil asal                                                                                                                                                                                | S4a   |
+| AT-CHK-17     | Pajak modul aktif: harga belum termasuk pajak → pajak ditambahkan; termasuk pajak → total tetap (tanpa pajak ganda); ongkir di luar DPP                                                                                                                                                                                                                                                                    | S4a   |
+| AT-CHK-18     | Probe batas: `expected` salah dengan email di batas → `PRICE_CHANGED`; urutan baris `expected` tidak mengubah hash idempotency                                                                                                                                                                                                                                                                             | S4a   |
 | AT-CHK-11     | Storefront: keranjang, checkout, halaman order (instruksi bayar), cookie `httpOnly`, `PRICE_CHANGED` ditampilkan sebelum order ditempatkan                                                                                                                                                                                                                                                                 | S4b   |
 
 ## 8. Keputusan kontrak

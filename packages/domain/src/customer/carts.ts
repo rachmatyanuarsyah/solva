@@ -149,3 +149,12 @@ export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
   );
   return rowCount ?? 0;
 }
+
+/** Tandai cart menjadi order (checkout, 09 §4.2 butir 13). Cart CONVERTED terkunci (0016). */
+export async function convertCart(tx: PoolClient, cartId: string): Promise<void> {
+  await tx.query(
+    `UPDATE carts SET status = 'CONVERTED', converted_at = now(), updated_at = now()
+      WHERE id = $1 AND status = 'ACTIVE'`,
+    [cartId],
+  );
+}

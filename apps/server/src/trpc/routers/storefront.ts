@@ -9,6 +9,9 @@ import {
   enforceRateLimit,
   getCart,
   getCategoryPage,
+  getCheckoutOptions,
+  placeGuestOrder,
+  viewGuestOrder,
   getHomePage,
   getLiveOffers,
   getProductPage,
@@ -17,6 +20,7 @@ import {
   searchStorefront,
   setCartLine,
   isCartTokenShape,
+  type CaptchaVerifier,
   type StorefrontCall,
   type StorefrontSite,
 } from '@solva/domain';
@@ -42,12 +46,20 @@ const sitemapInput = objectInput<{ page?: number }>();
 const liveOfferInput = objectInput<{ skuIds: string[] }>();
 const cartInput = objectInput<{ cartToken?: string }>();
 const setLineInput = objectInput<{ cartToken?: string; skuId: string; qty: number }>();
+// Bentuk lengkap divalidasi domain (kontrak R1a 09 §4.1).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const checkoutInput = objectInput<any>();
+const orderViewInput = objectInput<{ orderToken: string }>();
 
 /**
  * ADR-0046: `cart.setLine` dibatasi per alamat klien dan per cart token. Alamat klien dari
  * aturan ADR-0045 (`apps/storefront` termasuk proxy tepercaya dan menambahkan
  * `X-Forwarded-For`).
  */
+function captchaOf(ctx: Ctx): { captcha?: CaptchaVerifier } {
+  return ctx.deps.captcha === undefined ? {} : { captcha: ctx.deps.captcha };
+}
+
 function throttleCartWrite(ctx: Ctx, cartToken: unknown): void {
   const limiter = ctx.deps.authDeps.rateLimiter;
   enforceRateLimit(
@@ -83,7 +95,30 @@ export const storefrontRouter = router({
       .input(liveOfferInput)
       .query(({ ctx, input: i }) => getLiveOffers(call(ctx), i)),
   }),
-  /** Kontrak R1a `09` §3.1. Token dikirim `apps/storefront` dari cookie httpOnly. */
+  /** Kontrak R1a `09` §3.1, §4. Token dikirim `apps/storefront` dari cookie httpOnly. */
+  checkout: router({
+    options: storefrontProcedure
+      .input(cartInput)
+      .query(({ ctx, input: i }) => getCheckoutOptions({ ...call(ctx), ...captchaOf(ctx) }, i)),
+  }),
+  order: router({
+    checkout: storefrontProcedure.input(checkoutInput).mutation(({ ctx, input: i }) => {
+      const clientIp = clientAddress(ctx.req, ctx.deps.trustedProxies);
+      enforceRateLimit(
+        ctx.deps.authDeps.rateLimiter,
+        'storefront.checkout.ip',
+        clientIp,
+        ctx.correlationId,
+      );
+      return placeGuestOrder(
+        { ...call(ctx), ...captchaOf(ctx), secrets: ctx.deps.checkoutSecrets, clientIp },
+        i,
+      );
+    }),
+    view: storefrontProcedure
+      .input(orderViewInput)
+      .query(({ ctx, input: i }) => viewGuestOrder(call(ctx), i)),
+  }),
   cart: router({
     get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),
     setLine: storefrontProcedure.input(setLineInput).mutation(({ ctx, input: i }) => {

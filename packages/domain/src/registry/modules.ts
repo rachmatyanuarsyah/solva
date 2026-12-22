@@ -317,3 +317,37 @@ export async function resolveActiveTaxModules(
     client.release();
   }
 }
+
+/**
+ * Sama dengan `resolveActiveTaxModules`, tetapi di transaksi pemanggil (konteks tenant/company
+ * terpasang, RLS). Dipakai checkout storefront (kontrak R1a `09` §4.2 butir 8): koneksi pool
+ * terpisah tanpa konteks akan membaca nol modul dan diam-diam menghasilkan pajak nol.
+ */
+export async function resolveActiveTaxModulesInTx(
+  tx: PoolClient,
+  input: { companyId: string; taxPointDate: string },
+): Promise<readonly { moduleKey: string; vatRate: string; baseRatio: string }[]> {
+  const { rows } = await tx.query<{
+    module_key: string;
+    vat_rate: string | null;
+    vat_base_ratio: string | null;
+  }>(
+    `SELECT s.module_key,
+            (SELECT p.value #>> '{}' FROM config_parameters p
+              WHERE p.company_id = s.company_id AND p.parameter_key = 'tax.vat_rate'
+              ORDER BY p.version DESC LIMIT 1) AS vat_rate,
+            (SELECT p.value #>> '{}' FROM config_parameters p
+              WHERE p.company_id = s.company_id AND p.parameter_key = 'tax.vat_base_ratio'
+              ORDER BY p.version DESC LIMIT 1) AS vat_base_ratio
+       FROM module_settings s
+      WHERE s.company_id = $1
+        AND s.module_key IN ('tax.vat', 'tax.vat.efaktur')
+        AND s.state = 'ACTIVE'`,
+    [input.companyId],
+  );
+  return rows.map((row) => ({
+    moduleKey: row.module_key,
+    vatRate: row.vat_rate ?? '0.00000000',
+    baseRatio: row.vat_base_ratio ?? '1.00000000',
+  }));
+}

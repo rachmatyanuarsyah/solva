@@ -326,6 +326,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:checkout:cart
 
+      # R1a S4a: checkout guest, halaman order, opsi checkout (kontrak r1a 09 §4).
+      - name: Integrasi checkout guest (S4a) — WAJIB 14/14
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:checkout:order
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10

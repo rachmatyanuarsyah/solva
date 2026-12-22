@@ -12,6 +12,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Pool } from 'pg';
 import {
   createSqlContextRepository,
+  type CaptchaVerifier,
+  type CheckoutSecrets,
   resolveContext,
   resolveSession,
   type AuthDeps,
@@ -29,8 +31,12 @@ export interface ServerDeps {
   readonly authDeps: AuthDeps;
   /** `Secure` pada cookie; true di luar development. */
   readonly secureCookies: boolean;
-  /** Proxy yang boleh menyetel `X-Forwarded-For` (ADR-0045). */
+  /** Proxy yang boleh menyetel `X-Forwarded-For` (ADR-0045, ADR-0046). */
   readonly trustedProxies: TrustedProxies;
+  /** Kunci HMAC checkout (kontrak R1a 09 §2.0). */
+  readonly checkoutSecrets: CheckoutSecrets;
+  /** Penyedia captcha (DEF-R1A-57); tanpa ini mode efektif OFF. */
+  readonly captcha?: CaptchaVerifier;
 }
 
 export interface ServerContext {

@@ -525,6 +525,8 @@ export interface CheckoutParameters {
   /** 0 = tanpa batas. */
   readonly maxQtyPerSku: number;
   readonly captcha: CaptchaMode;
+  /** `tax.prices_include_tax` (company): harga list sudah termasuk pajak. */
+  readonly pricesIncludeTax: boolean;
 }
 
 const CHECKOUT_KEYS = [
@@ -535,6 +537,7 @@ const CHECKOUT_KEYS = [
   'checkout.guest.max_qty_per_sku',
   'checkout.guest.captcha',
   'payments.manual_transfer.deadline_hours',
+  'tax.prices_include_tax',
 ] as const;
 
 /**
@@ -577,5 +580,6 @@ export async function readCheckoutParameters(
     paymentDeadlineHours: deadline,
     maxQtyPerSku: value('checkout.guest.max_qty_per_sku') as number,
     captcha: value('checkout.guest.captcha') as CaptchaMode,
+    pricesIncludeTax: value('tax.prices_include_tax') as boolean,
   };
 }

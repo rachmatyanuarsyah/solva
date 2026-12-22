@@ -18,6 +18,7 @@ import { createHTTPHandler } from '@trpc/server/adapters/standalone';
 import {
   configurePolicyGate,
   createInMemoryRateLimiter,
+  readCheckoutSecrets,
   createSqlMembershipResolver,
   parseMfaSecretKey,
   readPolicyGateConfig,
@@ -82,6 +83,9 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     },
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
     trustedProxies,
+    checkoutSecrets: readCheckoutSecrets(env, (name) => {
+      process.stderr.write(`${name} kosong: kunci acak per proses dipakai (bukan production)\n`);
+    }),
   };
 }
 
