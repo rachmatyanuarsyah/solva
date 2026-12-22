@@ -30,6 +30,8 @@
  *   AT-CNT-06  Maker-checker approve mencakup penghitung; koreksi tanpa recount tidak
  *              menggeser system_qty_at_count; cancel APPROVED hanya pemegang approve; baris
  *              temuan di pool tanpa riwayat wajib fallbackUnitCost saat submit.
+ *   AT-CNT-07  Semua pemegang approve adalah pembuat → salah satu boleh menyetujui
+ *              (self_approved); ada pemegang lain di luar pembuat → FORBIDDEN (DEC-R1A-11).
  *
  *   DATABASE_URL=... APP_DATABASE_URL=... pnpm --filter @solva/domain test:inventory:docs
  */
@@ -971,5 +973,28 @@ describe('S3b stock opname', () => {
       idempotencyKey: key(),
     });
     assert.equal(can.status, 'CANCELLED');
+  });
+
+  it('AT-CNT-07: semua approver adalah pembuat → salah satu boleh menyetujui (DEC-R1A-11)', async () => {
+    // Pemegang approve hanya maker (pengaju) dan checker (penghitung).
+    const co = await setup();
+    let cur = await startCount(co);
+    cur = await record(co, co.checker, cur, [
+      { skuId: co.skus[0], locationId: co.w1Main, countedQty: '10' },
+    ]);
+    const sub = await step(submitStockCount, co, co.maker, cur);
+    const app = await step(approveStockCount, co, co.maker, sub);
+    assert.equal(app.status, 'APPROVED');
+    assert.equal(app.selfApproved, true);
+    // Pemegang ketiga yang bukan pembuat → pembuat tidak boleh menyetujui (AT-CNT-06 juga).
+    const co2 = await setup();
+    await member(co2, MANAGER);
+    let cur2 = await startCount(co2);
+    cur2 = await record(co2, co2.checker, cur2, [
+      { skuId: co2.skus[0], locationId: co2.w1Main, countedQty: '10' },
+    ]);
+    const sub2 = await step(submitStockCount, co2, co2.maker, cur2);
+    await rejectsCode(step(approveStockCount, co2, co2.maker, sub2), 'FORBIDDEN', 'pengaju');
+    await rejectsCode(step(approveStockCount, co2, co2.checker, sub2), 'FORBIDDEN', 'penghitung');
   });
 });

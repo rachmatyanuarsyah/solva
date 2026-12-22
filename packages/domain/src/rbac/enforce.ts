@@ -330,10 +330,12 @@ export async function countActivePermissionHolders(
 }
 
 /**
- * Jumlah user aktif SELAIN `actorId` yang memegang `permission` atas gudang tertentu
+ * Jumlah user aktif di luar `excludeUserIds` yang memegang `permission` atas gudang tertentu
  * (scope efektif mencakup gudang itu: assignment TENANT/COMPANY dengan grant ≥ COMPANY,
  * BRANCH cabang gudang, atau WAREHOUSE gudang itu). Dasar pengecualian satu approver
  * dokumen gudang (3.1.2.4, `SELF_APPROVED`): self hanya bila hasilnya 0 (review #121 P3).
+ * `excludeUserIds` = seluruh pembuat dokumen (adjustment: aktor; opname: pengaju dan semua
+ * penghitung, DEC-R1A-11).
  * Konteks company dikosongkan sementara seperti `countActivePermissionHolders`.
  */
 export async function countOtherWarehouseHolders(
@@ -341,7 +343,7 @@ export async function countOtherWarehouseHolders(
   input: {
     tenantId: string;
     companyId: string;
-    actorId: string;
+    excludeUserIds: readonly string[];
     permission: string;
     warehouseId: string;
   },
@@ -361,7 +363,7 @@ export async function countOtherWarehouseHolders(
          ON cm.tenant_id = ra.tenant_id AND cm.company_id = $2 AND cm.user_id = ra.user_id
         AND cm.status = 'ACTIVE'
        JOIN warehouses w ON w.tenant_id = ra.tenant_id AND w.company_id = $2 AND w.id = $5
-      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL AND ra.user_id <> $3
+      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL AND ra.user_id <> ALL ($3::uuid[])
         AND rp.permission_key = $4
         AND (
           ((ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))
@@ -371,7 +373,13 @@ export async function countOtherWarehouseHolders(
           OR (ra.scope_type = 'WAREHOUSE' AND ra.company_id = $2 AND ra.warehouse_id = w.id
              AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH', 'WAREHOUSE'))
         )`,
-    [input.tenantId, input.companyId, input.actorId, input.permission, input.warehouseId],
+    [
+      input.tenantId,
+      input.companyId,
+      [...input.excludeUserIds],
+      input.permission,
+      input.warehouseId,
+    ],
   );
   await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
   return rows[0]?.n ?? 0;
