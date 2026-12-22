@@ -129,7 +129,7 @@ jobs:
       - name: Gate akuntansi inti 0012 (S6a) — WAJIB 10/10
         run: node --test packages/db/tests/0012_accounting_core.test.mjs packages/db/tests/0012_backfill.test.mjs
 
-      - name: Gate dokumen inventory 0013 (S3b) — WAJIB 6/6
+      - name: Gate dokumen inventory 0013 (S3b) — WAJIB 8/8
         run: node --test packages/db/tests/0013_inventory_documents.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1

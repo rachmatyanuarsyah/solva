@@ -38,7 +38,8 @@ $$;
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'inventory_postings_period_fk'
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'inventory_postings_period_fk' AND conrelid = 'inventory_postings'::regclass
   ) AND EXISTS (SELECT 1 FROM inventory_postings) THEN
     RAISE EXCEPTION '0013: inventory_postings berisi baris; FK periode/jurnal tidak dapat ditambahkan (kontrak 04 §8)';
   END IF;
@@ -110,9 +111,14 @@ CREATE TABLE IF NOT EXISTS inventory_adjustments (
     (decision_reason IS NULL OR char_length(decision_reason) <= 500)
     AND (status NOT IN ('REJECTED', 'CANCELLED') OR coalesce(btrim(decision_reason), '') <> '')
     AND (status NOT IN ('POSTED', 'REJECTED') OR (decided_by IS NOT NULL AND decided_at IS NOT NULL))
-    AND (NOT self_approved OR status = 'POSTED')
+    AND (NOT self_approved OR status IN ('POSTED', 'REJECTED'))
+    AND (status IN ('DRAFT', 'CANCELLED') OR (submitted_by IS NOT NULL AND submitted_at IS NOT NULL))
   )
 );
+-- Satu dokumen per posting (kunci idempotency posting = id dokumen).
+CREATE UNIQUE INDEX IF NOT EXISTS inventory_adjustments_posting_uq
+  ON inventory_adjustments (tenant_id, company_id, inventory_posting_id)
+  WHERE inventory_posting_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS inventory_adjustments_list_idx
   ON inventory_adjustments (tenant_id, company_id, warehouse_id, status, id DESC);
 
@@ -194,8 +200,16 @@ CREATE TABLE IF NOT EXISTS stock_counts (
     AND (cancel_reason IS NULL OR char_length(cancel_reason) <= 500)
     AND (status <> 'CANCELLED' OR coalesce(btrim(cancel_reason), '') <> '')
     AND (NOT self_approved OR status IN ('APPROVED', 'POSTED'))
+    AND (status IN ('DRAFT', 'CANCELLED') OR (counting_started_by IS NOT NULL AND counting_started_at IS NOT NULL))
+    AND (status NOT IN ('SUBMITTED', 'APPROVED', 'POSTED') OR (submitted_by IS NOT NULL AND submitted_at IS NOT NULL))
+    AND (status NOT IN ('APPROVED', 'POSTED') OR (approved_by IS NOT NULL AND approved_at IS NOT NULL))
+    AND (status <> 'POSTED' OR (posted_by IS NOT NULL AND posted_at IS NOT NULL))
+    AND (status <> 'CANCELLED' OR (cancelled_by IS NOT NULL AND cancelled_at IS NOT NULL))
   )
 );
+CREATE UNIQUE INDEX IF NOT EXISTS stock_counts_posting_uq
+  ON stock_counts (tenant_id, company_id, inventory_posting_id)
+  WHERE inventory_posting_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS stock_counts_list_idx
   ON stock_counts (tenant_id, company_id, warehouse_id, status, id DESC);
 
@@ -242,19 +256,22 @@ CREATE TABLE IF NOT EXISTS stock_count_lines (
 -- ---------------------------------------------------------------------------
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_postings_period_fk') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_postings_period_fk'
+                   AND conrelid = 'inventory_postings'::regclass) THEN
     ALTER TABLE inventory_postings
       ADD CONSTRAINT inventory_postings_period_fk
       FOREIGN KEY (tenant_id, company_id, effective_period_id)
       REFERENCES accounting_periods (tenant_id, company_id, id);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_posting_gl_links_journal_fk') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_posting_gl_links_journal_fk'
+                   AND conrelid = 'inventory_posting_gl_links'::regclass) THEN
     ALTER TABLE inventory_posting_gl_links
       ADD CONSTRAINT inventory_posting_gl_links_journal_fk
       FOREIGN KEY (tenant_id, company_id, journal_entry_id)
       REFERENCES journal_entries (tenant_id, company_id, id);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_posting_gl_links_purpose_ck') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_posting_gl_links_purpose_ck'
+                   AND conrelid = 'inventory_posting_gl_links'::regclass) THEN
     ALTER TABLE inventory_posting_gl_links
       ADD CONSTRAINT inventory_posting_gl_links_purpose_ck
       CHECK (posting_purpose IN ('P-12', 'P-13'));

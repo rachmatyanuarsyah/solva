@@ -13,7 +13,12 @@
  *              generated = counted − system_qty_at_count, pasangan kolom hitung.
  *   AT-DOC-05  FK periode/jurnal ledger inventory dan CHECK posting_purpose.
  *   AT-DOC-06  RLS: company lain tidak terlihat dari app_rw; app_rw tidak dapat
- *              menghapus header dokumen.
+ *              menghapus header dokumen maupun baris opname, boleh menghapus baris
+ *              adjustment DRAFT; insert lintas company ditolak.
+ *   AT-DOC-07  DRAFT → POSTED dengan posting nyata (submit tanpa approval); satu
+ *              dokumen per posting; PENDING_APPROVAL → CANCELLED ditolak; reject oleh
+ *              satu pemegang boleh self_approved; opname di IN_TRANSIT ditolak;
+ *              stock_counts_posting_ck; run ulang 0013 setelah ledger berisi tetap lolos.
  *
  * Database sekali pakai; data sintetis.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
@@ -382,7 +387,8 @@ test('AT-DOC-03: adjustment — gudang, transisi, header beku, baris DRAFT saja'
       db,
       () =>
         db.query(
-          `UPDATE inventory_adjustments SET status = 'POSTED', decided_by = $2, decided_at = now() WHERE id = $1`,
+          `UPDATE inventory_adjustments SET status = 'POSTED', decided_by = $2, decided_at = now(),
+             submitted_by = $2, submitted_at = now() WHERE id = $1`,
           [adj, ACTOR],
         ),
       '23514',
@@ -623,6 +629,159 @@ test('AT-DOC-06: RLS dokumen dan larangan DELETE header dari app_rw', async () =
       null,
       'app_rw tanpa DELETE header',
     );
+  } finally {
+    await db.query('ROLLBACK');
+  }
+});
+
+async function insertPosting(c, f) {
+  const posting = randomUUID();
+  await c.query(
+    `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
+       idempotency_key, request_hash, occurred_at, document_date, effective_period_id, created_by, correlation_id)
+     VALUES ($1::uuid, $2, $3, 'ADJUSTMENT', 'INVENTORY_ADJUSTMENT', $1::uuid, $1::text, repeat('a', 64),
+             now(), current_date, $4, $5, $1::uuid)`,
+    [posting, f.tenant, f.co, f.period, ACTOR],
+  );
+  await c.query(
+    `INSERT INTO inventory_posting_gl_links (id, tenant_id, company_id, inventory_posting_id,
+       posting_purpose, skip_reason, created_by)
+     VALUES (gen_random_uuid(), $1, $2, $3, 'P-12', 'NO_GL_IMPACT', $4)`,
+    [f.tenant, f.co, posting, ACTOR],
+  );
+  return posting;
+}
+
+test('AT-DOC-07: DRAFT → POSTED, satu dokumen per posting, transisi terlarang, opname IN_TRANSIT', async () => {
+  await db.query('BEGIN');
+  try {
+    const posting = await insertPosting(db, A);
+    const adj = await newAdjustment(db, A);
+    await addAdjLine(db, A, adj);
+    const post = (id) =>
+      db.query(
+        `UPDATE inventory_adjustments SET status = 'POSTED', inventory_posting_id = $2, submitted_by = $3,
+           submitted_at = now(), decided_by = $3, decided_at = now() WHERE id = $1`,
+        [id, posting, ACTOR],
+      );
+    await post(adj);
+    const other = await newAdjustment(db, A);
+    await addAdjLine(db, A, other);
+    await rejects(db, () => post(other), '23505', null, 'posting sama untuk dokumen kedua');
+
+    const pending = await newAdjustment(db, A);
+    await addAdjLine(db, A, pending);
+    await db.query(
+      `UPDATE inventory_adjustments SET status = 'PENDING_APPROVAL', submitted_by = $2, submitted_at = now()
+        WHERE id = $1`,
+      [pending, ACTOR],
+    );
+    await rejects(
+      db,
+      () =>
+        db.query(
+          `UPDATE inventory_adjustments SET status = 'CANCELLED', decision_reason = 'x' WHERE id = $1`,
+          [pending],
+        ),
+      '23514',
+      'inventory_adjustments_status_ck',
+      'PENDING_APPROVAL → CANCELLED',
+    );
+    await db.query(
+      `UPDATE inventory_adjustments SET status = 'REJECTED', decided_by = $2, decided_at = now(),
+         decision_reason = 'salah', self_approved = true WHERE id = $1`,
+      [pending, ACTOR],
+    );
+
+    await rejects(
+      db,
+      () =>
+        db.query(
+          `INSERT INTO stock_counts (id, tenant_id, company_id, count_number, warehouse_id, document_date, created_by)
+           VALUES (gen_random_uuid(), $1, $2, 'CNT-T-TRANSIT', $3, current_date, $4)`,
+          [A.tenant, A.co, A.transit, ACTOR],
+        ),
+      '23514',
+      'inventory_adjustment_warehouse',
+      'opname di IN_TRANSIT',
+    );
+    const cnt = randomUUID();
+    await db.query(
+      `INSERT INTO stock_counts (id, tenant_id, company_id, count_number, warehouse_id, document_date, created_by)
+       VALUES ($1, $2, $3, 'CNT-T-POST', $4, current_date, $5)`,
+      [cnt, A.tenant, A.co, A.wh, ACTOR],
+    );
+    await rejects(
+      db,
+      () =>
+        db.query(`UPDATE stock_counts SET inventory_posting_id = $2 WHERE id = $1`, [cnt, posting]),
+      '23514',
+      'stock_counts_posting_ck',
+      'posting pada opname belum POSTED',
+    );
+  } finally {
+    await db.query('ROLLBACK');
+  }
+
+  // Ledger berisi + FK sudah terpasang: run ulang 0013 tetap lolos (idempoten).
+  await db.query('BEGIN');
+  await insertPosting(db, A);
+  await db.query('COMMIT');
+  await db.query(migrationSql(FILE));
+});
+
+test('AT-DOC-06b: app_rw — DELETE baris adjustment DRAFT boleh, baris opname tidak; insert lintas company ditolak', async () => {
+  const adj = await newAdjustment(db, A);
+  await addAdjLine(db, A, adj);
+  const cnt = randomUUID();
+  await db.query(
+    `INSERT INTO stock_counts (id, tenant_id, company_id, count_number, warehouse_id, document_date,
+       status, counting_started_by, counting_started_at, created_by)
+     VALUES ($1, $2, $3, 'CNT-T-RW', $4, current_date, 'DRAFT', NULL, NULL, $5)`,
+    [cnt, A.tenant, A.co, A.wh, ACTOR],
+  );
+  await db.query(
+    `UPDATE stock_counts SET status = 'COUNTING', counting_started_by = $2, counting_started_at = now()
+      WHERE id = $1`,
+    [cnt, ACTOR],
+  );
+  await db.query(
+    `INSERT INTO stock_count_lines (id, tenant_id, company_id, stock_count_id, warehouse_id, sku_id,
+       location_id, snapshot_qty, created_by)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, 1, $7)`,
+    [A.tenant, A.co, cnt, A.wh, A.sku, A.loc, ACTOR],
+  );
+  await db.query('BEGIN');
+  try {
+    await db.query('SET LOCAL ROLE app_rw');
+    await db.query(
+      `SELECT set_config('app.tenant_id', $1, true), set_config('app.company_id', $2, true)`,
+      [A.tenant, A.co],
+    );
+    const del = await db.query(`DELETE FROM inventory_adjustment_lines WHERE adjustment_id = $1`, [
+      adj,
+    ]);
+    assert.equal(del.rowCount, 1, 'baris draf dapat dihapus');
+    await rejects(
+      db,
+      () => db.query(`DELETE FROM stock_count_lines WHERE stock_count_id = $1`, [cnt]),
+      '42501',
+      null,
+      'tanpa DELETE baris opname',
+    );
+    // Insert berlabel company lain: trigger gudang (BEFORE) membaca gudang di bawah RLS
+    // dan menolak lebih dulu; bila lolos, WITH CHECK RLS menolak.
+    await db.query('SAVEPOINT sp');
+    await assert.rejects(
+      db.query(
+        `INSERT INTO inventory_adjustments (id, tenant_id, company_id, adjustment_number, warehouse_id,
+           reason, document_date, created_by)
+         VALUES (gen_random_uuid(), $1, $2, 'ADJ-X', $3, 'DAMAGE', current_date, $4)`,
+        [B.tenant, B.co, B.wh, ACTOR],
+      ),
+      (err) => ['23514', '42501'].includes(err.code),
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp');
   } finally {
     await db.query('ROLLBACK');
   }
