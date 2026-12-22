@@ -296,6 +296,18 @@ export async function recordPublishResult(
 
 export type EventTransport = (envelope: EventEnvelope) => Promise<void>;
 
+/**
+ * Event yang tidak akan pernah berhasil diproses (mis. pasangan tenant/company tidak
+ * cocok). Relay langsung menjadikannya DEAD_LETTER tanpa retry (kontrak R1a `08`
+ * §5.1, AT-SF-10).
+ */
+export class PoisonEventError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PoisonEventError';
+  }
+}
+
 export interface RelayReport {
   readonly published: number;
   readonly retried: number;
@@ -317,10 +329,18 @@ export async function runRelayOnce(
   limit = 50,
   tenantId: string | null = null,
 ): Promise<RelayReport> {
+  // Dengan tenantId, transaksi memasang `app.tenant_id` supaya `app_rw` melihat outbox
+  // tenant itu di bawah RLS FORCE (kontrak R1a `08` §5.1, DEC-R1A-17).
+  const scope = async (client: PoolClient): Promise<void> => {
+    if (tenantId !== null) {
+      await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
+    }
+  };
   const claimClient = await pool.connect();
   let claimed: readonly OutboxRow[];
   try {
     await claimClient.query('BEGIN');
+    await scope(claimClient);
     claimed = await claimPendingEvents(claimClient, limit, tenantId);
     await claimClient.query('COMMIT');
   } catch (error) {
@@ -336,16 +356,22 @@ export async function runRelayOnce(
 
   for (const row of claimed) {
     let error: string | null = null;
+    let poison = false;
     try {
       await transport(row.envelope);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
+      poison = caught instanceof PoisonEventError;
     }
 
     const resultClient = await pool.connect();
     try {
       await resultClient.query('BEGIN');
-      const outcome = await recordPublishResult(resultClient, row.id, row.attemptCount + 1, error);
+      await scope(resultClient);
+      const attempt = poison
+        ? Math.max(MAX_PUBLISH_ATTEMPTS, row.attemptCount + 1)
+        : row.attemptCount + 1;
+      const outcome = await recordPublishResult(resultClient, row.id, attempt, error);
       await resultClient.query('COMMIT');
       if (outcome.kind === 'PUBLISHED') published += 1;
       else if (outcome.kind === 'RETRY') retried += 1;
@@ -483,4 +509,36 @@ export async function pruneInbox(
 /** Sidik jari kanonis envelope — dipakai consumer untuk dedup bila perlu. */
 export function envelopeFingerprint(envelope: EventEnvelope): string {
   return canonicalize(envelope);
+}
+
+export interface TenantRelayReport extends RelayReport {
+  readonly tenants: number;
+}
+
+/**
+ * Satu putaran relay lintas tenant (kontrak R1a `08` §5.1, DEC-R1A-17).
+ *
+ * `outbox_pending_tenants` (SECURITY DEFINER, hanya ID tenant) memberi tenant yang punya
+ * event jatuh tempo, urut event tertua; isi event dibaca per tenant sebagai `app_rw`
+ * dengan `app.tenant_id` terpasang. Koneksi tidak pernah BYPASSRLS.
+ */
+export async function runRelayForPendingTenants(
+  pool: Pool,
+  transport: EventTransport,
+  options: { readonly tenantLimit?: number; readonly batchPerTenant?: number } = {},
+): Promise<TenantRelayReport> {
+  const { rows } = await pool.query<{ t: string }>(
+    `SELECT t FROM outbox_pending_tenants($1) AS t`,
+    [options.tenantLimit ?? 100],
+  );
+  let published = 0;
+  let retried = 0;
+  let deadLettered = 0;
+  for (const { t } of rows) {
+    const r = await runRelayOnce(pool, transport, options.batchPerTenant ?? 50, t);
+    published += r.published;
+    retried += r.retried;
+    deadLettered += r.deadLettered;
+  }
+  return { tenants: rows.length, published, retried, deadLettered };
 }

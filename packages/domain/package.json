@@ -40,7 +40,8 @@
     "test:accounting": "node --import tsx --test tests/integration/accounting-core.test.mjs tests/integration/accounting-admin.test.mjs",
     "test:accounting:manual": "node --test tests/integration/accounting-manual.test.mjs",
     "test:accounting:reports": "node --test tests/integration/accounting-reports.test.mjs",
-    "test:storefront": "node --test tests/integration/storefront-public.test.mjs"
+    "test:storefront": "node --test tests/integration/storefront-public.test.mjs",
+    "test:storefront:cache": "node --test tests/integration/storefront-cache.test.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
