@@ -988,7 +988,7 @@ describe('S3b stock opname', () => {
     assert.equal(app.selfApproved, true);
     // Pemegang ketiga yang bukan pembuat → pembuat tidak boleh menyetujui (AT-CNT-06 juga).
     const co2 = await setup();
-    await member(co2, MANAGER);
+    const third = await member(co2, MANAGER);
     let cur2 = await startCount(co2);
     cur2 = await record(co2, co2.checker, cur2, [
       { skuId: co2.skus[0], locationId: co2.w1Main, countedQty: '10' },
@@ -996,5 +996,16 @@ describe('S3b stock opname', () => {
     const sub2 = await step(submitStockCount, co2, co2.maker, cur2);
     await rejectsCode(step(approveStockCount, co2, co2.maker, sub2), 'FORBIDDEN', 'pengaju');
     await rejectsCode(step(approveStockCount, co2, co2.checker, sub2), 'FORBIDDEN', 'penghitung');
+    const ok = await step(approveStockCount, co2, third, sub2);
+    assert.equal(ok.selfApproved, false);
+    // Penghitung juga boleh menjadi penyetuju bila semua approver adalah pembuat.
+    const co3 = await setup();
+    let cur3 = await startCount(co3);
+    cur3 = await record(co3, co3.checker, cur3, [
+      { skuId: co3.skus[0], locationId: co3.w1Main, countedQty: '10' },
+    ]);
+    const sub3 = await step(submitStockCount, co3, co3.maker, cur3);
+    const app3 = await step(approveStockCount, co3, co3.checker, sub3);
+    assert.equal(app3.selfApproved, true);
   });
 });
