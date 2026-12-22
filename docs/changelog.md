@@ -160,5 +160,6 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 |---|---|
 | Koreksi hasil hitung opname tanpa `recount` hanya oleh penghitung baris itu; barang temuan opname parsial wajib dalam scope; mengosongkan `fallbackUnitCost` butuh `inventory.cost.set` | kontrak R1a `04` §4.6, `05` §2.3 |
 | Pengecualian satu approver (`self_approved`) untuk dokumen gudang dihitung dari pemegang lain yang mencakup gudang dokumen (scope TENANT/COMPANY/BRANCH/WAREHOUSE), bukan hanya pemegang company-wide | kontrak R1a `04` §4.5–§4.6 |
+| DEF-R1A-44 (terbuka): bila semua pemegang lain `inventory.stockCount.approve` juga pembuat dokumen (pengaju/penghitung), tidak ada yang dapat menyetujui. Usulan: hitung pemegang lain di luar seluruh pembuat; nol → `self_approved`. Menunggu keputusan pemilik | kontrak R1a `04` §4.6 |
 | Parameter `inventory.adjustment_requires_approval` memakai nilai default (`true`) di R1a karena belum ada penyimpanan nilai parameter company | parameters.md (tanpa perubahan) |
 
