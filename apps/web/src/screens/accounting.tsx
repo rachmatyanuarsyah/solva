@@ -702,7 +702,7 @@ function CashBankCard({
                       <td className="nowrap">
                         {pendingFor(c) ? (
                           <span className="small muted">Usulan menunggu</span>
-                        ) : (
+                        ) : c.status !== 'ACTIVE' ? null : (
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -783,9 +783,21 @@ function CashBankEdit({
   const [bankName, setBankName] = useState(item.bankName ?? '');
   const [accountNumber, setAccountNumber] = useState(item.accountNumber ?? '');
   const [status, setStatus] = useState(item.status);
-  const touch = (): void => update.resetKey();
+  const [confirming, setConfirming] = useState(false);
+  const deactivating = item.status === 'ACTIVE' && status === 'INACTIVE';
+  const touch = (): void => {
+    update.resetKey();
+    setConfirming(false);
+  };
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (deactivating && !confirming) {
+      setConfirming(true);
+      return;
+    }
+    await save();
+  };
+  const save = async (): Promise<void> => {
     const done = await update.run({
       cashBankAccountId: item.id,
       name: name.trim(),
@@ -860,6 +872,22 @@ function CashBankEdit({
         error={update.error}
         fields={['name', 'bankName', 'accountNumber', 'status', 'expectedUpdatedAt']}
       />
+      {confirming && (
+        <ConfirmBar
+          title={`Nonaktifkan ${item.code}?`}
+          impact={[
+            'Kas/bank nonaktif tidak dapat dipilih untuk pembayaran dan posting baru; jurnal lama tidak berubah.',
+            'Bila ini satu-satunya kas/bank aktif yang terpetakan, pengesahan kebijakan bisa tertahan (mapping BANK belum lengkap).',
+          ]}
+          confirmLabel="Nonaktifkan"
+          pendingLabel="Menyimpan…"
+          pending={update.pending}
+          error={update.error}
+          tone="danger"
+          onConfirm={() => void save()}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
       <div className="row">
         <SubmitButton
           pending={update.pending}
@@ -1745,26 +1773,27 @@ function ApproveForm({
       <fieldset className="stack-sm">
         <legend className="small">Checklist C.1 — semua wajib dicentang</legend>
         {SIGNOFF_CHECKLIST.map((item, i) => (
-          <label key={item.text} className="check-row small">
-            <input
-              type="checkbox"
-              checked={checked[i] ?? false}
-              onChange={(e) => {
-                setChecked(checked.map((c, j) => (j === i ? e.target.checked : c)));
-                touch();
-              }}
-            />
-            <span>
-              {item.text}
-              {item.details !== undefined && (
-                <ul className="checklist-details">
-                  {item.details.map((d) => (
-                    <li key={d}>{d}</li>
-                  ))}
-                </ul>
-              )}
-            </span>
-          </label>
+          <div key={item.text} className="stack-sm">
+            <label className="check-row small">
+              <input
+                type="checkbox"
+                checked={checked[i] ?? false}
+                aria-describedby={item.details !== undefined ? `signoff-details-${i}` : undefined}
+                onChange={(e) => {
+                  setChecked(checked.map((c, j) => (j === i ? e.target.checked : c)));
+                  touch();
+                }}
+              />
+              <span>{item.text}</span>
+            </label>
+            {item.details !== undefined && (
+              <ul className="checklist-details small" id={`signoff-details-${i}`}>
+                {item.details.map((d) => (
+                  <li key={d}>{d}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         ))}
       </fieldset>
       {done && <p className="small muted">Pengesahan jenis ini untuk versi ini sudah tercatat.</p>}
