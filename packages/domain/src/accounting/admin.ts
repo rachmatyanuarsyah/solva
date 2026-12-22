@@ -1563,7 +1563,8 @@ const SUMMARY_SELECT = `
   SELECT e.id, e.journal_number, e.entry_type, e.status, to_char(e.document_date, 'YYYY-MM-DD') AS document_date,
          e.posted_at, e.description, e.source_type, e.source_id, e.posting_purpose, e.reversal_of_entry_id,
          (SELECT r.id FROM journal_entries r
-           WHERE r.tenant_id = e.tenant_id AND r.company_id = e.company_id AND r.reversal_of_entry_id = e.id)
+           WHERE r.tenant_id = e.tenant_id AND r.company_id = e.company_id AND r.reversal_of_entry_id = e.id
+             AND r.status NOT IN ('REJECTED', 'CANCELLED'))
            AS reversed_by_entry_id,
          (SELECT coalesce(sum(l.debit), 0)::text FROM journal_lines l
            WHERE l.tenant_id = e.tenant_id AND l.company_id = e.company_id AND l.journal_entry_id = e.id)

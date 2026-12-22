@@ -19,6 +19,18 @@ const BY_CONSTRAINT: Readonly<Record<string, { code: ErrorCode; message: string 
   },
   journal_append_only: { code: 'INTERNAL_ERROR', message: 'Jurnal bersifat append-only' },
   journal_period_open: { code: 'PERIOD_CLOSED', message: 'Periode akuntansi tidak terbuka' },
+  journal_manual_transition: {
+    code: 'INVALID_STATE_TRANSITION',
+    message: 'Perubahan status jurnal tidak diizinkan',
+  },
+  journal_entries_manual_decision_ck: {
+    code: 'INTERNAL_ERROR',
+    message: 'Data keputusan jurnal tidak lengkap',
+  },
+  journal_entries_decision_reason_ck: {
+    code: 'VALIDATION_FAILED',
+    message: 'Alasan wajib 1–500 karakter',
+  },
   account_mapping_control_exclusive: {
     code: 'INVALID_STATE_TRANSITION',
     message: 'Akun kontrol tidak dapat dipakai purpose lain',

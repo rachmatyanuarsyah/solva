@@ -937,7 +937,8 @@ test('AT-ACC-07b: append-only tidak dapat diakali; SYSTEM lengkap; MANUAL maker-
       ['1-1100', '0', '10'],
     ]);
     await q(
-      `UPDATE journal_entries SET status = 'PENDING_APPROVAL', submitted_by = $2 WHERE id = $1`,
+      `UPDATE journal_entries SET status = 'PENDING_APPROVAL', submitted_by = $2, submitted_at = now()
+        WHERE id = $1`,
       [m, ACTOR],
     );
     await rejectsSp(
@@ -949,7 +950,8 @@ test('AT-ACC-07b: append-only tidak dapat diakali; SYSTEM lengkap; MANUAL maker-
     await rejectsSp(
       () =>
         q(
-          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, journal_number = 'JU-2026-900003',
+          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, decided_by = $2,
+              decided_at = now(), journal_number = 'JU-2026-900003',
               effective_period_id = $3, posted_at = now() WHERE id = $1`,
           [m, ACTOR, period],
         ),
@@ -965,7 +967,8 @@ test('AT-ACC-07b: append-only tidak dapat diakali; SYSTEM lengkap; MANUAL maker-
     await rejectsSp(
       () =>
         q(
-          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, journal_number = 'JU-2026-900003',
+          `UPDATE journal_entries SET status = 'POSTED', approved_by = $2, decided_by = $2,
+              decided_at = now(), journal_number = 'JU-2026-900003',
               effective_period_id = $3, posted_at = now() WHERE id = $1`,
           [m, ACTOR_2, period],
         ),
