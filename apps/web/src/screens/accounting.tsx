@@ -686,6 +686,13 @@ function CashBankCard({
                     <td className="small">
                       {c.bankName ?? ''}{' '}
                       {c.accountNumber ? <span className="mono">{c.accountNumber}</span> : ''}
+                      {c.accountHolder ? ` a.n. ${c.accountHolder}` : ''}
+                      {c.showForTransfer && (
+                        <>
+                          {' '}
+                          <Badge tone="info">instruksi transfer</Badge>
+                        </>
+                      )}
                     </td>
                     <td>
                       {c.accountCode !== null ? (
@@ -785,6 +792,8 @@ function CashBankEdit({
   const [name, setName] = useState(item.name);
   const [bankName, setBankName] = useState(item.bankName ?? '');
   const [accountNumber, setAccountNumber] = useState(item.accountNumber ?? '');
+  const [accountHolder, setAccountHolder] = useState(item.accountHolder ?? '');
+  const [showForTransfer, setShowForTransfer] = useState(item.showForTransfer);
   const [status, setStatus] = useState(item.status);
   const [confirming, setConfirming] = useState(false);
   const deactivating = item.status === 'ACTIVE' && status === 'INACTIVE';
@@ -805,7 +814,13 @@ function CashBankEdit({
       cashBankAccountId: item.id,
       name: name.trim(),
       ...(item.kind === 'BANK'
-        ? { bankName: bankName.trim() || null, accountNumber: accountNumber.trim() || null }
+        ? {
+            bankName: bankName.trim() || null,
+            accountNumber: accountNumber.trim() || null,
+            accountHolder: accountHolder.trim() || null,
+            // Nonaktif selalu mengosongkan tanda transfer (server, kontrak 09 §2.8).
+            showForTransfer: status === 'INACTIVE' ? false : showForTransfer,
+          }
         : {}),
       status,
       expectedUpdatedAt: item.updatedAt,
@@ -865,6 +880,48 @@ function CashBankEdit({
                 }}
               />
             </Field>
+            <Field
+              id="cbe-holder"
+              name="accountHolder"
+              label="Atas nama (pemilik rekening)"
+              error={update.error}
+            >
+              <input
+                id="cbe-holder"
+                className="input"
+                value={accountHolder}
+                onChange={(e) => {
+                  setAccountHolder(e.target.value);
+                  touch();
+                }}
+              />
+            </Field>
+            <Field
+              id="cbe-transfer"
+              name="showForTransfer"
+              label="Instruksi transfer toko"
+              error={update.error}
+            >
+              <label className="row small">
+                <input
+                  id="cbe-transfer"
+                  type="checkbox"
+                  checked={showForTransfer && status === 'ACTIVE'}
+                  // Sama dengan aturan server (CHECK 0016): BANK aktif dengan bank, nomor, pemilik.
+                  disabled={
+                    status === 'INACTIVE' ||
+                    bankName.trim() === '' ||
+                    accountNumber.trim() === '' ||
+                    accountHolder.trim() === ''
+                  }
+                  onChange={(e) => {
+                    setShowForTransfer(e.target.checked);
+                    touch();
+                  }}
+                />
+                Tampilkan rekening ini ke pembeli sebagai tujuan transfer
+              </label>
+            </Field>
           </>
         )}
       </div>
@@ -873,7 +930,15 @@ function CashBankEdit({
       </p>
       <FormError
         error={update.error}
-        fields={['name', 'bankName', 'accountNumber', 'status', 'expectedUpdatedAt']}
+        fields={[
+          'name',
+          'bankName',
+          'accountNumber',
+          'accountHolder',
+          'showForTransfer',
+          'status',
+          'expectedUpdatedAt',
+        ]}
       />
       {confirming && (
         <ConfirmBar

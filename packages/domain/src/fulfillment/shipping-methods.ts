@@ -16,7 +16,7 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
-import { listCompanyStorefrontIds } from '../storefront/sites.js';
+import { listCompanyStorefrontIds, listCompanyStorefronts } from '../storefront/sites.js';
 
 export type ShippingMethodType = 'PICKUP' | 'FLAT_RATE';
 
@@ -364,4 +364,19 @@ export function updateShippingMethod(
       return { result: await load(tx, scope, id) };
     },
   );
+}
+
+export interface StorefrontOption {
+  readonly id: string;
+  readonly name: string;
+  readonly status: string;
+}
+
+/**
+ * Storefront company konteks untuk pemilih di layar metode kirim (`shipping.storefrontList`,
+ * kontrak R1a `09` §3.2). Lewat fungsi modul storefront (ADR-001); permission
+ * `storefront.read`.
+ */
+export function listShippingStorefronts(call: DomainCall): Promise<StorefrontOption[]> {
+  return runQuery(call, READ, (tx) => listCompanyStorefronts(tx));
 }

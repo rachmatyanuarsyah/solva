@@ -4,7 +4,12 @@
  * Router tipis: permission (`storefront.read` / `storefront.manage`), validasi, dan RLS ada
  * di handler domain (`@solva/domain`, `fulfillment/shipping-methods.ts`).
  */
-import { createShippingMethod, listShippingMethods, updateShippingMethod } from '@solva/domain';
+import {
+  createShippingMethod,
+  listShippingMethods,
+  listShippingStorefronts,
+  updateShippingMethod,
+} from '@solva/domain';
 import type { DomainCall, RequestContext } from '@solva/domain';
 import { companyProcedure, objectInput, router } from '../trpc.js';
 import type { ServerContext } from '../context.js';
@@ -19,6 +24,7 @@ function call(ctx: Ctx): DomainCall {
 const input = objectInput<any>();
 
 export const shippingRouter = router({
+  storefrontList: companyProcedure.query(({ ctx }) => listShippingStorefronts(call(ctx))),
   method: router({
     list: companyProcedure
       .input(input)

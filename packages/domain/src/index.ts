@@ -32,6 +32,7 @@ export * from './storefront/captcha.js';
 export * from './order/secrets.js';
 export * from './order/checkout.js';
 export * from './order/view.js';
+export * from './order/admin.js';
 export * from './inventory/estimates.js';
 export * from './pricing/pricing.js';
 export * from './auth/totp-store.js';
