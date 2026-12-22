@@ -27,7 +27,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0014, role app_rw.
  */
-/* global process */
+/* global process, Buffer */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomUUID, createHash } from 'node:crypto';
@@ -378,6 +378,31 @@ describe('S6b laporan dan ekspor', () => {
       'NOT_FOUND',
       'akun tidak ada',
     );
+    await rejectsCode(
+      generalLedger(call(co), { accountId: await acc(co, '1-0000'), from: '2026-01-01', to: t }),
+      'VALIDATION_FAILED',
+      'akun header',
+    );
+    const other = await companyFixture();
+    await rejectsCode(
+      generalLedger(call(other), { accountId: bankAcc, from: '2026-01-01', to: t }),
+      'NOT_FOUND',
+      'akun company lain',
+    );
+    await rejectsCode(
+      cashBook(call(co), { cashBankAccountId: randomUUID(), from: '2026-01-01', to: t }),
+      'NOT_FOUND',
+      'kas/bank tidak ada',
+    );
+    // Cursor rakitan → VALIDATION_FAILED, bukan error database.
+    const forged = Buffer.from(
+      JSON.stringify(['2026-03-10', 'Tue, 10 Mar 2026 10:00:00 GMT+0700 (x)', 'JU-2026-000001', 1]),
+    ).toString('base64url');
+    await rejectsCode(
+      generalLedger(call(co), { accountId: bankAcc, from: '2026-01-01', to: t, cursor: forged }),
+      'VALIDATION_FAILED',
+      'cursor rakitan',
+    );
   });
 
   it('AT-ACC-13: ekspor CSV, label, escape, batas, isolasi, permission', async () => {
@@ -414,11 +439,45 @@ describe('S6b laporan dan ekspor', () => {
     assert.ok(gl.some((l) => l.includes('OPENING') && l.endsWith('1000000.0000')));
     assert.ok(gl.some((l) => l.includes('CLOSING') && l.endsWith('985000.0000')));
 
-    await rejectsCode(
+    await assert.rejects(
       exportAccounting(call(co), { kind: 'JOURNAL', from: '2025-01-01', to: '2026-12-31' }),
-      'VALIDATION_FAILED',
-      '> 366 hari',
+      (e) => e.code === 'VALIDATION_FAILED' && e.details?.reason === 'EXPORT_TOO_LARGE',
     );
+    // Tepat 366 hari (tahun kabisat 2024) lolos.
+    await exportAccounting(call(co), { kind: 'JOURNAL', from: '2024-01-01', to: '2024-12-31' });
+    // Hanya accounting.export.create (tanpa accounting.read) cukup.
+    await exportAccounting(call(co, co.u1, ['accounting.export.create@COMPANY']), {
+      kind: 'JOURNAL',
+      from: '2026-01-01',
+      to: t,
+    });
+    // Kutip RFC 4180 dan angka negatif tidak di-escape.
+    const d = await createManualJournal(call(co), {
+      description: 'Biaya "bank", Desember\nbaris 2',
+      lines: await bankChargeLines(co, '1'),
+      idempotencyKey: key(),
+    });
+    const sd = await step(submitManualJournal, co, co.u1, d);
+    await step(approveManualJournal, co, co.u2, sd);
+    const q = await exportAccounting(call(co), { kind: 'JOURNAL', from: '2026-01-01', to: t });
+    assert.ok(q.content.includes('"Biaya ""bank"", Desember\nbaris 2"'));
+    // Bank company lain tanpa saldo awal: saldo negatif −777, tidak di-escape.
+    const neg = await exportAccounting(call(other), {
+      kind: 'GENERAL_LEDGER',
+      from: '2026-01-01',
+      to: t,
+      accountId: await acc(other, '1-1100'),
+    });
+    assert.ok(neg.content.includes(',-777.0000'));
+    assert.ok(!neg.content.includes("'-"), 'angka tidak di-escape');
+    // Akun tanpa riwayat: tetap baris saldo awal/akhir 0.
+    const empty = await exportAccounting(call(co), {
+      kind: 'GENERAL_LEDGER',
+      from: '2026-01-01',
+      to: t,
+      accountId: await acc(co, '6-1200'),
+    });
+    assert.equal(empty.rowCount, 2);
     await rejectsCode(
       exportAccounting(call(co, co.u1, ['accounting.read@COMPANY']), {
         kind: 'JOURNAL',

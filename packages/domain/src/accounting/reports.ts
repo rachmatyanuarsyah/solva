@@ -20,6 +20,9 @@ const EXPORT = 'accounting.export.create';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_PAGE = 500;
+/** Bentuk `posted_key` yang ditulis server (UTC, mikrodetik); bentuk lain ditolak. */
+const POSTED_KEY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const JOURNAL_NUMBER_RE = /^JU-\d{4}-\d{6}$/;
 const MAX_EXPORT_DAYS = 366;
 const MAX_EXPORT_ROWS = 50_000;
 
@@ -87,9 +90,12 @@ function decodeCursor(errors: Errors, value: unknown): LedgerCursor | null {
       p.length !== 4 ||
       !isDate(p[0]) ||
       typeof p[1] !== 'string' ||
-      Number.isNaN(Date.parse(p[1])) ||
+      !POSTED_KEY_RE.test(p[1]) ||
       typeof p[2] !== 'string' ||
-      !Number.isInteger(p[3])
+      !JOURNAL_NUMBER_RE.test(p[2]) ||
+      !Number.isInteger(p[3]) ||
+      (p[3] as number) < 1 ||
+      (p[3] as number) > 2_147_483_647
     ) {
       throw new Error('isi');
     }
@@ -615,13 +621,14 @@ async function exportGeneralLedger(
             coalesce(sum(l.debit) FILTER (WHERE e.accounting_date < $3::date), 0)::text AS od,
             coalesce(sum(l.credit) FILTER (WHERE e.accounting_date < $3::date), 0)::text AS oc
        FROM accounts a
-       JOIN journal_lines l ON l.tenant_id = a.tenant_id AND l.company_id = a.company_id
-                           AND l.account_id = a.id
-       JOIN journal_entries e ON e.tenant_id = l.tenant_id AND e.company_id = l.company_id
-                             AND e.id = l.journal_entry_id AND e.status = 'POSTED'
-                             AND e.accounting_date <= $4::date
+       LEFT JOIN (journal_lines l
+                  JOIN journal_entries e ON e.tenant_id = l.tenant_id AND e.company_id = l.company_id
+                                        AND e.id = l.journal_entry_id AND e.status = 'POSTED'
+                                        AND e.accounting_date <= $4::date)
+         ON l.tenant_id = a.tenant_id AND l.company_id = a.company_id AND l.account_id = a.id
       WHERE a.tenant_id = $1 AND a.company_id = $2 AND NOT a.is_header
         AND ($5::uuid IS NULL OR a.id = $5::uuid)
+        AND ($5::uuid IS NOT NULL OR l.id IS NOT NULL)
       GROUP BY a.id, a.code, a.name, a.normal_balance, a.is_header
       ORDER BY a.code`,
     [scope.tenantId, scope.companyId, from, to, accountId],
@@ -641,9 +648,7 @@ async function exportGeneralLedger(
       LIMIT $6`,
     [scope.tenantId, scope.companyId, from, to, accountId, MAX_EXPORT_ROWS + 1],
   );
-  if (lines.length + accounts.length * 2 > MAX_EXPORT_ROWS) {
-    throw tooLarge(scope, { maxRows: MAX_EXPORT_ROWS });
-  }
+  if (lines.length > MAX_EXPORT_ROWS) throw tooLarge(scope, { maxRows: MAX_EXPORT_ROWS });
   const byAccount = new Map<string, (Omit<LedgerRow, 'posted_key'> & { account_id: string })[]>();
   for (const l of lines) {
     const list = byAccount.get(l.account_id) ?? [];
@@ -655,7 +660,7 @@ async function exportGeneralLedger(
     const sign = signOf(a);
     let bal = sign * (n4(a.od) - n4(a.oc));
     const mov = byAccount.get(a.id) ?? [];
-    if (bal === 0n && mov.length === 0) continue;
+    if (bal === 0n && mov.length === 0 && accountId === null) continue;
     const head = [text(a.code), text(a.name)];
     out.push([...head, text('OPENING'), raw(from), '', '', '', '', '', '', raw(f4(bal))]);
     for (const m of mov) {
@@ -675,6 +680,7 @@ async function exportGeneralLedger(
     }
     out.push([...head, text('CLOSING'), raw(to), '', '', '', '', '', '', raw(f4(bal))]);
   }
+  if (out.length > MAX_EXPORT_ROWS) throw tooLarge(scope, { maxRows: MAX_EXPORT_ROWS });
   return { rows: out };
 }
 
