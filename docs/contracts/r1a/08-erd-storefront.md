@@ -83,6 +83,15 @@ Dipanggil oleh katalog:
 
 Produk `ARCHIVED` atau tanpa harga tidak ditulis ke `redirects`; diputuskan saat render (§4.2).
 
+### 2.4 Resolver dan antrean outbox (SECURITY DEFINER baru, disetujui pemilik 2026-12-22)
+
+Keduanya mengikuti pola `resolve_storefront_by_host` 0001: `LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public`, dimiliki role NOLOGIN BYPASSRLS `solva_resolver`, `REVOKE ALL … FROM PUBLIC`, `GRANT EXECUTE … TO app_rw` (dibungkus guard keberadaan role).
+
+| Fungsi | Mengembalikan | Aturan |
+|---|---|---|
+| `resolve_storefront_by_host_v2(p_host text)` (DEC-R1A-18) | `TABLE (tenant_id, company_id, storefront_id, channel_id, tenant_status)` | Sama dengan 0001 (domain `ACTIVE`, storefront `ACTIVE`, company `ACTIVE`, cocok `lower(p_host)`), kecuali filter tenant: tenant `ACTIVE`, `SUSPENDED`, atau `OFFBOARDING` dikembalikan beserta statusnya; status tenant lain tidak. Konteks dari baris `storefronts` (ADR-012). Fungsi 0001 tidak diubah (expand/contract); pemakainya dipindah ke v2 dan 0001 dicabut di migration kontrak terpisah setelah tidak ada pemakai |
+| `outbox_pending_tenants(p_limit int)` (DEC-R1A-17) | `SETOF uuid` | `SELECT DISTINCT tenant_id FROM outbox_events WHERE status IN ('PENDING','FAILED') AND (next_attempt_at IS NULL OR next_attempt_at <= now()) LIMIT least(greatest(p_limit, 1), 1000)`. Hanya ID tenant; tidak ada isi event |
+
 ### 2.3 Tidak ada tabel lain
 
 - Nama toko dari `storefronts.name`. Pengaturan SEO per storefront (judul/deskripsi beranda, blokir crawler AI) di S2d; sampai itu template default berlaku.
@@ -92,11 +101,11 @@ Produk `ARCHIVED` atau tanpa harga tidak ditulis ke `redirects`; diputuskan saat
 
 ### 3.1 Host
 
-- Host request (lower-case, tanpa port, tanpa titik di akhir) → `resolve_storefront_by_host(host)` (0001, SECURITY DEFINER, **tidak diubah**). Tidak ada baris → 404 generik.
+- Host request (lower-case, tanpa port, tanpa titik di akhir) → `resolve_storefront_by_host_v2(host)` (0015, §2.4). Tidak ada baris → 404 generik.
 - `Host` memang dipilih klien; yang dilindungi adalah bahwa resolver hanya melayani domain `ACTIVE` dan isinya publik. Karena itu tidak ada header host terusan yang perlu dipercaya: `apps/storefront` memanggil API dengan header `Host` = host request asli, dan Caddy meneruskan `Host` apa adanya. `X-Forwarded-Host` tidak dibaca. `TRUSTED_PROXY_CIDRS` (ADR-0045) tidak berubah.
 - Konteks diambil dari baris `storefronts` (ADR-012), bukan dari kolom baris domain: `{ tenantId, companyId, storefrontId, channelId }`. Transaksi baca memasang `app.tenant_id`/`app.company_id` lalu membaca sebagai `app_rw` (RLS aktif).
 - Domain `ACTIVE` yang bukan `is_primary` → 301 ke domain primer storefront itu (path dan query dipertahankan).
-- Tenant `SUSPENDED`/`OFFBOARDING`: 3.1.3.1 dan kontrak R0 `03` §2 (`TENANT_SUSPENDED`) meminta 503. Resolver 0001 hanya mengembalikan tenant `ACTIVE`, jadi tanpa perubahan fungsi SECURITY DEFINER keduanya 404 (DEF-R1A-50, **perlu keputusan pemilik**).
+- Tenant `SUSPENDED`/`OFFBOARDING` → 503 halaman generik tanpa nama toko (3.1.3.1); procedure → `TENANT_SUSPENDED` (kontrak R0 `03` §2). Tidak ada data tenant dibaca. Respons 503 tidak di-cache (DEC-R1A-18, DEF-R1A-50).
 
 ### 3.2 Procedure tRPC (`storefrontProcedure`, query saja)
 
@@ -154,7 +163,7 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 
 - Relay outbox polling (`PENDING`/`FAILED` → handler → `PUBLISHED`, at-least-once, kontrak R0 `04`), satu consumer `storefront.cache.invalidate`, dedup lewat `inbox_processed_events (consumer, event_id)`.
 - Consumer memeriksa ulang di transaksi berkonteks: `company_id` event milik `tenant_id` event (dibaca sebagai `app_rw` dengan konteks tenant event). Tidak cocok → event `DEAD_LETTER`, tidak ada cache dihapus (roadmap 17.x, R0 [K]).
-- **Peran database relay** — `outbox_events` berada di bawah RLS FORCE, sehingga `app_rw` tanpa `app.tenant_id` tidak melihat satu baris pun, dan worker tidak dapat mengetahui tenant mana yang punya event. Usulan (**DEC-R1A-17, menunggu keputusan pemilik**): fungsi baru `outbox_pending_tenants(limit int) RETURNS SETOF uuid` SECURITY DEFINER, dimiliki role NOLOGIN BYPASSRLS (pola `solva_resolver` di 0001), hanya mengembalikan `tenant_id` yang punya event jatuh tempo. Worker lalu menjalankan `runRelayOnce(pool, transport, limit, tenantId)` per tenant dengan `app.tenant_id` terpasang. Tanpa keputusan ini, bagian relay S2a tidak dikerjakan.
+- **Peran database relay** — `outbox_events` berada di bawah RLS FORCE, sehingga `app_rw` tanpa `app.tenant_id` tidak melihat satu baris pun. Worker login sebagai `app_rw`, memanggil `outbox_pending_tenants` (§2.4, DEC-R1A-17), lalu menjalankan `runRelayOnce(pool, transport, limit, tenantId)` per tenant dengan `app.tenant_id` terpasang. Tidak ada role login baru dan tidak ada `BYPASSRLS` pada koneksi.
 - Antrean BullMQ, job terjadwal lain, dan email masuk S2b/S5.
 
 ## 6. SEO (Bagian 15)
@@ -184,7 +193,7 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 | ID | Uji | Slice |
 |---|---|---|
 | AT-SF-01 [K] | Host company A tidak pernah menampilkan produk/kategori/sitemap/redirect company B, termasuk lewat slug yang sama; domain `VERIFIED` (belum `ACTIVE`) → 404 | S2a |
-| AT-SF-02 | Domain non-primer → 301 ke primer; host tak dikenal → 404; storefront `DISABLED` → 404 | S2a |
+| AT-SF-02 | Domain non-primer → 301 ke primer; host tak dikenal → 404; storefront `DISABLED` → 404; tenant `SUSPENDED`/`OFFBOARDING` → 503 tanpa nama toko dan tidak di-cache | S2a |
 | AT-SF-03 | Produk: HTML awal (tanpa JS) memuat nama, harga, ketersediaan, title, canonical, OG, JSON-LD valid; habis stok → 200 `OutOfStock`; arsip/tanpa harga → 301 ke kategori `ACTIVE` atau 410; `DRAFT` → 404; cost tidak pernah ada di HTML | S2a |
 | AT-SF-04 | Redirect: slug A → B → C menghasilkan A → C dan B → C (satu langkah); A → B lalu B → A tidak membentuk siklus dan `/produk/A` melayani produk; slug lama dipakai produk lain → halaman produk itu, bukan redirect; produk `DRAFT` ganti slug → tanpa redirect | S2a |
 | AT-SF-05 | Pencarian: kata tanpa aksen cocok dengan nama beraksen dan sebaliknya, huruf besar diabaikan; prefiks kata terakhir cocok; salah ketik satu huruf tetap menemukan produk; urutan nama > kategori/brand > deskripsi; `noindex, follow` | S2a |
@@ -193,6 +202,7 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 | AT-SF-08 | `X-Forwarded-Host` dari klien tidak pernah mengubah storefront yang dilayani | S2a |
 | AT-SF-09 | `liveOffer` tidak di-cache; nilai klien berubah setelah stok/harga berubah walau HTML dari cache; SKU company lain dan SKU tidak dapat dijual tidak dikembalikan | S2a |
 | AT-SF-10 [K] | Worker: event dengan `company_id` yang bukan milik `tenant_id`-nya → `DEAD_LETTER`, tidak ada cache dihapus; event yang sama dua kali → satu efek | S2a |
+| AT-SF-12 [K] | `resolve_storefront_by_host_v2` dan `outbox_pending_tenants`: dimiliki `solva_resolver`, tidak dapat dieksekusi `PUBLIC`; `outbox_pending_tenants` tidak mengembalikan kolom selain `tenant_id`; v2 tidak mengembalikan domain non-`ACTIVE` atau company/storefront nonaktif | S2a |
 | AT-SF-11 | Paritas `pricing_sku_has_price` dengan `resolvePricesInTx` untuk matriks 02 §3 | S2a |
 
 ## 9. Keputusan kontrak
@@ -200,9 +210,9 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 | ID | Keputusan | Rujukan |
 |---|---|---|
 | K-S2-1 | Redirect ditulis port CMS & SEO dalam transaksi katalog, bukan trigger | 15.1, ADR-001 |
-| K-S2-2 | Resolver 0001 dipakai apa adanya | DEF-R1A-50 |
+| K-S2-2 | Resolver v2 mengembalikan status tenant untuk 503; 0001 tetap sampai dicabut | DEC-R1A-18, DEF-R1A-50 |
 | K-S2-3 | Ketersediaan dari gudang default | DEF-R1A-51 |
 | K-S2-4 | Invalidasi cache per storefront (bukan per URL) di R1a | 7.8 |
-| K-S2-5 | `apps/worker` dimulai di S2a sebatas relay outbox + invalidasi cache, dengan peran database sesuai DEC-R1A-17 | ADR-015 |
+| K-S2-5 | `apps/worker` dimulai di S2a sebatas relay outbox + invalidasi cache, lewat `outbox_pending_tenants` | ADR-015, DEC-R1A-17 |
 | K-S2-6 | Tanpa sort harga di S2a | §7 |
 | K-S2-7 | Host diambil dari `Host` request; `X-Forwarded-Host` tidak dibaca | ADR-012, ADR-0045 |

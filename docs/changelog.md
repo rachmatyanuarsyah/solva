@@ -192,5 +192,6 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Perubahan slug produk `ACTIVE`/`ARCHIVED` tidak lagi ditolak sejak S2a (mencabut INV-C3 penolakan sementara) dan menerbitkan `product.slug_changed` | `01` INV-C3, `02` §2, `08` §2.2 |
 | S4 hanya checkout guest; klaim order guest dan FR-028 pindah ke S2b | `00` |
 | Resolver 0001 dipakai apa adanya; tenant ditangguhkan → 404 sementara (DEF-R1A-50). Ketersediaan dari gudang default (DEF-R1A-51). Gambar tanpa rendition sampai S2d (DEF-R1A-52). DEF-R1A-53–56 | `08` |
-| DEC-R1A-17 (menunggu keputusan pemilik): peran database relay outbox lintas tenant | `08` §5.1 |
+| DEC-R1A-17 (diputuskan pemilik produk): fungsi SECURITY DEFINER baru `outbox_pending_tenants` (hanya ID tenant) untuk relay outbox lintas tenant; worker tetap `app_rw` per tenant | `08` §2.4, §5.1 |
+| DEC-R1A-18 (diputuskan pemilik produk): fungsi SECURITY DEFINER baru `resolve_storefront_by_host_v2` mengembalikan status tenant; tenant `SUSPENDED`/`OFFBOARDING` → 503 (DEF-R1A-50) | `08` §2.4, §3.1 |
 | Status S6b: selesai (#127–#131) | `00` |
