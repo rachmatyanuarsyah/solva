@@ -56,6 +56,9 @@ export const EVENT_CATALOG = [
   'inventory.reserved',
   'inventory.reservation_released',
   'inventory.cost.updated',
+  // R1a S3b — kontrak R1a 05 §3.
+  'inventory.adjustment.posted',
+  'inventory.stock_count.posted',
   // R1a S6a — architecture 7.7.3 (Akuntansi), kontrak R1a 06 §5.3.
   'journal.posted',
   'journal.reversed',

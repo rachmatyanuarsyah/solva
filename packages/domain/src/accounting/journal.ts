@@ -794,3 +794,16 @@ export async function reverseSystemJournal(
   );
   return { status: 'POSTED', journalEntryId: entryId, journalNumber };
 }
+
+/** Nomor jurnal per id (untuk tampilan dokumen modul lain; tanpa lock). */
+export async function journalNumbersOf(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; journal_number: string }>(
+    `SELECT id, journal_number FROM journal_entries WHERE id = ANY($1::uuid[])`,
+    [[...new Set(ids)]],
+  );
+  return new Map(rows.map((r) => [r.id, r.journal_number]));
+}
