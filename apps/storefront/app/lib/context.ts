@@ -12,6 +12,13 @@ export interface StorefrontLoadContext {
   readonly cdnBaseUrl: string;
   /** Selain produksi: noindex di semua halaman, robots `Disallow: /` (15.4). */
   readonly noindex: boolean;
+  /**
+   * `X-Forwarded-For` untuk panggilan tulis (cart/checkout, ADR-0046): header masuk + alamat
+   * socket. `undefined` bila alamat socket tidak diketahui (uji).
+   */
+  readonly forwardedFor?: string;
+  /** Cookie `Secure` (produksi/HTTPS). */
+  readonly secureCookies: boolean;
 }
 
 declare module 'react-router' {

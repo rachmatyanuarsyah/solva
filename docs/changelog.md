@@ -209,3 +209,14 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Review independen PR #138: idempotency lewat `idempotency_records`, nomor order lewat `document_sequences`, hash identitas HMAC berkunci rahasia, token order diturunkan HMAC, rumus total tanpa pajak ganda, customer guest tidak ditimpa, scope `W` untuk `order.read`, AT [K] tambahan (03, 07, 08), AT-CHK-12–15 | `09` |
 | DEC-R1A-23 (diputuskan pemilik produk): ADR-0046 diterima: storefront sebagai proxy tepercaya kedua dan batas laju cart/checkout; menyelesaikan DEF-R1A-54 | ADR-0046, `09` §3.1, §4.1 |
 | DEF-R1A-59 dikoreksi (berat SKU sudah ada); DEF-R1A-61 (alert rasio expired → S5), DEF-R1A-62 (api.md 10.5) | `03` |
+
+### A.22 Storefront S4b (2026-12-23)
+
+| Perubahan | Bagian |
+|---|---|
+| Halaman `/keranjang`, `/checkout`, `/pesanan` dan form "Tambah ke keranjang" di halaman produk; token cart/order dan ID perangkat di cookie `httpOnly`; halaman bercookie tanpa cache HTML (`no-store`); POST lintas origin ditolak | `09` §5.2 |
+| `PRICE_CHANGED` di storefront: ringkasan server (termasuk pajak) ditampilkan, pembeli mengonfirmasi ulang dengan `idempotencyKey` yang sama | `09` §5.2 |
+| Storefront menambahkan alamat socket ke `X-Forwarded-For`; compose memberi Caddy dan storefront IP tetap dan mengisi `TRUSTED_PROXY_CIDRS` api (ADR-0046) | `09` §5.2, deployment.md |
+| §5 kontrak checkout dipecah: 5.1 admin S4a, 5.2 storefront S4b | `09` §5 |
+| Review independen PR #143: cookie order `Path=/` (navigasi `.data`), `STOREFRONT_PUBLIC_SCHEME`, Origin dicocokkan penuh (skema + host + port), ringkasan dimuat ulang setelah `PRICE_CHANGED`, error field tanpa input ditampilkan, tambah ke keranjang berhenti bila jumlah sekarang tidak terbaca | `09` §5.2, deployment.md |
+

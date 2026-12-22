@@ -9,6 +9,10 @@
  *  3. Miss → render, simpan bila 200/301/410. Redis gagal → render tanpa cache.
  *
  * `X-Forwarded-Host` tidak dibaca: host diambil dari header Host (K-S2-7).
+ *
+ * Halaman bercookie (keranjang, checkout, pesanan) tidak pernah di-cache dan selalu
+ * `no-store`. POST dari origin lain ditolak (CSRF; cookie juga `SameSite=Lax`). Panggilan ke
+ * API membawa `X-Forwarded-For` = header masuk + alamat socket (ADR-0046).
  */
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
@@ -53,6 +57,13 @@ const LIVE_OFFER_MAX_BYTES = 8192;
 const CACHEABLE = new Set([200, 301, 410]);
 const KEPT_HEADERS = ['content-type', 'location'];
 const LIVE_OFFER_PATH = '/api/trpc/storefront.catalog.liveOffer';
+/**
+ * Alamat socket klien, disetel `main.ts` dari `socket.remoteAddress` (selalu menimpa nilai
+ * kiriman klien). Hanya dipakai untuk `X-Forwarded-For` ke API.
+ */
+export const CLIENT_ADDR_HEADER = 'x-solva-client-addr';
+/** Halaman per pengunjung (cookie token): tanpa cache HTML (kontrak R1a 09 §5.2). */
+const PRIVATE_PATHS = ['/keranjang', '/checkout', '/pesanan'];
 const MIME: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -99,6 +110,39 @@ async function readCapped(request: Request, max: number): Promise<string | null>
 
 function hostOf(request: Request): string {
   return new URL(request.url).hostname.toLowerCase().replace(/\.$/, '');
+}
+
+function isPrivatePath(rawPathname: string): boolean {
+  // Pencocokan rute React Router tidak peka huruf besar dan memakai path ter-decode, jadi
+  // `/Keranjang` atau `/%6beranjang` juga halaman pribadi.
+  let pathname = rawPathname.toLowerCase();
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // path rusak: biarkan apa adanya (render akan 404)
+  }
+  return PRIVATE_PATHS.some(
+    (p) => pathname === p || pathname === `${p}.data` || pathname.startsWith(`${p}/`),
+  );
+}
+
+/**
+ * Respons per pengunjung tidak pernah masuk cache bersama: ber-`set-cookie`, atau rute
+ * menandai `Cache-Control: no-store`/`private` (rute keranjang/checkout/pesanan), apa pun
+ * bentuk path-nya.
+ */
+function storable(res: Response): boolean {
+  if (res.headers.has('set-cookie')) return false;
+  const cc = (res.headers.get('cache-control') ?? '').toLowerCase();
+  return !cc.includes('no-store') && !cc.includes('private');
+}
+
+/** `X-Forwarded-For` ke API: rantai masuk + alamat socket (ADR-0046). */
+function forwardedFor(request: Request): string | undefined {
+  const addr = request.headers.get(CLIENT_ADDR_HEADER)?.trim();
+  if (addr === undefined || addr === '') return undefined;
+  const incoming = request.headers.get('x-forwarded-for')?.trim();
+  return incoming === undefined || incoming === '' ? addr : `${incoming}, ${addr}`;
 }
 
 export function createStorefrontHandler(
@@ -192,6 +236,18 @@ export function createStorefrontHandler(
 
   async function render(request: Request, host: string, info: SiteInfo): Promise<Response> {
     const origin = `${scheme}://${info.primaryDomain ?? host}`;
+    // Di belakang Caddy socket-nya HTTP; React Router mencocokkan header Origin form POST
+    // dengan origin `request.url`, jadi URL disamakan dengan skema publik.
+    const reqUrl = new URL(request.url);
+    if (reqUrl.protocol !== `${scheme}:`) {
+      reqUrl.protocol = `${scheme}:`;
+      request = new Request(reqUrl, {
+        method: request.method,
+        headers: request.headers,
+        ...(request.body === null ? {} : { body: request.body, duplex: 'half' }),
+        signal: request.signal,
+      } as RequestInit);
+    }
     const res = await handle(request, {
       api: opts.api,
       host,
@@ -199,6 +255,10 @@ export function createStorefrontHandler(
       origin,
       cdnBaseUrl: opts.cdnBaseUrl,
       noindex: !opts.production,
+      secureCookies: scheme === 'https',
+      ...(forwardedFor(request) === undefined
+        ? {}
+        : { forwardedFor: forwardedFor(request) as string }),
     });
     // Tenant ditangguhkan di tengah memo situs: halaman generik, tanpa data toko apa pun
     // (termasuk data hidrasi root) — 3.1.3.1.
@@ -258,7 +318,7 @@ export function createStorefrontHandler(
       try {
         if (!(await withTimeout(cache.setIfAbsent(`lock:${key}`, '1', 30)))) return;
         const res = await render(new Request(url, { headers: { host } }), host, info);
-        if (res.headers.has('set-cookie')) return;
+        if (!storable(res)) return;
         await store(key, await toEntry(res));
       } catch (error) {
         log({ level: 'warn', msg: 'storefront.cache.revalidate_failed', error: String(error) });
@@ -318,6 +378,28 @@ export function createStorefrontHandler(
       });
     }
 
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      // CSRF: form hanya dari origin publik toko ini (skema + host + port), sama dengan
+      // pemeriksaan React Router, supaya ditolak bersih dengan 403.
+      const originHeader = request.headers.get('origin');
+      if (originHeader !== null) {
+        let originValue: string | null = null;
+        try {
+          originValue = originHeader === 'null' ? null : new URL(originHeader).origin;
+        } catch {
+          originValue = null;
+        }
+        if (originValue !== `${scheme}://${url.host}`) return text(403, 'Forbidden');
+      }
+    }
+    if (isPrivatePath(url.pathname)) {
+      const res = await render(request, host, info);
+      const out = new Response(res.body, res);
+      out.headers.set('cache-control', 'no-store');
+      out.headers.set('x-cache', 'BYPASS');
+      return out;
+    }
+
     const cacheable =
       (request.method === 'GET' || request.method === 'HEAD') &&
       // /cari tidak di-cache: q bebas sehingga kunci tak terbatas, sedangkan Redis berbagi
@@ -348,7 +430,7 @@ export function createStorefrontHandler(
       renderUrl.search = canonicalQuery(url.searchParams, url.pathname);
       pending = (async (): Promise<CachedPage | Response> => {
         const res = await render(new Request(renderUrl, { headers: { host } }), host, info);
-        if (!CACHEABLE.has(res.status) || res.headers.has('set-cookie')) return res;
+        if (!CACHEABLE.has(res.status) || !storable(res)) return res;
         const entry = await toEntry(res);
         await store(key, entry);
         return entry;

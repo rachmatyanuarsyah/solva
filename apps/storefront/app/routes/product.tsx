@@ -201,10 +201,32 @@ function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderDat
                   <span className="stock-out">Stok habis</span>
                 )}
               </p>
-              {/* Keranjang dibangun di S4; sampai itu tombol nonaktif. */}
-              <button type="button" disabled>
-                {current.availability === 'IN_STOCK' ? 'Keranjang segera tersedia' : 'Stok habis'}
-              </button>
+              {/*
+                Form biasa ke /keranjang (berfungsi tanpa JS). Halaman produk tetap di-cache:
+                form ini tidak memuat data per pengunjung (09 §5.2).
+              */}
+              {current.availability === 'IN_STOCK' ? (
+                <form method="post" action="/keranjang" className="add-to-cart">
+                  <input type="hidden" name="intent" value="add" />
+                  <input type="hidden" name="skuId" value={current.skuId} />
+                  <label htmlFor="add-qty">Jumlah</label>
+                  <input
+                    id="add-qty"
+                    name="qty"
+                    type="number"
+                    min={1}
+                    max={999}
+                    defaultValue={1}
+                    inputMode="numeric"
+                    required
+                  />
+                  <button type="submit">Tambah ke keranjang</button>
+                </form>
+              ) : (
+                <button type="button" disabled>
+                  Stok habis
+                </button>
+              )}
             </>
           )}
           {p.description !== null && (

@@ -1,5 +1,5 @@
 /**
- * Layar admin S4a — kontrak R1a `09` §5.
+ * Layar admin S4a — kontrak R1a `09` §5.1.
  *
  * Tab:
  *  - "Pesanan": daftar (nomor, tanggal, customer, total, status order/payment, batas waktu)
