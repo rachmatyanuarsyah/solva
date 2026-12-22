@@ -12,7 +12,7 @@
 | `inventory.warehouse.manage` | Membuat/mengubah gudang dan lokasi (K-S3-3, DEC-R1A-04) | S3a | **Baru** (DEC-R1A-04, 2026-12-19): Owner `T`, Inventory Manager `C`; didaftarkan di registry permission dan template role di S3a. `company.manage` tetap "Ubah profil company" (R1b) |
 | `inventory.adjustment.create` / `.approve` | Adjustment (3.1.12.1 menyebutnya `inventory.adjust`; matriks R0 `05` yang berlaku) | S3b | Ada |
 | `inventory.stockCount.create` / `.submit` / `.approve` / `.post` | Stock opname | S3b | Ada |
-| `inventory.cost.set` | Mengisi `fallbackUnitCost` baris masuk adjustment/opname untuk pool tanpa average cost (3.1.14.2) | S3b | **Baru** (DEF-R1A-12, DEC-R1A-08): Owner `T`, Finance `C`, Inventory Manager `C`; didaftarkan di registry, template role, dan backfill migration `0013` |
+| `inventory.cost.set` | Mengisi `fallbackUnitCost` baris masuk adjustment/opname untuk pool tanpa average cost (3.1.14.2) | S3b | **Baru** (DEF-R1A-12, DEC-R1A-08): usulan Owner `T`, Finance `C`, Inventory Manager `C`. Baris matriks R0 `05`, katalog permission yang digenerate, template role, dan backfill masuk bersama migration `0013` (PR kode S3b pertama) setelah keputusan |
 
 ## 2. Procedure (semua `companyProcedure` + `permission(...)`)
 

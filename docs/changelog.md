@@ -144,4 +144,4 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Mesin posting menerima `fallbackUnitCost` (dipakai hanya bila pool belum punya average cost saat dikunci) dan `expectedOnHand` (opname) (DEF-R1A-42, DEF-R1A-43) | kontrak R1a `04` §5.1 |
 | Selisih opname dihitung dari on-hand detail saat posting di bawah lock pool, setara dengan rumus 3.1.12.1 (DEF-R1A-43); opname tanpa maker-checker (3.1.2.4 tidak mendaftarnya), pemisahan lewat permission berbeda | kontrak R1a `04` §4.6 |
 | Port produksi inventory S3b: `ADJUSTMENT`/`STOCK_COUNT` menulis jurnal P-12/P-13 lewat mesin jurnal S6a; jenis posting lain tetap ditolak sampai slicenya | kontrak R1a `04` §5.6 |
-| Permission baru `inventory.cost.set` (DEF-R1A-12; pemegang DEC-R1A-08) | matriks R0 `05`, kontrak R1a `05` §1 |
+| Permission baru `inventory.cost.set` (DEF-R1A-12; pemegang DEC-R1A-08, baris matriks R0 `05` ditambahkan bersama migration `0013`) | kontrak R1a `05` §1 |
