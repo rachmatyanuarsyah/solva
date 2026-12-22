@@ -252,23 +252,55 @@ reverseSystemJournal(tx, scope, {
 - COA template dibangkitkan dari [`coa-template.md`](../../accounting/coa-template.md) oleh `scripts/gen-coa-template.mjs` → `packages/domain/src/accounting/coa-template.generated.ts` dan blok `VALUES` di migration 0012; CI `--check` menjaga keduanya sinkron dengan dokumen (pola katalog permission).
 - Migration 0012 mem-backfill company yang sudah ada dengan data yang sama (migrator superuser/BYPASSRLS, pola 0009/0011). Company yang sudah punya akun ber-`template_code` sama dilewati.
 
-## 7. Jurnal `MANUAL` (S6b)
+## 7. Jurnal `MANUAL` (S6b, dirinci 2026-12-22)
 
-- `DRAFT` (baris bebas diganti) → `submit` → `PENDING_APPROVAL` (baris beku) → `approve` → `POSTED` (nomor + periode saat approve) / `reject` → `REJECTED`.
-- Approver ≠ pembuat bila `accounting.manual_journal_requires_approval = true` (default); pengecualian satu-approver aktif → `SELF_APPROVED` (3.1.2.4).
-- Control account ditolak `CONTROL_ACCOUNT_LOCKED` saat simpan draft dan ditegakkan ulang oleh trigger saat posting.
-- Reversal manual (`accounting.journal.reverse`): untuk jurnal `MANUAL` saja; jurnal `SYSTEM` hanya dibalik oleh modul pemiliknya (`REVERSAL_NOT_ALLOWED`). Reversal adalah aksi maker-checker (matriks R0 `05` §5: "Ya"): pengusul ≠ penyetuju, dengan pengecualian `SELF_APPROVED`.
+### 7.1 Status dan kolom (migration 0014)
 
-## 8. Laporan (S6b)
+```
+DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ POSTED
+  │                     └──reject──▶ REJECTED
+  └──cancel──▶ CANCELLED
+```
+
+- `CANCELLED` ditambahkan ke `journal_entries_status_ck` (DEC-R1A-13). Header `CANCELLED` beku seperti `REJECTED` (`journal_entries_guard`); jurnal tidak pernah dihapus.
+- Kolom baru (expand, NULL): `submitted_at`, `decided_by`, `decided_at`, `decision_reason` (1–500, wajib untuk `REJECTED`/`CANCELLED`). `approved_by` tetap untuk `POSTED`; `decided_by` diisi untuk `POSTED`/`REJECTED`/`CANCELLED`.
+- CHECK baru `journal_entries_manual_decision_ck`: `MANUAL` berstatus `REJECTED`/`CANCELLED` wajib `decided_by`, `decided_at`, `decision_reason`; `PENDING_APPROVAL`/`POSTED` wajib `submitted_at`.
+- Unik reversal (`journal_entries_reversal_uq`) diganti menjadi parsial `WHERE reversal_of_entry_id IS NOT NULL AND status NOT IN ('REJECTED', 'CANCELLED')`, supaya reversal yang ditolak dapat diajukan ulang (DEF-R1A-47). Jurnal `SYSTEM` selalu `POSTED`, jadi kunci reversal `SYSTEM` tidak berubah.
+- Migration 0014 forward-only; tidak mengubah RLS atau FK komposit.
+
+### 7.2 Aturan
+
+- **Draft:** `createManual`/`updateDraft` oleh pemegang `accounting.journal.createManual`; hanya pembuat yang mengubah, mengajukan, atau membatalkan draft-nya. `lines` = pengganti penuh (1–200 baris). Draft boleh belum seimbang.
+- **Baris:** akun detail `ACTIVE` company; bukan control account (`CONTROL_ACCOUNT_LOCKED` saat simpan draft, ditegakkan ulang trigger saat posting); tepat satu sisi `> 0`, skala 4 (ADR-011); `description` baris opsional. Dimensi `cash_bank_account_id` diisi **server** bila akun baris dipetakan `BANK` aktif untuk satu kas/bank (supaya jurnal manual seperti biaya bank muncul di buku kas/bank, §8); dimensi lain NULL.
+- **Tanggal:** `document_date` default hari ini (zona waktu company), tidak di masa depan, tidak sebelum `first_period_start`. Periode efektif dan `posted_at` ditentukan saat `approve` (`resolvePeriod` `CURRENT`, ADR-017: tanpa backdating).
+- **`submit`:** seimbang (Σ debit = Σ kredit > 0), ≥ 2 baris; semua akun divalidasi ulang. Bila `accounting.manual_journal_requires_approval = false` (parameter company), `submit` langsung memposting. R1a belum punya penyimpanan nilai parameter company, jadi nilai default `true` yang berlaku (DEC-R1A-14, pola adjustment inventory).
+- **`approve`:** pemegang `accounting.journal.approve`; approver ≠ pengaju kecuali tidak ada pemegang aktif lain `accounting.journal.approve` di company (`approval_flag = 'SELF_APPROVED'`, audit S10). Tidak memanggil `assertPolicyApproved` (gerbang 3.1.15.11 hanya untuk checkout dan posting `SYSTEM`). Alokasi nomor `JU-…`, `POSTED`; validasi akun/control ulang (trigger).
+- **`reject`:** pemegang `accounting.journal.approve`, alasan wajib; pengecualian pengaju sama dengan `approve`.
+- **`cancel`:** hanya pembuat, hanya `DRAFT`, alasan wajib.
+- Uang string desimal; Σ dihitung dengan bilangan skala tetap (ADR-011).
+
+### 7.3 Reversal jurnal manual
+
+- `accounting.journal.reverse` (pengajuan) untuk jurnal `MANUAL` berstatus `POSTED` saja; jurnal `SYSTEM` → `REVERSAL_NOT_ALLOWED` (hanya modul pemiliknya yang membalik, §5.4). Sudah ada reversal aktif (bukan `REJECTED`/`CANCELLED`) → `REVERSAL_NOT_ALLOWED`.
+- Pengajuan membuat jurnal `MANUAL` baru dengan baris persis dibalik, `reversal_of_entry_id` = asal, `description` dari input, langsung `PENDING_APPROVAL` (`submitted_by` = pengusul).
+- Jurnal pembalik diputuskan lewat `approve`/`reject` yang sama, tetapi permission yang diperiksa `accounting.journal.reverse` (matriks R0 `05` §5: reversal maker-checker "Ya", tanpa parameter). Pengecualian satu pemegang `accounting.journal.reverse` → `SELF_APPROVED`.
+- Saat disetujui, akun asal divalidasi ulang: akun yang sejak itu nonaktif atau menjadi control account membuat reversal gagal (`VALIDATION_FAILED` / `CONTROL_ACCOUNT_LOCKED`); koreksi lewat jurnal penyesuaian baru.
+
+## 8. Laporan (S6b, dirinci 2026-12-22)
+
+Dasar semua laporan: baris jurnal `POSTED`; tanggal = `posted_at` dalam zona waktu company (ADR-017 melarang backdating, sehingga `posted_at` menentukan periode). Rentang `from`–`to` inklusif, tanggal kalender.
 
 | Laporan | Definisi |
 |---|---|
-| GL | Baris `POSTED` per akun, urut `posted_at, journal_number, line_no`; saldo awal = jumlah sebelum rentang |
-| TB | Per akun detail: saldo debit/kredit s.d. tanggal; total debit = total kredit (uji) |
-| Buku kas/bank | Baris `POSTED` dengan dimensi `journal_lines.cash_bank_account_id` = kas/bank itu (mesin jurnal mengisi dimensi ini untuk setiap baris purpose `BANK`), bukan dari akun GL |
-| Ekspor | CSV jurnal dan GL untuk rentang tanggal (FR-119), lewat `accounting.export.create` |
+| GL (`report.generalLedger`) | Satu akun detail: saldo awal = Σ(debit − kredit) sebelum `from`; baris dalam rentang urut `posted_at, journal_number, line_no` dengan saldo berjalan; saldo akhir. Saldo ditampilkan menurut saldo normal akun (`normal_balance`) |
+| TB (`report.trialBalance`) | Per akun detail dengan saldo ≠ 0 s.d. `asOf` (opsi `includeZero`): kolom saldo debit atau kredit menurut tanda saldo; total debit = total kredit (uji [K]) |
+| Buku kas/bank (`report.cashBook`) | Baris `POSTED` dengan dimensi `journal_lines.cash_bank_account_id` = kas/bank itu (mesin jurnal dan jurnal manual mengisi dimensi ini untuk akun `BANK`, §7.2), bukan dari akun GL; saldo awal/berjalan/akhir seperti GL |
+| Ekspor (`export.create`) | CSV jurnal (satu baris per baris jurnal) atau GL (semua akun atau satu akun) untuk rentang tanggal (FR-119) |
 
-Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal yang dibuat di luar platform" (3.1.15.1).
+- Semua laporan dan berkas ekspor berlabel "Laporan operasional platform — tidak mencakup jurnal yang dibuat di luar platform" (3.1.15.1): field `label` di output, baris komentar pertama di CSV.
+- GL dan buku kas/bank memakai paginasi keyset (`cursor` = posisi baris terakhir); saldo awal halaman berikutnya dihitung server dari posisi itu.
+- **Ekspor unduh langsung (DEC-R1A-12):** CSV dibangun saat diminta dan dikembalikan di respons, tanpa job dan tanpa penyimpanan file. Batas: rentang ≤ 366 hari dan ≤ 50.000 baris; lebih → `VALIDATION_FAILED` (`detail.reason = 'EXPORT_TOO_LARGE'`). UTF-8 dengan BOM, pemisah koma, angka desimal titik, tanggal ISO. Pola job + signed URL 24 jam (3.1.1.9) dipakai ekspor data company R1b; ekspor akuntansi pindah ke pola itu saat job ekspor ada (DEF-R1A-45).
+- Ekspor adalah aksi yang wajib diaudit (3.1.2.4); `audit_logs` dibangun di S10, sampai itu ekspor dicatat di log server terstruktur (aktor, company, jenis, rentang, jumlah baris, correlationId) (DEF-R1A-46).
 
 ## 9. Acceptance test
 
@@ -284,9 +316,10 @@ Semua laporan berlabel "Laporan operasional platform — tidak mencakup jurnal y
 | AT-ACC-08 | Periode dibentuk otomatis sekali walau paralel; tanggal sebelum `first_period_start` ditolak; posting pertama mengunci tahun buku; `app_rw` tidak dapat mengosongkan `fiscal_year_locked_at` atau mengubah `fiscal_year_start_month`/`first_period_start` setelah terkunci | S6a |
 | AT-ACC-09 | Isolasi: akun/mapping/jurnal company lain → `NOT_FOUND`; RLS app_rw | S6a |
 | AT-ACC-10 | Reversal `SYSTEM`: satu kali; baris persis terbalik; kunci sumber pembalik; replay; periode dari pemanggil | S6a |
-| AT-ACC-11 | Jurnal manual: alur status, approver ≠ pembuat, `SELF_APPROVED`, control account → `CONTROL_ACCOUNT_LOCKED` [K]; reversal manual maker-checker | S6b |
-| AT-ACC-12 | GL/TB/buku kas konsisten dengan baris jurnal; TB seimbang [K] | S6b |
-| AT-ACC-13 | Ekspor CSV jurnal/GL sesuai rentang dan RLS | S6b |
+| AT-ACC-11 | Jurnal manual: alur `DRAFT → PENDING_APPROVAL → POSTED`/`REJECTED`, `DRAFT → CANCELLED`; approver ≠ pengaju, `SELF_APPROVED` satu pemegang; control account → `CONTROL_ACCOUNT_LOCKED` saat draft dan saat posting (mapping berubah setelah submit) [K]; submit tak seimbang → `VALIDATION_FAILED`; dimensi kas/bank diisi server; nomor dan periode saat approve | S6b |
+| AT-ACC-15 | Reversal manual: hanya `MANUAL` `POSTED`; `SYSTEM` → `REVERSAL_NOT_ALLOWED`; penyetuju pemegang `accounting.journal.reverse` ≠ pengusul (kecuali satu pemegang); reversal ditolak dapat diajukan ulang; dua reversal aktif → `REVERSAL_NOT_ALLOWED` (DB) | S6b |
+| AT-ACC-12 | GL/TB/buku kas konsisten dengan baris jurnal (`SYSTEM` P-12/P-13 dan `MANUAL`); saldo awal + mutasi = saldo akhir; TB seimbang [K]; paginasi GL tidak mengubah saldo berjalan; jurnal draft/ditolak tidak muncul | S6b |
+| AT-ACC-13 | Ekspor CSV jurnal/GL: isi = laporan untuk rentang yang sama; label 3.1.15.1; batas rentang/baris → `EXPORT_TOO_LARGE`; company lain tidak ikut (RLS); tanpa `accounting.export.create` → `FORBIDDEN` | S6b |
 | AT-ACC-14 | Provisioning tenant kedua ditolak `POLICY_REVIEW_REQUIRED` selama versi aktif belum `ACCOUNTANT_REVIEWED`; tenant pertama tidak terhalang [K] | S6a |
 
 Saldo GL control = subledger (3.1.15.6) diuji di rekonsiliasi S10, bukan di S6.
@@ -304,3 +337,7 @@ Saldo GL control = subledger (3.1.15.6) diuji di rekonsiliasi S10, bukan di S6.
 | K-S6-7 | Laporan subledger dibangun di slice pemilik subledger | DEF-R1A-31 |
 | K-S6-8 | Perubahan mapping lewat usulan + approval; akun kas/bank hanya dari mapping `BANK` | matriks R0 `05` §5 |
 | K-S6-9 | Pembulatan dibandingkan terhadap `documentTotal` sisi jangkar | DEF-R1A-35 |
+| K-S6-10 | Reversal manual = jurnal `MANUAL` pembalik yang melewati `approve`, dengan permission `accounting.journal.reverse` | matriks R0 `05` §5 |
+| K-S6-11 | Ekspor akuntansi unduh langsung di R1a | DEC-R1A-12 |
+| K-S6-12 | Draft manual dapat dibatalkan (`CANCELLED`) | DEC-R1A-13 |
+| K-S6-13 | `accounting.manual_journal_requires_approval` memakai default `true` di R1a | DEC-R1A-14 |
