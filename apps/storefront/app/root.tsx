@@ -6,6 +6,7 @@ import {
   Scripts,
   ScrollRestoration,
   isRouteErrorResponse,
+  useRouteError,
   useRouteLoaderData,
 } from 'react-router';
 import type { ReactNode } from 'react';
@@ -25,6 +26,10 @@ export type RootData = Awaited<ReturnType<typeof loader>>;
 
 export function Layout({ children }: { children: ReactNode }) {
   const root = useRouteLoaderData<RootData>('root');
+  // 503 (tenant ditangguhkan): halaman generik tanpa nama toko (3.1.3.1).
+  const error = useRouteError();
+  const suspended = isRouteErrorResponse(error) && error.status === 503;
+  const brand = suspended ? 'Toko' : (root?.name ?? 'Toko');
   return (
     <html lang="id">
       <head>
@@ -37,7 +42,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <body>
         <header className="site-header">
           <a className="brand" href="/">
-            {root?.name ?? 'Toko'}
+            {brand}
           </a>
           <Form method="get" action="/cari" role="search" className="search">
             <label htmlFor="q" className="sr-only">

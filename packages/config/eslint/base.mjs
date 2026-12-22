@@ -13,9 +13,9 @@ export const ignores = [
   // undefined — kegagalan yang tidak ada hubungannya dengan kode sumber.
   '**/.test-dist/**',
   // apps/storefront: hasil build React Router, server terkompilasi, tipe hasil typegen.
-  '**/build/**',
-  '**/dist-server/**',
-  '**/.react-router/**',
+  'apps/storefront/build/**',
+  'apps/storefront/dist-server/**',
+  'apps/storefront/.react-router/**',
   '**/.turbo/**',
   '**/coverage/**',
   '**/*.d.ts',

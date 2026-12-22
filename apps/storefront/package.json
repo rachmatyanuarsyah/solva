@@ -8,7 +8,7 @@
     "build": "react-router build && tsc -p tsconfig.server.json",
     "typecheck": "react-router typegen && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "lint": "eslint . --max-warnings=0",
-    "test": "react-router build && tsc -p tsconfig.server.json && node --test tests/*.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "dev": "react-router dev",
     "start": "node --env-file-if-exists=../../.env dist-server/server/main.js",
     "clean": "rm -rf build dist-server .react-router .turbo"

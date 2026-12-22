@@ -7,6 +7,8 @@ export interface SeoInput {
   readonly canonicalPath?: string | null;
   readonly origin: string;
   readonly image?: string | null;
+  /** Gambar utama di-preload (08 §4.4). */
+  readonly preloadImage?: string | null;
   readonly type?: 'website' | 'product';
   /** `noindex, follow` (pencarian) atau `noindex` (non-produksi). */
   readonly robots?: string | null;
@@ -40,6 +42,9 @@ export function seoMeta(input: SeoInput): MetaDescriptor[] {
       { property: 'og:image', content: input.image },
       { name: 'twitter:image', content: input.image },
     );
+  }
+  if (input.preloadImage) {
+    meta.push({ tagName: 'link', rel: 'preload', as: 'image', href: input.preloadImage });
   }
   for (const ld of input.jsonLd ?? []) meta.push({ 'script:ld+json': ld } as MetaDescriptor);
   return meta;

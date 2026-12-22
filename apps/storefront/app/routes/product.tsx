@@ -50,6 +50,7 @@ export function meta({ data }: Route.MetaArgs) {
     // ?varian= dan query lain → canonical ke produk (15.1).
     canonicalPath: `/produk/${p.slug}`,
     image: images[0] ?? null,
+    preloadImage: images[0] ?? null,
     type: 'product',
     jsonLd: [
       {
@@ -114,7 +115,11 @@ function useLiveOffers(skuIds: readonly string[]): Map<string, LiveOffer> | null
 }
 
 export default function ProductPage({ loaderData }: Route.ComponentProps) {
-  const { product: p, cdnBaseUrl } = loaderData;
+  // `key`: state varian dan penawaran live direset saat berpindah produk.
+  return <ProductView key={loaderData.product.id} {...loaderData} />;
+}
+
+function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderData']) {
   const live = useLiveOffers(p.offers.map((o) => o.skuId));
   const offers = p.offers
     .map((o) => {
@@ -123,8 +128,10 @@ export default function ProductPage({ loaderData }: Route.ComponentProps) {
       return l === undefined ? o : { ...o, price: l.price, availability: l.status };
     })
     .filter((o): o is NonNullable<typeof o> => o !== null);
-  const [selected, setSelected] = useState(0);
-  const current = offers[Math.min(selected, offers.length - 1)];
+  // Pilihan disimpan per SKU (bukan indeks) supaya tidak berpindah varian bila
+  // penawaran live menghilangkan SKU.
+  const [selectedSku, setSelectedSku] = useState<string | null>(null);
+  const current = offers.find((o) => o.skuId === selectedSku) ?? offers[0];
   const hero = p.media[0];
 
   return (
@@ -173,13 +180,13 @@ export default function ProductPage({ loaderData }: Route.ComponentProps) {
               {offers.length > 1 && (
                 <fieldset>
                   <legend>Varian</legend>
-                  {offers.map((o, i) => (
+                  {offers.map((o) => (
                     <label key={o.skuId} style={{ display: 'block' }}>
                       <input
                         type="radio"
                         name="varian"
-                        checked={i === Math.min(selected, offers.length - 1)}
-                        onChange={() => setSelected(i)}
+                        checked={o.skuId === current?.skuId}
+                        onChange={() => setSelectedSku(o.skuId)}
                       />{' '}
                       {o.name}
                       {o.availability === 'OUT_OF_STOCK' ? ' (stok habis)' : ''}

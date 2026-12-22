@@ -28,8 +28,3 @@ export function truncate(text: string, max = 155): string {
   const space = cut.lastIndexOf(' ');
   return `${(space > 80 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
-
-/** JSON untuk <script type="application/ld+json">: cegah penutupan tag lewat `</`. */
-export function jsonLd(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c');
-}

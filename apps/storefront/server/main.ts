@@ -27,7 +27,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const build = (await import(join(root, 'build', 'server', 'index.js'))) as ServerBuild;
 const redisUrl = process.env.REDIS_URL;
 const redis = redisUrl
-  ? new Redis(redisUrl, { maxRetriesPerRequest: 1, enableOfflineQueue: false })
+  ? new Redis(redisUrl, {
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
+      connectTimeout: 2000,
+      commandTimeout: 150,
+    })
   : null;
 redis?.on('error', (e: Error) =>
   process.stdout.write(

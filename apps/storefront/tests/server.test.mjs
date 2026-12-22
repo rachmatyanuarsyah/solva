@@ -14,7 +14,7 @@
  *   SSR-07  Proxy liveOffer hanya POST JSON, meneruskan Host; aset tidak dapat keluar dari
  *           build/client.
  */
-/* global Request, setTimeout */
+/* global Request, setTimeout, Blob */
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { join, dirname } from 'node:path';
@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { before, describe, it } from 'node:test';
 import { UNSAFE_createFetchRequestListener } from '@react-router/node';
 import { createStorefrontHandler } from '../dist-server/server/server.js';
+import { storefrontApi } from '../dist-server/app/lib/api.server.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let build;
@@ -334,5 +335,82 @@ describe('storefront SSR', () => {
     );
     assert.equal((await get(h, 'http://a.test/assets/%2e%2e/%2e%2e/package.json')).status, 404);
     assert.equal((await get(h, 'http://a.test/assets/tidak-ada.js')).status, 404);
+  });
+  it('SSR-08: ketahanan cache, memo, timeout', async () => {
+    // Query acak / tidak dikenal tidak mengubah kunci (allowlist per halaman).
+    const { h, api, cache } = handlerWith();
+    await get(h, 'http://a.test/produk/kopi-gayo');
+    const r = await get(h, 'http://a.test/produk/kopi-gayo?x=1&page=9&utm_source=y');
+    assert.equal(r.headers.get('x-cache'), 'HIT');
+    assert.equal([...cache.map.keys()].filter((k) => k.includes('/produk/kopi-gayo')).length, 1);
+
+    // Miss bersamaan untuk kunci yang sama → satu render.
+    const { h: hc, api: apiC } = handlerWith();
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => get(hc, 'http://a.test/produk/kopi-gayo')),
+    );
+    assert.ok(results.every((x) => x.status === 200));
+    assert.equal(apiC.calls.filter((c) => c.procedure === 'catalog.product').length, 1);
+
+    // Host tak dikenal di-memo: request kedua tanpa panggilan API.
+    const before = api.calls.length;
+    await get(h, 'http://acak-1.test/');
+    await get(h, 'http://acak-1.test/');
+    assert.equal(api.calls.length - before, 1);
+
+    // Redis lambat (tidak pernah menjawab) → tetap dilayani.
+    const slow = {
+      get: () => new Promise(() => {}),
+      set: () => new Promise(() => {}),
+      setIfAbsent: () => new Promise(() => {}),
+    };
+    const { h: hs } = handlerWith({ cache: slow });
+    const started = Date.now();
+    const sr = await get(hs, 'http://a.test/produk/kopi-gayo');
+    assert.equal(sr.status, 200);
+    assert.ok(Date.now() - started < 2000, 'tidak menunggu Redis');
+
+    // 503 dari loader (tenant ditangguhkan setelah memo situs) → tanpa nama toko.
+    const { h: h503 } = handlerWith({
+      api: fakeApi({
+        'catalog.product': () => ({ ok: false, status: 403, code: 'TENANT_SUSPENDED' }),
+      }),
+    });
+    const r503 = await get(h503, 'http://a.test/produk/kopi-gayo');
+    assert.equal(r503.status, 503);
+    assert.doesNotMatch(await r503.text(), /Toko A/);
+
+    // 301 domain non-primer tidak di-cache browser tanpa batas.
+    const alias = await get(h, 'http://alias.test/');
+    assert.equal(alias.headers.get('cache-control'), 'public, max-age=3600');
+
+    // Badan liveOffer > 8 KiB ditolak, juga tanpa content-length yang jujur.
+    const big = JSON.stringify({ json: { skuIds: ['x'.repeat(9000)] } });
+    const r413 = await get(h, 'http://a.test/api/trpc/storefront.catalog.liveOffer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: new Blob([big]).stream(),
+      duplex: 'half',
+    });
+    assert.equal(r413.status, 413);
+  });
+
+  it('SSR-09: klien API tidak menggantung saat respons terputus', async () => {
+    const upstream = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+      res.write('{"result":');
+      setTimeout(() => res.destroy(), 20);
+    });
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+    const client = storefrontApi(`http://127.0.0.1:${upstream.address().port}`, 2000);
+    await assert.rejects(client.call('a.test', 'context.get'), /terputus|socket|aborted/i);
+    // Upstream diam → batas waktu total.
+    const silent = createServer(() => {});
+    await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+    const c2 = storefrontApi(`http://127.0.0.1:${silent.address().port}`, 200);
+    await assert.rejects(c2.call('a.test', 'context.get'), /timeout/);
+    upstream.close();
+    silent.closeAllConnections();
+    silent.close();
   });
 });

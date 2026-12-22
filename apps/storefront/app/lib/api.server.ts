@@ -24,6 +24,13 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
       const body = JSON.stringify({ json: input });
       const path = `${base.pathname.replace(/\/$/, '')}/trpc/storefront.${procedure}`;
       return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (fn: () => void): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(deadline);
+          fn();
+        };
         const req = send(
           {
             protocol: base.protocol,
@@ -31,7 +38,6 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
             port: base.port,
             path,
             method: 'POST',
-            timeout: timeoutMs,
             headers: {
               host,
               'content-type': 'application/json',
@@ -41,29 +47,44 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
           (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('error', (e) => finish(() => reject(e)));
+            res.on('aborted', () =>
+              finish(() => reject(new Error('API storefront: respons terputus'))),
+            );
+            res.on('close', () => {
+              if (!res.complete)
+                finish(() => reject(new Error('API storefront: respons terputus')));
+            });
             res.on('end', () => {
               const status = res.statusCode ?? 500;
               let parsed: unknown;
               try {
                 parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
               } catch {
-                resolve({ ok: false, status: 502, code: 'BAD_GATEWAY' });
+                finish(() => resolve({ ok: false, status: 502, code: 'BAD_GATEWAY' }));
                 return;
               }
               const p = parsed as {
                 result?: { data?: { json?: T } };
                 error?: { json?: { code?: string } };
               };
-              if (status === 200 && p.result?.data !== undefined) {
-                resolve({ ok: true, data: p.result.data.json as T });
-              } else {
-                resolve({ ok: false, status, code: p.error?.json?.code ?? 'INTERNAL_ERROR' });
-              }
+              finish(() =>
+                resolve(
+                  status === 200 && p.result?.data !== undefined
+                    ? { ok: true, data: p.result.data.json as T }
+                    : { ok: false, status, code: p.error?.json?.code ?? 'INTERNAL_ERROR' },
+                ),
+              );
             });
           },
         );
-        req.on('timeout', () => req.destroy(new Error('API storefront timeout')));
-        req.on('error', reject);
+        // Batas waktu total (bukan hanya socket diam): koneksi atau badan respons yang
+        // macet tidak boleh menggantung render.
+        const deadline = setTimeout(() => {
+          req.destroy(new Error('API storefront timeout'));
+          finish(() => reject(new Error('API storefront timeout')));
+        }, timeoutMs);
+        req.on('error', (e) => finish(() => reject(e)));
         req.end(body);
       });
     },
