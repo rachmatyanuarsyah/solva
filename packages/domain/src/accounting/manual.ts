@@ -37,6 +37,7 @@ const REVERSE = 'accounting.journal.reverse';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_LINES = 200;
+const MAX_AMOUNT = 10n ** 19n;
 
 export interface ManualLineInput {
   accountId: string;
@@ -74,8 +75,14 @@ function checkUuid(errors: FieldErrors, field: string, value: unknown): void {
 
 function checkDate(errors: FieldErrors, value: unknown): void {
   if (value === undefined || value === null) return;
-  if (typeof value !== 'string' || !DATE_RE.test(value) || Number.isNaN(Date.parse(value))) {
-    errors.add('documentDate', 'YYYY-MM-DD');
+  // Round-trip: menolak tanggal yang tidak ada di kalender (mis. 2026-02-30).
+  if (
+    typeof value !== 'string' ||
+    !DATE_RE.test(value) ||
+    Number.isNaN(Date.parse(`${value}T00:00:00Z`)) ||
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value
+  ) {
+    errors.add('documentDate', 'Tanggal YYYY-MM-DD yang sah');
   }
 }
 
@@ -91,7 +98,8 @@ function amount(errors: FieldErrors, field: string, value: unknown): bigint {
     return 0n;
   }
   const n = parseScaled(value, VALUE_SCALE);
-  if (n === null || n < 0n) {
+  // NUMERIC(19,4): maksimal 15 digit di depan koma.
+  if (n === null || n < 0n || n >= MAX_AMOUNT) {
     errors.add(field, `Desimal ≥ 0, maks ${String(VALUE_SCALE)} angka di belakang koma`);
     return 0n;
   }
@@ -323,6 +331,20 @@ function requireOwnDraft(scope: CompanyScope, e: EntryRow): void {
   if (e.created_by !== scope.userId) throw forbidden(scope.correlationId, 'Hanya pembuat draft');
 }
 
+/** Jurnal tidak ada → NOT_FOUND sebelum validasi input lain (kontrak 07 §2). */
+function existsAuthorize(input: { journalEntryId?: unknown }) {
+  return async (tx: PoolClient, scope: CompanyScope): Promise<void> => {
+    if (typeof input.journalEntryId !== 'string' || !UUID_RE.test(input.journalEntryId)) return;
+    const { rows } = await tx.query(
+      `SELECT 1 FROM journal_entries WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
+      [scope.tenantId, scope.companyId, input.journalEntryId.toLowerCase()],
+    );
+    if (rows.length === 0) {
+      throw new AppError('NOT_FOUND', 'Jurnal tidak ditemukan', scope.correlationId);
+    }
+  };
+}
+
 const reload = (tx: PoolClient, scope: CompanyScope, id: string): Promise<JournalEntry> =>
   getJournalIn(tx, scope, id);
 
@@ -403,6 +425,7 @@ export function updateManualDraft(
     {
       operation: 'accounting.journal.updateDraft',
       permission: CREATE,
+      authorize: existsAuthorize(input),
       idempotencyKey,
       payload,
       mapError: mapAccountingError,
@@ -477,6 +500,7 @@ export function submitManualJournal(
     {
       operation: 'accounting.journal.submit',
       permission: CREATE,
+      authorize: existsAuthorize(input),
       idempotencyKey,
       payload,
       mapError: mapAccountingError,
@@ -540,6 +564,7 @@ export function cancelManualJournal(
     {
       operation: 'accounting.journal.cancel',
       permission: CREATE,
+      authorize: existsAuthorize(input),
       idempotencyKey,
       payload,
       mapError: mapAccountingError,
@@ -672,6 +697,9 @@ export function approveManualJournal(
           journalEntryId: e.id,
           journalNumber: number,
           entryType: 'MANUAL',
+          sourceType: null,
+          sourceId: null,
+          postingPurpose: null,
           effectivePeriodId: period.periodId,
           reversalOfEntryId: e.reversal_of_entry_id,
         },
@@ -702,12 +730,12 @@ export function rejectManualJournal(
       },
     },
     async (tx, scope) => {
-      const { e } = await lockPending(tx, scope, input);
+      const { e, flag } = await lockPending(tx, scope, input);
       await tx.query(
         `UPDATE journal_entries SET status = 'REJECTED', decided_by = $4, decided_at = now(),
-                decision_reason = $5, updated_at = now()
+                decision_reason = $5, approval_flag = $6, updated_at = now()
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
-        [scope.tenantId, scope.companyId, e.id, scope.userId, input.reason.trim()],
+        [scope.tenantId, scope.companyId, e.id, scope.userId, input.reason.trim(), flag],
       );
       return { result: await reload(tx, scope, e.id) };
     },
@@ -738,6 +766,7 @@ export function reverseManualJournal(
     {
       operation: REVERSE,
       permission: REVERSE,
+      authorize: existsAuthorize(input),
       idempotencyKey,
       payload,
       mapError: mapAccountingError,

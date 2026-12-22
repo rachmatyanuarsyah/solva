@@ -58,6 +58,9 @@ export function mapAccountingError(error: unknown, correlationId: string): never
     case '23505':
       throw new AppError('CONFLICT', 'Data bentrok dengan data yang sudah ada', correlationId);
     case '23514':
+    case '22003':
+    case '22007':
+    case '22008':
     case '22P02':
     case '22021':
     case '22P05':

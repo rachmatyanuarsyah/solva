@@ -338,6 +338,38 @@ describe('S6b jurnal manual', () => {
       'masa depan',
     );
 
+    // Tanggal tidak ada di kalender dan nilai melebihi NUMERIC(19,4) → VALIDATION_FAILED.
+    await rejectsCode(
+      createManualJournal(call(co), {
+        description: 'x',
+        documentDate: '2026-02-30',
+        lines: await bankChargeLines(co),
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      'tanggal 30 Februari',
+    );
+    await rejectsCode(
+      createManualJournal(call(co), {
+        description: 'x',
+        lines: await bankChargeLines(co, '1234567890123456'),
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      '16 digit',
+    );
+    // Jurnal tidak ada → NOT_FOUND walau input lain tidak sah.
+    await rejectsCode(
+      updateManualDraft(call(co), {
+        journalEntryId: randomUUID(),
+        lines: [],
+        expectedUpdatedAt: new Date().toISOString(),
+        idempotencyKey: key(),
+      }),
+      'NOT_FOUND',
+      'NOT_FOUND sebelum validasi',
+    );
+
     // Control account saat draft.
     await rejectsCode(
       createManualJournal(call(co), {
@@ -375,6 +407,11 @@ describe('S6b jurnal manual', () => {
     const ss = await step(submitManualJournal, solo, solo.u1, sd);
     const sp = await step(approveManualJournal, solo, solo.u1, ss);
     assert.equal(sp.approvalFlag, 'SELF_APPROVED');
+    // Tolak oleh satu-satunya pemegang ditandai juga (jejak audit S10).
+    const sd2 = await draft(solo);
+    const ss2 = await step(submitManualJournal, solo, solo.u1, sd2);
+    const sr2 = await step(rejectManualJournal, solo, solo.u1, ss2, { reason: 'Salah' });
+    assert.equal(sr2.approvalFlag, 'SELF_APPROVED');
   });
 
   it('AT-ACC-15: reversal manual', async () => {
