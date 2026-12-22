@@ -112,10 +112,29 @@ function hostOf(request: Request): string {
   return new URL(request.url).hostname.toLowerCase().replace(/\.$/, '');
 }
 
-function isPrivatePath(pathname: string): boolean {
+function isPrivatePath(rawPathname: string): boolean {
+  // Pencocokan rute React Router tidak peka huruf besar dan memakai path ter-decode, jadi
+  // `/Keranjang` atau `/%6beranjang` juga halaman pribadi.
+  let pathname = rawPathname.toLowerCase();
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // path rusak: biarkan apa adanya (render akan 404)
+  }
   return PRIVATE_PATHS.some(
     (p) => pathname === p || pathname === `${p}.data` || pathname.startsWith(`${p}/`),
   );
+}
+
+/**
+ * Respons per pengunjung tidak pernah masuk cache bersama: ber-`set-cookie`, atau rute
+ * menandai `Cache-Control: no-store`/`private` (rute keranjang/checkout/pesanan), apa pun
+ * bentuk path-nya.
+ */
+function storable(res: Response): boolean {
+  if (res.headers.has('set-cookie')) return false;
+  const cc = (res.headers.get('cache-control') ?? '').toLowerCase();
+  return !cc.includes('no-store') && !cc.includes('private');
 }
 
 /** `X-Forwarded-For` ke API: rantai masuk + alamat socket (ADR-0046). */
@@ -299,7 +318,7 @@ export function createStorefrontHandler(
       try {
         if (!(await withTimeout(cache.setIfAbsent(`lock:${key}`, '1', 30)))) return;
         const res = await render(new Request(url, { headers: { host } }), host, info);
-        if (res.headers.has('set-cookie')) return;
+        if (!storable(res)) return;
         await store(key, await toEntry(res));
       } catch (error) {
         log({ level: 'warn', msg: 'storefront.cache.revalidate_failed', error: String(error) });
@@ -412,7 +431,7 @@ export function createStorefrontHandler(
       renderUrl.search = canonicalQuery(url.searchParams, url.pathname);
       pending = (async (): Promise<CachedPage | Response> => {
         const res = await render(new Request(renderUrl, { headers: { host } }), host, info);
-        if (!CACHEABLE.has(res.status) || res.headers.has('set-cookie')) return res;
+        if (!CACHEABLE.has(res.status) || !storable(res)) return res;
         const entry = await toEntry(res);
         await store(key, entry);
         return entry;

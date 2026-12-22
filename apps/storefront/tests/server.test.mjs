@@ -526,6 +526,17 @@ describe('storefront SSR', () => {
     assert.match(html, /Kopi Gayo/);
     assert.match(html, /Lanjut ke checkout/);
     assert.ok(![...cache.map.keys()].some((k) => k.includes('keranjang')), 'tidak di-cache');
+    // Rute tidak peka huruf besar / percent-encoding: tetap tidak masuk cache bersama.
+    for (const variant of ['/Keranjang', '/KERANJANG', '/%6Beranjang']) {
+      const r = await get(h, `http://a.test${variant}`, {
+        headers: { cookie: `solva_cart=${CART_TOKEN}` },
+      });
+      assert.equal(r.headers.get('cache-control'), 'no-store', variant);
+    }
+    assert.ok(
+      ![...cache.map.keys()].some((k) => /keranjang|%6b/i.test(k)),
+      'varian path tidak di-cache',
+    );
 
     const evil = await post(
       h,

@@ -22,6 +22,11 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   return { order: res.data };
 }
 
+/** Halaman per pengunjung: jangan pernah di-cache (server.ts menolak menyimpannya). */
+export function headers() {
+  return { 'Cache-Control': 'no-store' };
+}
+
 export function meta() {
   return [{ title: 'Pesanan Anda' }, { name: 'robots', content: 'noindex' }];
 }

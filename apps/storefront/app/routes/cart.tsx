@@ -84,6 +84,11 @@ export async function action({ context, request }: Route.ActionArgs) {
   return redirect('/keranjang', { status: 303, headers });
 }
 
+/** Halaman per pengunjung: jangan pernah di-cache (server.ts menolak menyimpannya). */
+export function headers() {
+  return { 'Cache-Control': 'no-store' };
+}
+
 export function meta() {
   return [{ title: 'Keranjang' }, { name: 'robots', content: 'noindex' }];
 }

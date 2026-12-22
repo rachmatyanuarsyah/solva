@@ -212,6 +212,11 @@ export async function action({ context, request }: Route.ActionArgs) {
   );
 }
 
+/** Halaman per pengunjung: jangan pernah di-cache (server.ts menolak menyimpannya). */
+export function headers() {
+  return { 'Cache-Control': 'no-store' };
+}
+
 export function meta() {
   return [{ title: 'Checkout' }, { name: 'robots', content: 'noindex' }];
 }
