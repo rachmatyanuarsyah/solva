@@ -196,16 +196,38 @@ export const REQUIREMENT_LABEL: Record<string, string> = {
   BANK_ACCOUNT_NOT_RENAMED: 'Akun bank template (1-1201) belum diganti nama sesuai rekening',
 };
 
+export interface ChecklistItem {
+  readonly text: string;
+  readonly details?: readonly string[];
+}
+
 /**
- * Checklist C.1 (docs/accounting/posting-signoff-checklist.md) — semua wajib dicentang.
- * Teks diringkas; rujukan lengkap ada di dokumen itu.
+ * Checklist C.1 (docs/accounting/posting-signoff-checklist.md), disalin apa adanya karena
+ * ini teks yang disahkan Owner (kontrak 07 §5). Semua wajib dicentang.
  */
-export const SIGNOFF_CHECKLIST: readonly string[] = [
-  'Nama akun bank dan kas sesuai rekening nyata; seluruh mapping purpose R1a terisi.',
-  'Saya memahami dan menerima keputusan perlakuan posting di C.1 (pengakuan pendapatan/HPP saat serah ke kurir, uang muka pelanggan, ongkir titipan, kode unik, selisih harga beli, rata-rata tertimbang per gudang, larangan jurnal manual ke akun kontrol).',
-  'Contoh C.3 diuji di staging dan saldo akhir setiap akun sama dengan tabel.',
-  'Saldo awal (bila ada) diimpor di staging; trial balance seimbang dan Ekuitas Saldo Awal masuk akal.',
-  'Seluruh test akuntansi R1a di roadmap 17.3 lulus pada build yang akan dirilis.',
-  'Company berstatus non-PKP; modul tax.vat DISABLED.',
-  'Laporan review agen AI atas cakupan C.2 dilampirkan dan setiap catatannya sudah ditanggapi.',
+export const SIGNOFF_CHECKLIST: readonly ChecklistItem[] = [
+  {
+    text: 'Nama akun bank dan kas di COA sesuai rekening nyata; seluruh mapping purpose R1a terisi.',
+  },
+  {
+    text: 'Saya memahami dan menerima keputusan perlakuan berikut:',
+    details: [
+      'pendapatan dan HPP diakui saat barang diserahkan ke kurir/customer, bukan saat dibayar;',
+      'pembayaran sebelum pengiriman dicatat sebagai Uang Muka Pelanggan;',
+      'ongkir adalah titipan; selisih dengan tagihan kurir menjadi beban penjual atau surplus pendapatan lain-lain;',
+      'kode unik (bila dipakai) menjadi pendapatan lain-lain saat invoice pertama dan dikembalikan bila order batal;',
+      'selisih harga beli menjadi beban, tidak menyesuaikan nilai persediaan;',
+      'persediaan dinilai dengan rata-rata tertimbang per gudang, dihitung menurut urutan posting;',
+      'jurnal manual tidak dapat menyentuh akun kontrol; koreksi lewat dokumen.',
+    ],
+  },
+  { text: 'Contoh C.3 diuji di staging dan saldo akhir setiap akun sama dengan tabel.' },
+  {
+    text: 'Saldo awal (bila ada) diimpor di staging; trial balance seimbang dan nilai Ekuitas Saldo Awal masuk akal.',
+  },
+  { text: 'Seluruh test akuntansi R1a di 17.3 lulus pada build yang akan dirilis.' },
+  { text: 'Company berstatus non-PKP; modul tax.vat DISABLED.' },
+  {
+    text: 'Laporan review agen AI atas cakupan C.2 dilampirkan; setiap catatan agen AI sudah ditanggapi Owner (diterima atau ditolak dengan alasan).',
+  },
 ];

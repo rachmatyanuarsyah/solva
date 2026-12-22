@@ -13,7 +13,7 @@
  * server; layar menyembunyikan aksi yang pasti ditolak dan menampilkan pesan server.
  * Uang = string desimal; waktu di zona waktu company.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ACCOUNTING_PROCEDURES,
@@ -35,12 +35,15 @@ import type {
   PolicyStatus,
 } from '../lib/contracts-accounting.js';
 import { formatDateTime, formatDocumentDate, formatRupiah } from '../lib/format.js';
+import { isApiError } from '../lib/errors.js';
+import { INVENTORY_PROCEDURES } from '../lib/contracts-inventory.js';
+import type { Warehouse } from '../lib/contracts-inventory.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
-import { Pager, useCursorPager } from './inventory.js';
+import { Pager, useCursorPager } from '../components/pager.js';
 
 const MANAGE = 'accounting.mapping.manage';
 const POLICY_APPROVE = 'postingPolicy.approve';
@@ -116,6 +119,17 @@ function CoaTab(): JSX.Element {
   const cashBank = useQueryProcedure<CashBankAccount[]>(ACCOUNTING_PROCEDURES.cashBankList, {
     includeInactive: true,
   });
+  // Nama gudang untuk override INVENTORY; hanya bila boleh membaca stok (selain itu tampil id).
+  const warehouses = useQueryProcedure<Warehouse[]>(
+    INVENTORY_PROCEDURES.warehouseList,
+    { includeInactive: true },
+    hasPermission('inventory.read'),
+  );
+  const warehouseNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const w of warehouses.data ?? []) map.set(w.id, `${w.code} — ${w.name}`);
+    return map;
+  }, [warehouses.data]);
   const reloadAll = (): void => {
     accounts.reload();
     mappings.reload();
@@ -125,6 +139,8 @@ function CoaTab(): JSX.Element {
     <div className="stack">
       <RequestsCard
         list={mappings.data}
+        cashBank={cashBank.data ?? []}
+        warehouseNames={warehouseNames}
         loading={mappings.loading && mappings.data === null}
         error={mappings.error}
         canManage={canManage}
@@ -133,6 +149,7 @@ function CoaTab(): JSX.Element {
       />
       <MappingsCard
         list={mappings.data}
+        warehouseNames={warehouseNames}
         accounts={accounts.data ?? []}
         loading={mappings.loading && mappings.data === null}
         error={mappings.error}
@@ -143,6 +160,7 @@ function CoaTab(): JSX.Element {
       <CashBankCard
         items={cashBank.data ?? []}
         accounts={accounts.data ?? []}
+        list={mappings.data}
         loading={cashBank.loading && cashBank.data === null}
         error={cashBank.error}
         canManage={canManage}
@@ -165,6 +183,8 @@ function CoaTab(): JSX.Element {
 
 function RequestsCard({
   list,
+  cashBank,
+  warehouseNames,
   loading,
   error,
   canManage,
@@ -172,6 +192,8 @@ function RequestsCard({
   onRetry,
 }: {
   readonly list: MappingList | null;
+  readonly cashBank: readonly CashBankAccount[];
+  readonly warehouseNames: ReadonlyMap<string, string>;
   readonly loading: boolean;
   readonly error: unknown;
   readonly canManage: boolean;
@@ -197,7 +219,21 @@ function RequestsCard({
     { idempotent: true },
   );
   const items = list?.pendingRequests ?? [];
-  if (!loading && error === null && items.length === 0) return null;
+  // Tetap tampil selama ada aksi terbuka, supaya pesan error (mis. usulan sudah diputuskan
+  // orang lain) tidak hilang bersama kartunya.
+  if (!loading && error === null && items.length === 0 && action === null) return null;
+  const targetOf = (r: MappingChangeRequest): string | null => {
+    if (r.cashBankAccountId !== null) {
+      const cb = cashBank.find((c) => c.id === r.cashBankAccountId);
+      return cb === undefined
+        ? `kas/bank ${r.cashBankAccountId.slice(0, 8)}`
+        : `${cb.code} — ${cb.name}`;
+    }
+    if (r.warehouseId !== null) {
+      return `gudang ${warehouseNames.get(r.warehouseId) ?? r.warehouseId.slice(0, 8)}`;
+    }
+    return null;
+  };
   const open = (next: typeof action): void => {
     for (const m of [approve, reject, cancel]) {
       m.clearError();
@@ -257,6 +293,7 @@ function RequestsCard({
                       <td>
                         {purposeLabel(r.purpose)}{' '}
                         <span className="mono small muted">{r.purpose}</span>
+                        {targetOf(r) !== null && <div className="small">{targetOf(r)}</div>}
                       </td>
                       <td className="mono">{r.accountCode}</td>
                       <td className="small">{r.reason}</td>
@@ -308,7 +345,7 @@ function RequestsCard({
             <ConfirmBar
               title={
                 action.kind === 'approve'
-                  ? `Setujui ${purposeLabel(current.purpose)} → ${current.accountCode}?`
+                  ? `Setujui ${purposeLabel(current.purpose)}${targetOf(current) !== null ? ` (${targetOf(current) ?? ''})` : ''} → ${current.accountCode}?`
                   : action.kind === 'reject'
                     ? 'Tolak usulan?'
                     : 'Batalkan usulan Anda?'
@@ -347,6 +384,7 @@ function RequestsCard({
 
 function MappingsCard({
   list,
+  warehouseNames,
   accounts,
   loading,
   error,
@@ -355,6 +393,7 @@ function MappingsCard({
   onRetry,
 }: {
   readonly list: MappingList | null;
+  readonly warehouseNames: ReadonlyMap<string, string>;
   readonly accounts: readonly Account[];
   readonly loading: boolean;
   readonly error: unknown;
@@ -398,7 +437,12 @@ function MappingsCard({
                     <td>
                       {purposeLabel(m.purpose)}{' '}
                       <span className="mono small muted">{m.purpose}</span>
-                      {m.warehouseId !== null && <Badge tone="neutral">override gudang</Badge>}
+                      {m.warehouseId !== null && (
+                        <Badge tone="neutral">
+                          override gudang{' '}
+                          {warehouseNames.get(m.warehouseId) ?? m.warehouseId.slice(0, 8)}
+                        </Badge>
+                      )}
                     </td>
                     <td>
                       <span className="mono">{m.accountCode}</span> {m.accountName}
@@ -433,7 +477,13 @@ function MappingsCard({
         {editing !== null && (
           <ProposeForm
             key={editing.id}
-            mapping={editing}
+            target={{
+              purpose: editing.purpose,
+              warehouseId: editing.warehouseId,
+              cashBankAccountId: null,
+              accountId: editing.accountId,
+              title: purposeLabel(editing.purpose),
+            }}
             accounts={accounts}
             onDone={() => {
               setEditing(null);
@@ -447,13 +497,22 @@ function MappingsCard({
   );
 }
 
+interface ProposeTarget {
+  readonly purpose: string;
+  readonly warehouseId: string | null;
+  readonly cashBankAccountId: string | null;
+  /** Akun yang sekarang dipetakan; null bila belum ada (kas/bank tanpa mapping). */
+  readonly accountId: string | null;
+  readonly title: string;
+}
+
 function ProposeForm({
-  mapping,
+  target,
   accounts,
   onDone,
   onCancel,
 }: {
-  readonly mapping: Mapping;
+  readonly target: ProposeTarget;
   readonly accounts: readonly Account[];
   readonly onDone: () => void;
   readonly onCancel: () => void;
@@ -462,31 +521,36 @@ function ProposeForm({
     ACCOUNTING_PROCEDURES.mappingPropose,
     { idempotent: true },
   );
-  const current = accounts.find((a) => a.id === mapping.accountId);
+  const current = accounts.find((a) => a.id === target.accountId);
+  const isBank = target.purpose === 'BANK';
+  // Saringan hanya kenyamanan; server tetap memeriksa target mapping (checkMappingTarget).
   const candidates = accounts.filter(
     (a) =>
       !a.isHeader &&
       a.status === 'ACTIVE' &&
-      a.id !== mapping.accountId &&
-      current !== undefined &&
-      a.accountType === current.accountType &&
-      a.isContra === current.isContra,
+      a.id !== target.accountId &&
+      (isBank
+        ? a.accountType === 'ASSET' && !a.isContra && a.mappedPurposes.length === 0
+        : current !== undefined &&
+          a.accountType === current.accountType &&
+          a.isContra === current.isContra),
   );
   const [accountId, setAccountId] = useState('');
   const [reason, setReason] = useState('');
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     const done = await propose.run({
-      purpose: mapping.purpose,
+      purpose: target.purpose,
       accountId,
-      warehouseId: mapping.warehouseId,
+      ...(target.warehouseId !== null ? { warehouseId: target.warehouseId } : {}),
+      ...(target.cashBankAccountId !== null ? { cashBankAccountId: target.cashBankAccountId } : {}),
       reason: reason.trim(),
     });
     if (done !== null) onDone();
   };
   return (
     <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
-      <h3 className="card-title">Usulkan akun untuk {purposeLabel(mapping.purpose)}</h3>
+      <h3 className="card-title">Usulkan akun untuk {target.title}</h3>
       <div className="grid-2">
         <Field id="map-account" name="accountId" label="Akun baru" error={propose.error}>
           <select
@@ -546,6 +610,7 @@ function ProposeForm({
 function CashBankCard({
   items,
   accounts,
+  list,
   loading,
   error,
   canManage,
@@ -554,6 +619,7 @@ function CashBankCard({
 }: {
   readonly items: readonly CashBankAccount[];
   readonly accounts: readonly Account[];
+  readonly list: MappingList | null;
   readonly loading: boolean;
   readonly error: unknown;
   readonly canManage: boolean;
@@ -561,6 +627,20 @@ function CashBankCard({
   readonly onRetry: () => void;
 }): JSX.Element {
   const [adding, setAdding] = useState(false);
+  const [mode, setMode] = useState<{
+    readonly kind: 'propose' | 'edit';
+    readonly target: CashBankAccount;
+  } | null>(null);
+  // Usulan BANK yang menunggu bisa ada walau pendingRequestId belum dimuat ulang.
+  const pendingFor = (c: CashBankAccount): boolean =>
+    c.pendingRequestId !== null ||
+    (list?.pendingRequests ?? []).some((r) => r.cashBankAccountId === c.id);
+  const editing =
+    mode === null ? null : (items.find((c) => c.id === mode.target.id) ?? mode.target);
+  const done = (): void => {
+    setMode(null);
+    onChanged();
+  };
   return (
     <section className="card">
       <div className="card-head">
@@ -589,6 +669,7 @@ function CashBankCard({
                   <th scope="col">Rekening</th>
                   <th scope="col">Akun GL</th>
                   <th scope="col">Status</th>
+                  {canManage && <th scope="col">Aksi</th>}
                 </tr>
               </thead>
               <tbody>
@@ -617,12 +698,59 @@ function CashBankCard({
                         {c.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
                       </Badge>
                     </td>
+                    {canManage && (
+                      <td className="nowrap">
+                        {pendingFor(c) ? (
+                          <span className="small muted">Usulan menunggu</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            aria-label={`Usulkan akun GL untuk ${c.code}`}
+                            onClick={() => setMode({ kind: 'propose', target: c })}
+                          >
+                            {c.accountCode === null ? 'Usulkan akun' : 'Usulkan ganti'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          aria-label={`Ubah ${c.code}`}
+                          onClick={() => setMode({ kind: 'edit', target: c })}
+                        >
+                          Ubah
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </AsyncBoundary>
+        {editing !== null && mode?.kind === 'propose' && (
+          <ProposeForm
+            key={`propose:${editing.id}`}
+            target={{
+              purpose: 'BANK',
+              warehouseId: null,
+              cashBankAccountId: editing.id,
+              accountId: editing.accountId,
+              title: `${editing.code} — ${editing.name}`,
+            }}
+            accounts={accounts}
+            onDone={done}
+            onCancel={() => setMode(null)}
+          />
+        )}
+        {editing !== null && mode?.kind === 'edit' && (
+          <CashBankEdit
+            key={`edit:${editing.id}`}
+            item={editing}
+            onDone={done}
+            onCancel={() => setMode(null)}
+          />
+        )}
         {adding && (
           <CashBankForm
             accounts={accounts}
@@ -635,6 +763,120 @@ function CashBankCard({
         )}
       </div>
     </section>
+  );
+}
+
+function CashBankEdit({
+  item,
+  onDone,
+  onCancel,
+}: {
+  readonly item: CashBankAccount;
+  readonly onDone: () => void;
+  readonly onCancel: () => void;
+}): JSX.Element {
+  const update = useMutationProcedure<Record<string, unknown>, CashBankAccount>(
+    ACCOUNTING_PROCEDURES.cashBankUpdate,
+    { idempotent: true },
+  );
+  const [name, setName] = useState(item.name);
+  const [bankName, setBankName] = useState(item.bankName ?? '');
+  const [accountNumber, setAccountNumber] = useState(item.accountNumber ?? '');
+  const [status, setStatus] = useState(item.status);
+  const touch = (): void => update.resetKey();
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    const done = await update.run({
+      cashBankAccountId: item.id,
+      name: name.trim(),
+      ...(item.kind === 'BANK'
+        ? { bankName: bankName.trim() || null, accountNumber: accountNumber.trim() || null }
+        : {}),
+      status,
+      expectedUpdatedAt: item.updatedAt,
+    });
+    if (done !== null) onDone();
+  };
+  return (
+    <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
+      <h3 className="card-title">Ubah {item.code}</h3>
+      <div className="grid-2">
+        <Field id="cbe-name" name="name" label="Nama" error={update.error}>
+          <input
+            id="cbe-name"
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              touch();
+            }}
+          />
+        </Field>
+        <Field id="cbe-status" name="status" label="Status" error={update.error}>
+          <select
+            id="cbe-status"
+            className="input"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE');
+              touch();
+            }}
+          >
+            <option value="ACTIVE">Aktif</option>
+            <option value="INACTIVE">Nonaktif</option>
+          </select>
+        </Field>
+        {item.kind === 'BANK' && (
+          <>
+            <Field id="cbe-bank" name="bankName" label="Nama bank" error={update.error}>
+              <input
+                id="cbe-bank"
+                className="input"
+                value={bankName}
+                onChange={(e) => {
+                  setBankName(e.target.value);
+                  touch();
+                }}
+              />
+            </Field>
+            <Field id="cbe-number" name="accountNumber" label="Nomor rekening" error={update.error}>
+              <input
+                id="cbe-number"
+                className="input mono"
+                value={accountNumber}
+                onChange={(e) => {
+                  setAccountNumber(e.target.value);
+                  touch();
+                }}
+              />
+            </Field>
+          </>
+        )}
+      </div>
+      <p className="small muted">
+        Nama akun GL tidak ikut berubah; ganti di Bagan akun bila perlu (syarat pengesahan C.1).
+      </p>
+      <FormError
+        error={update.error}
+        fields={['name', 'bankName', 'accountNumber', 'status', 'expectedUpdatedAt']}
+      />
+      <div className="row">
+        <SubmitButton
+          pending={update.pending}
+          disabled={name.trim() === ''}
+          label="Simpan"
+          pendingLabel="Menyimpan…"
+        />
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onCancel}
+          disabled={update.pending}
+        >
+          Batal
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -890,6 +1132,8 @@ function AccountsCard({
                     <td className="mono">
                       {a.isHeader ? (
                         <strong>{a.code}</strong>
+                      ) : !canManage ? (
+                        a.code
                       ) : (
                         <button
                           type="button"
@@ -1188,6 +1432,18 @@ function PolicyTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
   const canApprove = hasPermission(POLICY_APPROVE);
   const status = useQueryProcedure<PolicyStatus>(ACCOUNTING_PROCEDURES.policyStatus, {});
   const s = status.data;
+  const acceptedFor = (versionId: string): readonly ApprovalKind[] =>
+    s === null
+      ? []
+      : s.approvals
+          .filter(
+            (a) =>
+              a.policyVersionId === versionId && s.acceptedApprovalKinds.includes(a.approvalKind),
+          )
+          .map((a) => a.approvalKind);
+  const activeKinds = s === null ? [] : acceptedFor(s.activeVersion.id);
+  const unapprovedUpcoming =
+    s === null ? [] : s.upcomingVersions.filter((v) => acceptedFor(v.id).length === 0);
   return (
     <section className="card">
       <div className="card-head">
@@ -1223,8 +1479,12 @@ function PolicyTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                 </dd>
                 <dt>Pengesahan company</dt>
                 <dd>
-                  {s.approved ? (
+                  {s.approved && activeKinds.includes('INTERNAL') ? (
                     <Badge tone="success">disahkan — posting otomatis diizinkan</Badge>
+                  ) : s.approved ? (
+                    <Badge tone="warning">
+                      disahkan sebagai uji pra-pengesahan (staging) — bukan pengesahan internal
+                    </Badge>
                   ) : (
                     <Badge tone="danger">belum disahkan — posting otomatis ditolak</Badge>
                   )}
@@ -1233,16 +1493,36 @@ function PolicyTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                   <>
                     <dt>Versi mendatang</dt>
                     <dd>
-                      {s.upcomingVersions
-                        .map(
-                          (v) =>
-                            `v${v.versionNo} mulai ${formatDateTime(v.effectiveFrom, timeZone)}`,
-                        )
-                        .join(', ')}
+                      <ul className="plain-list">
+                        {s.upcomingVersions.map((v) => (
+                          <li key={v.id}>
+                            v{v.versionNo} mulai {formatDateTime(v.effectiveFrom, timeZone)}{' '}
+                            {acceptedFor(v.id).length > 0 ? (
+                              <Badge tone="success">sudah disahkan</Badge>
+                            ) : (
+                              <Badge tone="danger">belum disahkan</Badge>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
                     </dd>
                   </>
                 )}
               </dl>
+              {unapprovedUpcoming.length > 0 && (
+                <Banner tone="warning" title="Versi mendatang belum disahkan">
+                  <p>
+                    Saat{' '}
+                    {unapprovedUpcoming
+                      .map(
+                        (v) =>
+                          `v${v.versionNo} berlaku (${formatDateTime(v.effectiveFrom, timeZone)})`,
+                      )
+                      .join(', ')}
+                    , posting otomatis akan ditolak sampai versi itu disahkan.
+                  </p>
+                </Banner>
+              )}
               {s.approvals.length > 0 && (
                 <ApprovalList approvals={s.approvals} status={s} timeZone={timeZone} />
               )}
@@ -1263,7 +1543,7 @@ function PolicyTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                 </Banner>
               )}
               {canApprove ? (
-                <ApproveForm status={s} onDone={status.reload} />
+                <ApproveForm status={s} onDone={status.reload} onStale={status.reload} />
               ) : (
                 !s.approved && (
                   <p className="small muted">
@@ -1302,6 +1582,8 @@ function ApprovalList({
             <th scope="col">Waktu</th>
             <th scope="col">Penanda tangan</th>
             <th scope="col">Rujukan checklist</th>
+            <th scope="col">Review AI</th>
+            <th scope="col">Build</th>
           </tr>
         </thead>
         <tbody>
@@ -1318,6 +1600,8 @@ function ApprovalList({
               <td className="small">{formatDateTime(a.approvedAt, timeZone)}</td>
               <td className="small">{a.signerTitle}</td>
               <td className="small">{a.checklistRef}</td>
+              <td className="small">{a.aiReviewRef ?? '—'}</td>
+              <td className="small mono">{a.buildRef}</td>
             </tr>
           ))}
         </tbody>
@@ -1329,9 +1613,12 @@ function ApprovalList({
 function ApproveForm({
   status,
   onDone,
+  onStale,
 }: {
   readonly status: PolicyStatus;
   readonly onDone: () => void;
+  /** Muat ulang status tanpa mengosongkan form (mis. setelah INVALID_STATE_TRANSITION). */
+  readonly onStale: () => void;
 }): JSX.Element | null {
   const approve = useMutationProcedure<Record<string, unknown>, PolicyApproval>(
     ACCOUNTING_PROCEDURES.policyApprove,
@@ -1361,6 +1648,12 @@ function ApproveForm({
     });
     if (result !== null) onDone();
   };
+  // Status bisa basi (versi/pengesahan berubah di sesi lain): muat ulang tanpa mengosongkan form.
+  useEffect(() => {
+    const e = approve.error;
+    if (isApiError(e) && (e.code === 'INVALID_STATE_TRANSITION' || e.code === 'CONFLICT'))
+      onStale();
+  }, [approve.error, onStale]);
   return (
     <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
       <h3 className="card-title">Catat pengesahan</h3>
@@ -1452,7 +1745,7 @@ function ApproveForm({
       <fieldset className="stack-sm">
         <legend className="small">Checklist C.1 — semua wajib dicentang</legend>
         {SIGNOFF_CHECKLIST.map((item, i) => (
-          <label key={item} className="check-row small">
+          <label key={item.text} className="check-row small">
             <input
               type="checkbox"
               checked={checked[i] ?? false}
@@ -1461,7 +1754,16 @@ function ApproveForm({
                 touch();
               }}
             />
-            {item}
+            <span>
+              {item.text}
+              {item.details !== undefined && (
+                <ul className="checklist-details">
+                  {item.details.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              )}
+            </span>
           </label>
         ))}
       </fieldset>
@@ -1498,7 +1800,8 @@ function JournalTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
   const pager = useCursorPager('journal');
   const list = useQueryProcedure<{ items: JournalSummary[]; nextCursor: string | null }>(
     ACCOUNTING_PROCEDURES.journalList,
-    { limit: 50, ...(pager.cursor ? { cursor: pager.cursor } : {}) },
+    // S6a hanya jurnal SYSTEM (kontrak 07 §5); jurnal manual/draft masuk di S6b.
+    { entryType: 'SYSTEM', limit: 50, ...(pager.cursor ? { cursor: pager.cursor } : {}) },
   );
   const items = list.data?.items ?? [];
   return (
@@ -1562,8 +1865,14 @@ function JournalTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
           <Pager
             page={pager.page}
             nextCursor={list.data?.nextCursor}
-            onNext={pager.next}
-            onPrev={pager.prev}
+            onNext={(c) => {
+              setSelected(null);
+              pager.next(c);
+            }}
+            onPrev={() => {
+              setSelected(null);
+              pager.prev();
+            }}
           />
         </AsyncBoundary>
         {selected !== null && <JournalDetail key={selected} id={selected} timeZone={timeZone} />}
@@ -1598,7 +1907,8 @@ function JournalDetail({
             Jurnal <span className="mono">{e.journalNumber}</span>
           </h3>
           <p className="small muted">
-            Diposting {formatDateTime(e.postedAt, timeZone)} · periode {e.periodStart ?? '—'}
+            Diposting {formatDateTime(e.postedAt, timeZone)} · periode{' '}
+            {e.periodStart ? formatDocumentDate(e.periodStart) : '—'}
           </p>
           <div className="table-wrap">
             <table className="table">

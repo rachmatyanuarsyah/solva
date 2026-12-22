@@ -858,3 +858,8 @@ a:hover {
   margin-top: 0.2rem;
   flex: none;
 }
+
+.checklist-details {
+  margin: 0.25rem 0 0 1.1rem;
+  padding: 0;
+}
