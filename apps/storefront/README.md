@@ -9,7 +9,7 @@ Storefront publik Solva: React Router v7 framework mode (SSR) dengan cache HTML 
   `/api/trpc/storefront.catalog.liveOffer`, aset statis.
 
 Variabel lingkungan: `API_INTERNAL_URL`, `CDN_BASE_URL`, `REDIS_URL` (opsional di dev),
-`DEPLOYMENT_ENV` (`production` → index), `PORT`/`HOST`.
+`DEPLOYMENT_ENV` (`production` → index), `STOREFRONT_PORT`/`STOREFRONT_HOST`.
 
 ```sh
 pnpm --filter @solva/storefront build

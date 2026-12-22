@@ -4,7 +4,7 @@
  *   REDIS_URL         cache HTML (opsional di dev; tanpa itu render tanpa cache)
  *   CDN_BASE_URL      basis URL media produk
  *   DEPLOYMENT_ENV    `production` → index; selain itu noindex (15.4)
- *   PORT / HOST       alamat dengar (default 3100 / 0.0.0.0)
+ *   STOREFRONT_PORT / STOREFRONT_HOST  alamat dengar (default 3100 / 127.0.0.1)
  */
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +45,10 @@ const handler = createStorefrontHandler({
 });
 
 const server = createServer(UNSAFE_createFetchRequestListener(handler));
-server.listen(Number(process.env.PORT ?? 3100), process.env.HOST ?? '0.0.0.0');
+server.listen(
+  Number(process.env.STOREFRONT_PORT ?? 3100),
+  process.env.STOREFRONT_HOST ?? '127.0.0.1',
+);
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => {
     server.close();
