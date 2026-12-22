@@ -306,7 +306,9 @@ export async function countActivePermissionHolders(
     `SELECT current_setting('app.company_id', true) AS v`,
   );
   await tx.query(`SELECT set_config('app.company_id', '', true)`);
-  try {
+  // Konteks dipulihkan sesudah query berhasil. Bila query gagal, transaksi ter-abort dan
+  // di-rollback seluruhnya (set_config lokal ikut batal), jadi error asli dilempar apa adanya.
+  {
     const { rows } = await tx.query<{ n: number }>(
       `SELECT count(DISTINCT ra.user_id)::int AS n
          FROM role_assignments ra
@@ -322,8 +324,7 @@ export async function countActivePermissionHolders(
           AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))`,
       [tenantId, companyId, permission],
     );
-    return rows[0]?.n ?? 0;
-  } finally {
     await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
+    return rows[0]?.n ?? 0;
   }
 }
