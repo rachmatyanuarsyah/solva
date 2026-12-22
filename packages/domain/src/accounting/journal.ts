@@ -272,7 +272,9 @@ function mappingLockKey(
   warehouseId: string | null,
   cashBankAccountId: string | null,
 ) {
-  return `account_mapping:${companyId}:${purpose}:${warehouseId ?? ''}:${cashBankAccountId ?? ''}`;
+  // UUID dinormalisasi huruf kecil: pengubah dan posting wajib menghasilkan kunci yang sama.
+  const lc = (v: string | null) => (v ?? '').toLowerCase();
+  return `account_mapping:${lc(companyId)}:${purpose}:${lc(warehouseId)}:${lc(cashBankAccountId)}`;
 }
 
 /**

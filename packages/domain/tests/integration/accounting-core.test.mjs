@@ -325,9 +325,10 @@ describe('S6a mesin jurnal', () => {
     const changer = await admin.connect();
     try {
       await changer.query('BEGIN');
-      await lockMappingKeyForChange(changer, co.companyId, {
+      // Huruf besar sengaja: kunci dinormalisasi (review #114 R2-1).
+      await lockMappingKeyForChange(changer, co.companyId.toUpperCase(), {
         purpose: 'INVENTORY',
-        warehouseId: co.warehouseId,
+        warehouseId: co.warehouseId.toUpperCase(),
       });
       await changer.query(
         `UPDATE account_mappings SET valid_to = now()
