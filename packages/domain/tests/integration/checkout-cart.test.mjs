@@ -639,6 +639,7 @@ describe('S4a parameter checkout', () => {
       paymentDeadlineHours: 6,
       maxQtyPerSku: 10,
       captcha: 'ADAPTIVE',
+      pricesIncludeTax: true,
     });
     const put = (storefrontId, k, v) =>
       q(

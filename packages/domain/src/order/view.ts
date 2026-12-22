@@ -1,0 +1,178 @@
+/**
+ * Halaman order guest — kontrak R1a `09` §3.3 (`storefront.order.view`).
+ *
+ * Token order dicari lewat SHA-256 (kecocokan persis). Berlaku sampai status akhir + 30
+ * hari; dicabut dengan mengosongkan `access_token_hash`. Email/telepon disamarkan, alamat
+ * hanya kota/provinsi; tanpa `companyId`, cost, atau hash identitas.
+ */
+import { AppError } from '@solva/shared';
+import { listTransferAccounts } from '../accounting/admin.js';
+import type { TransferAccount } from '../accounting/admin.js';
+import { getPaymentsForOrders } from '../payment/payments.js';
+import { withStorefrontContext } from '../storefront/sites.js';
+import type { StorefrontCall } from '../storefront/storefront.js';
+import { ORDER_TOKEN_RE, hashOrderToken } from './secrets.js';
+
+const FINAL_STATUSES = new Set(['COMPLETED', 'EXPIRED', 'CANCELLED']);
+const TOKEN_GRACE_DAYS = 30;
+
+export interface GuestOrderView {
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly placedAt: string | null;
+  readonly paymentDeadlineAt: string | null;
+  readonly customer: { readonly email: string; readonly phone: string; readonly fullName: string };
+  readonly shipping: {
+    readonly name: string;
+    readonly methodType: string;
+    readonly fee: string;
+    readonly pickupNote: string | null;
+    readonly city: string | null;
+    readonly province: string | null;
+  };
+  readonly lines: readonly {
+    readonly productName: string;
+    readonly skuName: string;
+    readonly qty: number;
+    readonly unitPrice: string;
+    readonly lineTotal: string;
+  }[];
+  readonly totals: {
+    readonly subtotal: string;
+    readonly shipping: string;
+    readonly tax: string;
+    readonly total: string;
+    readonly pricesIncludeTax: boolean;
+  };
+  readonly payment: {
+    readonly status: string;
+    readonly amountDue: string;
+    readonly deadlineAt: string;
+    readonly reference: string;
+    /** Hanya saat payment masih `PENDING`. */
+    readonly accounts: readonly TransferAccount[];
+  } | null;
+}
+
+export function maskEmail(email: string): string {
+  const at = email.indexOf('@');
+  if (at < 1) return '***';
+  return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`;
+}
+
+export function maskPhone(phone: string): string {
+  return phone.length <= 4 ? '***' : `${phone.slice(0, 3)}***${phone.slice(-4)}`;
+}
+
+function maskName(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter((p) => p !== '')
+    .map((p, i) => (i === 0 ? p : `${p.slice(0, 1)}.`))
+    .join(' ');
+}
+
+export function viewGuestOrder(
+  call: StorefrontCall,
+  input: { orderToken?: unknown },
+): Promise<GuestOrderView> {
+  const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', call.correlationId);
+  const token = input.orderToken;
+  if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) return Promise.reject(notFound());
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const { rows } = await tx.query<{
+      id: string;
+      order_number: string;
+      status: string;
+      placed_at: Date | null;
+      payment_deadline_at: Date | null;
+      subtotal_amount: string;
+      tax_amount: string;
+      shipping_amount: string;
+      total_amount: string;
+      prices_include_tax: boolean;
+      snapshot: {
+        customer?: { email?: string; phone?: string; fullName?: string };
+        address?: { city?: string; province?: string } | null;
+        shippingMethod?: {
+          name?: string;
+          methodType?: string;
+          fee?: string;
+          pickupNote?: string | null;
+        };
+      };
+      updated_at: Date;
+    }>(
+      `SELECT id, order_number, status, placed_at, payment_deadline_at, subtotal_amount,
+              tax_amount, shipping_amount, total_amount, prices_include_tax, snapshot, updated_at
+         FROM orders WHERE access_token_hash = $1 AND storefront_id = $2`,
+      [hashOrderToken(token), call.site.storefrontId],
+    );
+    const o = rows[0];
+    if (o === undefined) throw notFound();
+    const now = call.at ?? new Date();
+    if (
+      FINAL_STATUSES.has(o.status) &&
+      now.getTime() - o.updated_at.getTime() > TOKEN_GRACE_DAYS * 86_400_000
+    ) {
+      throw notFound();
+    }
+    const { rows: lines } = await tx.query<{
+      product_name: string;
+      sku_name: string;
+      qty: string;
+      unit_price: string;
+      line_gross_amount: string;
+    }>(
+      `SELECT product_name, sku_name, qty, unit_price, line_gross_amount
+         FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
+      [o.id],
+    );
+    const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
+    const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
+    const snap = o.snapshot;
+    return {
+      orderNumber: o.order_number,
+      status: o.status,
+      placedAt: o.placed_at?.toISOString() ?? null,
+      paymentDeadlineAt: o.payment_deadline_at?.toISOString() ?? null,
+      customer: {
+        email: maskEmail(snap.customer?.email ?? ''),
+        phone: maskPhone(snap.customer?.phone ?? ''),
+        fullName: maskName(snap.customer?.fullName ?? ''),
+      },
+      shipping: {
+        name: snap.shippingMethod?.name ?? '',
+        methodType: snap.shippingMethod?.methodType ?? '',
+        fee: snap.shippingMethod?.fee ?? o.shipping_amount,
+        pickupNote: snap.shippingMethod?.pickupNote ?? null,
+        city: snap.address?.city ?? null,
+        province: snap.address?.province ?? null,
+      },
+      lines: lines.map((l) => ({
+        productName: l.product_name,
+        skuName: l.sku_name,
+        qty: Number(l.qty),
+        unitPrice: l.unit_price,
+        lineTotal: l.line_gross_amount,
+      })),
+      totals: {
+        subtotal: o.subtotal_amount,
+        shipping: o.shipping_amount,
+        tax: o.tax_amount,
+        total: o.total_amount,
+        pricesIncludeTax: o.prices_include_tax,
+      },
+      payment:
+        payment === undefined
+          ? null
+          : {
+              status: payment.status,
+              amountDue: payment.amountDue,
+              deadlineAt: payment.deadlineAt,
+              reference: o.order_number,
+              accounts,
+            },
+    };
+  });
+}

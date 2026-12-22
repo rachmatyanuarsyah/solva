@@ -664,6 +664,76 @@ describe('Router tRPC', () => {
     assert.equal(tokenBlocked.error.code, 'RATE_LIMITED');
   });
 
+  it('RTR-23: checkout lewat router', async () => {
+    const { rows } = await admin.query(
+      `SELECT d.domain, s.company_id, s.id AS storefront_id FROM storefront_domains d
+         JOIN storefronts s ON s.id = d.storefront_id WHERE d.tenant_id = $1 AND d.is_primary`,
+      [a.tenantId],
+    );
+    const { domain: domainA, company_id: co } = rows[0];
+    const uom = randomUUID();
+    const product = randomUUID();
+    const skuId = randomUUID();
+    await admin.query(
+      `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by)
+       VALUES ($1, $2, $3, 'RTRC', 'RTRC', $4)`,
+      [uom, a.tenantId, co, a.userId],
+    );
+    await admin.query(
+      `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+       VALUES ($1, $2, $3, 'Teh RTR', $4, 'ACTIVE', $5)`,
+      [product, a.tenantId, co, `teh-rtr-${product.slice(0, 6)}`, a.userId],
+    );
+    await admin.query(
+      `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id,
+          base_price, track_inventory, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'Teh', $6, 10000, false, $7)`,
+      [skuId, a.tenantId, co, product, `RTC-${skuId.slice(0, 6)}`, uom, a.userId],
+    );
+    const ip = { 'x-forwarded-for': '203.0.113.88' };
+    const set = await hostCall(domainA, 'storefront.cart.setLine', { skuId, qty: 1 }, ip);
+    assert.equal(set.status, 200, JSON.stringify(set.error));
+    const opts = await hostCall(
+      domainA,
+      'storefront.checkout.options',
+      { cartToken: set.data.cartToken },
+      ip,
+    );
+    assert.equal(opts.status, 200, JSON.stringify(opts.error));
+    assert.equal(opts.data.captchaMode, 'OFF');
+    assert.equal(opts.data.cart.subtotal, '10000.0000');
+
+    const checkout = await hostCall(
+      domainA,
+      'storefront.order.checkout',
+      {
+        cartToken: set.data.cartToken,
+        idempotencyKey: randomUUID(),
+        customer: { email: 'rtr@contoh.test', fullName: 'RTR', phone: '081234567890' },
+        shippingMethodId: randomUUID(),
+        deviceId: randomUUID(),
+        expected: { lines: [{ skuId, unitPrice: '10000' }], shippingAmount: '0', total: '10000' },
+      },
+      ip,
+    );
+    assert.equal(checkout.status, 409, JSON.stringify(checkout.error));
+    assert.equal(checkout.error.code, 'POLICY_APPROVAL_REQUIRED');
+    assert.deepEqual(checkout.error.data.details, { reason: 'STORE_NOT_READY' });
+
+    const view = await hostCall(domainA, 'storefront.order.view', { orderToken: 'x' }, ip);
+    assert.equal(view.status, 404);
+
+    // Batas 20 / 10 menit per alamat klien (ADR-0046): satu sudah dipakai di atas.
+    const limited = { 'x-forwarded-for': '203.0.113.89' };
+    for (let i = 0; i < 20; i += 1) {
+      const r = await hostCall(domainA, 'storefront.order.checkout', {}, limited);
+      assert.equal(r.status, 422, `panggilan ${String(i + 1)}`);
+    }
+    const blocked = await hostCall(domainA, 'storefront.order.checkout', {}, limited);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.error.code, 'RATE_LIMITED');
+  });
+
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {
     const ownA = client();
     await ownA.call('auth.login', { email: a.email, password: PASSWORD });

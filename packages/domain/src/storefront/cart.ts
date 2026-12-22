@@ -21,6 +21,13 @@ import {
   setCartLineQty,
 } from '../customer/carts.js';
 import type { CartRecord } from '../customer/carts.js';
+import { listTransferAccounts } from '../accounting/admin.js';
+import { listCheckoutShippingMethods } from '../fulfillment/shipping-methods.js';
+import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
+import { readCheckoutParameters } from '../registry/parameters.js';
+import type { CaptchaMode } from '../registry/parameters.js';
+import { effectiveCaptchaMode } from './captcha.js';
+import type { CaptchaVerifier } from './captcha.js';
 import { withStorefrontContext, withStorefrontWriteContext } from './sites.js';
 import { offersFor } from './storefront.js';
 import type { Availability, StorefrontCall } from './storefront.js';
@@ -183,5 +190,41 @@ export async function setCartLine(
     }
     const fresh = await findActiveCart(tx, { storefrontId, token: cartToken as string });
     return { cartToken: cartToken as string, cart: await cartView(tx, call, fresh) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// `storefront.checkout.options` (kontrak R1a `09` §3.1)
+// ---------------------------------------------------------------------------
+
+export interface CheckoutOptions {
+  readonly guestCheckoutEnabled: boolean;
+  readonly captchaMode: CaptchaMode;
+  /** Ada rekening transfer bertanda: tanpa itu checkout ditolak `INTEGRATION_NOT_CONFIGURED`. */
+  readonly transferReady: boolean;
+  readonly shippingMethods: readonly CheckoutShippingMethod[];
+  readonly maxQtyPerSku: number;
+  readonly paymentDeadlineHours: number;
+  readonly cart: CartView;
+}
+
+export function getCheckoutOptions(
+  call: StorefrontCall & { readonly captcha?: CaptchaVerifier },
+  input: { cartToken?: unknown },
+): Promise<CheckoutOptions> {
+  const token = tokenOf(input.cartToken);
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const storefrontId = call.site.storefrontId;
+    const params = await readCheckoutParameters(tx, storefrontId);
+    const cart = token === null ? null : await findActiveCart(tx, { storefrontId, token });
+    return {
+      guestCheckoutEnabled: params.guestEnabled,
+      captchaMode: effectiveCaptchaMode(params.captcha, call.captcha),
+      transferReady: (await listTransferAccounts(tx)).length > 0,
+      shippingMethods: await listCheckoutShippingMethods(tx, storefrontId),
+      maxQtyPerSku: params.maxQtyPerSku,
+      paymentDeadlineHours: params.paymentDeadlineHours,
+      cart: await cartView(tx, call, cart),
+    };
   });
 }

@@ -218,6 +218,18 @@ Tidak ada panggilan provider di dalam transaksi (AGENTS §4). Email instruksi ba
 
 Jumlah = `total_amount` (mode `NONE`), batas waktu, nomor order sebagai berita transfer, dan rekening `show_for_transfer` company (bank, nomor, atas nama). Tanpa rekening transfer → checkout ditolak `INTEGRATION_NOT_CONFIGURED` di butir 9 (toko belum siap menerima transfer). Kode ini dipakai ulang dari katalog R0 (konfigurasi wajib belum ada).
 
+### 4.5 Catatan implementasi S4a
+
+- Telepon customer dan penerima diterima sebagai `+62…`, `62…`, atau `0…`, lalu disimpan E.164 `+62…`.
+- Field error memakai jalur titik (`customer.email`, `address.postalCode`, `expected.lines.0.unitPrice`).
+- SKU yang tidak lagi dapat dijual → `VALIDATION_FAILED` dengan `details.unsellableSkuIds`.
+- `PRICE_CHANGED`: `details` berisi `lines` (`skuId`, `unitPrice`, `qty`), `subtotal`, `shipping`, `tax`, `total`, `pricesIncludeTax`.
+- `INSUFFICIENT_STOCK`: `details` hanya `skuId` (tanpa id gudang).
+- Total ≤ 0 → `VALIDATION_FAILED` (CHECK `orders_customer_total_ck`).
+- Event `order.placed` memakai aktor `SYSTEM` (checkout customer tanpa user staf).
+- Pajak dibaca dengan resolver modul di transaksi checkout (`resolveActiveTaxModulesInTx`). Koneksi pool tanpa konteks tidak dipakai, karena akan membaca nol modul.
+- `storefront.checkout.options` mengembalikan `guestCheckoutEnabled`, `captchaMode` (efektif), `transferReady`, `shippingMethods` (`fee`, `requiresAddress`), `maxQtyPerSku`, `paymentDeadlineHours`, dan `cart`.
+
 ### 4.4 Parameter
 
 Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFRONT`; definisi sudah ada di `registry/parameters.ts`) dengan fallback ke default [parameters.md](../../requirements/parameters.md). S4a menambah fungsi baca di modul registry; API ubah parameter tetap di luar S4 (DEF-R1A-48). Nilai efektif `payment_deadline_hours` = min(nilai storefront, `payments.manual_transfer.deadline_hours`) sesuai batas di parameters.md (3.1.3.4).
@@ -233,6 +245,7 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 - Port `CaptchaVerifier { verify(token, remoteIp): Promise<boolean> }` (penyedia seperti Turnstile/hCaptcha butuh IP mentah; IP tidak disimpan); implementasi penyedia belum ada (DEF-R1A-57).
 - Captcha wajib tetapi `captchaToken` kosong atau ditolak penyedia → `VALIDATION_FAILED` dengan field `captchaToken`. Penyedia tidak dapat dihubungi → `PROVIDER_UNAVAILABLE`; panggilan dilakukan **sebelum** transaksi dibuka (AGENTS §4), jadi butir 6 dijalankan di luar transaksi.
 - Mode efektif = `checkout.guest.captcha` bila penyedia terpasang; tanpa penyedia mode efektif `OFF` (dilaporkan di `checkout.options`), dan batas §4.2 butir 5 dan 7 tetap berlaku.
+- Sampai penyedia dipilih (DEF-R1A-57), verifier yang terpasang diperlakukan wajib untuk `ADAPTIVE` dan `ALWAYS`; tanpa verifier mode efektif `OFF`.
 - `ADAPTIVE` (setelah penyedia ada): wajib bila salah satu dimensi tinggal satu order dari batas, atau alamat klien sudah memakai ≥ 50% bucket checkout ADR-0046 di jendela berjalan.
 
 ## 7. Acceptance test

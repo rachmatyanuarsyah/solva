@@ -65,6 +65,8 @@ export const EVENT_CATALOG = [
   // R1a S6a — architecture 7.7.3 (Akuntansi), kontrak R1a 06 §5.3.
   'journal.posted',
   'journal.reversed',
+  // R1a S4a — architecture 7.7.3, kontrak R1a 09 §2.9.
+  'order.placed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];
