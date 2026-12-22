@@ -107,8 +107,7 @@ export function ReasonConfirm({
   const [reason, setReason] = useState('');
   return (
     <div className="stack-sm">
-      {/* Error (termasuk field `reason`) ditampilkan sekali oleh ConfirmBar. */}
-      <Field id={`${idPrefix}-reason`} label="Alasan">
+      <Field id={`${idPrefix}-reason`} label="Alasan" error={error}>
         <input
           id={`${idPrefix}-reason`}
           className="input"
@@ -125,6 +124,7 @@ export function ReasonConfirm({
         pending={pending}
         confirmDisabled={reason.trim() === ''}
         error={error}
+        fields={['reason']}
         tone="danger"
         onConfirm={() => onConfirm(reason.trim())}
         onCancel={onCancel}

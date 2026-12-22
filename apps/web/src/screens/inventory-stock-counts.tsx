@@ -474,14 +474,10 @@ function StockCountDetail({
     if (counts.length === 0) return;
     setSentLabels(labels);
     const saved = await record.run({ stockCountId: c.id, expectedUpdatedAt: c.updatedAt, counts });
-    if (saved === null) {
-      return;
-    }
-    {
-      setDrafts({});
-      setFound(NO_FOUND);
-      doc.reload();
-    }
+    if (saved === null) return;
+    setDrafts({});
+    setFound(NO_FOUND);
+    doc.reload();
   };
 
   const summary = useMemo(() => {
