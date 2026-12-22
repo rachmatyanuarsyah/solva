@@ -182,7 +182,7 @@ DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ POSTED
 | `status` | `DRAFT`, `COUNTING`, `SUBMITTED`, `APPROVED`, `POSTED`, `CANCELLED` |
 | `counting_started_by/_at`, `submitted_by/_at`, `approved_by/_at`, `posted_by/_at`, `cancelled_by/_at`, `cancel_reason` | Diisi per transisi |
 | `inventory_posting_id` | NULL; terisi saat `POSTED` dan selisih ≠ 0. Opname tanpa selisih → `POSTED` tanpa posting (tidak ada movement nol) |
-| `self_approved` | Seperti adjustment (DEC-R1A-10) |
+| `self_approved` | Aturan hitung di §4.6 (DEC-R1A-10, DEC-R1A-11); berbeda dari adjustment karena seluruh pembuat dikecualikan |
 | `created_by`, `created_at`, `updated_at` | L-10 |
 
 `stock_count_lines`: `id`, `tenant_id`, `company_id`, `stock_count_id`, `sku_id`, `location_id` (milik gudang header), `snapshot_qty` (`NUMERIC(20,6)`, on-hand detail saat baris dibuat; informasi), `counted_qty` NULL (≥ 0), `system_qty_at_count` NULL (on-hand detail saat barang pertama kali dihitung atau dihitung ulang, DEC-R1A-09), `variance_qty` NULL (generated `counted_qty − system_qty_at_count`), `fallback_unit_cost` NULL, `counted_by`, `counted_at`, `created_by`, `created_at`. `UNIQUE (stock_count_id, sku_id, location_id)`.

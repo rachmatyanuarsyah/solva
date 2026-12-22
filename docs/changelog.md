@@ -168,6 +168,7 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | Keputusan | Bagian |
 |---|---|
 | DEC-R1A-11: `approve` opname menghitung pemegang lain `inventory.stockCount.approve` di luar seluruh pembuat (pengaju dan semua penghitung). Bila nol, salah satu pembuat boleh menyetujui; dokumen ditandai `self_approved` dan audit `SELF_APPROVED` (DEF-R1A-44, issue #123) | kontrak R1a `04` §4.6, `05` §2.3, §7, AT-CNT-07 |
+| Catatan: pengecualian ini khusus dokumen gudang (A.17 per gudang, A.18 di luar pembuat opname) dan merinci aturan satu-approver 3.1.2.4 untuk dokumen dengan lebih dari satu pembuat; teks 3.1.2.4 dan matriks R0 `05` tidak berubah | 3.1.2.4 |
 
 ### A.19 Kontrak S6b dirinci (2026-12-22)
 
