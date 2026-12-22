@@ -140,6 +140,15 @@ const TRANSACTION_TABLES = new Set([
   'stock_count_lines',
   // R1a S2a: redirect storefront (kontrak r1a 08 §2.2).
   'redirects',
+  // R1a S4a: cart, checkout, order, payment (kontrak r1a 09 §2).
+  'customer_accounts',
+  'carts',
+  'cart_lines',
+  'shipping_methods',
+  'orders',
+  'order_lines',
+  'order_status_history',
+  'payments',
 ]);
 
 /**
@@ -196,6 +205,8 @@ const CREATED_BY_REQUIRED = new Set([
   'inventory_adjustment_lines',
   'stock_counts',
   'stock_count_lines',
+  // R1a S4a (kontrak r1a 09 §2): master metode kirim dibuat staf.
+  'shipping_methods',
 ]);
 
 /**
@@ -214,6 +225,13 @@ const CREATED_BY_EXEMPT = new Set([
   'idempotency_records',
   'inbox_processed_events',
   'job_runs',
+  // R1a S4a (kontrak r1a 09 §2): dibuat lewat checkout customer tanpa user staf.
+  // `orders` tidak di sini: ia memakai created_actor_type + created_by NULL hanya
+  // untuk CUSTOMER (CHECK orders_actor_ck).
+  'customer_accounts',
+  'carts',
+  'cart_lines',
+  'payments',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -231,6 +249,9 @@ const APPEND_ONLY_TABLES = new Set([
   'company_policy_approvals',
   'journal_entries',
   'journal_lines',
+  // R1a S4a: riwayat status order dan line order (kontrak r1a 09 §2.5–§2.6).
+  'order_lines',
+  'order_status_history',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
