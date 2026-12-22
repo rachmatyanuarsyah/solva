@@ -50,6 +50,8 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- 2. products.search_document (08 §2.1)
+-- Kolom turunan: trigger selalu menghitung ulang, termasuk saat search_document ditulis
+-- langsung, sehingga app_rw tidak dapat menyisipkan teks pencarian palsu.
 -- ---------------------------------------------------------------------------
 ALTER TABLE products ADD COLUMN IF NOT EXISTS search_document tsvector;
 
@@ -88,7 +90,8 @@ $$;
 
 DROP TRIGGER IF EXISTS products_search_document ON products;
 CREATE TRIGGER products_search_document
-  BEFORE INSERT OR UPDATE OF name, description, primary_category_id, brand_id ON products
+  BEFORE INSERT OR UPDATE OF name, description, primary_category_id, brand_id, search_document
+  ON products
   FOR EACH ROW EXECUTE FUNCTION products_search_document();
 
 -- Ganti nama kategori/brand menyegarkan dokumen produk terkait (company yang sama).
@@ -195,7 +198,7 @@ $$;
 -- ---------------------------------------------------------------------------
 -- Sama dengan "sellable" di resolvePricesInTx (pricing.ts): SKU ACTIVE tidak dihapus,
 -- produk ACTIVE tidak dihapus, lalu harga dari list channel → list default → base_price.
--- Uji paritas: AT-SF-11.
+-- Uji kasus SQL: AT-SF-M4 (0015 test). Uji paritas dengan TS: AT-SF-11 (PR domain S2a).
 CREATE OR REPLACE FUNCTION public.pricing_sku_has_price(
   p_tenant_id uuid, p_company_id uuid, p_sku_id uuid, p_channel_id uuid, p_at timestamptz
 )
@@ -266,7 +269,9 @@ AS $$
 $$;
 
 -- 6. Tenant yang punya event outbox jatuh tempo. Hanya ID tenant; isi event tetap dibaca
---    worker sebagai app_rw dengan app.tenant_id terpasang (RLS aktif).
+--    worker sebagai app_rw dengan app.tenant_id terpasang (RLS aktif). Urut event jatuh
+--    tempo tertua per tenant, supaya tenant dengan retry FAILED berulang tidak membuat tenant
+--    lain kelaparan saat jumlah tenant > p_limit.
 CREATE OR REPLACE FUNCTION outbox_pending_tenants(p_limit integer)
 RETURNS SETOF uuid
 LANGUAGE sql
@@ -274,19 +279,21 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-  SELECT DISTINCT o.tenant_id
+  SELECT o.tenant_id
     FROM outbox_events o
    WHERE o.status IN ('PENDING', 'FAILED')
      AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= now())
+   GROUP BY o.tenant_id
+   ORDER BY min(coalesce(o.next_attempt_at, o.recorded_at)), o.tenant_id
    LIMIT least(greatest(coalesce(p_limit, 1), 1), 1000);
 $$;
 
 -- Owner fungsi butuh SELECT pada yang dibacanya (BYPASSRLS bukan hak tabel). Resolver v2
--- membaca tabel yang sama dengan 0001 (grant 0001 ditegaskan ulang). Outbox: hanya tiga
+-- membaca tabel yang sama dengan 0001 (grant 0001 ditegaskan ulang). Outbox: hanya empat
 -- kolom yang dipakai fungsi, bukan payload.
 GRANT USAGE ON SCHEMA public TO solva_resolver;
 GRANT SELECT ON storefront_domains, storefronts, companies, tenants TO solva_resolver;
-GRANT SELECT (tenant_id, status, next_attempt_at) ON outbox_events TO solva_resolver;
+GRANT SELECT (tenant_id, status, next_attempt_at, recorded_at) ON outbox_events TO solva_resolver;
 
 ALTER FUNCTION resolve_storefront_by_host_v2(text) OWNER TO solva_resolver;
 ALTER FUNCTION outbox_pending_tenants(integer) OWNER TO solva_resolver;

@@ -138,6 +138,8 @@ const TRANSACTION_TABLES = new Set([
   'inventory_adjustment_lines',
   'stock_counts',
   'stock_count_lines',
+  // R1a S2a: redirect storefront (kontrak r1a 08 §2.2).
+  'redirects',
 ]);
 
 /**

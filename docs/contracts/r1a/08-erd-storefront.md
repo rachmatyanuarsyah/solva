@@ -47,7 +47,7 @@ Modul `storefront` (`packages/domain/src/storefront/`) **tidak** mengquery tabel
 
 - Ekstensi `unaccent` dan `pg_trgm` di schema `public` (migrator superuser).
 - Pembungkus `public.storefront_unaccent(text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT SET search_path = pg_catalog, public` dengan badan `SELECT public.unaccent('public.unaccent'::regdictionary, $1)`. Kamus dan fungsi ditulis lengkap dengan schema supaya index tetap benar saat restore/reindex. Pembungkus wajib ada karena `unaccent(text)` tidak `IMMUTABLE`, sehingga tidak dapat dipakai di index.
-- Kolom `products.search_document tsvector` NULL, diisi trigger `products_search_document` (BEFORE INSERT/UPDATE OF `name`, `description`, `primary_category_id`, `brand_id`): bobot A = nama, B = nama kategori utama + nama brand, C = deskripsi; tiap bagian `to_tsvector('simple', storefront_unaccent(lower(…)))`. Trigger ini milik katalog (tabel katalog membaca tabel katalog).
+- Kolom `products.search_document tsvector` NULL, diisi trigger `products_search_document` (BEFORE INSERT/UPDATE OF `name`, `description`, `primary_category_id`, `brand_id`, `search_document`; nilai yang ditulis langsung selalu dihitung ulang): bobot A = nama, B = nama kategori utama + nama brand, C = deskripsi; tiap bagian `to_tsvector('simple', storefront_unaccent(lower(…)))`. Trigger ini milik katalog (tabel katalog membaca tabel katalog).
 - Ganti nama kategori/brand menyegarkan `search_document` produk terkait (trigger AFTER UPDATE OF `name` di `categories`/`brands`).
 - Index: GIN `products_search_document_idx`; GIN trigram `products_name_trgm_idx` pada `storefront_unaccent(lower(name)) gin_trgm_ops`. Backfill semua produk.
 
@@ -85,12 +85,12 @@ Produk `ARCHIVED` atau tanpa harga tidak ditulis ke `redirects`; diputuskan saat
 
 ### 2.4 Resolver dan antrean outbox (SECURITY DEFINER baru, disetujui pemilik 2026-12-22)
 
-Keduanya mengikuti pola `resolve_storefront_by_host` 0001: `LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public`, dimiliki role NOLOGIN BYPASSRLS `solva_resolver`, `REVOKE ALL … FROM PUBLIC`, `GRANT EXECUTE … TO app_rw` (dibungkus guard keberadaan role).
+Keduanya mengikuti pola `resolve_storefront_by_host` 0001/0007: `LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp`, dimiliki role NOLOGIN BYPASSRLS `solva_resolver`, `REVOKE ALL … FROM PUBLIC`, `GRANT EXECUTE … TO app_rw` (dibungkus guard keberadaan role).
 
 | Fungsi | Mengembalikan | Aturan |
 |---|---|---|
-| `resolve_storefront_by_host_v2(p_host text)` (DEC-R1A-18) | `TABLE (tenant_id, company_id, storefront_id, channel_id, tenant_status)` | Sama dengan 0001 (domain `ACTIVE`, storefront `ACTIVE`, company `ACTIVE`, cocok `lower(p_host)`), kecuali filter tenant: tenant `ACTIVE`, `SUSPENDED`, atau `OFFBOARDING` dikembalikan beserta statusnya; status tenant lain tidak. Konteks dari baris `storefronts` (ADR-012). Fungsi 0001 tidak diubah (expand/contract); pemakainya dipindah ke v2 dan 0001 dicabut di migration kontrak terpisah setelah tidak ada pemakai |
-| `outbox_pending_tenants(p_limit int)` (DEC-R1A-17) | `SETOF uuid` | `SELECT DISTINCT tenant_id FROM outbox_events WHERE status IN ('PENDING','FAILED') AND (next_attempt_at IS NULL OR next_attempt_at <= now()) LIMIT least(greatest(p_limit, 1), 1000)`. Hanya ID tenant; tidak ada isi event |
+| `resolve_storefront_by_host_v2(p_host text)` (DEC-R1A-18) | `TABLE (tenant_id, company_id, storefront_id, channel_id, is_primary, tenant_status)` (`is_primary` untuk 301 domain non-primer, §3.1) | Sama dengan 0001 (domain `ACTIVE`, storefront `ACTIVE`, company `ACTIVE`, cocok `lower(p_host)`), kecuali filter tenant: tenant `ACTIVE`, `SUSPENDED`, atau `OFFBOARDING` dikembalikan beserta statusnya; status tenant lain tidak. Konteks dari baris `storefronts` (ADR-012). Fungsi 0001 tidak diubah (expand/contract); pemakainya dipindah ke v2 dan 0001 dicabut di migration kontrak terpisah setelah tidak ada pemakai |
+| `outbox_pending_tenants(p_limit int)` (DEC-R1A-17) | `SETOF uuid` | Tenant dengan event `PENDING`/`FAILED` jatuh tempo, urut event jatuh tempo tertua per tenant (adil antar-tenant), `LIMIT least(greatest(p_limit, 1), 1000)`. Hanya ID tenant; pemilik fungsi hanya punya SELECT kolom `tenant_id, status, next_attempt_at, recorded_at`, bukan payload |
 
 ### 2.3 Tidak ada tabel lain
 

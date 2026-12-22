@@ -8,12 +8,16 @@
  *                menyegarkan dokumen; index trigram pada nama dapat dipakai `%`.
  *   AT-SF-M3     redirects: CHECK pola path, 301/410, tidak menunjuk diri sendiri; unik per
  *                storefront; RLS memisahkan company dan tenant.
- *   AT-SF-M4     pricing_sku_has_price: base price, list default, list channel, rentang efektif,
- *                SKU/produk nonaktif; tunduk RLS pemanggil (SECURITY INVOKER).
+ *   AT-SF-M4     pricing_sku_has_price: base price, list default, list channel (dan fallback ke
+ *                default), rentang efektif, list DRAFT/ARCHIVED, SKU/produk nonaktif/dihapus;
+ *                tunduk RLS pemanggil (SECURITY INVOKER). Paritas dengan resolvePricesInTx
+ *                (AT-SF-11) diuji di PR domain S2a.
  *   AT-SF-01 [K] resolve_storefront_by_host_v2: hanya domain ACTIVE, storefront/company ACTIVE;
- *                konteks dari storefronts; tenant SUSPENDED dikembalikan dengan statusnya.
+ *                konteks dari storefronts; tenant SUSPENDED/OFFBOARDING dikembalikan dengan
+ *                statusnya, PROVISIONING/CLOSED tidak.
  *   AT-SF-12 [K] Fungsi SECURITY DEFINER baru: milik solva_resolver, search_path terkunci,
- *                tanpa EXECUTE PUBLIC; outbox_pending_tenants hanya ID tenant dan dibatasi.
+ *                tanpa EXECUTE PUBLIC; outbox_pending_tenants hanya ID tenant PENDING/FAILED
+ *                jatuh tempo, tanpa duplikat, urut event tertua, dibatasi.
  *
  * Database sekali pakai; data sintetis.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva \
@@ -273,6 +277,42 @@ test('AT-SF-M2: search_document unaccent/bobot; ganti nama kategori/brand menyeg
   );
   assert.equal(w[0].name_heavier, true, 'nama (A) berbobot lebih dari deskripsi (C)');
 
+  const { rows: wb } = await db.query(
+    `SELECT ts_rank(search_document, to_tsquery('simple', 'robusta')) >
+            ts_rank(search_document, to_tsquery('simple', 'karamel')) AS cat_heavier
+       FROM products WHERE id = $1`,
+    [p],
+  );
+  assert.equal(wb[0].cat_heavier, true, 'kategori (B) berbobot lebih dari deskripsi (C)');
+
+  // Tulis langsung search_document selalu dihitung ulang oleh trigger.
+  await db.query(
+    `UPDATE products SET search_document = to_tsvector('simple', 'spam') WHERE id = $1`,
+    [p],
+  );
+  assert.equal(await doc('spam'), false, 'teks palsu tidak tersimpan');
+  assert.equal(await doc('gayo'), true);
+
+  // Jalur nyata: app_rw di bawah RLS, trigger INVOKER membaca kategori/brand company sendiri.
+  const viaApp = await asApp({ tenant: F.A1.tenant, company: F.A1.co }, async () => {
+    const id = randomUUID();
+    await db.query(
+      `INSERT INTO products (id, tenant_id, company_id, name, slug, primary_category_id, brand_id,
+          created_by)
+       VALUES ($1, $2, $3, 'Teh Melati', 'teh-melati', $4, $5, $6)`,
+      [id, F.A1.tenant, F.A1.co, F.A1.category, F.A1.brand, ACTOR],
+    );
+    await db.query(`UPDATE categories SET name = 'Minuman Seduh' WHERE id = $1`, [F.A1.category]);
+    const { rows: r } = await db.query(
+      `SELECT search_document @@ to_tsquery('simple', 'melati') AS name,
+              search_document @@ to_tsquery('simple', 'seduh') AS cat
+         FROM products WHERE id = $1`,
+      [id],
+    );
+    return r[0];
+  });
+  assert.deepEqual(viaApp, { name: true, cat: true }, 'app_rw: insert + rename kategori');
+
   await db.query(`UPDATE categories SET name = 'Kopi Spesialti' WHERE id = $1`, [F.A1.category]);
   await db.query(`UPDATE brands SET name = 'Merapi' WHERE id = $1`, [F.A1.brand]);
   assert.equal(await doc('spesialti'), true, 'nama kategori baru');
@@ -391,9 +431,38 @@ test('AT-SF-M4: pricing_sku_has_price', async () => {
     'at',
   );
   assert.equal(await hasPrice(fx, sInactive, fx.channel), false, 'SKU nonaktif');
-  await db.query(`UPDATE products SET status = 'ARCHIVED' WHERE id = $1`, [p]);
-  assert.equal(await hasPrice(fx, sBase, fx.channel), false, 'produk diarsipkan');
-  await db.query(`UPDATE products SET status = 'ACTIVE' WHERE id = $1`, [p]);
+  assert.equal(await hasPrice(fx, sDef, fx.channel), true, 'list channel tanpa item → default');
+  // base_price tetap berlaku walau item list kedaluwarsa.
+  const sBaseExpired = await sku(fx, p, { basePrice: '7000' });
+  await item(fx, def, sBaseExpired, new Date(now.getTime() - 2 * 86400000), past);
+  assert.equal(await hasPrice(fx, sBaseExpired, fx.channel), true, 'base + item kedaluwarsa');
+  // Item di list DRAFT/ARCHIVED tidak dihitung.
+  const sDraftList = await sku(fx, p);
+  const draftList = randomUUID();
+  await db.query(
+    `INSERT INTO price_lists (id, tenant_id, company_id, channel_id, name, status, created_by)
+     VALUES ($1, $2, $3, $4, 'Draf', 'DRAFT', $5)`,
+    [draftList, fx.tenant, fx.co, fx.channel, ACTOR],
+  );
+  await item(fx, draftList, sDraftList, past);
+  assert.equal(await hasPrice(fx, sDraftList, fx.channel), false, 'item list DRAFT');
+  await db.query(`UPDATE price_lists SET status = 'ARCHIVED' WHERE id = $1`, [draftList]);
+  assert.equal(await hasPrice(fx, sDraftList, fx.channel), false, 'item list ARCHIVED');
+  // SKU dihapus.
+  const sDeleted = await sku(fx, p, { basePrice: '5000' });
+  await db.query(`UPDATE skus SET deleted_at = now() WHERE id = $1`, [sDeleted]);
+  assert.equal(await hasPrice(fx, sDeleted, fx.channel), false, 'SKU dihapus');
+  // Produk DRAFT, ARCHIVED, dihapus.
+  for (const [col, val, label] of [
+    ['status', 'DRAFT', 'produk DRAFT'],
+    ['status', 'ARCHIVED', 'produk diarsipkan'],
+  ]) {
+    await db.query(`UPDATE products SET ${col} = $2 WHERE id = $1`, [p, val]);
+    assert.equal(await hasPrice(fx, sBase, fx.channel), false, label);
+  }
+  await db.query(`UPDATE products SET status = 'ACTIVE', deleted_at = now() WHERE id = $1`, [p]);
+  assert.equal(await hasPrice(fx, sBase, fx.channel), false, 'produk dihapus');
+  await db.query(`UPDATE products SET deleted_at = NULL WHERE id = $1`, [p]);
 
   // SECURITY INVOKER: dari konteks company lain, SKU tidak terlihat → false.
   const fromOther = await asApp({ tenant: F.A1.tenant, company: F.A1.co }, () =>
@@ -447,6 +516,29 @@ test('AT-SF-01 [K]: resolve_storefront_by_host_v2', async () => {
   assert.equal(s.length, 1);
   assert.equal(s[0].tenant_status, 'SUSPENDED');
 
+  const tO = await seedTenant('o', 'OFFBOARDING');
+  await seedCompany('O', tO, { domain: `o-${process.pid}.solva.test` });
+  const o = await resolve(`o-${process.pid}.solva.test`);
+  assert.equal(o.length, 1);
+  assert.equal(o[0].tenant_status, 'OFFBOARDING');
+
+  for (const st of ['PROVISIONING', 'CLOSED']) {
+    const t = await seedTenant(st.toLowerCase(), st);
+    await seedCompany(st, t, { domain: `${st.toLowerCase()}-${process.pid}.solva.test` });
+    assert.deepEqual(
+      await resolve(`${st.toLowerCase()}-${process.pid}.solva.test`),
+      [],
+      `tenant ${st}`,
+    );
+  }
+
+  const tC = await seedTenant('c');
+  const cs = await seedCompany('CS', tC, { domain: `cs-${process.pid}.solva.test` });
+  for (const st of ['SUSPENDED', 'CLOSED']) {
+    await db.query(`UPDATE companies SET status = $2 WHERE id = $1`, [cs.co, st]);
+    assert.deepEqual(await resolve(`cs-${process.pid}.solva.test`), [], `company ${st}`);
+  }
+
   // Resolver 0001 tidak berubah: tenant SUSPENDED tetap tidak dikembalikan.
   const old = await asApp({}, () =>
     db
@@ -491,23 +583,64 @@ test('AT-SF-12 [K]: SECURITY DEFINER baru terkunci; outbox_pending_tenants hanya
   );
   assert.equal(cols[0].res, 'SETOF uuid');
 
-  // Event jatuh tempo milik tenant A terlihat oleh worker tanpa konteks; app_rw sendiri
-  // tetap tidak melihat isi outbox tanpa konteks (RLS FORCE).
-  await db.query(
-    `INSERT INTO outbox_events (id, tenant_id, company_id, event_type, event_version,
-        aggregate_type, aggregate_id, payload, occurred_at)
-     VALUES ($1, $2, $3, 'product.updated', 1, 'product', $4, '{}'::jsonb, now())`,
-    [randomUUID(), F.A1.tenant, F.A1.co, preProduct],
-  );
+  // Satu tenant per kondisi event; hanya PENDING/FAILED jatuh tempo yang terlihat.
+  const event = async (tenant, co, status, nextAttemptAt, recordedAt = new Date()) => {
+    // Kolom pengiriman diubah lewat UPDATE (guard append-only hanya menjaga kolom domain).
+    const id = randomUUID();
+    await db.query(
+      `INSERT INTO outbox_events (id, tenant_id, company_id, event_type, event_version,
+          aggregate_type, aggregate_id, payload, occurred_at, recorded_at)
+       VALUES ($1, $2, $3, 'product.updated', 1, 'product', $4, '{}'::jsonb, $5, $5)`,
+      [id, tenant, co, preProduct, recordedAt],
+    );
+    if (status !== 'PENDING' || nextAttemptAt) {
+      await db.query(
+        `UPDATE outbox_events SET status = $2, next_attempt_at = $3,
+            published_at = CASE WHEN $2 = 'PUBLISHED' THEN now() END WHERE id = $1`,
+        [id, status, nextAttemptAt],
+      );
+    }
+  };
+  const cases = {};
+  for (const [key, status, next, ageMin] of [
+    ['pending', 'PENDING', null, 30],
+    ['failedDue', 'FAILED', new Date(Date.now() - 60000), 20],
+    ['failedLater', 'FAILED', new Date(Date.now() + 3600000), 10],
+    ['published', 'PUBLISHED', null, 5],
+    ['dead', 'DEAD_LETTER', null, 5],
+  ]) {
+    const t = await seedTenant(`ob-${key.toLowerCase()}`);
+    const c = await seedCompany(`OB-${key}`, t);
+    cases[key] = t;
+    await event(t, c.co, status, next, new Date(Date.now() - ageMin * 60000));
+  }
+  // Dua event tenant yang sama → satu baris (GROUP BY).
+  const tDup = await seedTenant('ob-dup');
+  const cDup = await seedCompany('OB-dup', tDup);
+  await event(tDup, cDup.co, 'PENDING', null, new Date(Date.now() - 40 * 60000));
+  await event(tDup, cDup.co, 'PENDING', null, new Date(Date.now() - 40 * 60000));
+
   const pending = await asApp({}, async () => {
-    const t = await db.query(`SELECT * FROM outbox_pending_tenants(10) AS t`);
+    const t = await db.query(`SELECT t FROM outbox_pending_tenants(1000) AS t`);
     const raw = await db.query(`SELECT count(*)::int AS n FROM outbox_events`);
     return { tenants: t.rows.map((r) => r.t), raw: raw.rows[0].n };
   });
-  assert.ok(pending.tenants.includes(F.A1.tenant));
   assert.equal(pending.raw, 0, 'app_rw tanpa konteks tidak melihat outbox');
-  const limited = await asApp({}, () =>
+  assert.deepEqual(
+    new Set(pending.tenants),
+    new Set([cases.pending, cases.failedDue, tDup]),
+    'hanya PENDING/FAILED jatuh tempo',
+  );
+  assert.equal(pending.tenants.length, 3, 'tanpa duplikat');
+  // Urut event jatuh tempo tertua: tDup (40 menit) → pending (30) → failedDue (jatuh tempo 1 menit lalu).
+  assert.deepEqual(pending.tenants, [tDup, cases.pending, cases.failedDue]);
+
+  const one = await asApp({}, () =>
+    db.query(`SELECT t FROM outbox_pending_tenants(1) AS t`).then((r) => r.rows.map((x) => x.t)),
+  );
+  assert.deepEqual(one, [tDup], 'limit 1 memberi tenant dengan event tertua');
+  const zero = await asApp({}, () =>
     db.query(`SELECT count(*)::int AS n FROM outbox_pending_tenants(0)`).then((r) => r.rows[0].n),
   );
-  assert.ok(limited <= 1, 'limit minimal 1');
+  assert.equal(zero, 1, 'limit < 1 dinaikkan menjadi 1');
 });
