@@ -13,7 +13,14 @@
  *   AT-GL-03     Posting bernilai 0 (pool average 0) → link NO_GL_IMPACT tanpa jurnal.
  *   AT-INV-24    (S3b) Gagal setelah insert jurnal → rollback penuh (movement, jurnal,
  *                link, outbox); ulang key sama berhasil.
- *   AT-POST-10   Reversal posting ADJUSTMENT membalik setiap jurnal asal (P-12 dan P-13).
+ *   AT-POST-10   Reversal posting ADJUSTMENT membalik setiap jurnal asal (P-12 dan P-13),
+ *                sisi dan nilai baris terbalik persis; asal NO_GL_IMPACT → NO_GL_IMPACT (10b).
+ *   AT-GL-04     Mapping INVENTORY_ADJUSTMENT hilang → ACCOUNT_MAPPING_MISSING setelah movement
+ *                ditulis, rollback penuh.
+ *   AT-GL-05     Dua gudang satu purpose: baris INVENTORY per gudang, INVENTORY_ADJUSTMENT
+ *                tanpa gudang; STOCK_COUNT memakai jalur yang sama.
+ *   AT-GL-06     REVERSAL: asal tidak ada → NOT_FOUND; asal REVERSAL → REVERSAL_NOT_ALLOWED;
+ *                asal RECEIPT → POSTING_TYPE_NOT_AVAILABLE; ISSUE/OPENING_BALANCE ditolak.
  *
  * DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=... APP_DATABASE_URL=... pnpm --filter @solva/domain test:inventory:gl
@@ -134,8 +141,18 @@ async function companyFixture({ approve = true, provision = true } = {}) {
       );
       skus.push(sku);
     }
+    const w2 = randomUUID();
+    await c.query(
+      `INSERT INTO warehouses (id, tenant_id, company_id, code, name, created_by) VALUES ($1, $2, $3, 'W2', 'W2', $4)`,
+      [w2, tenantId, companyId, userId],
+    );
+    await c.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, is_default, created_by)
+       VALUES ($1, $2, $3, $4, 'MAIN', 'Main', true, $5)`,
+      [randomUUID(), tenantId, companyId, w2, userId],
+    );
     await c.query('COMMIT');
-    return { tenantId, companyId, userId, w1: wh.defaultWarehouseId, skus };
+    return { tenantId, companyId, userId, w1: wh.defaultWarehouseId, w2, skus };
   } catch (e) {
     await c.query('ROLLBACK');
     throw e;
@@ -154,6 +171,16 @@ const adj = (lines, extra = {}) => ({
   occurredAt: new Date().toISOString(),
   lines,
   ...extra,
+});
+const reversalOf = (postingId) => ({
+  postingType: 'REVERSAL',
+  sourceType: 'INVENTORY_POSTING_REVERSAL',
+  sourceId: randomUUID(),
+  idempotencyKey: randomUUID(),
+  documentDate: today(),
+  occurredAt: new Date().toISOString(),
+  lines: [],
+  reversalOfPostingId: postingId,
 });
 const inLine = (co, sku, quantity, extra = {}) => ({
   warehouseId: co.w1,
@@ -379,6 +406,146 @@ describe('S3b port produksi P-12/P-13', () => {
         origJ[i].journal_entry_id,
         `${j.posting_purpose} membalik asal`,
       );
+      const flip = (ls) =>
+        ls
+          .map((l) => `${l.purpose}|${l.warehouseId ?? ''}|${Number(l.debit)}|${Number(l.credit)}`)
+          .sort();
+      assert.deepEqual(
+        flip(j.lines),
+        flip(origJ[i].lines.map((l) => ({ ...l, debit: l.credit, credit: l.debit }))),
+        `${j.posting_purpose}: sisi dan nilai terbalik persis`,
+      );
     }
+  });
+
+  it('AT-POST-10b: reversal atas posting NO_GL_IMPACT → NO_GL_IMPACT', async () => {
+    const co = await companyFixture();
+    const orig = await run(co, adj([inLine(co, 0, '2', { fallbackUnitCost: '0' })]));
+    const rev = await run(co, reversalOf(orig.postingId));
+    const revJ = await journalsOf(co, rev.postingId);
+    assert.deepEqual(
+      revJ.map((j) => `${j.posting_purpose}|${j.skip_reason}`),
+      ['P-12|NO_GL_IMPACT'],
+    );
+    assert.equal(await count('journal_entries', co.companyId), 0);
+  });
+
+  it('AT-GL-04: mapping INVENTORY_ADJUSTMENT hilang → ditolak setelah movement, rollback penuh', async () => {
+    const co = await companyFixture();
+    // Simulasi data rusak (tidak mungkin lewat service): hapus mapping dengan trigger dimatikan.
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      await c.query(
+        `DELETE FROM account_mappings WHERE company_id = $1 AND purpose = 'INVENTORY_ADJUSTMENT'`,
+        [co.companyId],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await rejectsCode(
+      run(co, adj([inLine(co, 0, '1', { fallbackUnitCost: '10' })])),
+      'ACCOUNT_MAPPING_MISSING',
+      'mapping hilang',
+      { purpose: 'INVENTORY_ADJUSTMENT' },
+    );
+    for (const t of [
+      'inventory_postings',
+      'inventory_movements',
+      'journal_entries',
+      'outbox_events',
+    ])
+      assert.equal(await count(t, co.companyId), 0, `${t} kosong`);
+  });
+
+  it('AT-GL-05: dua gudang satu purpose; STOCK_COUNT', async () => {
+    const co = await companyFixture();
+    const r = await run(
+      co,
+      adj(
+        [
+          inLine(co, 0, '2', { fallbackUnitCost: '10' }),
+          { ...inLine(co, 0, '3', { fallbackUnitCost: '20' }), warehouseId: co.w2 },
+        ],
+        { postingType: 'STOCK_COUNT', sourceType: 'INVENTORY_STOCK_COUNT' },
+      ),
+    );
+    const [j] = await journalsOf(co, r.postingId);
+    assert.equal(j.posting_purpose, 'P-12');
+    const inv = j.lines.filter((l) => l.purpose === 'INVENTORY');
+    assert.deepEqual(
+      inv.map((l) => `${l.warehouseId}|${Number(l.debit)}`).sort(),
+      [`${co.w1}|20`, `${co.w2}|60`].sort(),
+    );
+    const adjLine = j.lines.find((l) => l.purpose === 'INVENTORY_ADJUSTMENT');
+    assert.equal(adjLine.warehouseId, null);
+    assert.equal(Number(adjLine.credit), 80);
+  });
+
+  it('AT-GL-06: reversal dan jenis posting yang tidak didukung ditolak tanpa baris', async () => {
+    const co = await companyFixture();
+    await rejectsCode(run(co, reversalOf(randomUUID())), 'NOT_FOUND', 'asal tidak ada');
+    // Posting RECEIPT dibuat lewat port uji (jalur S8 belum ada di produksi).
+    const testPoster = createInventoryPoster({
+      resolvePostingPeriod: async (tx, { scope }) =>
+        (
+          await tx.query(
+            `SELECT id FROM accounting_periods WHERE tenant_id = $1 AND company_id = $2
+               AND start_date <= current_date ORDER BY start_date DESC LIMIT 1`,
+            [scope.tenantId, scope.companyId],
+          )
+        ).rows[0].id,
+      writeInventoryJournal: async () => [
+        { postingPurpose: 'P-12', journalEntryId: null, skipReason: 'NO_GL_IMPACT' },
+      ],
+    });
+    const receipt = await run(
+      co,
+      {
+        ...adj([
+          {
+            warehouseId: co.w1,
+            skuId: co.skus[0],
+            movementType: 'RECEIPT_IN',
+            quantity: '1',
+            inValue: '5',
+          },
+        ]),
+        postingType: 'RECEIPT',
+      },
+      testPoster,
+    );
+    await rejectsCode(
+      run(co, reversalOf(receipt.postingId)),
+      'ACCOUNT_MAPPING_MISSING',
+      'reversal RECEIPT',
+      { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
+    );
+    const firstRev = await run(co, reversalOf(receipt.postingId), testPoster);
+    const before = await count('inventory_postings', co.companyId);
+    await rejectsCode(
+      run(co, reversalOf(firstRev.postingId)),
+      'REVERSAL_NOT_ALLOWED',
+      'reversal atas reversal',
+    );
+    for (const [movementType, postingType, extra] of [
+      ['ISSUE_OUT', 'ISSUE', {}],
+      ['OPENING_IN', 'OPENING_BALANCE', { inValue: '1' }],
+    ]) {
+      await rejectsCode(
+        run(co, {
+          ...adj([
+            { warehouseId: co.w1, skuId: co.skus[0], movementType, quantity: '1', ...extra },
+          ]),
+          postingType,
+        }),
+        'ACCOUNT_MAPPING_MISSING',
+        postingType,
+        { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
+      );
+    }
+    assert.equal(await count('inventory_postings', co.companyId), before, 'tanpa baris baru');
   });
 });

@@ -126,7 +126,7 @@ export interface InventoryPostingPorts {
       readonly postingType: InventoryPostingType;
       readonly documentDate: string;
       readonly reversalOfPostingId?: string;
-      readonly originPostingType?: string;
+      readonly originPostingType?: InventoryPostingType;
     },
   ): Promise<string>;
   writeInventoryJournal(
@@ -139,7 +139,7 @@ export interface InventoryPostingPorts {
       readonly effectivePeriodId: string;
       readonly lines: readonly PostedLine[];
       readonly reversalOfPostingId?: string;
-      readonly originPostingType?: string;
+      readonly originPostingType?: InventoryPostingType;
       readonly originGlOutcomes?: readonly GlOutcome[];
     },
   ): Promise<readonly GlOutcome[]>;
@@ -408,6 +408,8 @@ interface Pool6 {
   avg: bigint;
   avgBefore: bigint;
   hasCostHistory: boolean;
+  /** Riwayat biaya saat pool dikunci (sebelum baris posting ini). */
+  hadCostHistoryAtLock: boolean;
   isTransit: boolean;
   costBalanceId: string;
 }
@@ -517,7 +519,7 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
       // 3. Periode efektif. REVERSAL: jenis posting asal dibaca lebih dulu (SELECT
       //    biasa) agar port dapat menolak jenis yang belum didukung tanpa baris
       //    tertinggal (kontrak 04 §5.2).
-      let originPostingType: string | undefined;
+      let originPostingType: InventoryPostingType | undefined;
       if (req.postingType === 'REVERSAL') {
         const { rows: o } = await tx.query<{ posting_type: string }>(
           `SELECT posting_type FROM inventory_postings WHERE id = $1 AND company_id = $2`,
@@ -526,7 +528,14 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
         if (o[0] === undefined) {
           throw new AppError('NOT_FOUND', 'Posting asal tidak ditemukan', scope.correlationId);
         }
-        originPostingType = o[0].posting_type;
+        if (o[0].posting_type === 'REVERSAL') {
+          throw new AppError(
+            'REVERSAL_NOT_ALLOWED',
+            'Reversal tidak dapat dibalik lagi',
+            scope.correlationId,
+          );
+        }
+        originPostingType = o[0].posting_type as InventoryPostingType;
       }
       const effectivePeriodId = await ports.resolvePostingPeriod(tx, {
         scope,
@@ -583,7 +592,7 @@ async function execute(
   effectivePeriodId: string,
   requestLines: NormalLine[],
   ports: InventoryPostingPorts,
-  originPostingType: string | undefined,
+  originPostingType: InventoryPostingType | undefined,
 ): Promise<InventoryPostingResult> {
   const cid = scope.correlationId;
 
@@ -733,6 +742,7 @@ async function execute(
       avg: 0n,
       avgBefore: 0n,
       hasCostHistory: false,
+      hadCostHistoryAtLock: false,
       isTransit: whById.get(warehouseId)?.warehouse_type === 'IN_TRANSIT',
       costBalanceId: '',
     });
@@ -753,6 +763,7 @@ async function execute(
     p.avg = parseScaled(c[0]?.average_cost ?? '0', COST_SCALE) ?? 0n;
     p.avgBefore = p.avg;
     p.hasCostHistory = (c[0]?.last_cost_ledger_id ?? null) !== null;
+    p.hadCostHistoryAtLock = p.hasCostHistory;
     p.costBalanceId = c[0]?.id ?? '';
   }
 
@@ -791,7 +802,9 @@ async function execute(
       } else if (line.inValue !== undefined) {
         valueDelta = parseScaled(line.inValue, VALUE_SCALE) as bigint;
       } else if (line.fallbackUnitCost !== undefined) {
-        valueDelta = p.hasCostHistory
+        // "Saat dikunci" (kontrak 04 §5.1): baris lain di posting yang sama tidak
+        // mengubah keputusan memakai fallback (review #120 N1).
+        valueDelta = p.hadCostHistoryAtLock
           ? valueOf(qty, p.avg)
           : valueOf(qty, parseScaled(line.fallbackUnitCost, COST_SCALE) as bigint);
       } else if (line.unitCost !== undefined) {
@@ -1144,7 +1157,8 @@ async function execute(
 }
 
 /**
- * Posting inventory produksi. Sampai S6 (Accounting) ada, selalu ditolak
- * `ACCOUNT_MAPPING_MISSING` tanpa menulis apa pun (AT-POST-01).
+ * Posting inventory produksi dengan port Accounting `gl-ports.ts` (S3b): ADJUSTMENT/
+ * STOCK_COUNT menulis jurnal P-12/P-13; jenis lain ditolak `ACCOUNT_MAPPING_MISSING`
+ * tanpa menulis apa pun (AT-POST-01b).
  */
 export const postInventory = createInventoryPoster(PRODUCTION_PORTS);

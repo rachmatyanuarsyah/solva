@@ -1,8 +1,8 @@
 /**
  * Entry `@solva/domain/testing` — HANYA untuk kode uji (kontrak R1a `04` §5.2).
  *
- * Mengekspor factory mesin posting ber-port sehingga uji S3a dapat memakai port
- * periode/jurnal palsu sebelum Accounting (S6) ada. Kode aplikasi DILARANG
+ * Mengekspor factory mesin posting ber-port sehingga uji dapat memakai port
+ * periode/jurnal palsu atau membungkus port produksi (S3b). Kode aplikasi DILARANG
  * mengimpor entry ini (ESLint `no-restricted-imports` + uji AT-POST-07); database
  * tetap menolak posting tanpa `inventory_posting_gl_links` saat commit.
  */

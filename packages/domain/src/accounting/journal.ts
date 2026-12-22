@@ -368,6 +368,39 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
   });
 }
 
+/**
+ * Kunci lebih dulu mapping + akun untuk SEMUA jurnal yang akan ditulis pemanggil dalam satu
+ * transaksi (mis. P-12 lalu P-13 satu posting inventory). Tanpa ini jurnal kedua mengambil
+ * lock mapping/akun setelah jurnal pertama memegang counter, membalik urutan
+ * "mapping → akun → counter" (06 §5.3) dan membuka siklus dengan pengubah mapping
+ * (review #120 P2). Lock shared/`FOR SHARE` bersifat re-entrant, jadi `postSystemJournal`
+ * berikutnya tidak menunggu dirinya sendiri. Mapping yang hilang langsung ditolak
+ * `ACCOUNT_MAPPING_MISSING`.
+ */
+export async function lockJournalMappings(
+  tx: PoolClient,
+  scope: JournalScope,
+  keys: readonly {
+    purpose: string;
+    warehouseId?: string | null;
+    cashBankAccountId?: string | null;
+  }[],
+): Promise<void> {
+  if (keys.length === 0) return;
+  await resolveAccounts(
+    tx,
+    scope,
+    keys.map((k) => ({
+      purpose: k.purpose,
+      side: 'DEBIT' as const,
+      amount: 0n,
+      warehouseId: k.warehouseId?.toLowerCase() ?? null,
+      cashBankAccountId: k.cashBankAccountId?.toLowerCase() ?? null,
+      description: null,
+    })),
+  );
+}
+
 /** Gabung baris dengan akun + sisi + dimensi + purpose sama; buang nol (06 §5.3 langkah 5). */
 function mergeLines(lines: readonly ResolvedLine[]): ResolvedLine[] {
   const merged = new Map<string, ResolvedLine>();

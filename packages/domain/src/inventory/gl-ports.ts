@@ -14,10 +14,14 @@
 import { AppError } from '@solva/shared';
 import { assertPolicyApproved } from '../accounting/policy.js';
 import { resolvePeriod } from '../accounting/periods.js';
-import { postSystemJournal, reverseSystemJournal } from '../accounting/journal.js';
+import {
+  lockJournalMappings,
+  postSystemJournal,
+  reverseSystemJournal,
+} from '../accounting/journal.js';
 import type { JournalSide, SystemJournalLine } from '../accounting/journal.js';
 import { VALUE_SCALE, formatScaled, parseScaled } from './decimal.js';
-import type { GlOutcome, InventoryPostingPorts, PostedLine } from './posting.js';
+import type { GlOutcome, InventoryPostingPorts } from './posting.js';
 
 /** Jenis posting yang punya tabel posting akuntansi di S3b. */
 const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT']);
@@ -101,7 +105,7 @@ export const PRODUCTION_PORTS: InventoryPostingPorts = {
 
     // Kelompokkan per arah movement, lalu per gudang (dimensi INVENTORY, override per gudang).
     const groups = new Map<'P-12' | 'P-13', Map<string, bigint>>();
-    for (const l of input.lines as readonly PostedLine[]) {
+    for (const l of input.lines) {
       const purpose = PURPOSE_OF[l.movementType];
       if (purpose === undefined) {
         throw new AppError(
@@ -117,8 +121,18 @@ export const PRODUCTION_PORTS: InventoryPostingPorts = {
       groups.set(purpose, byWarehouse);
     }
 
+    // Kunci semua mapping + akun kedua purpose lebih dulu (06 §5.3: mapping → akun →
+    // counter), supaya jurnal kedua tidak mengambil lock mapping setelah counter.
+    const mappingKeys: { purpose: string; warehouseId?: string }[] = [
+      { purpose: 'INVENTORY_ADJUSTMENT' },
+    ];
+    for (const byWarehouse of groups.values())
+      for (const warehouseId of byWarehouse.keys())
+        mappingKeys.push({ purpose: 'INVENTORY', warehouseId });
+    await lockJournalMappings(tx, scope, mappingKeys);
+
     const out: GlOutcome[] = [];
-    // Urutan tetap (P-12 lalu P-13): urutan lock mapping/counter deterministik.
+    // Urutan tetap (P-12 lalu P-13): urutan lock counter deterministik.
     for (const purpose of ['P-12', 'P-13'] as const) {
       const byWarehouse = groups.get(purpose);
       if (byWarehouse === undefined) continue;
