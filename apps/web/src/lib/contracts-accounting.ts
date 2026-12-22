@@ -120,6 +120,16 @@ export interface JournalSummary {
   readonly reversedByEntryId: string | null;
   readonly totalDebit: string;
   readonly periodStart: string | null;
+  // S6b (kontrak 07 §2.2)
+  readonly accountingDate: string | null;
+  readonly createdBy: string;
+  readonly updatedAt: string;
+  readonly submittedBy: string | null;
+  readonly submittedAt: string | null;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
+  readonly decisionReason: string | null;
+  readonly approvalFlag: string | null;
 }
 
 export interface JournalLine {
@@ -137,7 +147,6 @@ export interface JournalLine {
 
 export interface JournalEntry extends JournalSummary {
   readonly policyVersionId: string | null;
-  readonly createdBy: string;
   readonly lines: readonly JournalLine[];
 }
 
@@ -157,7 +166,71 @@ export const ACCOUNTING_PROCEDURES = {
   policyApprove: 'accounting.policy.approve',
   journalList: 'accounting.journal.list',
   journalGet: 'accounting.journal.get',
+  // S6b
+  journalCreateManual: 'accounting.journal.createManual',
+  journalUpdateDraft: 'accounting.journal.updateDraft',
+  journalSubmit: 'accounting.journal.submit',
+  journalCancel: 'accounting.journal.cancel',
+  journalApprove: 'accounting.journal.approve',
+  journalReject: 'accounting.journal.reject',
+  journalReverse: 'accounting.journal.reverse',
+  reportGeneralLedger: 'accounting.report.generalLedger',
+  reportTrialBalance: 'accounting.report.trialBalance',
+  reportCashBook: 'accounting.report.cashBook',
+  exportCreate: 'accounting.export.create',
 } as const;
+
+export const JOURNAL_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draf',
+  PENDING_APPROVAL: 'Menunggu persetujuan',
+  POSTED: 'Diposting',
+  REJECTED: 'Ditolak',
+  CANCELLED: 'Dibatalkan',
+};
+
+export interface LedgerLine {
+  readonly journalEntryId: string;
+  readonly journalNumber: string;
+  readonly entryType: 'SYSTEM' | 'MANUAL';
+  readonly accountingDate: string;
+  readonly postedAt: string;
+  readonly documentDate: string;
+  readonly description: string;
+  readonly lineDescription: string | null;
+  readonly debit: string;
+  readonly credit: string;
+  readonly runningBalance: string;
+}
+
+export interface LedgerPage {
+  readonly label: string;
+  readonly openingBalance: string;
+  readonly lines: readonly LedgerLine[];
+  readonly closingBalance: string | null;
+  readonly nextCursor: string | null;
+}
+
+export interface TrialBalance {
+  readonly label: string;
+  readonly asOf: string;
+  readonly rows: readonly {
+    readonly accountId: string;
+    readonly code: string;
+    readonly name: string;
+    readonly type: string;
+    readonly debitBalance: string;
+    readonly creditBalance: string;
+  }[];
+  readonly totalDebit: string;
+  readonly totalCredit: string;
+}
+
+export interface ExportResult {
+  readonly filename: string;
+  readonly contentType: 'text/csv';
+  readonly rowCount: number;
+  readonly content: string;
+}
 
 /** Label purpose (kontrak 06 §3); kode tetap ditampilkan di samping label. */
 export const PURPOSE_LABEL: Record<string, string> = {
