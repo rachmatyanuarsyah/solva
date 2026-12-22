@@ -907,7 +907,13 @@ function CashBankEdit({
                   id="cbe-transfer"
                   type="checkbox"
                   checked={showForTransfer && status === 'ACTIVE'}
-                  disabled={status === 'INACTIVE'}
+                  // Sama dengan aturan server (CHECK 0016): BANK aktif dengan bank, nomor, pemilik.
+                  disabled={
+                    status === 'INACTIVE' ||
+                    bankName.trim() === '' ||
+                    accountNumber.trim() === '' ||
+                    accountHolder.trim() === ''
+                  }
                   onChange={(e) => {
                     setShowForTransfer(e.target.checked);
                     touch();

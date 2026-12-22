@@ -5,7 +5,9 @@
  * scope gudang (BRANCH/WAREHOUSE, Warehouse Operator) hanya order yang punya line di gudang
  * yang ditugaskan, dan line gudang lain disembunyikan. Payment hanya dengan `payment.read`;
  * email/telepon/alamat customer hanya dengan `customer.read` (selain itu disamarkan); estimasi
- * cost hanya untuk gudang yang dicakup `inventory.cost.read`. Filter di query domain.
+ * cost hanya untuk gudang yang dicakup `inventory.cost.read`. Scope gudang tidak melihat total
+ * order (memuat line gudang lain). `payment.read`/`customer.read` dihitung hanya bila company-
+ * wide (TENANT/COMPANY, matriks R0 `05`); grant sempit gagal tertutup. Filter di query domain.
  */
 import type { PoolClient } from 'pg';
 import { AppError, forbidden, isUuid } from '@solva/shared';
@@ -111,7 +113,8 @@ export interface OrderListItem {
   readonly storefrontId: string;
   /** Nama dari snapshot; disamarkan tanpa `customer.read`. */
   readonly customerName: string;
-  readonly totalAmount: string;
+  /** `null` untuk scope gudang: total memuat line gudang lain yang disembunyikan. */
+  readonly totalAmount: string | null;
   /** `null` tanpa `payment.read`. */
   readonly paymentStatus: string | null;
 }
@@ -139,7 +142,10 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
     validateList(input, scope.correlationId);
     const limit = input.limit ?? 50;
     const params: unknown[] = [scope.companyId];
-    const where: string[] = ['o.company_id = $1'];
+    // Order belum ditempatkan (DRAFT, order manual setelah S5) tidak masuk daftar ini.
+    const where: string[] = ['o.company_id = $1', 'o.placed_at IS NOT NULL'];
+    // Tanggal di zona waktu company (sama dengan layar admin dan dokumen lain).
+    const tz = `(SELECT c.timezone FROM companies c WHERE c.id = o.company_id)`;
     const add = (sql: string, value: unknown): void => {
       params.push(value);
       where.push(sql.replace('$?', `$${String(params.length)}`));
@@ -148,9 +154,9 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
     if (input.storefrontId !== undefined)
       add('o.storefront_id = $?', input.storefrontId.toLowerCase());
     if (input.from !== undefined)
-      add(`o.placed_at >= ($?::date)::timestamp AT TIME ZONE 'Asia/Jakarta'`, input.from);
+      add(`o.placed_at >= ($?::date)::timestamp AT TIME ZONE ${tz}`, input.from);
     if (input.to !== undefined)
-      add(`o.placed_at < (($?::date) + 1)::timestamp AT TIME ZONE 'Asia/Jakarta'`, input.to);
+      add(`o.placed_at < (($?::date) + 1)::timestamp AT TIME ZONE ${tz}`, input.to);
     if (input.orderNumber !== undefined) add(`o.order_number LIKE $? || '%'`, input.orderNumber);
     if (wh !== null) {
       params.push([...wh]);
@@ -176,7 +182,7 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
                 o.storefront_id, o.snapshot #>> '{customer,fullName}' AS full_name, o.total_amount
            FROM orders o
           WHERE ${where.join(' AND ')}
-          ORDER BY o.placed_at DESC NULLS LAST, o.id DESC
+          ORDER BY o.placed_at DESC, o.id DESC
           LIMIT $${String(params.length)}`,
       params,
     );
@@ -198,7 +204,7 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
         paymentDeadlineAt: iso(r.payment_deadline_at),
         storefrontId: r.storefront_id,
         customerName: canCustomer ? (r.full_name ?? '') : maskName(r.full_name ?? ''),
-        totalAmount: r.total_amount,
+        totalAmount: wh === null ? r.total_amount : null,
         paymentStatus: canPay ? (payments.get(r.id)?.status ?? null) : null,
       })),
       nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
@@ -211,7 +217,10 @@ function validateList(input: OrderListInput, cid: string): void {
   if (input.status !== undefined && !(ORDER_STATUSES as readonly string[]).includes(input.status)) {
     errors.add('status', 'Status order tidak dikenal');
   }
-  if (input.storefrontId !== undefined && !isUuid(String(input.storefrontId))) {
+  if (
+    input.storefrontId !== undefined &&
+    !(typeof input.storefrontId === 'string' && isUuid(input.storefrontId))
+  ) {
     errors.add('storefrontId', 'UUID');
   }
   for (const k of ['from', 'to'] as const) {
@@ -229,7 +238,9 @@ function validateList(input: OrderListInput, cid: string): void {
   ) {
     errors.add('orderNumber', 'Huruf besar/angka/-, maks 32');
   }
-  if (input.cursor !== undefined && !isUuid(String(input.cursor))) errors.add('cursor', 'UUID');
+  if (input.cursor !== undefined && !(typeof input.cursor === 'string' && isUuid(input.cursor))) {
+    errors.add('cursor', 'UUID');
+  }
   if (
     input.limit !== undefined &&
     (typeof input.limit !== 'number' ||
@@ -282,6 +293,7 @@ export interface OrderDetail {
   };
   readonly address: Record<string, unknown> | null;
   readonly shippingMethod: Record<string, unknown> | null;
+  /** `null` untuk scope gudang (total memuat line gudang lain yang disembunyikan). */
   readonly totals: {
     readonly subtotal: string;
     readonly discount: string;
@@ -289,18 +301,21 @@ export interface OrderDetail {
     readonly shipping: string;
     readonly total: string;
     readonly pricesIncludeTax: boolean;
-  };
+  } | null;
   readonly lines: readonly OrderDetailLine[];
   /** Line di gudang lain disembunyikan (scope gudang). */
   readonly hiddenLineCount: number;
   readonly history: readonly {
+    readonly id: string;
     readonly fromStatus: string | null;
     readonly toStatus: string;
     readonly actorType: string;
     readonly reason: string | null;
     readonly occurredAt: string;
   }[];
-  /** `null` tanpa `payment.read`. */
+  /** Pemanggil memegang `payment.read` company-wide. */
+  readonly paymentVisible: boolean;
+  /** `null` tanpa `payment.read` atau bila order belum punya payment. */
   readonly payment: PaymentSummary | null;
 }
 
@@ -369,13 +384,14 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
     const canSeeCost = (w: string | null): boolean =>
       cost !== undefined && w !== null && (cost === null || cost.has(w));
     const { rows: history } = await tx.query<{
+      id: string;
       from_status: string | null;
       to_status: string;
       actor_type: string;
       reason: string | null;
       occurred_at: Date;
     }>(
-      `SELECT from_status, to_status, actor_type, reason, occurred_at
+      `SELECT id, from_status, to_status, actor_type, reason, occurred_at
          FROM order_status_history WHERE order_id = $1 ORDER BY occurred_at, id`,
       [id],
     );
@@ -407,14 +423,17 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
             ? address
             : { city: address['city'] ?? null, province: address['province'] ?? null },
       shippingMethod: o.snapshot.shippingMethod ?? null,
-      totals: {
-        subtotal: o.subtotal_amount,
-        discount: o.discount_amount,
-        tax: o.tax_amount,
-        shipping: o.shipping_amount,
-        total: o.total_amount,
-        pricesIncludeTax: o.prices_include_tax,
-      },
+      totals:
+        wh !== null
+          ? null
+          : {
+              subtotal: o.subtotal_amount,
+              discount: o.discount_amount,
+              tax: o.tax_amount,
+              shipping: o.shipping_amount,
+              total: o.total_amount,
+              pricesIncludeTax: o.prices_include_tax,
+            },
       lines: visible.map((l) => ({
         lineNo: l.line_no,
         skuId: l.sku_id,
@@ -433,12 +452,14 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       })),
       hiddenLineCount: lines.length - visible.length,
       history: history.map((h) => ({
+        id: h.id,
         fromStatus: h.from_status,
         toStatus: h.to_status,
         actorType: h.actor_type,
         reason: h.reason,
         occurredAt: iso(h.occurred_at) as string,
       })),
+      paymentVisible: canPay,
       payment: canPay ? ((await getPaymentsForOrders(tx, [id])).get(id) ?? null) : null,
     };
   });

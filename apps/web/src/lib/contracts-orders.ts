@@ -49,7 +49,8 @@ export interface OrderListItem {
   readonly paymentDeadlineAt: string | null;
   readonly storefrontId: string;
   readonly customerName: string;
-  readonly totalAmount: string;
+  /** `null` untuk scope gudang. */
+  readonly totalAmount: string | null;
   readonly paymentStatus: string | null;
 }
 
@@ -91,6 +92,7 @@ export interface OrderDetail {
   };
   readonly address: Readonly<Record<string, unknown>> | null;
   readonly shippingMethod: Readonly<Record<string, unknown>> | null;
+  /** `null` untuk scope gudang (total memuat line gudang lain). */
   readonly totals: {
     readonly subtotal: string;
     readonly discount: string;
@@ -98,16 +100,18 @@ export interface OrderDetail {
     readonly shipping: string;
     readonly total: string;
     readonly pricesIncludeTax: boolean;
-  };
+  } | null;
   readonly lines: readonly OrderDetailLine[];
   readonly hiddenLineCount: number;
   readonly history: readonly {
+    readonly id: string;
     readonly fromStatus: string | null;
     readonly toStatus: string;
     readonly actorType: string;
     readonly reason: string | null;
     readonly occurredAt: string;
   }[];
+  readonly paymentVisible: boolean;
   readonly payment: {
     readonly id: string;
     readonly status: string;

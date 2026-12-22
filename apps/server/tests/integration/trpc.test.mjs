@@ -759,9 +759,11 @@ describe('Router tRPC', () => {
     assert.equal(missing.status, 404);
     const sfs = await ownA.call('shipping.storefrontList', {});
     assert.equal(sfs.status, 200, JSON.stringify(sfs.error));
-    const { rows } = await admin.query(`SELECT id FROM storefronts WHERE tenant_id = $1`, [
-      a.tenantId,
-    ]);
+    const { rows } = await admin.query(
+      `SELECT s.id FROM storefronts s
+        WHERE s.company_id = (SELECT company_id FROM company_memberships WHERE user_id = $1 LIMIT 1)`,
+      [a.userId],
+    );
     assert.deepEqual(sfs.data.map((x) => x.id).sort(), rows.map((r) => r.id).sort());
   });
 

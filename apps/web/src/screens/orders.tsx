@@ -93,12 +93,20 @@ export function OrdersScreen(): JSX.Element {
 
 function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
   const [status, setStatus] = useState('');
+  const [storefrontId, setStorefrontId] = useState('');
+  // Filter storefront hanya tampil bila boleh membaca daftar storefront (storefront.read).
+  const storefronts = useQueryProcedure<StorefrontOption[]>(
+    ORDER_PROCEDURES.shippingStorefronts,
+    {},
+  );
+  const storefrontName = new Map((storefronts.data ?? []).map((s) => [s.id, s.name]));
   const [orderNumber, setOrderNumber] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const filter = {
     ...(status === '' ? {} : { status }),
+    ...(storefrontId === '' ? {} : { storefrontId }),
     ...(orderNumber.trim() === '' ? {} : { orderNumber: orderNumber.trim().toUpperCase() }),
     ...(from === '' ? {} : { from }),
     ...(to === '' ? {} : { to }),
@@ -132,6 +140,21 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                 </option>
               ))}
             </select>
+            {(storefronts.data?.length ?? 0) > 1 && (
+              <select
+                className="input"
+                aria-label="Storefront"
+                value={storefrontId}
+                onChange={(e) => setStorefrontId(e.target.value)}
+              >
+                <option value="">Semua storefront</option>
+                {(storefronts.data ?? []).map((sf) => (
+                  <option key={sf.id} value={sf.id}>
+                    {sf.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               className="input mono"
               aria-label="Nomor pesanan"
@@ -174,6 +197,7 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                     <th scope="col">Nomor</th>
                     <th scope="col">Tanggal</th>
                     <th scope="col">Customer</th>
+                    {storefrontName.size > 1 && <th scope="col">Storefront</th>}
                     <th scope="col" className="num">
                       Total
                     </th>
@@ -196,6 +220,9 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                       </td>
                       <td className="small">{formatDateTime(o.placedAt, timeZone)}</td>
                       <td>{o.customerName}</td>
+                      {storefrontName.size > 1 && (
+                        <td className="small">{storefrontName.get(o.storefrontId) ?? '—'}</td>
+                      )}
                       <td className="num">{formatRupiah(o.totalAmount)}</td>
                       <td>
                         <Badge tone={o.status === 'PLACED' ? 'warning' : 'neutral'}>
@@ -285,7 +312,7 @@ function OrderDetailCard({
                     <span className="small muted">({text(o.shippingMethod?.['methodType'])})</span>
                     <br />
                     <span className="small">
-                      Ongkir {formatRupiah(o.totals.shipping)}
+                      Ongkir {formatRupiah(text(o.shippingMethod?.['fee']) || null)}
                       {text(o.shippingMethod?.['pickupNote']) !== '' &&
                         ` · ${text(o.shippingMethod?.['pickupNote'])}`}
                     </span>
@@ -365,28 +392,39 @@ function OrderDetailCard({
                 </p>
               )}
               <dl className="grid-2 small">
-                <dt>Subtotal</dt>
-                <dd>{formatRupiah(o.totals.subtotal)}</dd>
-                <dt>Ongkir</dt>
-                <dd>{formatRupiah(o.totals.shipping)}</dd>
-                <dt>Pajak{o.totals.pricesIncludeTax ? ' (termasuk dalam harga)' : ''}</dt>
-                <dd>{formatRupiah(o.totals.tax)}</dd>
-                <dt>Total</dt>
-                <dd>
-                  <strong>{formatRupiah(o.totals.total)}</strong>
-                </dd>
+                {o.totals === null ? (
+                  <>
+                    <dt>Total</dt>
+                    <dd>— (scope gudang: total memuat baris gudang lain)</dd>
+                  </>
+                ) : (
+                  <>
+                    <dt>Subtotal</dt>
+                    <dd>{formatRupiah(o.totals.subtotal)}</dd>
+                    <dt>Ongkir</dt>
+                    <dd>{formatRupiah(o.totals.shipping)}</dd>
+                    <dt>Pajak{o.totals.pricesIncludeTax ? ' (termasuk dalam harga)' : ''}</dt>
+                    <dd>{formatRupiah(o.totals.tax)}</dd>
+                    <dt>Total</dt>
+                    <dd>
+                      <strong>{formatRupiah(o.totals.total)}</strong>
+                    </dd>
+                  </>
+                )}
                 <dt>Pembayaran</dt>
                 <dd>
-                  {o.payment === null
+                  {!o.paymentVisible
                     ? '— (butuh payment.read)'
-                    : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
+                    : o.payment === null
+                      ? 'Belum ada pembayaran'
+                      : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
                 </dd>
               </dl>
               <div className="stack-sm">
                 <h3 className="card-title">Riwayat status</h3>
                 <ul className="small">
                   {o.history.map((h) => (
-                    <li key={`${h.occurredAt}-${h.toStatus}`}>
+                    <li key={h.id}>
                       {formatDateTime(h.occurredAt, timeZone)} —{' '}
                       {h.fromStatus === null
                         ? ''

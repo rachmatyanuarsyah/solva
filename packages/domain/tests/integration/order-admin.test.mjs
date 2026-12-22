@@ -5,7 +5,9 @@
  *             WAREHOUSE: hanya order dengan line di gudangnya, gudang lain → kosong/NOT_FOUND);
  *             payment tersembunyi tanpa payment.read; PII disamarkan tanpa customer.read;
  *             estimasi cost hanya dengan inventory.cost.read; order company lain → NOT_FOUND;
- *             filter status/nomor/tanggal; paginasi kursor.
+ *             filter status/nomor/tanggal (zona waktu company); paginasi kursor; scope gudang
+ *             tanpa total dan dengan hiddenLineCount untuk line gudang lain; grant sempit tanpa
+ *             assignment gudang → FORBIDDEN; input bukan string → VALIDATION_FAILED.
  *
  * Data sintetis. Prasyarat: migration 0001…0016, role app_rw.
  */
@@ -446,6 +448,41 @@ describe('S4a order admin', () => {
     await assignWarehouse(fx, op3, ['inventory.cost.read@WAREHOUSE'], w2);
     const gotW3 = await getOrder(staff(fx, [], op3), { orderId: o1.orderId });
     assert.equal('estimatedUnitCost' in gotW3.lines[0], false);
+
+    // Order dengan line di dua gudang: scope gudang melihat line gudangnya saja, tanpa total.
+    const { rows: base } = await q(`SELECT * FROM order_lines WHERE order_id = $1`, [o1.orderId]);
+    const b = base[0];
+    await q(
+      `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id, product_id,
+          sku_code, product_name, sku_name, track_inventory, qty, unit_price, price_source,
+          line_gross_amount, line_net_amount, warehouse_id)
+       VALUES ($1, $2, $3, $4, 2, $5, $6, $7, 'Lain', 'Lain', true, 1, 1000, 'SKU_BASE', 1000,
+          1000, $8)`,
+      [randomUUID(), fx.tenantId, fx.co, o1.orderId, b.sku_id, b.product_id, b.sku_code, w2],
+    );
+    const mixed = await getOrder(staff(fx, [], op1), { orderId: o1.orderId });
+    assert.equal(mixed.lines.length, 1);
+    assert.equal(mixed.hiddenLineCount, 1);
+    assert.equal(mixed.totals, null, 'total disembunyikan untuk scope gudang');
+    assert.equal(mixed.paymentVisible, false);
+    const op2Sees = await getOrder(staff(fx, [], op2), { orderId: o1.orderId });
+    assert.deepEqual(
+      op2Sees.lines.map((l) => l.lineNo),
+      [2],
+    );
+    const listW = await listOrders(staff(fx, [], op1), {});
+    assert.equal(listW.items[0].totalAmount, null);
+    assert.equal(listW.items[0].paymentStatus, null);
+    assert.equal(listW.items[0].customerName, 'Rina A.');
+    assert.equal((await getOrder(staff(fx, FULL), { orderId: o1.orderId })).hiddenLineCount, 0);
+
+    // Grant sempit lewat assignment COMPANY (ada di ctx.permissions) tanpa assignment gudang:
+    // gagal tertutup.
+    const narrow = await user();
+    await assert.rejects(
+      listOrders(staff(fx, ['order.read@WAREHOUSE'], narrow), {}),
+      (e) => e.code === 'FORBIDDEN',
+    );
   });
 
   it('AT-CHK-10b: filter dan paginasi', async () => {
@@ -480,6 +517,20 @@ describe('S4a order admin', () => {
         'status' in e.details.fieldErrors &&
         'limit' in e.details.fieldErrors,
     );
+    // Input bukan string (mis. array) → VALIDATION_FAILED, bukan 500.
+    await assert.rejects(
+      listOrders(staff(fx, FULL), { cursor: [ids[0]], storefrontId: [fx.sf] }),
+      (e) =>
+        e.code === 'VALIDATION_FAILED' &&
+        'cursor' in e.details.fieldErrors &&
+        'storefrontId' in e.details.fieldErrors,
+    );
+    // Filter tanggal memakai zona waktu company.
+    await q(`UPDATE companies SET timezone = 'Pacific/Kiritimati' WHERE id = $1`, [fx.co]);
+    const kiri = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Kiritimati' }).format(
+      new Date(),
+    );
+    assert.equal((await listOrders(staff(fx, FULL), { from: kiri, to: kiri })).items.length, 3);
     // Validasi setelah permission: tanpa hak → FORBIDDEN, bukan VALIDATION_FAILED.
     await assert.rejects(listOrders(staff(fx, []), { status: 'X' }), (e) => e.code === 'FORBIDDEN');
   });
