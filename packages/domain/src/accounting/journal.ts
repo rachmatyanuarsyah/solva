@@ -714,7 +714,8 @@ export async function reverseSystemJournal(
     `SELECT e.entry_type, e.status, e.posting_purpose, e.reversal_of_entry_id,
             EXISTS (SELECT 1 FROM journal_entries r
                      WHERE r.tenant_id = e.tenant_id AND r.company_id = e.company_id
-                       AND r.reversal_of_entry_id = e.id) AS reversed
+                       AND r.reversal_of_entry_id = e.id
+                       AND r.status NOT IN ('REJECTED', 'CANCELLED')) AS reversed
        FROM journal_entries e
       WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.id = $3
       FOR SHARE`,
