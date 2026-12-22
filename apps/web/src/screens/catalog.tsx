@@ -597,7 +597,7 @@ function ProductDetailCard({
                     title="Aktifkan produk?"
                     impact={[
                       `Status DRAFT → ACTIVE; ${String(activeSkus)} SKU aktif dapat dijual.`,
-                      'Slug tidak dapat diubah lagi setelah aktif (INV-C3).',
+                      'Produk tampil di storefront; mengubah slug nanti membuat redirect 301 dari alamat lama.',
                     ]}
                     confirmLabel="Ya, aktifkan"
                     pendingLabel="Mengaktifkan…"

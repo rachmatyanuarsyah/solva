@@ -377,3 +377,18 @@ export async function getAvailability(
     available: r.available,
   }));
 }
+
+/**
+ * Gudang default company konteks yang dapat dijual (PHYSICAL, sellable, ACTIVE), atau
+ * `null`. Nilai default `fulfillment.warehouse_priority` sampai parameter itu punya
+ * penyimpanan (kontrak R1a `08` §4.3, DEF-R1A-51).
+ */
+export async function getDefaultSellableWarehouseId(tx: PoolClient): Promise<string | null> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM warehouses
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND is_default AND warehouse_type = 'PHYSICAL' AND is_sellable AND status = 'ACTIVE'
+      LIMIT 1`,
+  );
+  return rows[0]?.id ?? null;
+}

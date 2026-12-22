@@ -301,6 +301,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:accounting:reports
 
+      # R1a S2a: storefront publik (kontrak r1a 08 §2–§8) lewat app_rw.
+      - name: Integrasi storefront publik (S2a) — WAJIB 9/9
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:storefront
+
       # ADR-0044: resolver auth SECURITY DEFINER + secret TOTP terenkripsi.
       # AUTH-01…10 lewat app_rw / app_auth. Kredensial LOKAL service container.
       - name: Integrasi resolver auth & TOTP (ADR-0044) — WAJIB 10/10
@@ -313,9 +320,9 @@ jobs:
       # R1a: router tRPC ujung ke ujung lewat HTTP nyata (apps/server):
       # cookie session, context.me, switchCompany [K], katalog & pricing,
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
-      # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18). RTR-01…18. Butuh `pnpm build` di langkah awal job.
+      # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 18/18
+      - name: Integrasi router tRPC (apps/server) — WAJIB 19/19
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

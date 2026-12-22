@@ -17,7 +17,7 @@
  *   AT-CAT-09  Isolasi company dan permission di level handler.
  *   AT-CAT-10  Idempotency: replay, konflik payload, 10 panggilan paralel.
  *   AT-CAT-11  Tepat satu event outbox per mutation; nol event bila gagal.
- *   INV-C3/C5  Slug produk aktif terkunci; siklus kategori ditolak.
+ *   INV-C3/C5  Slug produk aktif dapat diubah sejak S2a (redirect + event); siklus kategori ditolak.
  *
  * PostgreSQL nyata, data sintetis.
  *   DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/solva_it \
@@ -375,23 +375,27 @@ describe('Katalog', () => {
     );
   });
 
-  it('INV-C3: slug produk ACTIVE tidak dapat diubah; versi basi → CONFLICT', async () => {
+  it('INV-C3 (sejak S2a): slug produk ACTIVE dapat diubah + event; versi basi → CONFLICT', async () => {
     const c = call(A1);
     const { product } = await activeSku(A1, 'SLUG-1');
     const fresh = await getProduct(c, { productId: product.id });
-    await rejectsCode(
-      updateProduct(c, {
-        productId: product.id,
-        expectedUpdatedAt: fresh.updatedAt,
-        slug: 'slug-baru',
-        idempotencyKey: key(),
-      }),
-      'INVALID_STATE_TRANSITION',
-      'slug produk aktif berubah',
-    );
-    const updated = await updateProduct(c, {
+    const renamed = await updateProduct(c, {
       productId: product.id,
       expectedUpdatedAt: fresh.updatedAt,
+      slug: `slug-baru-${product.id.slice(0, 8)}`,
+      idempotencyKey: key(),
+    });
+    assert.equal(renamed.slug, `slug-baru-${product.id.slice(0, 8)}`);
+    const { rows: ev } = await admin.query(
+      `SELECT payload->'payload' AS p FROM outbox_events
+        WHERE event_type = 'product.slug_changed' AND aggregate_id = $1`,
+      [product.id],
+    );
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].p.oldSlug, product.slug);
+    const updated = await updateProduct(c, {
+      productId: product.id,
+      expectedUpdatedAt: renamed.updatedAt,
       name: 'Nama baru',
       idempotencyKey: key(),
     });
