@@ -279,7 +279,7 @@ jobs:
 
       # R1a S3b: dokumen adjustment + stock opname (maker-checker, posting, scope gudang;
       # kontrak r1a 04 §4.5–§4.6, 05 §2.3) lewat app_rw.
-      - name: Integrasi adjustment + stock opname (S3b) — WAJIB 15/15
+      - name: Integrasi adjustment + stock opname (S3b) — WAJIB 16/16
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
