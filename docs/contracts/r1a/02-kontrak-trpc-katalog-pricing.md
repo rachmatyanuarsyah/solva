@@ -32,7 +32,7 @@ Tenant dan company diambil dari konteks server (3.1.2.2); input tidak memuat `te
 | `catalog.product.list` | `catalog.read` | `{ status?, categoryId?, search?, cursor?, limit? }` | `{ items, nextCursor }` | Paginasi cursor |
 | `catalog.product.get` | `catalog.read` | `{ productId }` | `ProductDetail` (varian, SKU, media, kategori) | |
 | `catalog.product.create` | `catalog.manage` | `{ name, slug?, description?, primaryCategoryId?, brandId?, attributes?, seoTitle?, seoDescription?, idempotencyKey }` | `Product` (`DRAFT`) | Event `product.created` |
-| `catalog.product.update` | `catalog.manage` | `{ productId, expectedUpdatedAt, …field }` | `Product` | `CONFLICT` bila `expectedUpdatedAt` beda. Ubah slug produk `ACTIVE` ditolak sampai S2 (INV-C3). Event `product.updated` |
+| `catalog.product.update` | `catalog.manage` | `{ productId, expectedUpdatedAt, …field }` | `Product` | `CONFLICT` bila `expectedUpdatedAt` beda. Ubah slug produk `ACTIVE` ditolak sampai S2 (INV-C3); sejak S2a diizinkan dan menerbitkan `product.slug_changed` (`08` §2.2). Event `product.updated` |
 | `catalog.product.activate` | `catalog.manage` | `{ productId, idempotencyKey }` | `Product` | Syarat INV-C4; `INVALID_STATE_TRANSITION` bila bukan `DRAFT` |
 | `catalog.product.archive` | `catalog.manage` | `{ productId, idempotencyKey }` | `Product` | `ACTIVE → ARCHIVED`; perlakuan URL di S2 (15.1) |
 | `catalog.variant.upsert` | `catalog.manage` | `{ productId, variantId?, name, optionValues, sortOrder? }` | `Variant` | |
