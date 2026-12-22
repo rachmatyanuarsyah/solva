@@ -553,8 +553,14 @@ async function checkMappingTarget(
     warehouseId: string | null;
     cashBankAccountId: string | null;
   },
+  onApprove = false,
 ): Promise<void> {
   const cid = scope.correlationId;
+  // Saat approve, validasi ulang yang gagal = keadaan berubah sejak usulan (07 §2.1).
+  const reject = (message: string, field: Record<string, string[]>) =>
+    onApprove
+      ? invalidState(cid, message)
+      : new AppError('VALIDATION_FAILED', message, cid, { fieldErrors: field });
   const { rows } = await tx.query<{
     is_header: boolean;
     status: string;
@@ -563,31 +569,32 @@ async function checkMappingTarget(
     want_type: string;
     want_contra: boolean;
     want_control: boolean;
+    required_r1a: boolean;
   }>(
     `SELECT a.is_header, a.status, a.account_type, a.is_contra,
-            p.account_type AS want_type, p.is_contra AS want_contra, p.is_control AS want_control
+            p.account_type AS want_type, p.is_contra AS want_contra, p.is_control AS want_control,
+            p.required_r1a
        FROM accounts a, accounting_purposes() p
       WHERE a.tenant_id = $1 AND a.company_id = $2 AND a.id = $3 AND p.purpose = $4`,
     [scope.tenantId, scope.companyId, key.accountId, key.purpose],
   );
   const a = rows[0];
   if (a === undefined) throw notFound(cid, 'Akun');
+  // 06 §3: purpose di luar R1a (R1b dst.) tidak dipetakan di R1a.
+  if (!a.required_r1a) {
+    throw reject(`Purpose ${key.purpose} belum dipakai di rilis ini`, {
+      purpose: ['Belum tersedia (R1b)'],
+    });
+  }
   if (
     a.is_header ||
     a.status !== 'ACTIVE' ||
     a.account_type !== a.want_type ||
     a.is_contra !== a.want_contra
   ) {
-    throw new AppError(
-      'VALIDATION_FAILED',
-      `Purpose ${key.purpose} butuh akun detail aktif bertipe ${a.want_type}`,
-      cid,
-      {
-        fieldErrors: {
-          accountId: [`Akun detail aktif ${a.want_type}${a.want_contra ? ' (kontra)' : ''}`],
-        },
-      },
-    );
+    throw reject(`Purpose ${key.purpose} butuh akun detail aktif bertipe ${a.want_type}`, {
+      accountId: [`Akun detail aktif ${a.want_type}${a.want_contra ? ' (kontra)' : ''}`],
+    });
   }
   const { rows: clash } = await tx.query<{ purpose: string; is_control: boolean }>(
     `SELECT m.purpose, p.is_control FROM account_mappings m JOIN accounting_purposes() p ON p.purpose = m.purpose
@@ -1118,7 +1125,7 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
         warehouseId: r.warehouse_id,
         cashBankAccountId: r.cash_bank_account_id,
       };
-      await checkMappingTarget(tx, scope, key);
+      await checkMappingTarget(tx, scope, key, true);
       const { rows: closed } = await tx.query<{ version: number }>(
         `UPDATE account_mappings SET valid_to = now()
           WHERE tenant_id = $1 AND company_id = $2 AND purpose = $3 AND valid_to IS NULL
@@ -1174,7 +1181,7 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
   );
 }
 
-/** `accounting.mapping.reject` (bukan pengusul) dan `.cancel` (pengusul). */
+/** `accounting.mapping.reject` (pemegang permission, termasuk pengusul) dan `.cancel` (hanya pengusul). */
 export function decideMappingRequest(
   call: DomainCall,
   decision: 'REJECTED' | 'CANCELLED',
@@ -1321,8 +1328,10 @@ async function missingRequirements(
   );
   for (const u of unmapped) out.push({ code: 'MAPPING_MISSING', detail: u.purpose });
   const { rows: bank } = await tx.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM account_mappings
-      WHERE tenant_id = $1 AND company_id = $2 AND purpose = 'BANK' AND valid_to IS NULL`,
+    `SELECT count(*)::int AS n FROM account_mappings m
+       JOIN cash_bank_accounts cb ON cb.tenant_id = m.tenant_id AND cb.company_id = m.company_id
+        AND cb.id = m.cash_bank_account_id AND cb.status = 'ACTIVE'
+      WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.purpose = 'BANK' AND m.valid_to IS NULL`,
     [scope.tenantId, scope.companyId],
   );
   if ((bank[0]?.n ?? 0) === 0) out.push({ code: 'MAPPING_MISSING', detail: 'BANK' });
@@ -1593,7 +1602,10 @@ export interface JournalListInput {
   limit?: number;
 }
 
-/** `accounting.journal.list` — terbaru dulu (created_at, id), cursor base64url. */
+/**
+ * `accounting.journal.list` — terbaru dulu. Keyset `id` (uuidv7, urut waktu); cursor waktu
+ * milidetik melompati jurnal satu transaksi (review #115 B2). Cursor base64url.
+ */
 export function listJournals(
   call: DomainCall,
   input: JournalListInput = {},
@@ -1611,9 +1623,9 @@ export function listJournals(
             AND ($4::text IS NULL OR e.source_type = $4)
             AND ($5::date IS NULL OR e.document_date >= $5::date)
             AND ($6::date IS NULL OR e.document_date <= $6::date)
-            AND ($7::timestamptz IS NULL OR (e.created_at, e.id) < ($7::timestamptz, $8::uuid))
-          ORDER BY e.created_at DESC, e.id DESC
-          LIMIT $9`,
+            AND ($7::uuid IS NULL OR e.id < $7::uuid)
+          ORDER BY e.id DESC
+          LIMIT $8`,
         [
           scope.tenantId,
           scope.companyId,
@@ -1622,7 +1634,6 @@ export function listJournals(
           input.from ?? null,
           input.to ?? null,
           cursor?.[0] ?? null,
-          cursor?.[1] ?? null,
           limit + 1,
         ],
       );
@@ -1630,10 +1641,7 @@ export function listJournals(
       const last = page[page.length - 1];
       return {
         items: page.map(toSummary),
-        nextCursor:
-          rows.length > limit && last !== undefined
-            ? encodeCursor([iso(last.created_at) as string, last.id])
-            : null,
+        nextCursor: rows.length > limit && last !== undefined ? encodeCursor([last.id]) : null,
       };
     },
     (errors) => {
@@ -1660,11 +1668,8 @@ export function listJournals(
         }
       }
       limit = limitOf(errors, input.limit);
-      cursor = decodeCursor(errors, input.cursor, 2);
-      if (
-        cursor !== null &&
-        (Number.isNaN(Date.parse(cursor[0] as string)) || !UUID_RE.test(cursor[1] as string))
-      ) {
+      cursor = decodeCursor(errors, input.cursor, 1);
+      if (cursor !== null && !UUID_RE.test(cursor[0] as string)) {
         errors.add('cursor', 'Cursor tidak sah');
         cursor = null;
       }

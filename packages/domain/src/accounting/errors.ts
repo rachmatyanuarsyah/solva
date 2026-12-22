@@ -112,5 +112,6 @@ export function mapAccountingDbError(err: unknown, correlationId: string): AppEr
   if (typeof e.constraint !== 'string') return null;
   const hit = BY_CONSTRAINT[e.constraint];
   if (hit === undefined) return null;
-  return new AppError(hit.code, hit.message, correlationId, { constraint: e.constraint });
+  // Nama constraint (skema internal) tidak dikirim ke klien (pola mapDatabaseError).
+  return new AppError(hit.code, hit.message, correlationId);
 }

@@ -286,9 +286,15 @@ export async function loadActorWarehouseScopes(
 }
 
 /**
- * Jumlah user ACTIVE yang memegang `permission` dengan scope efektif ≥ COMPANY untuk company
- * ini (assignment TENANT, atau COMPANY di company ini). Dipakai aturan satu approver
- * (3.1.2.4, `SELF_APPROVED`). Milik modul Identity/RBAC (architecture 7.4).
+ * Jumlah user aktif (users ACTIVE + membership tenant dan company ACTIVE) yang memegang
+ * `permission` dengan scope efektif ≥ COMPANY untuk company ini: assignment TENANT, atau
+ * COMPANY di company ini. Dipakai aturan satu approver (3.1.2.4, `SELF_APPROVED`).
+ * Milik modul Identity/RBAC (architecture 7.4).
+ *
+ * Policy RLS `role_assignments` menyembunyikan assignment TENANT (company_id NULL) saat
+ * `app.company_id` terisi (review #115 B1). Query ini membaca di konteks TENANT saja —
+ * `app.company_id` dikosongkan sementara di transaksi yang sama lalu dikembalikan; filter
+ * tenant tetap berlaku dan hasilnya hanya sebuah angka.
  */
 export async function countActivePermissionHolders(
   tx: PoolClient,
@@ -296,15 +302,28 @@ export async function countActivePermissionHolders(
   companyId: string,
   permission: string,
 ): Promise<number> {
-  const { rows } = await tx.query<{ n: number }>(
-    `SELECT count(DISTINCT ra.user_id)::int AS n
-       FROM role_assignments ra
-       JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
-       JOIN users u ON u.id = ra.user_id AND u.status = 'ACTIVE'
-      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL
-        AND rp.permission_key = $3 AND rp.scope IN ('TENANT', 'COMPANY')
-        AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))`,
-    [tenantId, companyId, permission],
+  const { rows: saved } = await tx.query<{ v: string | null }>(
+    `SELECT current_setting('app.company_id', true) AS v`,
   );
-  return rows[0]?.n ?? 0;
+  await tx.query(`SELECT set_config('app.company_id', '', true)`);
+  try {
+    const { rows } = await tx.query<{ n: number }>(
+      `SELECT count(DISTINCT ra.user_id)::int AS n
+         FROM role_assignments ra
+         JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
+         JOIN users u ON u.id = ra.user_id AND u.status = 'ACTIVE'
+         JOIN tenant_memberships tm
+           ON tm.tenant_id = ra.tenant_id AND tm.user_id = ra.user_id AND tm.status = 'ACTIVE'
+         JOIN company_memberships cm
+           ON cm.tenant_id = ra.tenant_id AND cm.company_id = $2 AND cm.user_id = ra.user_id
+          AND cm.status = 'ACTIVE'
+        WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL
+          AND rp.permission_key = $3 AND rp.scope IN ('TENANT', 'COMPANY')
+          AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))`,
+      [tenantId, companyId, permission],
+    );
+    return rows[0]?.n ?? 0;
+  } finally {
+    await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
+  }
 }

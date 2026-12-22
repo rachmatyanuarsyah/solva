@@ -91,8 +91,24 @@ async function makeUser() {
   return id;
 }
 
-/** Role berisi `accounting.mapping.manage@COMPANY`, di-assign COMPANY. */
-async function grantManage(co, userId) {
+/** Membership tenant + company (status tertentu) untuk user. */
+async function member(co, userId, status = 'ACTIVE') {
+  await admin.query(
+    `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+     VALUES ($1, $2, $3, 'ACTIVE', $3) ON CONFLICT (tenant_id, user_id) DO NOTHING`,
+    [randomUUID(), tenantId, userId],
+  );
+  await admin.query(
+    `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+     VALUES ($1, $2, $3, $4, $5, $4)
+     ON CONFLICT (tenant_id, company_id, user_id) DO UPDATE SET status = EXCLUDED.status`,
+    [randomUUID(), tenantId, co.companyId, userId, status],
+  );
+}
+
+/** Role berisi `accounting.mapping.manage` (scope grant COMPANY), di-assign COMPANY atau TENANT. */
+async function grantManage(co, userId, scopeType = 'COMPANY') {
+  await member(co, userId);
   const roleId = randomUUID();
   await admin.query(
     `INSERT INTO roles (id, tenant_id, key, name, created_by) VALUES ($1, $2, $3, $3, $4)`,
@@ -100,13 +116,20 @@ async function grantManage(co, userId) {
   );
   await admin.query(
     `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
-     VALUES ($1, $2, $3, 'accounting.mapping.manage', 'COMPANY', $4)`,
-    [randomUUID(), tenantId, roleId, userId],
+     VALUES ($1, $2, $3, 'accounting.mapping.manage', $4, $5)`,
+    [randomUUID(), tenantId, roleId, scopeType === 'TENANT' ? 'TENANT' : 'COMPANY', userId],
   );
   await admin.query(
     `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
-     VALUES ($1, $2, $3, $4, $5, 'COMPANY', $4)`,
-    [randomUUID(), tenantId, co.companyId, userId, roleId],
+     VALUES ($1, $2, $3, $4, $5, $6, $4)`,
+    [
+      randomUUID(),
+      tenantId,
+      scopeType === 'TENANT' ? null : co.companyId,
+      userId,
+      roleId,
+      scopeType,
+    ],
   );
 }
 
@@ -331,6 +354,127 @@ describe('S6a procedure akuntansi', () => {
     assert.equal(upd.accountNumber, '000-222');
   });
 
+  it('AT-ACC-02: hitungan approver — pemegang TENANT dihitung, membership SUSPENDED tidak (review #115)', async () => {
+    const co = await companyFixture({ managers: 1 });
+    const r = await proposeMapping(call(co), {
+      purpose: 'COGS',
+      accountId: await accountId(co, '5-1100'),
+      reason: 'uji approver',
+      idempotencyKey: key(),
+    });
+    // u2 pemegang lewat assignment TENANT → u1 tidak boleh menyetujui sendiri.
+    await grantManage(co, co.u2, 'TENANT');
+    await rejectsCode(
+      approveMapping(call(co), {
+        requestId: r.id,
+        expectedUpdatedAt: r.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'FORBIDDEN',
+      'pemegang TENANT ikut dihitung',
+    );
+    // Membership company u2 SUSPENDED → u1 satu-satunya approver aktif.
+    await member(co, co.u2, 'SUSPENDED');
+    const m = await approveMapping(call(co), {
+      requestId: r.id,
+      expectedUpdatedAt: r.updatedAt,
+      idempotencyKey: key(),
+    });
+    assert.equal(m.accountCode, '5-1100');
+    const { rows } = await admin.query(
+      `SELECT approval_flag FROM account_mapping_change_requests WHERE id = $1`,
+      [r.id],
+    );
+    assert.equal(rows[0].approval_flag, 'SELF_APPROVED');
+  });
+
+  it('AT-ACC-02: purpose non-R1a ditolak; validasi ulang saat approve → INVALID_STATE_TRANSITION; cancel; replay; lintas company', async () => {
+    const co = await companyFixture();
+    const other = await companyFixture();
+    await rejectsCode(
+      proposeMapping(call(co), {
+        purpose: 'INVENTORY_IN_TRANSIT',
+        accountId: await accountId(co, '1-1410'),
+        reason: 'R1b',
+        idempotencyKey: key(),
+      }),
+      'VALIDATION_FAILED',
+      'purpose R1b',
+    );
+    const misc = await createAccount(call(co), {
+      code: '6-3970',
+      name: 'Beban uji approve',
+      parentId: await accountId(co, '6-0000'),
+      idempotencyKey: key(),
+    });
+    const idem = key();
+    const r = await proposeMapping(call(co), {
+      purpose: 'INVENTORY_ADJUSTMENT',
+      accountId: misc.id,
+      reason: 'uji',
+      idempotencyKey: idem,
+    });
+    const replay = await proposeMapping(call(co), {
+      purpose: 'INVENTORY_ADJUSTMENT',
+      accountId: misc.id,
+      reason: 'uji',
+      idempotencyKey: idem,
+    });
+    assert.equal(replay.id, r.id, 'replay idempotency');
+    await updateAccount(call(co), {
+      accountId: misc.id,
+      status: 'INACTIVE',
+      expectedUpdatedAt: misc.updatedAt,
+      idempotencyKey: key(),
+    });
+    await rejectsCode(
+      approveMapping(call(co, MANAGE, co.u2), {
+        requestId: r.id,
+        expectedUpdatedAt: r.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'INVALID_STATE_TRANSITION',
+      'akun usulan dinonaktifkan sebelum approve',
+    );
+    await rejectsCode(
+      approveMapping(call(other, MANAGE, other.u2), {
+        requestId: r.id,
+        expectedUpdatedAt: r.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'NOT_FOUND',
+      'approve usulan company lain',
+    );
+    await rejectsCode(
+      updateAccount(call(other), {
+        accountId: misc.id,
+        name: 'x',
+        expectedUpdatedAt: misc.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'NOT_FOUND',
+      'ubah akun company lain',
+    );
+    const c = await cancelMapping(call(co), {
+      requestId: r.id,
+      reason: 'batal',
+      expectedUpdatedAt: r.updatedAt,
+      idempotencyKey: key(),
+    });
+    assert.equal(c.status, 'CANCELLED');
+    const header = (await listAccounts(call(co))).find((x) => x.code === '6-0000');
+    await rejectsCode(
+      updateAccount(call(co), {
+        accountId: header.id,
+        status: 'INACTIVE',
+        expectedUpdatedAt: header.updatedAt,
+        idempotencyKey: key(),
+      }),
+      'INVALID_STATE_TRANSITION',
+      'header berisi akun aktif',
+    );
+  });
+
   it('AT-ACC-03: akun — tambah detail, kelompok 8, kontra, ganti nama, nonaktif terbatas', async () => {
     const co = await companyFixture();
     const other = await createAccount(call(co), {
@@ -498,6 +642,59 @@ describe('S6a procedure akuntansi', () => {
     );
     const periods = await listPeriods(call(co), { fiscalYear: 2026 });
     assert.equal(periods[0].startDate, '2026-12-01');
+  });
+
+  it('journal.list: paginasi tidak melompati jurnal satu transaksi (review #115 B2)', async () => {
+    const co = await companyFixture();
+    await admin.query(
+      `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id, approval_kind,
+         approved_by, signer_title, build_ref, checklist_ref, created_by)
+       SELECT gen_random_uuid(), $1, $2, id, 'INTERNAL', $3, 'Direktur', 'test', 'C.1', $3
+         FROM posting_policy_versions WHERE version_no = 1`,
+      [co.tenantId, co.companyId, co.u1],
+    );
+    await runInventoryUnit(pool, ctxOf(co, [], co.u1), async (tx) => {
+      const scope = {
+        tenantId: co.tenantId,
+        companyId: co.companyId,
+        userId: co.u1,
+        correlationId: randomUUID(),
+      };
+      const p = await resolvePeriod(tx, scope, {
+        mode: 'CURRENT',
+        postedAt: new Date('2026-12-10T03:00:00Z'),
+      });
+      for (let i = 0; i < 5; i++) {
+        await postSystemJournal(tx, scope, {
+          sourceType: 'TEST_DOC',
+          sourceId: randomUUID(),
+          postingPurpose: 'P-12',
+          documentDate: '2026-12-10',
+          effectivePeriodId: p.periodId,
+          description: `Jurnal ${i}`,
+          documentTotal: '1',
+          anchorSide: 'DEBIT',
+          lines: [
+            { purpose: 'INVENTORY_ADJUSTMENT', side: 'DEBIT', amount: '1' },
+            { purpose: 'INVENTORY', side: 'CREDIT', amount: '1', warehouseId: co.warehouseId },
+          ],
+        });
+      }
+    });
+    const seen = [];
+    let cursor;
+    do {
+      const page = await listJournals(call(co), { limit: 2, cursor });
+      seen.push(...page.items.map((x) => x.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.equal(seen.length, 5);
+    assert.equal(new Set(seen).size, 5);
+    await rejectsCode(
+      getJournal(call(await companyFixture()), { journalEntryId: seen[0] }),
+      'NOT_FOUND',
+      'jurnal company lain',
+    );
   });
 
   it('AT-ACC-04: pengesahan — syarat sistem, INTERNAL, PRE_SIGNOFF_TEST, dobel', async () => {
