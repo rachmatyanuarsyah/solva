@@ -61,7 +61,7 @@ up: env ## Nyalakan PostgreSQL + Redis + Caddy (blueprint 13.3)
 	@echo "Redis siap di 127.0.0.1:6379. Caddy di http://localhost:8080."
 
 .PHONY: up-app
-up-app: env ## Nyalakan juga server di dalam compose (profil app)
+up-app: env ## Nyalakan juga server, worker, storefront di compose (profil app; build berat, lihat docs 13.3)
 	SOLVA_SERVER_DIR=$(SERVER_DIR) $(COMPOSE) --profile app up -d --build
 
 .PHONY: down

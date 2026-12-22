@@ -3,8 +3,10 @@
 # Yang dinyalakan:
 #   postgres  PostgreSQL 15 (kontrak R0-01 diverifikasi pada 15.20)
 #   redis     cache + antrean BullMQ (bukan sumber kebenaran; outbox di PG)
-#   caddy     reverse proxy dev, satu pintu masuk untuk api + web
+#   caddy     reverse proxy dev: :8080 api + web admin, :8081 storefront
 #   api       server hasil build (profil "app"; tidak wajib untuk `pnpm dev`)
+#   worker    relay outbox + invalidasi cache storefront (profil "app")
+#   storefront SSR storefront publik (profil "app")
 #
 # Pendekatan memori (1 GB, jangan dilewati):
 #   shared_buffers 128 MB, max_connections 20, Redis maxmemory 64 MB,
@@ -98,10 +100,14 @@ services:
         required: false
     ports:
       - '8080:8080'
+      # Storefront (kontrak R1a 08 §3): host toko menentukan storefront, jadi
+      # pakai nama host yang terdaftar di storefront_domains (mis. lewat /etc/hosts).
+      - '8081:8081'
     environment:
       DOMAIN: ${DEV_DOMAIN:-localhost}
       API_UPSTREAM: ${API_UPSTREAM:-api:3000}
       WEB_UPSTREAM: ${WEB_UPSTREAM:-host.docker.internal:5173}
+      STOREFRONT_UPSTREAM: ${STOREFRONT_UPSTREAM:-host.docker.internal:3100}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
@@ -137,6 +143,11 @@ services:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: '3000'
       DATABASE_URL: postgres://${POSTGRES_USER:-solva}:${POSTGRES_PASSWORD:-solva}@postgres:5432/${POSTGRES_DB:-solva}
+      # Server membaca APP_/AUTH_DATABASE_URL (loadServerDeps), bukan DATABASE_URL. Nilai
+      # dari .env menunjuk 127.0.0.1 (untuk `pnpm dev` di host); di dalam container
+      # host-nya `postgres`. Role + password dibuat lewat bootstrap (docs 13.3.2).
+      APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
+      AUTH_DATABASE_URL: ${COMPOSE_AUTH_DATABASE_URL:-}
       REDIS_URL: redis://redis:6379
     expose:
       - '3000'
@@ -151,6 +162,65 @@ services:
       retries: 5
       start_period: 20s
     mem_limit: 256m
+
+  worker:
+    # Relay outbox lintas tenant + consumer cache storefront (kontrak R1a 08 §5.1).
+    # Login sebagai app_rw (tanpa BYPASSRLS), sama seperti server.
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.app
+      args:
+        APP_DIR: worker
+        APP_ENTRY: dist/main.js
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
+      REDIS_URL: redis://redis:6379
+    mem_limit: 128m
+
+  storefront:
+    # SSR storefront + cache HTML Redis (ADR-015, kontrak R1a 08). Memanggil API di
+    # jaringan internal dengan header Host asli; tidak punya akses database.
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.app
+      args:
+        APP_DIR: storefront
+        APP_ENTRY: dist-server/server/main.js
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      STOREFRONT_HOST: 0.0.0.0
+      STOREFRONT_PORT: '3100'
+      API_INTERNAL_URL: http://api:3000
+      REDIS_URL: redis://redis:6379
+      CDN_BASE_URL: ${CDN_BASE_URL:-https://solva-dev.sgp1.cdn.digitaloceanspaces.com}
+      DEPLOYMENT_ENV: development
+    expose:
+      - '3100'
+    healthcheck:
+      # Port terbuka = proses hidup (halaman butuh host toko terdaftar, jadi bukan HTTP).
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(3100,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    mem_limit: 192m
 
 volumes:
   pgdata:

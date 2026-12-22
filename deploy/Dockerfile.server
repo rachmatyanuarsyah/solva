@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Server Solva untuk development (blueprint §13.3).
 #
 # Nama folder aplikasi server TIDAK ditulis di dalam file ini. Ia datang dari
@@ -8,7 +9,6 @@
 # Catatan build di droplet 1 GB (blueprint §13.3): "build image dilakukan di
 # CI, bukan di droplet". Dockerfile ini disediakan untuk kasus Anda perlu
 # membangun lokal; jangan menjadikannya rutinitas di droplet 1 GB.
-# syntax=docker/dockerfile:1
 
 ARG NODE_VERSION=20
 
@@ -32,8 +32,11 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY apps/${SERVER_DIR}/package.json apps/${SERVER_DIR}/
 COPY apps/web/package.json apps/web/
+COPY apps/worker/package.json apps/worker/
+COPY apps/storefront/package.json apps/storefront/
 COPY packages/config/package.json packages/config/
 COPY packages/db/package.json packages/db/
+COPY packages/domain/package.json packages/domain/
 COPY packages/shared/package.json packages/shared/
 
 # --frozen-lockfile: build gagal bila lockfile tidak sinkron, bukan diam-diam
