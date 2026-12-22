@@ -19,6 +19,7 @@ import type {
 } from '../lib/contracts-accounting.js';
 import { formatDocumentDate, formatRupiah } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
+import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
@@ -155,7 +156,11 @@ function LedgerReport({
               onChange={(e) => setTo(e.target.value)}
             />
           </label>
-          <button type="submit" className="btn btn-primary btn-sm" disabled={targetId === ''}>
+          <button
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={targetId === '' || from === '' || to === ''}
+          >
             Tampilkan
           </button>
         </form>
@@ -202,8 +207,8 @@ function LedgerReport({
                           <strong>{formatRupiah(data.openingBalance)}</strong>
                         </td>
                       </tr>
-                      {data.lines.map((l) => (
-                        <tr key={`${l.journalEntryId}-${l.postedAt}-${l.runningBalance}`}>
+                      {data.lines.map((l, i) => (
+                        <tr key={`${String(pager.page)}-${String(i)}`}>
                           <td className="small">{formatDocumentDate(l.accountingDate)}</td>
                           <td className="mono small">
                             {l.journalNumber}{' '}
@@ -368,10 +373,12 @@ function download(result: ExportResult): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  // Ditunda: sebagian browser membatalkan unduhan bila URL dicabut segera.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function ExportCard({ timeZone }: { readonly timeZone: string }): JSX.Element {
+  const { hasPermission } = useSession();
   const today = todayLocal(timeZone);
   const [kind, setKind] = useState<'JOURNAL' | 'GENERAL_LEDGER'>('JOURNAL');
   const [from, setFrom] = useState(firstOfMonth(today));
@@ -390,6 +397,13 @@ function ExportCard({ timeZone }: { readonly timeZone: string }): JSX.Element {
       setLast({ filename: result.filename, rowCount: result.rowCount });
     }
   };
+  if (!hasPermission('accounting.export.create')) {
+    return (
+      <Banner tone="info" title="Ekspor tidak tersedia">
+        <p>Ekspor jurnal dan buku besar membutuhkan izin ekspor akuntansi.</p>
+      </Banner>
+    );
+  }
   return (
     <section className="card">
       <div className="card-head">
@@ -439,7 +453,12 @@ function ExportCard({ timeZone }: { readonly timeZone: string }): JSX.Element {
           </p>
         )}
         <div className="row">
-          <SubmitButton pending={exp.pending} label="Unduh CSV" pendingLabel="Menyiapkan…" />
+          <SubmitButton
+            pending={exp.pending}
+            disabled={from === '' || to === ''}
+            label="Unduh CSV"
+            pendingLabel="Menyiapkan…"
+          />
         </div>
       </form>
     </section>

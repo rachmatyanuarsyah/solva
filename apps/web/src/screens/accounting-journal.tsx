@@ -70,6 +70,7 @@ export function JournalTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
   if (view.kind === 'detail') {
     return (
       <JournalDetail
+        key={view.id}
         id={view.id}
         timeZone={timeZone}
         onBack={() => setView({ kind: 'list' })}
@@ -95,6 +96,7 @@ function JournalList({
   readonly onNew: () => void;
   readonly onOpen: (id: string) => void;
 }): JSX.Element {
+  const { hasPermission } = useSession();
   const [entryType, setEntryType] = useState('');
   const [status, setStatus] = useState('');
   const [mine, setMine] = useState(false);
@@ -151,9 +153,11 @@ function JournalList({
           <button type="button" className="btn btn-sm" onClick={list.reload}>
             Muat ulang
           </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onNew}>
-            Jurnal manual baru
-          </button>
+          {hasPermission(CREATE) && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onNew}>
+              Jurnal manual baru
+            </button>
+          )}
         </div>
       </div>
       <div className="card-body stack">
@@ -254,9 +258,20 @@ function ManualForm({
   readonly onDone: (saved: JournalEntry | null) => void;
 }): JSX.Element {
   const accounts = useQueryProcedure<Account[]>(ACCOUNTING_PROCEDURES.accountList, {});
+  // Akun aktif non-control; akun draf lama yang kini nonaktif/control tetap tampil berlabel
+  // (server menolaknya saat disimpan/diajukan).
+  const used = useMemo(() => new Set(initial?.lines.map((l) => l.accountId) ?? []), [initial]);
   const choices = useMemo(
-    () => (accounts.data ?? []).filter((a) => !a.isHeader && a.status === 'ACTIVE' && !a.isControl),
-    [accounts.data],
+    () =>
+      (accounts.data ?? [])
+        .filter((a) => !a.isHeader && ((a.status === 'ACTIVE' && !a.isControl) || used.has(a.id)))
+        .map((a) => ({
+          id: a.id,
+          label: `${a.code} — ${a.name}${
+            a.status !== 'ACTIVE' ? ' (nonaktif)' : a.isControl ? ' (control)' : ''
+          }`,
+        })),
+    [accounts.data, used],
   );
   const [description, setDescription] = useState(initial?.description ?? '');
   const [documentDate, setDocumentDate] = useState(initial?.documentDate ?? '');
@@ -304,6 +319,11 @@ function ManualForm({
       if (l.accountId === '') return setLocalError(`Baris ${String(i + 1)}: pilih akun.`);
       const d = l.debit.trim() === '' ? '0' : parseRupiahInput(l.debit);
       const c = l.credit.trim() === '' ? '0' : parseRupiahInput(l.credit);
+      if (d !== null && c !== null && Number(d) > 0 === Number(c) > 0) {
+        return setLocalError(
+          `Baris ${String(i + 1)}: isi debit atau kredit saja (salah satu > 0).`,
+        );
+      }
       if (d === null || c === null) {
         return setLocalError(
           `Baris ${String(i + 1)}: nominal tidak valid (contoh 15.000 atau 15000,50).`,
@@ -408,7 +428,7 @@ function ManualForm({
                         <option value="">— pilih akun —</option>
                         {choices.map((a) => (
                           <option key={a.id} value={a.id}>
-                            {a.code} — {a.name}
+                            {a.label}
                           </option>
                         ))}
                       </select>
@@ -571,6 +591,10 @@ function JournalDetail({
     }
   };
   const isCreator = e !== null && e.createdBy === myId;
+  const decidePerm =
+    e !== null && e.reversalOfEntryId !== null
+      ? 'accounting.journal.reverse'
+      : 'accounting.journal.approve';
   const isSubmitter = e !== null && e.submittedBy === myId;
   const manual = e !== null && e.entryType === 'MANUAL';
   const canAskReverse =
@@ -739,7 +763,7 @@ function JournalDetail({
                       </button>
                     </>
                   )}
-                  {e.status === 'PENDING_APPROVAL' && (
+                  {e.status === 'PENDING_APPROVAL' && hasPermission(decidePerm) && (
                     <>
                       <button
                         type="button"
@@ -771,7 +795,7 @@ function JournalDetail({
                   penolakan.
                 </p>
               )}
-              {!hasPermission(CREATE) && e.status === 'DRAFT' && (
+              {manual && e.status === 'DRAFT' && !isCreator && (
                 <p className="small muted">Draf hanya dapat diubah pembuatnya.</p>
               )}
 
