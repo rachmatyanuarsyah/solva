@@ -153,3 +153,12 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | DEC-R1A-08: permission baru `inventory.cost.set` untuk Owner `T` dan Inventory Manager `C` (DEF-R1A-12) | matriks R0 `05`, kontrak R1a `05` §1 |
 | DEC-R1A-09: selisih opname = hitungan − on-hand saat barang pertama kali dihitung (`system_qty_at_count`; diperbarui hanya lewat `recount`), diposting sebagai delta terhadap on-hand terkini (DEF-R1A-43) | kontrak R1a `04` §4.6 |
 | DEC-R1A-10: `approve` opname wajib oleh orang selain pengaju dan penghitung, kecuali satu pemegang (`SELF_APPROVED`) (DEF-R1A-43) | kontrak R1a `04` §4.6, `05` §2.3 |
+
+### A.17 Penyempurnaan S3b dari review implementasi (2026-12-22)
+
+| Keputusan | Bagian |
+|---|---|
+| Koreksi hasil hitung opname tanpa `recount` hanya oleh penghitung baris itu; barang temuan opname parsial wajib dalam scope; mengosongkan `fallbackUnitCost` butuh `inventory.cost.set` | kontrak R1a `04` §4.6, `05` §2.3 |
+| Pengecualian satu approver (`self_approved`) untuk dokumen gudang dihitung dari pemegang lain yang mencakup gudang dokumen (scope TENANT/COMPANY/BRANCH/WAREHOUSE), bukan hanya pemegang company-wide | kontrak R1a `04` §4.5–§4.6 |
+| Parameter `inventory.adjustment_requires_approval` memakai nilai default (`true`) di R1a karena belum ada penyimpanan nilai parameter company | parameters.md (tanpa perubahan) |
+
