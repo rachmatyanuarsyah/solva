@@ -35,3 +35,8 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# apps/storefront (React Router): hasil build dan typegen
+apps/storefront/build
+apps/storefront/dist-server
+apps/storefront/.react-router

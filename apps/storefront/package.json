@@ -1,0 +1,32 @@
+{
+  "name": "@solva/storefront",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Storefront publik Solva: React Router v7 framework mode SSR + cache HTML (ADR-015, kontrak R1a 08)",
+  "scripts": {
+    "build": "react-router build && tsc -p tsconfig.server.json",
+    "typecheck": "react-router typegen && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "test": "react-router build && tsc -p tsconfig.server.json && node --test tests/*.test.mjs",
+    "dev": "react-router dev",
+    "start": "node --env-file-if-exists=../../.env dist-server/server/main.js",
+    "clean": "rm -rf build dist-server .react-router .turbo"
+  },
+  "dependencies": {
+    "@react-router/node": "7.18.8",
+    "ioredis": "^6.2.0",
+    "isbot": "^5.2.6",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router": "7.18.8"
+  },
+  "devDependencies": {
+    "@react-router/dev": "7.18.8",
+    "@types/node": "^22.10.5",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  }
+}

@@ -1,0 +1,71 @@
+/**
+ * Klien API storefront dari server SSR (kontrak R1a `08` §3.2).
+ *
+ * Memanggil `storefront.*` di API internal lewat HTTP, meneruskan host request asli di
+ * header `Host` (bukan `X-Forwarded-Host`, K-S2-7): API menentukan storefront dari Host
+ * itu lewat resolver v2. `fetch` tidak mengizinkan mengubah Host, jadi memakai `node:http`.
+ */
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+
+export type ApiResult<T> =
+  | { readonly ok: true; readonly data: T }
+  | { readonly ok: false; readonly status: number; readonly code: string };
+
+export interface StorefrontApi {
+  call<T>(host: string, procedure: string, input?: unknown): Promise<ApiResult<T>>;
+}
+
+export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi {
+  const base = new URL(baseUrl);
+  const send = base.protocol === 'https:' ? httpsRequest : httpRequest;
+  return {
+    call<T>(host: string, procedure: string, input: unknown = {}): Promise<ApiResult<T>> {
+      const body = JSON.stringify({ json: input });
+      const path = `${base.pathname.replace(/\/$/, '')}/trpc/storefront.${procedure}`;
+      return new Promise((resolve, reject) => {
+        const req = send(
+          {
+            protocol: base.protocol,
+            hostname: base.hostname,
+            port: base.port,
+            path,
+            method: 'POST',
+            timeout: timeoutMs,
+            headers: {
+              host,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              const status = res.statusCode ?? 500;
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              } catch {
+                resolve({ ok: false, status: 502, code: 'BAD_GATEWAY' });
+                return;
+              }
+              const p = parsed as {
+                result?: { data?: { json?: T } };
+                error?: { json?: { code?: string } };
+              };
+              if (status === 200 && p.result?.data !== undefined) {
+                resolve({ ok: true, data: p.result.data.json as T });
+              } else {
+                resolve({ ok: false, status, code: p.error?.json?.code ?? 'INTERNAL_ERROR' });
+              }
+            });
+          },
+        );
+        req.on('timeout', () => req.destroy(new Error('API storefront timeout')));
+        req.on('error', reject);
+        req.end(body);
+      });
+    },
+  };
+}

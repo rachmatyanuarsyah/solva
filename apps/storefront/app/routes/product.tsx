@@ -1,0 +1,213 @@
+import { useEffect, useState } from 'react';
+import { Breadcrumb } from '../components';
+import { formatPrice, mediaUrl, schemaPrice, truncate } from '../lib/format';
+import { page, unwrap } from '../lib/load';
+import { seoMeta } from '../lib/seo';
+import type { Availability, LiveOffer, PageResult, Product } from '../lib/types';
+import type { Route } from './+types/product';
+
+const SCHEMA_AVAILABILITY: Record<Availability, string> = {
+  IN_STOCK: 'https://schema.org/InStock',
+  OUT_OF_STOCK: 'https://schema.org/OutOfStock',
+};
+
+export async function loader({ context, params }: Route.LoaderArgs) {
+  const found = page(
+    unwrap(
+      await context.api.call<PageResult<{ product: Product }>>(context.host, 'catalog.product', {
+        slug: params.slug,
+      }),
+    ),
+  );
+  return {
+    product: found.product,
+    name: context.site.name,
+    origin: context.origin,
+    cdnBaseUrl: context.cdnBaseUrl,
+  };
+}
+
+export function meta({ data }: Route.MetaArgs) {
+  if (data === undefined) return [];
+  const p = data.product;
+  const url = `${data.origin}/produk/${p.slug}`;
+  const images = p.media.map((m) => mediaUrl(data.cdnBaseUrl, m.objectKey));
+  const title =
+    p.seoTitle ?? `${p.name}${p.price === null ? '' : ` – ${formatPrice(p.price)}`} | ${data.name}`;
+  const crumbs = [
+    ...(p.primaryCategory === null ? [] : [...p.primaryCategory.ancestors, p.primaryCategory]).map(
+      (c) => ({
+        name: c.name,
+        item: `${data.origin}/kategori/${c.slug}`,
+      }),
+    ),
+    { name: p.name, item: url },
+  ];
+  return seoMeta({
+    title,
+    description: p.seoDescription ?? (p.description === null ? null : truncate(p.description)),
+    origin: data.origin,
+    // ?varian= dan query lain → canonical ke produk (15.1).
+    canonicalPath: `/produk/${p.slug}`,
+    image: images[0] ?? null,
+    type: 'product',
+    jsonLd: [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: p.name,
+        url,
+        ...(images.length > 0 ? { image: images } : {}),
+        ...(p.description === null ? {} : { description: truncate(p.description, 5000) }),
+        ...(p.brandName === null ? {} : { brand: { '@type': 'Brand', name: p.brandName } }),
+        ...(p.offers.length === 1 && p.offers[0] !== undefined
+          ? {
+              sku: p.offers[0].code,
+              ...(p.offers[0].gtin13 === null ? {} : { gtin13: p.offers[0].gtin13 }),
+            }
+          : {}),
+        offers: p.offers.map((o) => ({
+          '@type': 'Offer',
+          sku: o.code,
+          ...(o.gtin13 === null ? {} : { gtin13: o.gtin13 }),
+          price: schemaPrice(o.price),
+          priceCurrency: 'IDR',
+          availability: SCHEMA_AVAILABILITY[o.availability],
+          url,
+        })),
+      },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, ...c })),
+      },
+    ],
+  });
+}
+
+/**
+ * Harga dan stok di HTML bisa berasal dari cache (≤ 60 detik + SWR). Setelah hydration,
+ * nilai terbaru diambil dari `storefront.catalog.liveOffer` (tanpa cache, 08 §3.2)
+ * lewat `/api` di domain yang sama.
+ */
+function useLiveOffers(skuIds: readonly string[]): Map<string, LiveOffer> | null {
+  const [live, setLive] = useState<Map<string, LiveOffer> | null>(null);
+  const key = skuIds.join(',');
+  useEffect(() => {
+    if (key === '') return;
+    const controller = new AbortController();
+    fetch('/api/trpc/storefront.catalog.liveOffer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { skuIds: key.split(',') } }),
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { result?: { data?: { json?: LiveOffer[] } } } | null) => {
+        const list = body?.result?.data?.json;
+        if (Array.isArray(list)) setLive(new Map(list.map((o) => [o.skuId, o])));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [key]);
+  return live;
+}
+
+export default function ProductPage({ loaderData }: Route.ComponentProps) {
+  const { product: p, cdnBaseUrl } = loaderData;
+  const live = useLiveOffers(p.offers.map((o) => o.skuId));
+  const offers = p.offers
+    .map((o) => {
+      const l = live?.get(o.skuId);
+      if (live !== null && l === undefined) return null; // tidak lagi dapat dijual
+      return l === undefined ? o : { ...o, price: l.price, availability: l.status };
+    })
+    .filter((o): o is NonNullable<typeof o> => o !== null);
+  const [selected, setSelected] = useState(0);
+  const current = offers[Math.min(selected, offers.length - 1)];
+  const hero = p.media[0];
+
+  return (
+    <article>
+      <Breadcrumb
+        items={[
+          { name: 'Beranda', href: '/' },
+          ...(p.primaryCategory === null
+            ? []
+            : [
+                ...p.primaryCategory.ancestors.map((a) => ({
+                  name: a.name,
+                  href: `/kategori/${a.slug}`,
+                })),
+                { name: p.primaryCategory.name, href: `/kategori/${p.primaryCategory.slug}` },
+              ]),
+          { name: p.name },
+        ]}
+      />
+      <div className="product">
+        <div>
+          {hero === undefined ? (
+            <div className="media" aria-hidden="true" />
+          ) : (
+            <img
+              className="media"
+              src={mediaUrl(cdnBaseUrl, hero.objectKey)}
+              alt={hero.altText}
+              width={960}
+              height={960}
+              loading="eager"
+              {...{ fetchpriority: 'high' }}
+            />
+          )}
+        </div>
+        <div>
+          <h1>{p.name}</h1>
+          {p.brandName !== null && <p>{p.brandName}</p>}
+          {current === undefined ? (
+            <p className="stock-out">Produk ini sedang tidak dijual.</p>
+          ) : (
+            <>
+              <p className="price" data-testid="price">
+                {formatPrice(current.price)}
+              </p>
+              {offers.length > 1 && (
+                <fieldset>
+                  <legend>Varian</legend>
+                  {offers.map((o, i) => (
+                    <label key={o.skuId} style={{ display: 'block' }}>
+                      <input
+                        type="radio"
+                        name="varian"
+                        checked={i === Math.min(selected, offers.length - 1)}
+                        onChange={() => setSelected(i)}
+                      />{' '}
+                      {o.name}
+                      {o.availability === 'OUT_OF_STOCK' ? ' (stok habis)' : ''}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              <p data-testid="availability">
+                {current.availability === 'IN_STOCK' ? (
+                  'Stok tersedia'
+                ) : (
+                  <span className="stock-out">Stok habis</span>
+                )}
+              </p>
+              {/* Keranjang dibangun di S4; sampai itu tombol nonaktif. */}
+              <button type="button" disabled>
+                {current.availability === 'IN_STOCK' ? 'Keranjang segera tersedia' : 'Stok habis'}
+              </button>
+            </>
+          )}
+          {p.description !== null && (
+            <section>
+              <h2>Deskripsi</h2>
+              <p style={{ whiteSpace: 'pre-line' }}>{p.description}</p>
+            </section>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}

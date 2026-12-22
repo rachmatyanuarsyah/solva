@@ -6,3 +6,6 @@ pnpm-lock.yaml
 *.tsbuildinfo
 # Artefak generated drizzle-kit: jangan diformat tangan, akan ditimpa.
 packages/db/migrations
+build
+dist-server
+.react-router
