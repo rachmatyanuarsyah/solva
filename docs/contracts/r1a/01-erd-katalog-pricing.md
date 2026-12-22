@@ -60,7 +60,7 @@ Celah yang sama pada tabel R0 (`WITH CHECK` hanya `tenant_id`) dicatat sebagai D
 |---|---|---|
 | INV-C1 | `track_inventory` tidak dapat diubah setelah SKU punya movement (3.1.4) | Tabel `inventory_movements` baru ada di slice S3. Saat S3, aturan ini **wajib** dipindah ke trigger. |
 | INV-C2 | `base_uom_id` tidak dapat diubah setelah SKU punya movement atau dipakai baris PO | Sama dengan INV-C1. |
-| INV-C3 | Perubahan slug produk/kategori membuat redirect 301 `AUTO_SLUG` (FR-131) dan event `product.slug_changed` | Tabel `redirects` milik slice S2 (CMS & SEO). Sampai S2, perubahan slug produk yang `ACTIVE` **ditolak** `INVALID_STATE_TRANSITION`. |
+| INV-C3 | Perubahan slug produk/kategori membuat redirect 301 `AUTO_SLUG` (FR-131) dan event `product.slug_changed` | Tabel `redirects` milik slice S2 (CMS & SEO). Sampai S2, perubahan slug produk yang `ACTIVE` **ditolak** `INVALID_STATE_TRANSITION`. Sejak S2a: diizinkan, redirect lewat port CMS & SEO ([`08`](08-erd-storefront.md) §2.2). |
 | INV-C4 | Produk `ACTIVE` wajib punya minimal satu SKU `ACTIVE` | Lintas baris; diperiksa saat aktivasi. |
 | INV-C5 | Pohon kategori tanpa siklus (A→B→A ditolak `VALIDATION_FAILED`) | Database hanya menolak induk = diri sendiri; deteksi siklus butuh penelusuran pohon. |
 | INV-P1 | Aktivasi price list: semua item valid; status `DRAFT → ACTIVE` menyetel `activated_at`; price list ACTIVE lama di slot yang sama di-`ARCHIVED` **lebih dulu**, lalu list baru diaktifkan, dalam satu transaksi (partial unique index diperiksa seketika) | Butuh dua baris dalam satu transaksi. |

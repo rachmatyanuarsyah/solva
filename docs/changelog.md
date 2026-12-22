@@ -186,8 +186,11 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 
 | Keputusan | Bagian |
 |---|---|
-| DEC-R1A-15: S2 dipecah menjadi S2a (storefront publik SSR + pencarian + SEO teknis di subdomain platform), S2b (akun customer + email), S2c (custom domain DNS/TLS), S2d (CMS halaman/blog + gambar) | kontrak R1a `00` |
-| DEC-R1A-16: urutan kerja S2a → S4; S2b, S2c, S2d menyusul sebelum go-live R1a | `00` |
-| Kontrak S2a: migration 0015 (`unaccent`, `pg_trgm`, `products.search_document`, `redirects` dengan redirect otomatis oleh trigger dan rantai diratakan), procedure `storefront.*`, cache HTML Redis + invalidasi event, `apps/worker` minimal, AT-SF-01–09 | `08` |
-| Resolver 0001 dipakai apa adanya; tenant ditangguhkan → 404 sementara (DEF-R1A-50). Ketersediaan dari gudang default (DEF-R1A-51). Gambar tanpa rendition sampai S2d (DEF-R1A-52) | `08` §1.4, §2, §3 |
+| DEC-R1A-15 (diputuskan pemilik produk): S2 dipecah menjadi S2a (storefront publik SSR + pencarian + SEO teknis di subdomain platform), S2b (akun customer + email), S2c (custom domain DNS/TLS), S2d (CMS halaman/blog + gambar) | kontrak R1a `00` |
+| DEC-R1A-16 (diputuskan pemilik produk): urutan kerja S2a → S4; S2b, S2c, S2d menyusul sebelum go-live R1a | `00` |
+| Kontrak S2a: migration 0015 (`unaccent`, `pg_trgm`, `products.search_document`, `redirects`, `pricing_sku_has_price`), fungsi publik baru katalog/inventory/CMS & SEO (batas modul), redirect lewat port CMS & SEO dengan rantai diratakan, procedure `storefront.*` termasuk `liveOffer`, cache HTML Redis + invalidasi event, `apps/worker` minimal, AT-SF-01–11 | `08` |
+| Perubahan slug produk `ACTIVE`/`ARCHIVED` tidak lagi ditolak sejak S2a (mencabut INV-C3 penolakan sementara) dan menerbitkan `product.slug_changed` | `01` INV-C3, `02` §2, `08` §2.2 |
+| S4 hanya checkout guest; klaim order guest dan FR-028 pindah ke S2b | `00` |
+| Resolver 0001 dipakai apa adanya; tenant ditangguhkan → 404 sementara (DEF-R1A-50). Ketersediaan dari gudang default (DEF-R1A-51). Gambar tanpa rendition sampai S2d (DEF-R1A-52). DEF-R1A-53–56 | `08` |
+| DEC-R1A-17 (menunggu keputusan pemilik): peran database relay outbox lintas tenant | `08` §5.1 |
 | Status S6b: selesai (#127–#131) | `00` |
