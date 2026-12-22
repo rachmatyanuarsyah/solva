@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Server Solva untuk development (blueprint §13.3).
 #
 # Nama folder aplikasi server TIDAK ditulis di dalam file ini. Ia datang dari
@@ -8,7 +9,6 @@
 # Catatan build di droplet 1 GB (blueprint §13.3): "build image dilakukan di
 # CI, bukan di droplet". Dockerfile ini disediakan untuk kasus Anda perlu
 # membangun lokal; jangan menjadikannya rutinitas di droplet 1 GB.
-# syntax=docker/dockerfile:1
 
 ARG NODE_VERSION=20
 

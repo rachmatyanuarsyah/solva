@@ -1,10 +1,10 @@
+# syntax=docker/dockerfile:1
 # Aplikasi Node Solva selain server: worker dan storefront (blueprint §13.3, kontrak R1a
 # `08` §5). Satu Dockerfile, aplikasi dipilih dengan build arg:
 #   APP_DIR=worker      APP_ENTRY=dist/main.js
 #   APP_DIR=storefront  APP_ENTRY=dist-server/server/main.js
 #
 # Sama seperti Dockerfile.server: build image dilakukan di CI, bukan di droplet 1 GB.
-# syntax=docker/dockerfile:1
 
 ARG NODE_VERSION=20
 

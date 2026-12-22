@@ -143,6 +143,11 @@ services:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: '3000'
       DATABASE_URL: postgres://${POSTGRES_USER:-solva}:${POSTGRES_PASSWORD:-solva}@postgres:5432/${POSTGRES_DB:-solva}
+      # Server membaca APP_/AUTH_DATABASE_URL (loadServerDeps), bukan DATABASE_URL. Nilai
+      # dari .env menunjuk 127.0.0.1 (untuk `pnpm dev` di host); di dalam container
+      # host-nya `postgres`. Role + password dibuat lewat bootstrap (docs 13.3.2).
+      APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
+      AUTH_DATABASE_URL: ${COMPOSE_AUTH_DATABASE_URL:-}
       REDIS_URL: redis://redis:6379
     expose:
       - '3000'
@@ -175,7 +180,7 @@ services:
       redis:
         condition: service_healthy
     environment:
-      APP_DATABASE_URL: postgres://app_rw:app_rw@postgres:5432/${POSTGRES_DB:-solva}
+      APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
       REDIS_URL: redis://redis:6379
     mem_limit: 128m
 
@@ -192,7 +197,7 @@ services:
     restart: unless-stopped
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     environment:
@@ -200,10 +205,21 @@ services:
       STOREFRONT_PORT: '3100'
       API_INTERNAL_URL: http://api:3000
       REDIS_URL: redis://redis:6379
-      CDN_BASE_URL: ${CDN_BASE_URL:-http://localhost:8081/media}
+      CDN_BASE_URL: ${CDN_BASE_URL:-https://solva-dev.sgp1.cdn.digitaloceanspaces.com}
       DEPLOYMENT_ENV: development
     expose:
       - '3100'
+    healthcheck:
+      # Port terbuka = proses hidup (halaman butuh host toko terdaftar, jadi bukan HTTP).
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(3100,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     mem_limit: 192m
 
 volumes:

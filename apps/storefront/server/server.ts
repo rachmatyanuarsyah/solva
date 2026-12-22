@@ -320,6 +320,9 @@ export function createStorefrontHandler(
 
     const cacheable =
       (request.method === 'GET' || request.method === 'HEAD') &&
+      // /cari tidak di-cache: q bebas sehingga kunci tak terbatas, sedangkan Redis berbagi
+      // memori `noeviction` dengan antrean (deployment.md 13.3.3).
+      url.pathname !== '/cari' &&
       !url.pathname.endsWith('.data') &&
       url.pathname !== '/__manifest' &&
       !url.searchParams.has('_routes');

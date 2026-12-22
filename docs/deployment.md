@@ -146,15 +146,20 @@ schema R0 dimiliki R0-06 (Data Engineer). Tidak ada schema karangan di sini.
 | worker | 128 MB | relay outbox + invalidasi cache storefront (profil `app`) |
 | storefront | 192 MB | SSR React Router + cache HTML (profil `app`) |
 
-Total batas ±864 MB tanpa profil `app` tambahan; dengan worker dan storefront ±1,18 GB,
-sehingga swap 2 GB (13.3.1) wajib saat semua layanan dinyalakan di droplet 1 GB. Tanpa
+Total batas ±864 MB untuk postgres, redis, caddy, dan api; dengan worker dan storefront
+±1,18 GB, sehingga swap 2 GB (13.3.1) wajib saat semua layanan dinyalakan di droplet
+1 GB. `make up-app` membangun tiga image (termasuk build Vite storefront); di droplet
+1 GB sebaiknya image dibangun di CI atau mesin lain (13.3). Tanpa
 batas ini satu container bisa menghabiskan seluruh RAM droplet dan memicu OOM pada
 container lain.
 
 Cache HTML storefront memakai Redis yang sama dengan `noeviction` (antrean BullMQ tidak
-boleh diusir). Kunci cache ber-TTL 660 detik dan hanya dibentuk dari parameter yang
-dibaca halaman (kontrak R1a `08` §5), jadi ukurannya dibatasi lalu lintas; bila Redis
-penuh, penulisan cache gagal dan halaman tetap dirender tanpa cache (fail-open).
+boleh diusir), jadi Redis yang penuh juga menolak antrean, bukan hanya cache. Karena itu
+jumlah kunci cache dibatasi: kunci ber-TTL 660 detik, hanya dari parameter yang dibaca
+halaman (kontrak R1a `08` §5), halaman pencarian `/cari` tidak di-cache, dan parameter
+kategori yang tidak sah (halaman > 1000, urutan tak dikenal) berakhir 404 yang tidak
+di-cache. Bila Redis tetap penuh, penulisan cache gagal dan halaman dirender tanpa cache
+(fail-open).
 
 #### 13.3.4 Nama folder server — `apps/server` (keputusan final)
 
@@ -218,7 +223,22 @@ toko dari Host (kontrak R1a `08` §3.1):
 |---|---|---|
 | `/api/trpc/storefront.*` | api | prefiks `/api` dilepas; data volatil `liveOffer` |
 | `/api/*` lainnya | — | 404; API admin tidak dilayani lewat domain toko |
-| `*` | storefront (`STOREFRONT_UPSTREAM`, default storefront di host :3100) | SSR + cache HTML |
+| `*` | storefront (`STOREFRONT_UPSTREAM`) | SSR + cache HTML |
+
+`STOREFRONT_UPSTREAM` = `host.docker.internal:3100` bila storefront dijalankan di host
+(dengan `STOREFRONT_HOST=0.0.0.0`), atau `storefront:3100` bila memakai `make up-app`.
+
+Profil `app` (api + worker di container) butuh role aplikasi di database dev. Sekali per
+database, sebelum migration:
+
+```sh
+psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U solva -d solva -f packages/db/scripts/bootstrap-roles.sql
+psql -h 127.0.0.1 -U solva -d solva -c "ALTER ROLE app_rw WITH PASSWORD 'app_rw'" \
+  -c "ALTER ROLE app_auth WITH PASSWORD 'app_auth'"
+```
+
+Password `app_rw`/`app_auth` di atas hanya untuk development lokal dan harus sama dengan
+`COMPOSE_APP_DATABASE_URL`/`COMPOSE_AUTH_DATABASE_URL` di `.env`.
 
 Pelepasan prefiks `/api` sama dengan proxy Vite (`apps/web/vite.config.ts`),
 jadi perilaku browser dan `curl` tidak berbeda. Server hanya melayani `/health`,
