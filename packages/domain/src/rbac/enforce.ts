@@ -368,7 +368,8 @@ export async function countOtherWarehouseHolders(
              AND rp.scope IN ('TENANT', 'COMPANY'))
           OR (ra.scope_type = 'BRANCH' AND ra.company_id = $2 AND ra.branch_id = w.branch_id
              AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH'))
-          OR (ra.scope_type = 'WAREHOUSE' AND ra.company_id = $2 AND ra.warehouse_id = w.id)
+          OR (ra.scope_type = 'WAREHOUSE' AND ra.company_id = $2 AND ra.warehouse_id = w.id
+             AND rp.scope IN ('TENANT', 'COMPANY', 'BRANCH', 'WAREHOUSE'))
         )`,
     [input.tenantId, input.companyId, input.actorId, input.permission, input.warehouseId],
   );

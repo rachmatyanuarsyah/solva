@@ -63,6 +63,14 @@ export function mapDocumentError(error: unknown, correlationId: string): never {
       correlationId,
     );
   }
+  // statement_timeout (kontrak 04 §5.5): beban/antrian lock, bukan input — klien boleh mencoba lagi.
+  if (pg.code === '57014') {
+    throw new AppError(
+      'CONCURRENCY_RETRY_EXHAUSTED',
+      'Bentrok dengan transaksi lain; coba lagi',
+      correlationId,
+    );
+  }
   if (pg.code === '22021' || pg.code === '22P05') {
     throw new AppError('VALIDATION_FAILED', 'Data mengandung karakter tidak sah', correlationId);
   }
