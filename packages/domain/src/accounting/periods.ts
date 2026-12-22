@@ -51,7 +51,7 @@ async function selectPeriod(
   monthStart: string,
 ): Promise<PeriodRow | undefined> {
   const { rows } = await tx.query<PeriodRow>(
-    `SELECT id, fiscal_year, period_no, start_date::text AS start_date, status
+    `SELECT id, fiscal_year, period_no, to_char(start_date, 'YYYY-MM-DD') AS start_date, status
        FROM accounting_periods
       WHERE tenant_id = $1 AND company_id = $2 AND start_date = $3::date
       FOR SHARE`,
@@ -89,13 +89,15 @@ export async function resolvePeriod(
     );
   }
 
+  // Dibandingkan di SQL, dikeluarkan lewat to_char: tidak bergantung DateStyle sesi.
   const { rows } = await tx.query<{
-    d: string;
     month_start: string;
     first_period_start: string | null;
+    before: boolean;
   }>(
-    `SELECT d::text AS d, date_trunc('month', d)::date::text AS month_start,
-            first_period_start::text AS first_period_start
+    `SELECT to_char(date_trunc('month', d), 'YYYY-MM-DD') AS month_start,
+            to_char(first_period_start, 'YYYY-MM-DD') AS first_period_start,
+            coalesce(d < first_period_start, false) AS before
        FROM (SELECT CASE WHEN $3::text = 'OPENING_BALANCE' THEN $4::date
                          ELSE (coalesce($5::timestamptz, now()) AT TIME ZONE c.timezone)::date END AS d,
                     c.first_period_start
@@ -122,7 +124,7 @@ export async function resolvePeriod(
       },
     );
   }
-  if (row.d < row.first_period_start) {
+  if (row.before) {
     throw new AppError(
       'VALIDATION_FAILED',
       'Tanggal sebelum periode pertama company',

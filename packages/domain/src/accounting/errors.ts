@@ -45,9 +45,10 @@ const BY_CONSTRAINT: Readonly<Record<string, { code: ErrorCode; message: string 
     message: 'Sudah ada usulan mapping yang menunggu persetujuan',
   },
   journal_entries_reversal_uq: { code: 'REVERSAL_NOT_ALLOWED', message: 'Jurnal sudah dibalik' },
+  // 07 §4: hampir tak terjangkau (advisory lock sumber); retry dengan isi sama menjadi replay.
   journal_entries_source_uq: {
-    code: 'CONFLICT',
-    message: 'Sumber yang sama sedang diposting; ulangi',
+    code: 'IDEMPOTENCY_CONFLICT',
+    message: 'Sumber yang sama sudah diposting',
   },
   accounts_code_uq: { code: 'CONFLICT', message: 'Kode akun sudah dipakai' },
   accounts_immutable: {
@@ -74,6 +75,34 @@ const BY_CONSTRAINT: Readonly<Record<string, { code: ErrorCode; message: string 
   companies_fiscal_year_lock: {
     code: 'INVALID_STATE_TRANSITION',
     message: 'Tahun buku sudah terkunci',
+  },
+  companies_fiscal_year_context: {
+    code: 'VALIDATION_FAILED',
+    message: 'Tahun buku hanya dapat diubah dari konteks company itu',
+  },
+  cash_bank_accounts_immutable: {
+    code: 'VALIDATION_FAILED',
+    message: 'Kode dan jenis kas/bank tidak dapat diubah',
+  },
+  accounting_periods_consistent: {
+    code: 'VALIDATION_FAILED',
+    message: 'Periode tidak sesuai tahun buku company',
+  },
+  accounting_periods_immutable: {
+    code: 'INTERNAL_ERROR',
+    message: 'Kunci periode tidak dapat diubah',
+  },
+  account_mapping_change_request_immutable: {
+    code: 'INTERNAL_ERROR',
+    message: 'Usulan mapping sudah diputuskan',
+  },
+  account_mapping_change_request_applied_match: {
+    code: 'INTERNAL_ERROR',
+    message: 'Mapping yang diterapkan tidak sesuai usulan',
+  },
+  journal_entries_manual_approval_ck: {
+    code: 'INVALID_STATE_TRANSITION',
+    message: 'Jurnal manual wajib diajukan dan disetujui orang lain',
   },
 };
 

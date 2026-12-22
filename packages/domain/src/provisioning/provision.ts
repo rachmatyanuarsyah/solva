@@ -471,7 +471,13 @@ export async function verifyProvisionedTenant(
                               SELECT 1 FROM account_mappings m
                                WHERE m.tenant_id = c.tenant_id AND m.company_id = c.id
                                  AND m.purpose = x.purpose AND m.warehouse_id IS NULL
-                                 AND m.valid_to IS NULL))))`,
+                                 AND m.valid_to IS NULL))
+                OR (SELECT count(*) FROM accounts a
+                     WHERE a.tenant_id = c.tenant_id AND a.company_id = c.id AND a.template_code IS NOT NULL)
+                   < (SELECT count(*) FROM accounting_coa_template())
+                OR NOT EXISTS (SELECT 1 FROM account_mappings m
+                                WHERE m.tenant_id = c.tenant_id AND m.company_id = c.id
+                                  AND m.purpose = 'BANK' AND m.valid_to IS NULL)))`,
     },
   ];
 

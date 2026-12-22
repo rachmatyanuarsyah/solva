@@ -68,7 +68,24 @@ let gateConfig: PolicyGateConfig = STRICT_POLICY_GATE;
 
 /** Dipanggil sekali saat start server/worker. Tanpa panggilan ini: hanya `INTERNAL`. */
 export function configurePolicyGate(config: PolicyGateConfig): void {
-  gateConfig = config;
+  assertGateConfig(config);
+  gateConfig = Object.freeze({
+    deploymentEnv: config.deploymentEnv,
+    allowPreSignoffTest: config.allowPreSignoffTest,
+  });
+}
+
+/** Invarian DEC-R1A-07 yang sama dengan `readPolicyGateConfig`, untuk objek dari mana pun. */
+function assertGateConfig(config: PolicyGateConfig): void {
+  if (config.deploymentEnv !== null && !DEPLOYMENT_ENVS.includes(config.deploymentEnv)) {
+    throw new Error(`DEPLOYMENT_ENV tidak dikenal: ${String(config.deploymentEnv)}`);
+  }
+  if (
+    config.allowPreSignoffTest === true &&
+    (config.deploymentEnv === null || !PRE_SIGNOFF_ENVS.includes(config.deploymentEnv))
+  ) {
+    throw new Error('PRE_SIGNOFF_TEST hanya untuk DEPLOYMENT_ENV staging, development, atau test');
+  }
 }
 
 export function policyGateConfig(): PolicyGateConfig {
@@ -78,7 +95,11 @@ export function policyGateConfig(): PolicyGateConfig {
 export function acceptedApprovalKinds(
   config: PolicyGateConfig = gateConfig,
 ): readonly ApprovalKind[] {
-  return config.allowPreSignoffTest ? ['INTERNAL', 'PRE_SIGNOFF_TEST'] : ['INTERNAL'];
+  const allowed =
+    config.allowPreSignoffTest === true &&
+    config.deploymentEnv !== null &&
+    PRE_SIGNOFF_ENVS.includes(config.deploymentEnv);
+  return allowed ? ['INTERNAL', 'PRE_SIGNOFF_TEST'] : ['INTERNAL'];
 }
 
 export interface PolicyVersion {

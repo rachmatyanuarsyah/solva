@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   acceptedApprovalKinds,
+  configurePolicyGate,
   readPolicyGateConfig,
   STRICT_POLICY_GATE,
 } from '../../dist/index.js';
@@ -68,5 +69,21 @@ describe('AT-ACC-04 (konfigurasi): gerbang kebijakan fail-closed', () => {
       ),
       ['INTERNAL'],
     );
+  });
+
+  it('configurePolicyGate menolak objek yang melanggar allowlist (review #114 P1)', () => {
+    assert.throws(
+      () => configurePolicyGate({ deploymentEnv: 'production', allowPreSignoffTest: true }),
+      /PRE_SIGNOFF_TEST hanya/,
+    );
+    assert.throws(
+      () => configurePolicyGate({ deploymentEnv: 'prod', allowPreSignoffTest: false }),
+      /tidak dikenal/,
+    );
+    assert.deepEqual(
+      acceptedApprovalKinds({ deploymentEnv: 'production', allowPreSignoffTest: true }),
+      ['INTERNAL'],
+    );
+    configurePolicyGate(STRICT_POLICY_GATE);
   });
 });

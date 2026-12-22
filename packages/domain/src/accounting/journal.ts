@@ -147,6 +147,12 @@ function parseLines(correlationId: string, lines: readonly SystemJournalLine[]):
     if (cashBankAccountId !== null && !UUID_RE.test(cashBankAccountId)) {
       throw bug(correlationId, `cashBankAccountId baris ${i + 1}`);
     }
+    if (l.purpose === 'INVENTORY' && warehouseId === null) {
+      throw bug(correlationId, `Baris ${i + 1}: warehouseId wajib untuk purpose INVENTORY`);
+    }
+    if (l.description !== undefined && l.description.length > 500) {
+      throw bug(correlationId, `Deskripsi baris ${i + 1} melebihi 500 karakter`);
+    }
     if ((l.purpose === 'BANK') !== (cashBankAccountId !== null)) {
       throw bug(correlationId, `Baris ${i + 1}: cashBankAccountId wajib tepat untuk purpose BANK`);
     }
@@ -259,6 +265,32 @@ interface ResolvedLine extends ParsedLine {
   readonly accountId: string;
 }
 
+/** Kunci advisory satu kunci mapping (purpose + gudang + kas/bank) per company. */
+function mappingLockKey(
+  companyId: string,
+  purpose: string,
+  warehouseId: string | null,
+  cashBankAccountId: string | null,
+) {
+  return `account_mapping:${companyId}:${purpose}:${warehouseId ?? ''}:${cashBankAccountId ?? ''}`;
+}
+
+/**
+ * Pengubah mapping (approve usulan, provisioning ulang) WAJIB memanggil ini sebelum menutup/menambah
+ * versi mapping, di transaksinya. Posting memegang versi shared dari kunci yang sama, sehingga
+ * posting tidak pernah membaca keadaan antara "versi lama ditutup" dan "versi baru commit"
+ * (review #114 B1: READ COMMITTED + LIMIT 1 bisa jatuh ke mapping default).
+ */
+export async function lockMappingKeyForChange(
+  tx: PoolClient,
+  companyId: string,
+  key: { purpose: string; warehouseId?: string | null; cashBankAccountId?: string | null },
+): Promise<void> {
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+    mappingLockKey(companyId, key.purpose, key.warehouseId ?? null, key.cashBankAccountId ?? null),
+  ]);
+}
+
 /** Mapping aktif tiap baris; `INVENTORY` memakai override gudang bila ada (3.1.15.5). */
 async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: readonly ParsedLine[]) {
   const keys = new Map<
@@ -272,6 +304,17 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
       warehouseId: wh,
       cashBankAccountId: l.cashBankAccountId,
     });
+  }
+  // Kunci shared semua kunci mapping yang dibaca (override gudang DAN default untuk INVENTORY),
+  // urut teks agar urutan lock deterministik. Statement berikutnya memakai snapshot baru.
+  const lockKeys = new Set<string>();
+  for (const k of keys.values()) {
+    lockKeys.add(mappingLockKey(scope.companyId, k.purpose, k.warehouseId, k.cashBankAccountId));
+    if (k.warehouseId !== null)
+      lockKeys.add(mappingLockKey(scope.companyId, k.purpose, null, k.cashBankAccountId));
+  }
+  for (const lk of [...lockKeys].sort()) {
+    await tx.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, [lk]);
   }
   const resolved = new Map<string, string>();
   for (const [key, k] of [...keys.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -517,6 +560,9 @@ export async function postSystemJournal(
   for (const l of lines) {
     if (l.side === input.anchorSide) anchorSum += l.amount;
     else otherSum += l.amount;
+  }
+  if (anchorSum === 0n && otherSum !== 0n) {
+    throw bug(cid, 'Sisi jangkar nol tetapi sisi lawan bernilai');
   }
   if (anchorSum !== documentTotal) {
     throw bug(cid, 'Jumlah sisi jangkar ≠ total dokumen', {

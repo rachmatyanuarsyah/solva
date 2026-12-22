@@ -69,6 +69,7 @@ Bentuk input/output S6b dirinci ulang di PR kontrak S6b sebelum implementasinya.
 | Sebelum `first_period_start` | `VALIDATION_FAILED` (`BEFORE_FIRST_PERIOD`) |
 | Unique reversal | `REVERSAL_NOT_ALLOWED` |
 | Periode tidak `OPEN` (`journal_period_open`) | `PERIOD_CLOSED` |
+| Company belum disiapkan akuntansinya (`first_period_start` kosong) | `ACCOUNT_MAPPING_MISSING`, `detail.reason = 'ACCOUNTING_NOT_PROVISIONED'` |
 | `accounts_mapped_active`, `accounts_header_has_active_children`, `account_mapping_required`, `companies_fiscal_year_lock` | `INVALID_STATE_TRANSITION` |
 | `accounts_immutable`, `accounts_parent_header`, `cash_bank_accounts_immutable`, `accounting_periods_consistent` | `VALIDATION_FAILED` |
 | `account_mapping_append_only`, `account_mapping_change_request_immutable`, `account_mapping_change_request_applied_match` | `INTERNAL_ERROR` (service sudah memeriksa; pelanggaran = bug) |

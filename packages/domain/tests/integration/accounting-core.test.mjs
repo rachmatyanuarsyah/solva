@@ -18,7 +18,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0012, role app_rw.
  */
-/* global process */
+/* global process, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +27,7 @@ import {
   assertPolicyApproved,
   configurePolicyGate,
   ensureCompanyWarehouses,
+  lockMappingKeyForChange,
   postSystemJournal,
   provisionTenant,
   readPolicyGateConfig,
@@ -307,6 +308,73 @@ describe('S6a mesin jurnal', () => {
     assert.equal((await linesOf(r3.journalEntryId))[0].code, '1-1410');
   });
 
+  it('AT-ACC-05: perubahan mapping paralel tidak membelokkan posting (review #114 B1)', async () => {
+    const co = await companyFixture();
+    const accId = async (code) =>
+      (
+        await admin.query(`SELECT id FROM accounts WHERE company_id = $1 AND code = $2`, [
+          co.companyId,
+          code,
+        ])
+      ).rows[0].id;
+    await admin.query(
+      `INSERT INTO account_mappings (id, tenant_id, company_id, purpose, warehouse_id, account_id, version, created_by)
+       VALUES (gen_random_uuid(), $1, $2, 'INVENTORY', $3, $4, 1, $5)`,
+      [co.tenantId, co.companyId, co.warehouseId, await accId('1-1410'), co.userId],
+    );
+    const changer = await admin.connect();
+    try {
+      await changer.query('BEGIN');
+      await lockMappingKeyForChange(changer, co.companyId, {
+        purpose: 'INVENTORY',
+        warehouseId: co.warehouseId,
+      });
+      await changer.query(
+        `UPDATE account_mappings SET valid_to = now()
+          WHERE company_id = $1 AND purpose = 'INVENTORY' AND warehouse_id = $2 AND valid_to IS NULL`,
+        [co.companyId, co.warehouseId],
+      );
+      await changer.query(
+        `INSERT INTO account_mappings (id, tenant_id, company_id, purpose, warehouse_id, account_id, version, created_by)
+         VALUES (gen_random_uuid(), $1, $2, 'INVENTORY', $3, $4, 2, $5)`,
+        [co.tenantId, co.companyId, co.warehouseId, await accId('1-1600'), co.userId],
+      );
+      const pending = post(co, {
+        ...sources(),
+        documentTotal: '3',
+        anchorSide: 'DEBIT',
+        lines: [
+          { purpose: 'INVENTORY', side: 'DEBIT', amount: '3', warehouseId: co.warehouseId },
+          { purpose: 'INVENTORY_ADJUSTMENT', side: 'CREDIT', amount: '3' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      await changer.query('COMMIT');
+      const r = await pending;
+      assert.equal(
+        (await linesOf(r.journalEntryId))[0].code,
+        '1-1600',
+        'akun versi baru, bukan default',
+      );
+    } finally {
+      await changer.query('ROLLBACK').catch(() => {});
+      changer.release();
+    }
+    await rejectsCode(
+      post(co, {
+        ...sources(),
+        documentTotal: '1',
+        anchorSide: 'DEBIT',
+        lines: [
+          { purpose: 'INVENTORY', side: 'DEBIT', amount: '1' },
+          { purpose: 'INVENTORY_ADJUSTMENT', side: 'CREDIT', amount: '1' },
+        ],
+      }),
+      'INTERNAL_ERROR',
+      'INVENTORY tanpa gudang (P3)',
+    );
+  });
+
   it('AT-ACC-05: mapping hilang tanpa sisa; semua nol → SKIPPED', async () => {
     const co = await companyFixture();
     await rejectsCode(
@@ -316,7 +384,7 @@ describe('S6a mesin jurnal', () => {
         anchorSide: 'DEBIT',
         lines: [
           { purpose: 'INVENTORY_IN_TRANSIT', side: 'DEBIT', amount: '10' },
-          { purpose: 'INVENTORY', side: 'CREDIT', amount: '10' },
+          { purpose: 'INVENTORY', side: 'CREDIT', amount: '10', warehouseId: co.warehouseId },
         ],
       }),
       'ACCOUNT_MAPPING_MISSING',
@@ -333,7 +401,7 @@ describe('S6a mesin jurnal', () => {
       documentTotal: '0',
       anchorSide: 'DEBIT',
       lines: [
-        { purpose: 'INVENTORY', side: 'DEBIT', amount: '0' },
+        { purpose: 'INVENTORY', side: 'DEBIT', amount: '0', warehouseId: co.warehouseId },
         { purpose: 'INVENTORY_ADJUSTMENT', side: 'CREDIT', amount: '0.0000' },
       ],
     });
@@ -348,9 +416,9 @@ describe('S6a mesin jurnal', () => {
       anchorSide: 'DEBIT',
       lines: [
         { purpose: 'COGS', side: 'DEBIT', amount: '100' },
-        { purpose: 'INVENTORY', side: 'CREDIT', amount: '33.3333' },
-        { purpose: 'INVENTORY', side: 'CREDIT', amount: '33.3333' },
-        { purpose: 'INVENTORY', side: 'CREDIT', amount: '32.5' },
+        { purpose: 'INVENTORY', side: 'CREDIT', amount: '33.3333', warehouseId: co.warehouseId },
+        { purpose: 'INVENTORY', side: 'CREDIT', amount: '33.3333', warehouseId: co.warehouseId },
+        { purpose: 'INVENTORY', side: 'CREDIT', amount: '32.5', warehouseId: co.warehouseId },
       ],
     });
     assert.deepEqual(
@@ -370,7 +438,7 @@ describe('S6a mesin jurnal', () => {
         anchorSide: 'DEBIT',
         lines: [
           { purpose: 'COGS', side: 'DEBIT', amount: '100' },
-          { purpose: 'INVENTORY', side: 'CREDIT', amount: '98.9999' },
+          { purpose: 'INVENTORY', side: 'CREDIT', amount: '98.9999', warehouseId: co.warehouseId },
         ],
       }),
       'INTERNAL_ERROR',
@@ -384,7 +452,7 @@ describe('S6a mesin jurnal', () => {
         anchorSide: 'DEBIT',
         lines: [
           { purpose: 'COGS', side: 'DEBIT', amount: '99' },
-          { purpose: 'INVENTORY', side: 'CREDIT', amount: '99' },
+          { purpose: 'INVENTORY', side: 'CREDIT', amount: '99', warehouseId: co.warehouseId },
         ],
       }),
       'INTERNAL_ERROR',
@@ -399,7 +467,7 @@ describe('S6a mesin jurnal', () => {
       documentTotal: '5',
       anchorSide: 'DEBIT',
       lines: [
-        { purpose: 'INVENTORY', side: 'DEBIT', amount: '5' },
+        { purpose: 'INVENTORY', side: 'DEBIT', amount: '5', warehouseId: co.warehouseId },
         { purpose: 'INVENTORY_ADJUSTMENT', side: 'CREDIT', amount: '5' },
       ],
     };
@@ -485,7 +553,7 @@ describe('S6a mesin jurnal', () => {
       documentTotal: '1',
       anchorSide: 'DEBIT',
       lines: [
-        { purpose: 'INVENTORY', side: 'DEBIT', amount: '1' },
+        { purpose: 'INVENTORY', side: 'DEBIT', amount: '1', warehouseId: co.warehouseId },
         { purpose: 'INVENTORY_ADJUSTMENT', side: 'CREDIT', amount: '1' },
       ],
     });
@@ -504,7 +572,7 @@ describe('S6a mesin jurnal', () => {
       anchorSide: 'CREDIT',
       lines: [
         { purpose: 'INVENTORY_ADJUSTMENT', side: 'DEBIT', amount: '75' },
-        { purpose: 'INVENTORY', side: 'CREDIT', amount: '75' },
+        { purpose: 'INVENTORY', side: 'CREDIT', amount: '75', warehouseId: co.warehouseId },
       ],
     });
     const rev = (src, purpose = 'P-12') =>

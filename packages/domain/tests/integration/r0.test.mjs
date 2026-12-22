@@ -97,20 +97,23 @@ after(async () => {
       // R1a S6a: provisioning membuat COA, kas/bank, mapping, periode. Mapping/jurnal
       // append-only lewat trigger: dimatikan (replica, superuser) hanya untuk bersih-bersih uji.
       await client.query('SET session_replication_role = replica');
-      for (const table of [
-        'journal_lines',
-        'journal_entries',
-        'journal_number_counters',
-        'account_mapping_change_requests',
-        'account_mappings',
-        'company_policy_approvals',
-        'cash_bank_accounts',
-        'accounting_periods',
-        'accounts',
-      ]) {
-        await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+      try {
+        for (const table of [
+          'journal_lines',
+          'journal_entries',
+          'journal_number_counters',
+          'account_mapping_change_requests',
+          'account_mappings',
+          'company_policy_approvals',
+          'cash_bank_accounts',
+          'accounting_periods',
+          'accounts',
+        ]) {
+          await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+        }
+      } finally {
+        await client.query('SET session_replication_role = origin');
       }
-      await client.query('SET session_replication_role = origin');
       // R1a S3a: provisioning membuat gudang IN_TRANSIT + MAIN (+ lokasi).
       await client.query('DELETE FROM warehouse_locations WHERE tenant_id = $1', [tenantId]);
       await client.query('DELETE FROM warehouses WHERE tenant_id = $1', [tenantId]);
