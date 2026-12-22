@@ -1,0 +1,260 @@
+# Kontrak R1a — 09 Cart, checkout guest, order `PLACED` (S4)
+
+> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.3.3–3.1.3.5](../../requirements/03-storefront-customer.md), [3.1.5.5](../../requirements/05-pricing.md), [3.1.7.1](../../requirements/07-pajak.md), [3.1.8](../../requirements/08-order.md), [3.1.9.1–3.1.9.3](../../requirements/09-pembayaran.md), [3.1.10.4](../../requirements/10-fulfillment-pengiriman.md), [3.1.15.11](../../requirements/15-akuntansi.md), [parameters](../../requirements/parameters.md), [architecture 7.5, 7.7](../../architecture.md), [api.md 10.3–10.5](../../api.md) (procedure baru di §3 belum tercantum di 10.5: DEF-R1A-62), [ADR-0045](../../adr/0045-throttle-login-per-ip-dan-reauth-enrolment-mfa-pertama.md), [ADR-0046](../../adr/0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md), data-model 9.x. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
+>
+> Status: **draf kontrak S4** (PR docs). Keputusan pemilik produk 2026-12-22: DEC-R1A-19 (metode kirim di S4), DEC-R1A-20 (payment `PENDING` + instruksi di S4), DEC-R1A-21 (port captcha, penyedia menyusul), DEC-R1A-22 (S4 dipecah S4a/S4b), DEC-R1A-23 (ADR-0046 diterima).
+
+## 0. Lingkup
+
+| Bagian                                                                                                           | S4a | S4b | Slice lain                                                      |
+| ---------------------------------------------------------------------------------------------------------------- | --- | --- | --------------------------------------------------------------- |
+| Migration: customer guest, cart, metode kirim, order, line, riwayat status, payment `PENDING`, rekening transfer | ✔   |     |                                                                 |
+| Cart server (`cart.*`) dan checkout guest (`order.checkout`)                                                     | ✔   |     |                                                                 |
+| Repricing server + `PRICE_CHANGED`, batas guest, advisory lock, reservasi, estimasi cost, snapshot               | ✔   |     |                                                                 |
+| Payment `PENDING`, batas waktu bayar, instruksi transfer (mode kode unik `NONE`)                                 | ✔   |     | Bukti, review, expiry, `ADD_1_999`: S5                          |
+| Metode kirim `PICKUP` + `FLAT_RATE` per order per storefront (admin)                                             | ✔   |     | Tier berat: DEF-R1A-59; shipment/titipan: S7                    |
+| Admin: daftar + detail order, metode kirim, tanda rekening transfer                                              | ✔   |     | Pembatalan: S5                                                  |
+| Port captcha (`CaptchaVerifier`)                                                                                 | ✔   |     | Penyedia: DEF-R1A-57                                            |
+| Alamat klien lewat `apps/storefront` + batas laju cart/checkout (ADR-0046)                                       | ✔   | ✔   | S4b: storefront menambahkan `X-Forwarded-For`                   |
+| Job pembersihan cart kedaluwarsa (worker)                                                                        | ✔   |     |                                                                 |
+| Halaman keranjang, checkout, dan halaman order (instruksi bayar) di `apps/storefront`                            |     | ✔   |                                                                 |
+| Akun customer, login, klaim order guest, batas customer terdaftar (FR-028)                                       |     |     | S2b                                                             |
+| Order manual admin (FR-063)                                                                                      |     |     | Setelah S5 (DEF-R1A-60)                                         |
+| Promosi/voucher (R1b), pajak `tax.vat` (R1b)                                                                     |     |     | Mesin pajak inti tetap dipanggil dan menghasilkan nol (3.1.7.1) |
+
+## 1. Batas modul
+
+| Modul pemilik                | Tabel                                           | Fungsi publik dipakai checkout                                                        |
+| ---------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Customer (`customer/`)       | `customer_accounts`, `carts`, `cart_lines`      | `upsertGuestCustomer`, `loadCartForCheckout`, `convertCart`                           |
+| Fulfillment (`fulfillment/`) | `shipping_methods`                              | `getCheckoutShippingMethod`, `listCheckoutShippingMethods`                            |
+| Order (`order/`)             | `orders`, `order_lines`, `order_status_history` | pemilik alur checkout; nomor dari `document_sequences` (R0, ADR-035)                  |
+| Pembayaran (`payment/`)      | `payments`                                      | `createPendingManualTransfer`, `transferInstructions`                                 |
+| Akuntansi                    | `cash_bank_accounts` (kolom baru §2.8)          | `listTransferAccounts`, `assertPolicyApproved` (S6a)                                  |
+| Pricing                      | —                                               | `resolvePricesInTx`                                                                   |
+| Registry                     | `config_parameters`, `idempotency_records`      | pembaca parameter (baru, §4.4), `claimIdempotencyKey`, `recordIdempotentResult`       |
+| Inventory                    | —                                               | `reserve` (S3a), `getDefaultSellableWarehouseId`, fungsi baru `getEstimatedUnitCosts` |
+| Pajak                        | —                                               | kalkulator pajak inti (`tax/calculator.ts`)                                           |
+
+Tidak ada modul yang mengquery tabel modul lain (ADR-001).
+
+## 2. Database (migration 0016)
+
+Semua tabel: `tenant_id`, `company_id`, FK komposit ke induk, `UNIQUE (tenant_id, company_id, id)`, RLS FORCE dengan predikat standar, grant `app_rw`. Uang `numeric(19,4)`, qty `numeric(20,6)` (ADR-011).
+
+Pembaruan schema-lint di PR migration yang sama:
+
+| Daftar                | Tabel                                                                                                                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TRANSACTION_TABLES`  | `customer_accounts`, `carts`, `cart_lines`, `shipping_methods`, `orders`, `order_lines`, `order_status_history`, `payments`                                                                       |
+| `APPEND_ONLY_TABLES`  | `order_status_history`                                                                                                                                                                            |
+| `CREATED_BY_REQUIRED` | `shipping_methods`                                                                                                                                                                                |
+| `CREATED_BY_EXEMPT`   | `customer_accounts`, `carts`, `cart_lines`, `payments` (dibuat lewat checkout customer, tanpa user staf); `orders` memakai `created_actor_type` + `created_by` NULL hanya bila `CUSTOMER` (CHECK) |
+
+`CREATED_BY_EXEMPT` sebelumnya hanya berisi tabel sistem. Tabel di atas dimasukkan karena pembuatnya customer tanpa akun staf; alasan ini ditulis sebagai komentar di daftar schema-lint.
+
+### 2.0 Hash identitas dan token
+
+- **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, ≥ 32 byte, beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.
+- **Token order** = `base64url(HMAC-SHA256(ORDER_ACCESS_TOKEN_KEY, "{tenant_id}:{order_id}"))`. Token tidak disimpan; `orders.access_token_hash` = SHA-256 token untuk pencarian. Karena dapat diturunkan ulang, replay idempotency mengembalikan token yang sama tanpa menyimpannya di `idempotency_records`. Masa berlaku dan pencabutan: §3.3.
+- Kedua kunci masuk `.env.example` tanpa nilai.
+
+### 2.1 `customer_accounts`
+
+| Kolom                         | Aturan                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------- |
+| `email_normalized`            | huruf kecil, trim; unik `(tenant_id, company_id, email_normalized)` (data-model 9.5)   |
+| `email`, `full_name`, `phone` | nilai saat record **dibuat**; tidak pernah ditimpa oleh checkout; `phone` E.164 `+62…` |
+| `kind`                        | `GUEST` (S4); `REGISTERED` ditambahkan S2b                                             |
+| `created_at`, `updated_at`    |                                                                                        |
+
+Guest checkout membuat record tanpa kredensial bila email belum ada (3.1.3.3), dan **tidak memperbarui** record yang sudah ada: siapa pun yang mengetahui sebuah email tidak dapat menimpa nama atau telepon pemiliknya. Identitas yang diisi pada checkout disimpan di snapshot order. Mulai S2b, order guest untuk email `REGISTERED` tetap ditautkan ke record itu, tetapi tampil di akun customer hanya setelah klaim (S2b). Tidak ada `created_by` (§2).
+
+### 2.2 `carts` dan `cart_lines`
+
+| Kolom                            | Aturan                                                                                                                                                     |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `carts.storefront_id`            | FK komposit ke `storefronts`                                                                                                                               |
+| `carts.token_hash`               | SHA-256 dari token acak 32 byte; unik global. Token mentah hanya di cookie `httpOnly` milik `apps/storefront`                                              |
+| `carts.customer_account_id` NULL | diisi S2b saat login (penggabungan)                                                                                                                        |
+| `carts.status`                   | `ACTIVE`, `CONVERTED`                                                                                                                                      |
+| `carts.expires_at`               | `updated_at + 30 hari` (3.1.3.5); cart kedaluwarsa diperlakukan tidak ada; dihapus job worker harian (cart `ACTIVE` kedaluwarsa dan `CONVERTED` > 30 hari) |
+| `cart_lines.sku_id`, `qty`       | qty bilangan bulat 1–999 dalam UOM dasar; unik `(cart_id, sku_id)`; maks. 50 baris per cart                                                                |
+
+Cart tidak menyimpan harga: harga selalu dihitung ulang saat dibaca dan saat checkout.
+
+### 2.3 `shipping_methods`
+
+| Kolom                                                            | Aturan                                                   |
+| ---------------------------------------------------------------- | -------------------------------------------------------- |
+| `storefront_id`                                                  | FK komposit                                              |
+| `code`, `name`                                                   | `code` `^[A-Z0-9][A-Z0-9_-]{0,31}$`, unik per storefront |
+| `method_type`                                                    | `PICKUP`, `FLAT_RATE` (3.1.10.4)                         |
+| `flat_fee`                                                       | `FLAT_RATE`: ≥ 0, wajib; `PICKUP`: NULL                  |
+| `pickup_note` NULL                                               | alamat/instruksi ambil sendiri (wajib untuk `PICKUP`)    |
+| `status`, `sort_order`, `created_by`, `created_at`, `updated_at` | `ACTIVE`/`INACTIVE`                                      |
+
+### 2.4 `orders`
+
+| Kolom                                                                                                                                                  | Aturan                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `storefront_id`, `channel_id`                                                                                                                          | dari storefront (ADR-012)                                                                                                                                                                                                                                                                                                                                                                                    |
+| `order_number`                                                                                                                                         | `SO-{YYYY}-{000001}` dari `document_sequences` (`doc_type = 'SO'`, `period_key = YYYY`, ADR-035; sama dengan dokumen inventory); `YYYY` = tahun `placed_at` di `Asia/Jakarta`; tidak wajib tanpa celah (3.1.8.5); unik `(tenant_id, company_id, order_number)`                                                                                                                                               |
+| `customer_account_id`                                                                                                                                  | FK komposit                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `status`                                                                                                                                               | `DRAFT`, `PLACED`, `CONFIRMED`, `IN_FULFILLMENT`, `PARTIALLY_FULFILLED`, `FULFILLED`, `COMPLETED`, `EXPIRED`, `CANCELLED` (3.1.8.1); S4 hanya menulis `PLACED`                                                                                                                                                                                                                                               |
+| `placed_at`, `payment_deadline_at`                                                                                                                     | `payment_deadline_at = placed_at + checkout.guest.payment_deadline_hours` (default 6)                                                                                                                                                                                                                                                                                                                        |
+| `currency`                                                                                                                                             | `IDR`                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `subtotal_amount`, `discount_amount` (0), `tax_amount`, `prices_include_tax`, `shipping_amount`, `unique_code_amount` (0 untuk `NONE`), `total_amount` | `subtotal` = Σ `line_gross_amount` (harga × qty sesuai harga tampil). `total = subtotal − discount + shipping`, ditambah `tax_amount` **hanya** bila `prices_include_tax = false`. Pajak dihitung dari baris barang saja; ongkir di luar dasar pajak (3.1.7.3, ADR-018). `tax_amount` order = estimasi; pajak final ditetapkan di tax point (3.1.7.5, ADR-016). Kode unik **bukan** bagian tagihan (ADR-024) |
+| `checkout_email_hash`, `checkout_device_hash`, `checkout_ip_hash`                                                                                      | HMAC §2.0 untuk batas guest; IP mentah tidak disimpan                                                                                                                                                                                                                                                                                                                                                        |
+| `access_token_hash`                                                                                                                                    | SHA-256 dari token order §2.0; unik; NULL setelah dicabut (§3.3)                                                                                                                                                                                                                                                                                                                                             |
+| `snapshot` jsonb                                                                                                                                       | 3.1.8.4: identitas customer, alamat, metode kirim + tarif, metode bayar, mode kode unik, batas waktu, versi kebijakan pricing/pajak/posting, channel/storefront; data atribusi menyusul S11                                                                                                                                                                                                                  |
+| `created_at`, `updated_at`                                                                                                                             | `created_actor_type` (`CUSTOMER`, `STAFF`); CHECK `created_by` NULL ⇔ `CUSTOMER`                                                                                                                                                                                                                                                                                                                             |
+
+Index parsial untuk batas: `(tenant_id, company_id, storefront_id, checkout_email_hash)`, `… checkout_device_hash`, `… checkout_ip_hash` `WHERE status = 'PLACED'`.
+
+### 2.5 `order_lines`
+
+`id` (dibuat domain sebelum insert, dipakai sebagai `sourceId` reservasi), `line_no`, `sku_id`, `product_id`, `sku_code`, `product_name`, `sku_name` (snapshot), `track_inventory` (snapshot), `qty`, `unit_price`, `price_source` (`CHANNEL`, `DEFAULT`, `SKU_BASE` — enum `PriceSource` pricing, kontrak `02`) + `price_list_id` NULL + `price_list_item_id` NULL (kontrak `02` §snapshot), `line_gross_amount`, `discount_amount` (0), `tax_amount`, `line_net_amount`, `estimated_unit_cost` NULL (3.1.5.5), `warehouse_id` (NULL untuk `track_inventory = false`). Immutable setelah insert (trigger), kecuali kolom pembatalan S5.
+
+### 2.6 `order_status_history`
+
+Append-only (trigger menolak UPDATE/DELETE): `order_id`, `from_status` NULL, `to_status`, `reason` NULL, `actor_type` (`CUSTOMER`, `STAFF`, `SYSTEM`), `actor_id` NULL, `occurred_at`. Checkout menulis `NULL → PLACED`.
+
+### 2.7 `payments`
+
+| Kolom                             | Aturan                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `order_id`                        | unik (satu payment per order di R1a)                                                                                      |
+| `method`                          | `MANUAL_TRANSFER`                                                                                                         |
+| `status`                          | `PENDING`, `UNDER_REVIEW`, `PAID`, `EXPIRED`, `CANCELLED`, `PARTIALLY_REFUNDED`, `REFUNDED` (3.1.9.4); S4 hanya `PENDING` |
+| `partially_received`              | boolean, default `false` (3.1.9.3); diisi S5                                                                              |
+| `amount_due`                      | = `orders.total_amount`                                                                                                   |
+| `unique_code_mode`, `unique_code` | snapshot `payments.manual_transfer.unique_code_mode`; S4 hanya `NONE` → `unique_code` NULL (`ADD_1_999` di S5)            |
+| `deadline_at`                     | = `orders.payment_deadline_at`                                                                                            |
+
+### 2.8 `cash_bank_accounts` (kolom baru, milik akuntansi)
+
+`show_for_transfer boolean NOT NULL DEFAULT false`, `account_holder text NULL`; CHECK `show_for_transfer` hanya untuk `kind = 'BANK'`, `status = 'ACTIVE'`, dengan `bank_name`, `account_number`, `account_holder` terisi (3.1.9.1). `accounting.cashBank.update` yang menonaktifkan rekening sekaligus mengosongkan `show_for_transfer` dalam update yang sama, jadi CHECK tidak memblokir penonaktifan. Perubahan `show_for_transfer`, `bank_name`, `account_number`, atau `account_holder` dicatat di audit log (rekomendasi: rekening tujuan uang customer; tidak ada di daftar 3.1.2.4).
+
+### 2.9 Katalog event
+
+`order.placed` (architecture 7.7.3) ditambahkan ke `EVENT_CATALOG`: `{ orderId, orderNumber, storefrontId, totalAmount, paymentDeadlineAt }`.
+
+## 3. Procedure tRPC
+
+### 3.1 Storefront (`storefrontProcedure`, konteks dari Host)
+
+| Procedure          | Input                                              | Output                                                                          |
+| ------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `cart.get`         | `{ cartToken? }`                                   | `Cart` (baris dengan harga terkini, ketersediaan, `sellable`), atau cart kosong |
+| `cart.setLine`     | `{ cartToken?, skuId, qty }` (`qty = 0` menghapus) | `{ cartToken, cart }`; token baru bila belum ada/kedaluwarsa                    |
+| `checkout.options` | `{ cartToken }`                                    | metode kirim `ACTIVE` storefront, mode captcha efektif                          |
+| `order.checkout`   | §4                                                 | `{ orderId, orderNumber, orderToken, totals, paymentDeadlineAt, instructions }` |
+| `order.view`       | `{ orderToken }`                                   | §3.3                                                                            |
+
+- `cartToken`/`orderToken` dikirim `apps/storefront` dari cookie `httpOnly` (server ke server); browser tidak memegang token di JavaScript.
+- Batas laju (ADR-0046): `cart.setLine` per alamat klien dan per cart token; `order.checkout` per alamat klien. Melewati batas → `RATE_LIMITED` (kontrak R0 `03`).
+- `cart.setLine` menolak SKU yang tidak dapat dijual di storefront (`VALIDATION_FAILED`), qty di luar 1–999, dan lebih dari 50 baris. `checkout.guest.max_qty_per_sku` ditegakkan di checkout, bukan di cart (cart tetap dapat diedit).
+
+### 3.2 Admin (`companyProcedure`)
+
+| Procedure                            | Permission          | Catatan                                                                                                                                                 |
+| ------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `order.list`                         | `order.read`        | filter status, storefront, tanggal, nomor; paginasi kursor                                                                                              |
+| `order.get`                          | `order.read`        | line, snapshot, riwayat status; payment hanya dengan `payment.read`; email/telepon/alamat customer hanya dengan `customer.read` (selain itu disamarkan) |
+| `shipping.method.list`               | `storefront.read`   |                                                                                                                                                         |
+| `shipping.method.create` / `.update` | `storefront.manage` | idempotency; perubahan tarif tidak mengubah order lama                                                                                                  |
+| `accounting.cashBank.update`         | (S6a, sudah ada)    | ditambah `showForTransfer`, `accountHolder`                                                                                                             |
+
+Scope `order.read` mengikuti matriks R0 `05`: `T`/`C` melihat semua order company; **`W`** (Warehouse Operator) hanya order yang punya minimal satu line dengan `warehouse_id` di gudang yang ditugaskan kepadanya, dan line gudang lain tidak ditampilkan. Filter diterapkan di query domain, bukan di UI.
+
+### 3.3 Token order guest
+
+- Berlaku sampai order mencapai status akhir (`COMPLETED`, `EXPIRED`, `CANCELLED`) + 30 hari; setelah itu `order.view` → `NOT_FOUND`.
+- Dicabut dengan mengosongkan `access_token_hash` (tindakan admin di S5, atau saat klaim akun S2b). Token tidak dapat dipakai ulang karena hash dicari dengan kecocokan persis.
+- S4b menyimpan token di cookie `httpOnly`. S5 (tautan email, unggah bukti dari perangkat lain) memakai token yang sama di URL `/order/{token}` lewat `apps/storefront`; tidak ada token kedua.
+- `order.view` mengembalikan: nomor order, status order dan payment, tanggal, line (nama, qty, harga), subtotal/ongkir/pajak/total, metode kirim, instruksi bayar (§4.3), batas waktu. Email dan telepon disamarkan (`ra***@gmail.com`, `+62***1234`); alamat hanya kota/provinsi. Tidak ada `companyId`, estimasi cost, atau hash identitas.
+
+## 4. `order.checkout`
+
+### 4.1 Input
+
+`{ cartToken, idempotencyKey (UUID, per sesi checkout, api.md 10.4), customer: { email, fullName, phone }, shippingMethodId, address? (wajib untuk FLAT_RATE: recipientName, phone, line1, line2?, district, city, province, postalCode, note?), expected: { lines: [{ skuId, unitPrice }], shippingAmount, total }, deviceId (UUID dari cookie perangkat), captchaToken? }`. Uang dikirim sebagai string desimal skala IDR 0 (`"125000"`).
+
+Alamat klien diambil server dari request, bukan dari input, dengan aturan ADR-0045 yang diperluas ADR-0046: `apps/storefront` masuk `TRUSTED_PROXY_CIDRS` dan **menambahkan** alamat socket yang ia lihat ke `X-Forwarded-For` (tidak meneruskan header klien apa adanya). Server mengambil entri paling kanan yang bukan proxy tepercaya. Rantai production: klien → Caddy (menambahkan alamat klien) → storefront (menambahkan alamat Caddy) → server; hasilnya alamat klien.
+
+### 4.2 Urutan
+
+Captcha (butir 6) diverifikasi lebih dulu, di luar transaksi. Butir lain berjalan dalam satu transaksi.
+
+1. Idempotency lewat `claimIdempotencyKey` R0 (`idempotency_records`, operasi `order.checkout`, `companyId` dari storefront; hash payload mencakup `storefrontId` dan seluruh input kecuali `captchaToken`). Key + payload sama setelah sukses → hasil asal (token order diturunkan ulang, §2.0); payload berbeda → `IDEMPOTENCY_CONFLICT`; permintaan paralel dengan key sama menunggu kunci baris klaim, lalu mendapat hasil asal. Klaim berada di transaksi checkout, jadi kegagalan bisnis (`PRICE_CHANGED`, batas, stok) me-rollback klaim juga, jadi klien boleh mengulang dengan key yang sama dan `expected` baru. Tidak ada kolom idempotency di `orders`.
+2. `checkout.guest.enabled` (default `true`); tidak aktif → `FORBIDDEN`.
+3. Gerbang kebijakan posting (3.1.15.11, DEC-R1A-07): `assertPolicyApproved` berlaku di **semua** lingkungan. Pengesahan `INTERNAL` selalu diterima; `PRE_SIGNOFF_TEST` hanya di staging/development/test dengan `ACCOUNTING_ALLOW_PRE_SIGNOFF_TEST=true`. Tanpa pengesahan yang diterima → `POLICY_APPROVAL_REQUIRED`. Ke caller publik, `details` hanya `{ reason: 'STORE_NOT_READY' }`; `policyVersionId`/`policyVersionNo` dibuang (dicatat di log server).
+4. Cart `ACTIVE`, milik storefront, tidak kosong, belum kedaluwarsa; selain itu `VALIDATION_FAILED`.
+5. Qty per SKU ≤ `checkout.guest.max_qty_per_sku` (default 10; 0 = tanpa batas) → `QTY_LIMIT_EXCEEDED` dengan SKU dan batasnya.
+6. Captcha (§6; diverifikasi sebelum transaksi).
+7. `pg_advisory_xact_lock(hashtextextended('{storefront_id}:{dimensi}:{hash}', 0))` (bigint) per identitas dengan urutan tetap email → perangkat → IP, lalu hitung `orders` `PLACED` milik storefront dengan hash yang sama. Invarian: order `PLACED` ⇒ payment belum `PAID` (S5 memindahkan order ke `CONFIRMED` dalam transaksi yang sama dengan `PAID`), jadi modul order tidak membaca `payments` (ADR-001). Batas: email dan perangkat masing-masing ≥ `checkout.guest.max_unpaid_orders` (default 2), IP ≥ `checkout.guest.max_unpaid_orders_per_ip` (default 5; 0 = tanpa batas) → `UNPAID_ORDER_LIMIT_REACHED`. Ke caller publik `details` tidak menyebut dimensi (supaya keberadaan order untuk sebuah email tidak terungkap); dimensi dicatat di log server.
+8. Repricing (3.1.3.5): `resolvePricesInTx` channel storefront pada waktu checkout; SKU tidak dapat dijual → `VALIDATION_FAILED` (baris disebut); metode kirim `ACTIVE` milik storefront; ongkir; pajak lewat kalkulator inti untuk baris barang saja, `taxPointDate` = tanggal checkout `Asia/Jakarta` (estimasi; nol tanpa modul aktif). `TaxCalculationError` → `INTERNAL_ERROR`. Harga satuan line mana pun, ongkir, atau total berbeda dari `expected` → `PRICE_CHANGED` dengan rincian baru, tanpa perubahan apa pun.
+9. Rekening transfer: tidak ada rekening `show_for_transfer` → `INTEGRATION_NOT_CONFIGURED` (§4.3).
+10. `customer_accounts`: ambil record email; buat `GUEST` bila belum ada (tidak memperbarui, §2.1).
+11. Alokasi gudang: gudang default sellable (DEF-R1A-51); tidak ada gudang sellable → `INTEGRATION_NOT_CONFIGURED` (toko belum siap). `reserve()` hanya line `track_inventory = true`, `sourceType = 'ORDER_LINE'`, `sourceId` = `order_lines.id` yang dibuat lebih dulu, `expiresAt = payment_deadline_at` → stok kurang = `INSUFFICIENT_STOCK` dengan SKU. Line `track_inventory = false` tidak direservasi dan `warehouse_id` NULL.
+12. Estimasi cost per line ber-gudang: average cost pool `(warehouse, sku)` (NULL bila belum ada cost atau tanpa gudang).
+13. Nomor order; insert `orders` (+ snapshot), `order_lines`, `order_status_history`, `payments` (`PENDING`); cart → `CONVERTED`.
+14. Event `order.placed` di outbox (transaksi yang sama); `recordIdempotentResult` dengan body tanpa token.
+
+Tidak ada panggilan provider di dalam transaksi (AGENTS §4). Email instruksi bayar menyusul S5/S2b lewat event.
+
+### 4.3 Instruksi bayar
+
+Jumlah = `total_amount` (mode `NONE`), batas waktu, nomor order sebagai berita transfer, dan rekening `show_for_transfer` company (bank, nomor, atas nama). Tanpa rekening transfer → checkout ditolak `INTEGRATION_NOT_CONFIGURED` di butir 9 (toko belum siap menerima transfer). Kode ini dipakai ulang dari katalog R0 (konfigurasi wajib belum ada).
+
+### 4.4 Parameter
+
+Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFRONT`; definisi sudah ada di `registry/parameters.ts`) dengan fallback ke default [parameters.md](../../requirements/parameters.md). S4a menambah fungsi baca di modul registry; API ubah parameter tetap di luar S4 (DEF-R1A-48). Nilai efektif `payment_deadline_hours` = min(nilai storefront, `payments.manual_transfer.deadline_hours`) sesuai batas di parameters.md (3.1.3.4).
+
+## 5. Admin S4a (apps/web)
+
+- **Order**: daftar (nomor, tanggal, customer, total, status order/payment, batas waktu) dan detail (line dengan harga, sumber harga, estimasi cost hanya untuk `inventory.cost.read`, snapshot alamat dan metode kirim, riwayat status).
+- **Metode kirim** per storefront: daftar, tambah, ubah tarif/status.
+- **Kas/bank**: tanda "tampil di instruksi transfer" + nama pemilik rekening.
+
+## 6. Captcha (DEC-R1A-21)
+
+- Port `CaptchaVerifier { verify(token, remoteIp): Promise<boolean> }` (penyedia seperti Turnstile/hCaptcha butuh IP mentah; IP tidak disimpan); implementasi penyedia belum ada (DEF-R1A-57).
+- Captcha wajib tetapi `captchaToken` kosong atau ditolak penyedia → `VALIDATION_FAILED` dengan field `captchaToken`. Penyedia tidak dapat dihubungi → `PROVIDER_UNAVAILABLE`; panggilan dilakukan **sebelum** transaksi dibuka (AGENTS §4), jadi butir 6 dijalankan di luar transaksi.
+- Mode efektif = `checkout.guest.captcha` bila penyedia terpasang; tanpa penyedia mode efektif `OFF` (dilaporkan di `checkout.options`), dan batas §4.2 butir 5 dan 7 tetap berlaku.
+- `ADAPTIVE` (setelah penyedia ada): wajib bila salah satu dimensi tinggal satu order dari batas, atau alamat klien sudah memakai ≥ 50% bucket checkout ADR-0046 di jendela berjalan.
+
+## 7. Acceptance test
+
+| ID            | Uji                                                                                                                                                                                                                                                                                                                                                                                                        | Slice |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| AT-CHK-01 [K] | Checkout lewat host company A tidak dapat memakai cart, SKU, metode kirim, atau rekening company B; `order.view` dengan token order company lain → NOT_FOUND                                                                                                                                                                                                                                               | S4a   |
+| AT-CHK-02 [K] | Checkout atomik: order + line + riwayat + payment + reservasi + outbox dalam satu transaksi; stok kurang → tidak ada apa pun yang tersimpan, reservasi lain tidak berubah                                                                                                                                                                                                                                  | S4a   |
+| AT-CHK-03 [K] | Idempotency: key sama → order sama dan token sama tanpa reservasi ganda; payload berbeda → `IDEMPOTENCY_CONFLICT`; `PRICE_CHANGED` lalu ulang dengan key sama dan `expected` baru → berhasil                                                                                                                                                                                                               | S4a   |
+| AT-CHK-04     | Repricing: harga berubah setelah item masuk cart → `PRICE_CHANGED`, tidak ada order; dua line berubah saling menutup (total sama) → tetap `PRICE_CHANGED`; sama → berhasil; snapshot line menyimpan `price_source`, `price_list_item_id`, estimasi cost; `prices_include_tax` tidak menghitung pajak dua kali                                                                                              | S4a   |
+| AT-CHK-05 [K] | Batas guest: email/perangkat/IP melewati batas → `UNPAID_ORDER_LIMIT_REACHED` tanpa menyebut dimensi; dua checkout paralel untuk identitas yang sama tidak sama-sama lolos (advisory lock); qty per SKU → `QTY_LIMIT_EXCEEDED`; dua alamat klien berbeda lewat storefront (`X-Forwarded-For` ditambahkan storefront) dihitung terpisah; header `X-Forwarded-For` palsu dari klien tidak memindahkan bucket | S4a   |
+| AT-CHK-06     | Metode kirim: `FLAT_RATE` menambah ongkir dan mewajibkan alamat; `PICKUP` tanpa ongkir; metode `INACTIVE`/storefront lain ditolak; ubah tarif tidak mengubah order lama                                                                                                                                                                                                                                    | S4a   |
+| AT-CHK-07 [K] | Order tanpa payment gateway: payment `PENDING`, `amount_due = total`, batas waktu = `placed_at + 6 jam`, reservasi `expires_at` = batas waktu; instruksi hanya rekening `show_for_transfer`; tanpa rekening → `INTEGRATION_NOT_CONFIGURED`                                                                                                                                                                 | S4a   |
+| AT-CHK-08 [K] | Gerbang kebijakan: company tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` di semua lingkungan; staging dengan `PRE_SIGNOFF_TEST` + flag → lolos; tanpa flag → ditolak; `details` publik tanpa ID versi                                                                                                                                                                                                      | S4a   |
+| AT-CHK-09     | Riwayat status append-only; line order immutable; nomor order unik per company                                                                                                                                                                                                                                                                                                                             | S4a   |
+| AT-CHK-10     | Admin: `order.list/get` hanya dengan `order.read`; scope `W` hanya melihat order/line gudangnya; payment tersembunyi tanpa `payment.read`; PII customer disamarkan tanpa `customer.read`; estimasi cost tersembunyi tanpa `inventory.cost.read`; metode kirim hanya dengan `storefront.manage`                                                                                                             | S4a   |
+| AT-CHK-12     | Customer guest: checkout dengan email yang sudah ada tidak mengubah `full_name`/`phone` record; snapshot order memuat identitas yang diisi                                                                                                                                                                                                                                                                 | S4a   |
+| AT-CHK-13     | SKU `track_inventory = false` dapat di-checkout tanpa reservasi (`warehouse_id` NULL); tanpa gudang sellable → `INTEGRATION_NOT_CONFIGURED`                                                                                                                                                                                                                                                                | S4a   |
+| AT-CHK-14     | Batas laju: `cart.setLine` dan `order.checkout` melewati bucket ADR-0046 → `RATE_LIMITED`; job pembersihan menghapus cart kedaluwarsa                                                                                                                                                                                                                                                                      | S4a   |
+| AT-CHK-15     | `order.view`: field tersamar sesuai §3.3; token order setelah status akhir + 30 hari atau dicabut → `NOT_FOUND`                                                                                                                                                                                                                                                                                            | S4a   |
+| AT-CHK-11     | Storefront: keranjang, checkout, halaman order (instruksi bayar), cookie `httpOnly`, `PRICE_CHANGED` ditampilkan sebelum order ditempatkan                                                                                                                                                                                                                                                                 | S4b   |
+
+## 8. Keputusan kontrak
+
+| ID     | Keputusan                                                                                                 | Rujukan                        |
+| ------ | --------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| K-S4-1 | Batas guest dihitung dari order `PLACED` ber-index, bukan tabel `checkout_identity_counters`              | DEF-R1A-58                     |
+| K-S4-2 | Identitas batas disimpan sebagai HMAC dengan kunci rahasia server; IP mentah tidak disimpan               | NFR privasi                    |
+| K-S4-3 | Reservasi `expires_at` = batas waktu bayar; expiry dijalankan S5                                          | 3.1.8.1                        |
+| K-S4-4 | Cart tanpa harga tersimpan; `PRICE_CHANGED` membandingkan harga per line, ongkir, dan total dari klien    | 3.1.3.5                        |
+| K-S4-5 | Gudang alokasi = gudang default sellable sampai prioritas gudang punya penyimpanan                        | DEF-R1A-51                     |
+| K-S4-6 | Parameter checkout dibaca dari `config_parameters` dengan fallback default; API ubah parameter di luar S4 | §4.4, DEF-R1A-48               |
+| K-S4-7 | Idempotency checkout memakai `idempotency_records` R0; token order diturunkan dengan HMAC, tidak disimpan | api.md 10.4                    |
+| K-S4-8 | Nomor order memakai `document_sequences` (`SO`)                                                           | ADR-035                        |
+| K-S4-9 | Alamat klien lewat storefront dan batas laju cart/checkout mengikuti ADR-0046                             | ADR-0045, ADR-0046, DEF-R1A-54 |

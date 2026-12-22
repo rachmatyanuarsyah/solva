@@ -195,3 +195,17 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | DEC-R1A-17 (diputuskan pemilik produk): fungsi SECURITY DEFINER baru `outbox_pending_tenants` (hanya ID tenant) untuk relay outbox lintas tenant; worker tetap `app_rw` per tenant | `08` §2.4, §5.1 |
 | DEC-R1A-18 (diputuskan pemilik produk): fungsi SECURITY DEFINER baru `resolve_storefront_by_host_v2` mengembalikan status tenant; tenant `SUSPENDED`/`OFFBOARDING` → 503 (DEF-R1A-50) | `08` §2.4, §3.1 |
 | Status S6b: selesai (#127–#131) | `00` |
+
+### A.21 Ruang lingkup S4 dan kontrak checkout (2026-12-22)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-19 (diputuskan pemilik produk): metode kirim `PICKUP` dan `FLAT_RATE` per storefront dibangun di S4; shipment dan titipan ongkir tetap S7 | `00`, `09` §2.3 |
+| DEC-R1A-20 (diputuskan pemilik produk): checkout membuat payment `PENDING` + batas waktu + instruksi transfer (mode kode unik `NONE`); bukti, review, expiry, `ADD_1_999` di S5 | `09` §2.7, §4.3 |
+| DEC-R1A-21 (diputuskan pemilik produk): captcha sebagai port; penyedia diputuskan kemudian (DEF-R1A-57), mode efektif `OFF` sampai itu | `09` §6 |
+| DEC-R1A-22 (diputuskan pemilik produk): S4 dipecah S4a (migration, domain, API, admin) dan S4b (UI storefront) | `00` |
+| Kontrak S4: migration 0016 (customer guest, cart, metode kirim, order, line, riwayat status, payment, kolom rekening transfer), `cart.*`, `order.checkout`, `order.view`, admin order/metode kirim, AT-CHK-01–11; FR-063 dipindah ke S5 (DEF-R1A-60) | `09`, `00` |
+| Status S2a: selesai (#132–#137) | `00` |
+| Review independen PR #138: idempotency lewat `idempotency_records`, nomor order lewat `document_sequences`, hash identitas HMAC berkunci rahasia, token order diturunkan HMAC, rumus total tanpa pajak ganda, customer guest tidak ditimpa, scope `W` untuk `order.read`, AT [K] tambahan (03, 07, 08), AT-CHK-12–15 | `09` |
+| DEC-R1A-23 (diputuskan pemilik produk): ADR-0046 diterima: storefront sebagai proxy tepercaya kedua dan batas laju cart/checkout; menyelesaikan DEF-R1A-54 | ADR-0046, `09` §3.1, §4.1 |
+| DEF-R1A-59 dikoreksi (berat SKU sudah ada); DEF-R1A-61 (alert rasio expired → S5), DEF-R1A-62 (api.md 10.5) | `03` |

@@ -18,6 +18,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 6 | [`06-erd-akuntansi.md`](06-erd-akuntansi.md) | ERD fisik slice 6 (S6a/S6b): COA, kas/bank, mapping berversi, periode, kebijakan posting, jurnal, mesin jurnal `SYSTEM` | DRAFT |
 | 7 | [`07-kontrak-trpc-akuntansi.md`](07-kontrak-trpc-akuntansi.md) | Procedure, port domain, error, layar SCR-026, keputusan terbuka slice 6 | DRAFT |
 | 8 | [`08-erd-storefront.md`](08-erd-storefront.md) | Kontrak S2a: storefront publik SSR, resolver, pencarian FTS, redirect, SEO teknis, cache HTML, acceptance AT-SF | DRAFT |
+| 9 | [`09-kontrak-checkout.md`](09-kontrak-checkout.md) | Kontrak S4: cart, checkout guest, order `PLACED`, payment `PENDING`, metode kirim, acceptance AT-CHK | DRAFT |
 
 ## Yang dikunci slice 1
 
