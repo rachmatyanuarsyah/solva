@@ -49,3 +49,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-043 | [Agen AI boleh merge area kritis dengan CI hijau dan review agen independen](0043-agen-boleh-merge-area-kritis-dengan-review-independen.md) | Diterima (2026-12-17) |
 | ADR-044 | [Resolver auth `SECURITY DEFINER` dan penyimpanan secret TOTP](0044-resolver-auth-security-definer-dan-penyimpanan-secret-totp.md) | Diterima (2026-12-18) — wajib approval pemilik di PR (ADR-0043) |
 | ADR-045 | [Throttle login per IP dan password ulang untuk enrolment MFA pertama](0045-throttle-login-per-ip-dan-reauth-enrolment-mfa-pertama.md) | Diterima (2026-12-18) |
+| ADR-046 | [Alamat klien lewat storefront dan batas laju cart/checkout](0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md) | Diusulkan (2026-12-22) |

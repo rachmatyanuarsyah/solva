@@ -206,3 +206,6 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | DEC-R1A-22 (diputuskan pemilik produk): S4 dipecah S4a (migration, domain, API, admin) dan S4b (UI storefront) | `00` |
 | Kontrak S4: migration 0016 (customer guest, cart, metode kirim, order, line, riwayat status, payment, kolom rekening transfer), `cart.*`, `order.checkout`, `order.view`, admin order/metode kirim, AT-CHK-01–11; FR-063 dipindah ke S5 (DEF-R1A-60) | `09`, `00` |
 | Status S2a: selesai (#132–#137) | `00` |
+| Review independen PR #138: idempotency lewat `idempotency_records`, nomor order lewat `document_sequences`, hash identitas HMAC berkunci rahasia, token order diturunkan HMAC, rumus total tanpa pajak ganda, customer guest tidak ditimpa, scope `W` untuk `order.read`, AT [K] tambahan (03, 07, 08), AT-CHK-12–15 | `09` |
+| ADR-0046 (diusulkan, menunggu keputusan pemilik produk): storefront sebagai proxy tepercaya kedua dan batas laju cart/checkout; menyelesaikan DEF-R1A-54 | ADR-0046, `09` §3.1, §4.1 |
+| DEF-R1A-59 dikoreksi (berat SKU sudah ada); DEF-R1A-61 (alert rasio expired → S5), DEF-R1A-62 (api.md 10.5) | `03` |
