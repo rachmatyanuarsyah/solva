@@ -182,3 +182,12 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | AT-ACC-11–13 dirinci, AT-ACC-15 baru | `06` §9 |
 | Status S3b: selesai | `00` |
 
+### A.20 Pembagian S2 dan kontrak S2a (2026-12-22)
+
+| Keputusan | Bagian |
+|---|---|
+| DEC-R1A-15: S2 dipecah menjadi S2a (storefront publik SSR + pencarian + SEO teknis di subdomain platform), S2b (akun customer + email), S2c (custom domain DNS/TLS), S2d (CMS halaman/blog + gambar) | kontrak R1a `00` |
+| DEC-R1A-16: urutan kerja S2a → S4; S2b, S2c, S2d menyusul sebelum go-live R1a | `00` |
+| Kontrak S2a: migration 0015 (`unaccent`, `pg_trgm`, `products.search_document`, `redirects` dengan redirect otomatis oleh trigger dan rantai diratakan), procedure `storefront.*`, cache HTML Redis + invalidasi event, `apps/worker` minimal, AT-SF-01–09 | `08` |
+| Resolver 0001 dipakai apa adanya; tenant ditangguhkan → 404 sementara (DEF-R1A-50). Ketersediaan dari gudang default (DEF-R1A-51). Gambar tanpa rendition sampai S2d (DEF-R1A-52) | `08` §1.4, §2, §3 |
+| Status S6b: selesai (#127–#131) | `00` |
