@@ -4,7 +4,7 @@
 
 ## Status
 
-**Diusulkan (2026-12-22).** Menunggu keputusan pemilik produk di PR #138 (kontrak S4). Melengkapi ADR-0045; ADR-0045 tidak diubah.
+**Diterima (2026-12-22).** Ditetapkan pemilik produk (rachmatyanuarsyah) di percakapan kerja pada 2026-12-22, menjawab blocker review independen PR #138 (kontrak S4). Melengkapi ADR-0045; ADR-0045 tidak diubah.
 
 ## Konteks
 
