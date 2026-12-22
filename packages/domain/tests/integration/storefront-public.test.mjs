@@ -14,6 +14,8 @@
  *                siklus; slug dipakai ulang produk lain menang setelah aktif; DRAFT tanpa
  *                redirect; event product.slug_changed.
  *   AT-SF-05     Pencarian: aksen/huruf besar, prefiks, salah ketik, hanya dapat dijual,
+ *                input yang di-unaccent menjadi sintaks tsquery tidak merusak kueri;
+ *                05b peringkat nama > kategori > deskripsi, total benar di luar halaman akhir,
  *                filter kategori.
  *   AT-SF-06     Sitemap: beranda + kategori ACTIVE + produk dapat dijual saja.
  *   AT-SF-09     liveOffer: harga + status per SKU; input tidak sah → BAD_REQUEST.
@@ -37,10 +39,14 @@ import {
   getProductPage,
   getSitemap,
   getStorefrontContext,
+  isValidEan13,
   normalizeHost,
+  recordGoneRedirect,
+  recordSlugRedirect,
   resolvePricesInTx,
   resolveStorefrontHost,
   searchStorefront,
+  sitemapWindow,
   updateProduct,
   withStorefrontContext,
 } from '../../dist/index.js';
@@ -213,6 +219,24 @@ async function rename(fx, productId, slug) {
   });
 }
 
+/** Transaksi tulis sebagai app_rw dengan konteks company (port CMS & SEO). */
+async function appTx(fx, fn) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SELECT set_config('app.tenant_id', $1, true)`, [fx.tenantId]);
+    await c.query(`SELECT set_config('app.company_id', $1, true)`, [fx.co]);
+    const r = await fn(c);
+    await c.query('COMMIT');
+    return r;
+  } catch (e) {
+    await c.query('ROLLBACK');
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
 async function rejectsCode(promise, code) {
   await assert.rejects(promise, (err) => {
     assert.equal(err.code, code, err.message);
@@ -241,7 +265,7 @@ before(async () => {
   A.gayoSku = await sku(A, A.gayo, { price: '50000', stock: 5 });
   await q(
     `INSERT INTO sku_barcodes (id, tenant_id, company_id, sku_id, barcode, created_by)
-     VALUES ($1, $2, $3, $4, '8991234567890', $5)`,
+     VALUES ($1, $2, $3, $4, '8991234567891', $5)`,
     [randomUUID(), A.tenantId, A.co, A.gayoSku, ACTOR],
   );
   await q(
@@ -309,10 +333,14 @@ describe('storefront publik S2a', () => {
     // liveOffer dari host A untuk SKU company B → diabaikan.
     assert.deepEqual(await getLiveOffers(sfCall(sa), { skuIds: [B.gayoSku] }), []);
 
-    // Redirect company B tidak terlihat dari A.
-    await rename(B, B.gayo, 'kopi-gayo-baru');
-    assert.equal((await getProductPage(sfCall(sb), { slug: 'kopi-gayo' })).kind, 'REDIRECT');
-    assert.equal((await getProductPage(sfCall(sa), { slug: 'kopi-gayo-baru' })).kind, 'NOT_FOUND');
+    // Redirect company B tidak terlihat dari A: path yang hanya punya redirect di B.
+    const bOnly = await product(B, { slug: `b-only-${RUN}`, name: 'Hanya B' });
+    await sku(B, bOnly, { price: '1000', track: false });
+    await rename(B, bOnly, `b-only-baru-${RUN}`);
+    assert.equal((await getProductPage(sfCall(sb), { slug: `b-only-${RUN}` })).kind, 'REDIRECT');
+    assert.deepEqual(await getProductPage(sfCall(sa), { slug: `b-only-${RUN}` }), {
+      kind: 'NOT_FOUND',
+    });
 
     const tV = await tenant();
     await company(tV, 'v', { domainStatus: 'VERIFIED' });
@@ -338,6 +366,9 @@ describe('storefront publik S2a', () => {
     const tS = await tenant('SUSPENDED');
     await company(tS, 's');
     assert.equal((await resolveStorefrontHost(pool, host('s'))).kind, 'SUSPENDED');
+    const tO = await tenant('OFFBOARDING');
+    await company(tO, 'o');
+    assert.equal((await resolveStorefrontHost(pool, host('o'))).kind, 'SUSPENDED');
     const tD = await tenant();
     await company(tD, 'd', { sfStatus: 'DISABLED' });
     assert.equal((await resolveStorefrontHost(pool, host('d'))).kind, 'NOT_FOUND');
@@ -350,7 +381,7 @@ describe('storefront publik S2a', () => {
     const p = page.product;
     assert.equal(p.price, '50000.0000');
     assert.equal(p.availability, 'IN_STOCK');
-    assert.equal(p.offers[0].gtin13, '8991234567890');
+    assert.equal(p.offers[0].gtin13, '8991234567891');
     assert.deepEqual(p.media, [
       { objectKey: 'media/gayo.webp', altText: 'Kopi Gayo', skuId: null },
     ]);
@@ -428,8 +459,38 @@ describe('storefront publik S2a', () => {
       idempotencyKey: randomUUID(),
     });
     await rename(A, draft.id, 'rd-draf-2');
-    const { rows: none } = await q(`SELECT 1 FROM redirects WHERE from_path = '/produk/rd-draf-1'`);
+    const { rows: none } = await q(
+      `SELECT 1 FROM redirects WHERE company_id = $1 AND from_path = '/produk/rd-draf-1'`,
+      [A.co],
+    );
     assert.equal(none.length, 0);
+
+    // Port langsung: kategori dan 410 (rantai ikut 410).
+    await appTx(A, (tx) =>
+      recordSlugRedirect(tx, {
+        oldPath: '/kategori/kopi-lawas',
+        newPath: '/kategori/kopi',
+        source: 'MANUAL',
+      }),
+    );
+    assert.deepEqual(await getCategoryPage(sfCall(sa), { slug: 'kopi-lawas' }), {
+      kind: 'REDIRECT',
+      to: '/kategori/kopi',
+    });
+    await appTx(A, async (tx) => {
+      await recordSlugRedirect(tx, {
+        oldPath: '/produk/rd-x',
+        newPath: '/produk/rd-hilang',
+        source: 'MANUAL',
+      });
+      await recordGoneRedirect(tx, {
+        path: '/produk/rd-hilang',
+        fallbackPath: null,
+        source: 'AUTO_DELETE',
+      });
+    });
+    assert.deepEqual(await page('rd-hilang'), { kind: 'GONE' });
+    assert.deepEqual(await page('rd-x'), { kind: 'GONE' });
 
     const { rows: ev } = await q(
       `SELECT payload->'payload' AS p FROM outbox_events
@@ -464,6 +525,43 @@ describe('storefront publik S2a', () => {
     await rejectsCode(searchStorefront(sfCall(sa), { q: '  ' }), 'BAD_REQUEST');
     await rejectsCode(searchStorefront(sfCall(sa), { q: 'x'.repeat(101) }), 'BAD_REQUEST');
     assert.deepEqual(await ids({ q: '%%%' }), [], 'tanpa token');
+    // Huruf yang di-unaccent menjadi sintaks tsquery tidak boleh merusak kueri.
+    for (const qq of ['ʼ', 'kopi ː', 'aːb', 'ŉ', "o'reilly", 'kopi & | ! ( )']) {
+      await searchStorefront(sfCall(sa), { q: qq });
+    }
+  });
+
+  it('AT-SF-05b: peringkat dan paginasi pencarian/kategori', async () => {
+    const t = await tenant();
+    const C = await company(t, 'rank');
+    const catRobusta = await category(C, 'robusta', 'Robusta');
+    const sc = await siteOf(host('rank'));
+    const byName = await product(C, { slug: 'robusta-lampung', name: 'Robusta Lampung' });
+    const byCat = await product(C, {
+      slug: 'biji-pilihan',
+      name: 'Biji Pilihan',
+      categoryId: catRobusta,
+    });
+    const byDesc = await product(C, {
+      slug: 'kopi-tubruk',
+      name: 'Kopi Tubruk',
+      description: 'campuran robusta',
+    });
+    for (const p of [byName, byCat, byDesc]) await sku(C, p, { price: '1000', track: false });
+    const r = await searchStorefront(sfCall(sc), { q: 'robusta' });
+    assert.deepEqual(
+      r.products.map((p) => p.id),
+      [byName, byCat, byDesc],
+      'nama > kategori > deskripsi',
+    );
+    // Halaman di luar akhir tetap melaporkan total sebenarnya dan tidak beralih ke trigram.
+    const p2 = await searchStorefront(sfCall(sc), { q: 'robusta', page: 2 });
+    assert.deepEqual(p2.products, []);
+    assert.equal(p2.total, 3);
+    const c5 = await getCategoryPage(sfCall(sc), { slug: 'robusta', page: 5 });
+    assert.equal(c5.kind, 'FOUND');
+    assert.deepEqual(c5.products, []);
+    assert.equal(c5.total, 1);
   });
 
   it('AT-SF-06: sitemap', async () => {
@@ -483,18 +581,43 @@ describe('storefront publik S2a', () => {
     for (const p of ['/kategori/lama', '/produk/arsip', '/produk/draf', '/produk/tanpa-harga']) {
       assert.ok(!paths.includes(p), p);
     }
+    assert.equal(sm.entries[0].updatedAt, null, 'beranda tanpa lastmod');
+
+    // Pemecahan: ukuran halaman kecil agar indeks terbentuk tanpa 10.000 baris.
+    assert.deepEqual(sitemapWindow(1, 10_000), { offset: 0, limit: 9_999 });
+    assert.deepEqual(sitemapWindow(2, 10_000), { offset: 9_999, limit: 10_000 });
+    const total = paths.length; // termasuk beranda
+    const size = 3;
+    const pages = Math.ceil(total / size);
+    assert.deepEqual(await getSitemap(sfCall(sa), {}, size), { kind: 'INDEX', pages });
+    const all = [];
+    for (let n = 1; n <= pages; n += 1) {
+      const part = await getSitemap(sfCall(sa), { page: n }, size);
+      assert.equal(part.kind, 'URLS');
+      assert.ok(part.entries.length <= size);
+      all.push(...part.entries.map((e) => e.path));
+    }
+    assert.deepEqual(all, paths, 'gabungan halaman = daftar penuh, tanpa duplikat/lompatan');
+    assert.deepEqual(await getSitemap(sfCall(sa), { page: pages + 1 }, size), {
+      kind: 'NOT_FOUND',
+    });
+    assert.equal(isValidEan13('8991234567891'), true);
+    assert.equal(isValidEan13('8991234567890'), false, 'digit periksa salah');
+    assert.equal(isValidEan13('899123456789'), false);
   });
 
   it('AT-SF-09: liveOffer', async () => {
     const sa = await siteOf(host('a'));
-    const offers = await getLiveOffers(sfCall(sa), { skuIds: [A.gayoSku, A.tehSku, A.gulaSku] });
+    const live = await product(A, { slug: `live-${RUN}`, name: 'Live' });
+    const liveSku = await sku(A, live, { price: '12000', stock: 0 });
+    const offers = await getLiveOffers(sfCall(sa), { skuIds: [A.gayoSku, liveSku, A.gulaSku] });
     const by = Object.fromEntries(offers.map((o) => [o.skuId, o]));
     assert.deepEqual(by[A.gayoSku], { skuId: A.gayoSku, price: '50000.0000', status: 'IN_STOCK' });
-    assert.equal(by[A.tehSku].status, 'OUT_OF_STOCK');
+    assert.equal(by[liveSku].status, 'OUT_OF_STOCK');
     assert.equal(by[A.gulaSku].status, 'IN_STOCK');
     // Stok berubah → nilai berikutnya ikut berubah (tanpa cache).
-    await q(`UPDATE inventory_balances SET quantity_on_hand = 3 WHERE sku_id = $1`, [A.tehSku]);
-    const again = await getLiveOffers(sfCall(sa), { skuIds: [A.tehSku] });
+    await q(`UPDATE inventory_balances SET quantity_on_hand = 3 WHERE sku_id = $1`, [liveSku]);
+    const again = await getLiveOffers(sfCall(sa), { skuIds: [liveSku] });
     assert.equal(again[0].status, 'IN_STOCK');
     for (const bad of [[], ['bukan-uuid'], [A.gayoSku, A.gayoSku], Array(51).fill(randomUUID())]) {
       await rejectsCode(getLiveOffers(sfCall(sa), { skuIds: bad }), 'BAD_REQUEST');
@@ -502,8 +625,8 @@ describe('storefront publik S2a', () => {
   });
 
   it('AT-SF-11: paritas pricing_sku_has_price dengan resolvePricesInTx', async () => {
-    const fx = B;
-    const site = await siteOf(host('b'));
+    const fx = await company(await tenant(), 'parity');
+    const site = await siteOf(host('parity'));
     const now = new Date();
     const past = new Date(now.getTime() - 86_400_000);
     const future = new Date(now.getTime() + 86_400_000);

@@ -31,13 +31,18 @@ export interface PublicMedia {
   readonly skuId: string | null;
 }
 
+export interface PublicSkuRef {
+  readonly id: string;
+  readonly trackInventory: boolean;
+}
+
 export interface PublicProductCard {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
   readonly image: PublicMedia | null;
   /** SKU dapat dijual (harga/stok dirakit storefront lewat pricing/inventory). */
-  readonly skuIds: readonly string[];
+  readonly skus: readonly PublicSkuRef[];
 }
 
 export interface PublicSku {
@@ -86,6 +91,14 @@ export interface PublicPage<T> {
   readonly total: number;
 }
 
+/** Digit periksa EAN-13 (GS1): bobot 1/3 bergantian dari kiri. */
+export function isValidEan13(code: string): boolean {
+  if (!/^[0-9]{13}$/.test(code)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) sum += Number(code[i]) * (i % 2 === 0 ? 1 : 3);
+  return (10 - (sum % 10)) % 10 === Number(code[12]);
+}
+
 /** Predikat SQL: SKU `s` dapat dijual pada channel `$ch` waktu `$at`. */
 const SKU_SELLABLE = (ch: string, at: string): string =>
   `s.status = 'ACTIVE' AND s.deleted_at IS NULL
@@ -104,18 +117,18 @@ const CARD_COLUMNS = (ch: string, at: string): string => `
      FROM product_media m
     WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id AND m.product_id = p.id
     ORDER BY m.sort_order, m.created_at, m.id LIMIT 1) AS image,
-  ARRAY(SELECT s.id FROM skus s
-         WHERE s.tenant_id = p.tenant_id AND s.company_id = p.company_id AND s.product_id = p.id
-           AND ${SKU_SELLABLE(ch, at)}
-         ORDER BY s.sku_code) AS sku_ids`;
+  coalesce((SELECT json_agg(json_build_object('id', s.id, 'trackInventory', s.track_inventory)
+                            ORDER BY s.sku_code)
+               FROM skus s
+              WHERE s.tenant_id = p.tenant_id AND s.company_id = p.company_id AND s.product_id = p.id
+                AND ${SKU_SELLABLE(ch, at)}), '[]'::json) AS skus`;
 
 interface CardRow {
   id: string;
   name: string;
   slug: string;
   image: PublicMedia | null;
-  sku_ids: string[];
-  total?: string;
+  skus: PublicSkuRef[];
 }
 
 const toCard = (r: CardRow): PublicProductCard => ({
@@ -123,8 +136,14 @@ const toCard = (r: CardRow): PublicProductCard => ({
   name: r.name,
   slug: r.slug,
   image: r.image,
-  skuIds: r.sku_ids,
+  skus: r.skus,
 });
+
+const CATEGORY_FILTER = (param: string): string =>
+  `AND (p.primary_category_id = ${param} OR EXISTS (
+         SELECT 1 FROM product_categories pc
+          WHERE pc.tenant_id = p.tenant_id AND pc.company_id = p.company_id
+            AND pc.product_id = p.id AND pc.category_id = ${param}))`;
 
 const ORDER_BY: Readonly<Record<Exclude<PublicSort, 'relevansi'>, string>> = {
   terbaru: 'p.created_at DESC, p.id',
@@ -203,7 +222,11 @@ export async function findPublicCategoryBySlug(
   return { kind: 'FOUND', category };
 }
 
-/** Produk dapat dijual, opsional per kategori (utama atau tambahan). */
+/**
+ * Produk dapat dijual, opsional per kategori (utama atau tambahan). `total` dihitung
+ * terpisah dari halaman (tetap benar di luar halaman terakhir); `withTotal: false`
+ * melewatinya (beranda).
+ */
 export async function listPublicProducts(
   tx: PoolClient,
   input: PricingAt & {
@@ -211,31 +234,41 @@ export async function listPublicProducts(
     readonly sort: Exclude<PublicSort, 'relevansi'>;
     readonly offset: number;
     readonly limit: number;
+    readonly withTotal?: boolean;
   },
 ): Promise<PublicPage<PublicProductCard>> {
-  const params: unknown[] = [input.channelId, input.at, input.limit, input.offset];
-  let category = '';
-  if (input.categoryId !== undefined) {
-    params.push(input.categoryId);
-    category = `AND (p.primary_category_id = $5 OR EXISTS (
-                  SELECT 1 FROM product_categories pc
-                   WHERE pc.tenant_id = p.tenant_id AND pc.company_id = p.company_id
-                     AND pc.product_id = p.id AND pc.category_id = $5))`;
-  }
+  const base: unknown[] = [input.channelId, input.at];
+  const category = input.categoryId === undefined ? '' : CATEGORY_FILTER('$3');
+  if (input.categoryId !== undefined) base.push(input.categoryId);
+  const n = base.length;
   const { rows } = await tx.query<CardRow>(
-    `SELECT ${CARD_COLUMNS('$1', '$2')}, count(*) OVER () AS total
+    `SELECT ${CARD_COLUMNS('$1', '$2')}
        FROM products p
       WHERE ${PRODUCT_SELLABLE('$1', '$2')} ${category}
       ORDER BY ${ORDER_BY[input.sort]}
-      LIMIT $3 OFFSET $4`,
-    params,
+      LIMIT $${String(n + 1)} OFFSET $${String(n + 2)}`,
+    [...base, input.limit, input.offset],
   );
-  return { items: rows.map(toCard), total: Number(rows[0]?.total ?? 0) };
+  let total = rows.length;
+  if (input.withTotal !== false) {
+    const { rows: c } = await tx.query<{ n: string }>(
+      `SELECT count(*) AS n FROM products p WHERE ${PRODUCT_SELLABLE('$1', '$2')} ${category}`,
+      base,
+    );
+    total = Number(c[0]?.n ?? 0);
+  }
+  return { items: rows.map(toCard), total };
 }
 
 /**
  * Pencarian FTS + toleransi salah ketik (08 §7, ADR-023). `q` sudah divalidasi
- * pemanggil (1–100 karakter). Token: huruf/angka saja; token terakhir prefiks.
+ * pemanggil (1–100 karakter).
+ *
+ * Normalisasi dulu (`storefront_unaccent(lower(q))`), baru dipecah menjadi token
+ * huruf/angka: unaccent dapat menghasilkan karakter sintaks tsquery (mis. `ʼ` → `'`),
+ * jadi token tidak boleh dibentuk sebelum normalisasi. Setiap token dikutip; token
+ * terakhir prefiks. Jalur salah ketik dipilih bila FTS tidak cocok sama sekali (bukan
+ * berdasarkan isi halaman), sehingga semua halaman konsisten.
  */
 export async function searchPublicProducts(
   tx: PoolClient,
@@ -247,46 +280,53 @@ export async function searchPublicProducts(
     readonly limit: number;
   },
 ): Promise<PublicPage<PublicProductCard>> {
-  const tokens = (input.q.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 10);
-  if (tokens.length === 0) return { items: [], total: 0 };
-  const tsquery = tokens.map((t, i) => (i === tokens.length - 1 ? `${t}:*` : t)).join(' & ');
-  const raw = tokens.join(' ');
-  const params: unknown[] = [input.channelId, input.at, input.limit, input.offset, tsquery, raw];
-  let category = '';
-  if (input.categoryId !== undefined) {
-    params.push(input.categoryId);
-    category = `AND (p.primary_category_id = $7 OR EXISTS (
-                  SELECT 1 FROM product_categories pc
-                   WHERE pc.tenant_id = p.tenant_id AND pc.company_id = p.company_id
-                     AND pc.product_id = p.id AND pc.category_id = $7))`;
-  }
-  const order =
-    input.sort === 'relevansi'
-      ? `ts_rank(p.search_document, q.ts) DESC,
-         similarity(storefront_unaccent(lower(p.name)), q.qn) DESC, p.id`
-      : ORDER_BY[input.sort];
-  const run = async (match: string, ord: string): Promise<PublicPage<PublicProductCard>> => {
-    const { rows } = await tx.query<CardRow>(
-      `WITH q AS (SELECT to_tsquery('simple', storefront_unaccent($5)) AS ts,
-                         storefront_unaccent($6) AS qn)
-       SELECT ${CARD_COLUMNS('$1', '$2')}, count(*) OVER () AS total
-         FROM products p CROSS JOIN q
-        WHERE ${match} AND ${PRODUCT_SELLABLE('$1', '$2')} ${category}
-        ORDER BY ${ord}
-        LIMIT $3 OFFSET $4`,
-      params,
-    );
-    return { items: rows.map(toCard), total: Number(rows[0]?.total ?? 0) };
-  };
-  const fts = await run('p.search_document @@ q.ts', order);
-  if (fts.total > 0) return fts;
-  // Fallback salah ketik: kemiripan trigram nama (ambang default pg_trgm).
-  return run(
-    'storefront_unaccent(lower(p.name)) % q.qn',
-    input.sort === 'relevansi'
-      ? 'similarity(storefront_unaccent(lower(p.name)), q.qn) DESC, p.id'
-      : ORDER_BY[input.sort],
+  const { rows: norm } = await tx.query<{ qn: string }>(
+    `SELECT storefront_unaccent(lower($1)) AS qn`,
+    [input.q],
   );
+  const tokens = ((norm[0]?.qn ?? '').match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 10);
+  if (tokens.length === 0) return { items: [], total: 0 };
+  const tsquery = tokens
+    .map((t, i) => (i === tokens.length - 1 ? `'${t}':*` : `'${t}'`))
+    .join(' & ');
+  const qn = tokens.join(' ');
+  const base: unknown[] = [input.channelId, input.at, tsquery, qn];
+  const category = input.categoryId === undefined ? '' : CATEGORY_FILTER('$5');
+  if (input.categoryId !== undefined) base.push(input.categoryId);
+  const n = base.length;
+  const q = `q AS (SELECT to_tsquery('simple', $3) AS ts, $4::text AS qn)`;
+
+  const { rows: hit } = await tx.query<{ fts: boolean }>(
+    `WITH ${q}
+     SELECT EXISTS (SELECT 1 FROM products p CROSS JOIN q
+                     WHERE p.search_document @@ q.ts AND ${PRODUCT_SELLABLE('$1', '$2')}
+                       ${category}) AS fts`,
+    base,
+  );
+  const fts = hit[0]?.fts === true;
+  const match = fts ? 'p.search_document @@ q.ts' : 'storefront_unaccent(lower(p.name)) % q.qn';
+  const order =
+    input.sort !== 'relevansi'
+      ? ORDER_BY[input.sort]
+      : fts
+        ? `ts_rank(p.search_document, q.ts) DESC,
+           similarity(storefront_unaccent(lower(p.name)), q.qn) DESC, p.id`
+        : 'similarity(storefront_unaccent(lower(p.name)), q.qn) DESC, p.id';
+  const where = `${match} AND ${PRODUCT_SELLABLE('$1', '$2')} ${category}`;
+  const { rows } = await tx.query<CardRow>(
+    `WITH ${q}
+     SELECT ${CARD_COLUMNS('$1', '$2')}
+       FROM products p CROSS JOIN q
+      WHERE ${where}
+      ORDER BY ${order}
+      LIMIT $${String(n + 1)} OFFSET $${String(n + 2)}`,
+    [...base, input.limit, input.offset],
+  );
+  const { rows: c } = await tx.query<{ n: string }>(
+    `WITH ${q} SELECT count(*) AS n FROM products p CROSS JOIN q WHERE ${where}`,
+    base,
+  );
+  return { items: rows.map(toCard), total: Number(c[0]?.n ?? 0) };
 }
 
 export async function findPublicProductBySlug(
@@ -371,7 +411,7 @@ export async function findPublicProductBySlug(
         code: s.sku_code,
         name: s.name,
         trackInventory: s.track_inventory,
-        gtin13: s.gtin13,
+        gtin13: s.gtin13 !== null && isValidEan13(s.gtin13) ? s.gtin13 : null,
       })),
       updatedAt: p.updated_at.toISOString(),
     },
@@ -380,7 +420,8 @@ export async function findPublicProductBySlug(
 
 export interface SitemapEntry {
   readonly path: string;
-  readonly updatedAt: string;
+  /** `null` untuk beranda (tanpa `lastmod`). */
+  readonly updatedAt: string | null;
 }
 
 /** Kategori ACTIVE lalu produk dapat dijual, urutan stabil (08 §6). */
@@ -388,21 +429,24 @@ export async function listPublicSitemapEntries(
   tx: PoolClient,
   input: PricingAt & { readonly offset: number; readonly limit: number },
 ): Promise<PublicPage<SitemapEntry>> {
-  const { rows } = await tx.query<{ path: string; updated_at: Date; total: string }>(
-    `WITH entries AS (
-       SELECT 0 AS kind, '/kategori/' || c.slug AS path, c.updated_at
-         FROM categories c WHERE c.status = 'ACTIVE' AND c.deleted_at IS NULL
-       UNION ALL
-       SELECT 1, '/produk/' || p.slug, p.updated_at
-         FROM products p WHERE ${PRODUCT_SELLABLE('$1', '$2')}
-     )
-     SELECT path, updated_at, count(*) OVER () AS total FROM entries
-      ORDER BY kind, path LIMIT $3 OFFSET $4`,
+  const entries = `
+    SELECT 0 AS kind, '/kategori/' || c.slug AS path, c.updated_at
+      FROM categories c WHERE c.status = 'ACTIVE' AND c.deleted_at IS NULL
+    UNION ALL
+    SELECT 1, '/produk/' || p.slug, p.updated_at
+      FROM products p WHERE ${PRODUCT_SELLABLE('$1', '$2')}`;
+  const { rows } = await tx.query<{ path: string; updated_at: Date }>(
+    `WITH entries AS (${entries})
+     SELECT path, updated_at FROM entries ORDER BY kind, path LIMIT $3 OFFSET $4`,
     [input.channelId, input.at, input.limit, input.offset],
+  );
+  const { rows: c } = await tx.query<{ n: string }>(
+    `WITH entries AS (${entries}) SELECT count(*) AS n FROM entries`,
+    [input.channelId, input.at],
   );
   return {
     items: rows.map((r) => ({ path: r.path, updatedAt: r.updated_at.toISOString() })),
-    total: Number(rows[0]?.total ?? 0),
+    total: Number(c[0]?.n ?? 0),
   };
 }
 

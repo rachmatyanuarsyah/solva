@@ -87,6 +87,8 @@ export async function withStorefrontContext<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN READ ONLY');
+    // Endpoint publik tanpa login dan belum ada batas laju (DEF-R1A-54): batasi kueri.
+    await client.query(`SET LOCAL statement_timeout = '5s'`);
     await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', site.tenantId]);
     await client.query('SELECT set_config($1, $2, true)', ['app.company_id', site.companyId]);
     await client.query('SELECT set_config($1, $2, true)', ['app.actor_id', '']);

@@ -26,6 +26,7 @@ import type {
   PublicProduct,
   PublicProductCard,
   PublicSku,
+  PublicSkuRef,
   PublicSort,
   SitemapEntry,
 } from '../catalog/public.js';
@@ -156,7 +157,7 @@ interface Offer {
 async function offersFor(
   tx: PoolClient,
   call: StorefrontCall,
-  skus: readonly Pick<PublicSku, 'id' | 'trackInventory'>[],
+  skus: readonly PublicSkuRef[],
 ): Promise<Map<string, Offer>> {
   const out = new Map<string, Offer>();
   if (skus.length === 0) return out;
@@ -197,14 +198,13 @@ async function cardsView(
   call: StorefrontCall,
   cards: readonly PublicProductCard[],
 ): Promise<ProductCardView[]> {
-  const skus = await filterSellableSkus(tx, {
-    channelId: call.site.channelId,
-    at: call.at ?? new Date(),
-    skuIds: cards.flatMap((c) => c.skuIds),
-  });
-  const offers = await offersFor(tx, call, skus);
+  const offers = await offersFor(
+    tx,
+    call,
+    cards.flatMap((c) => c.skus),
+  );
   return cards.map((c) => {
-    const own = c.skuIds.map((id) => offers.get(id)).filter((o): o is Offer => o !== undefined);
+    const own = c.skus.map((s) => offers.get(s.id)).filter((o): o is Offer => o !== undefined);
     return {
       id: c.id,
       name: c.name,
@@ -286,6 +286,7 @@ export function getHomePage(
       sort: 'terbaru',
       offset: 0,
       limit: STOREFRONT_PAGE_SIZE,
+      withTotal: false,
     });
     return { categories, products: await cardsView(tx, call, latest.items) };
   });
@@ -300,7 +301,9 @@ export async function getCategoryPage(
   const page = pageOf(call, input.page);
   return run(call, async (tx) => {
     const found = await findPublicCategoryBySlug(tx, slug);
-    if (found.kind !== 'FOUND') return redirectOr404(tx, call, `/kategori/${slug}`);
+    // INACTIVE: dapat aktif lagi, jadi 404 tanpa melihat redirect (08 §3.2).
+    if (found.kind === 'INACTIVE') return { kind: 'NOT_FOUND' };
+    if (found.kind === 'NOT_FOUND') return redirectOr404(tx, call, `/kategori/${slug}`);
     const list = await listPublicProducts(tx, {
       channelId: call.site.channelId,
       at: call.at ?? new Date(),
@@ -384,33 +387,43 @@ export async function searchStorefront(
 }
 
 /**
+ * Jendela entri katalog untuk halaman sitemap `page` (1-based). Beranda menempati slot
+ * pertama halaman 1, sehingga halaman 1 memuat `pageSize - 1` entri katalog.
+ */
+export function sitemapWindow(
+  page: number,
+  pageSize: number,
+): { readonly offset: number; readonly limit: number } {
+  return page === 1
+    ? { offset: 0, limit: pageSize - 1 }
+    : { offset: (page - 1) * pageSize - 1, limit: pageSize };
+}
+
+export type SitemapPageResult = SitemapResult | { readonly kind: 'NOT_FOUND' };
+
+/**
  * Sitemap (15.1): tanpa `page` dan > 10.000 URL → indeks; dengan `page` → URL halaman
- * itu. Beranda (`/`) selalu entri pertama halaman 1.
+ * itu; `page` di luar jumlah halaman → NOT_FOUND. Beranda (`/`, tanpa `lastmod`) selalu
+ * entri pertama halaman 1.
  */
 export async function getSitemap(
   call: StorefrontCall,
   input: { page?: unknown } = {},
-): Promise<SitemapResult> {
+  pageSize: number = SITEMAP_PAGE_SIZE,
+): Promise<SitemapPageResult> {
   const requested =
     input.page === undefined || input.page === null ? null : pageOf(call, input.page);
   return run(call, async (tx) => {
     const page = requested ?? 1;
-    // Beranda menempati satu slot di halaman 1.
-    const offset = page === 1 ? 0 : (page - 1) * SITEMAP_PAGE_SIZE - 1;
-    const limit = page === 1 ? SITEMAP_PAGE_SIZE - 1 : SITEMAP_PAGE_SIZE;
     const list = await listPublicSitemapEntries(tx, {
       channelId: call.site.channelId,
       at: call.at ?? new Date(),
-      offset,
-      limit,
+      ...sitemapWindow(page, pageSize),
     });
-    const total = list.total + 1;
-    const pages = Math.max(1, Math.ceil(total / SITEMAP_PAGE_SIZE));
+    const pages = Math.max(1, Math.ceil((list.total + 1) / pageSize));
     if (requested === null && pages > 1) return { kind: 'INDEX', pages };
-    const home: SitemapEntry[] =
-      page === 1
-        ? [{ path: '/', updatedAt: list.items[0]?.updatedAt ?? new Date().toISOString() }]
-        : [];
+    if (page > pages) return { kind: 'NOT_FOUND' };
+    const home: SitemapEntry[] = page === 1 ? [{ path: '/', updatedAt: null }] : [];
     return { kind: 'URLS', entries: [...home, ...list.items] };
   });
 }

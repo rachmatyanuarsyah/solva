@@ -5,8 +5,8 @@
  * invariant INV-C1…C5 di 01-erd-katalog-pricing.md §4.
  *
  * Belum di slice ini (menyusul): varian dan media produk (`catalog.variant.*`,
- * `catalog.media.*`), dan perubahan slug produk ACTIVE (menunggu tabel
- * `redirects` di slice S2 — INV-C3).
+ * `catalog.media.*`). Perubahan slug produk ACTIVE/ARCHIVED diizinkan sejak S2a
+ * dengan redirect 301 otomatis (kontrak R1a `08` §2.2).
  */
 import type { PoolClient } from 'pg';
 import { AppError, conflict, isMoneyAmount, uuidv7 } from '@solva/shared';
@@ -566,7 +566,8 @@ const PRODUCT_FIELD_COLUMNS: Readonly<Record<keyof ProductFields, string>> = {
 
 /**
  * Optimistic check `expectedUpdatedAt` → CONFLICT bila produk sudah berubah.
- * INV-C3: slug produk ACTIVE tidak dapat diubah sampai redirect otomatis (S2).
+ * Slug produk ACTIVE/ARCHIVED yang berubah → redirect 301 path lama + event
+ * `product.slug_changed` (kontrak R1a `08` §2.2; INV-C3 sejak S2a).
  */
 export function updateProduct(
   call: DomainCall,

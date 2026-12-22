@@ -302,7 +302,7 @@ jobs:
         run: pnpm --filter @solva/domain test:accounting:reports
 
       # R1a S2a: storefront publik (kontrak r1a 08 §2–§8) lewat app_rw.
-      - name: Integrasi storefront publik (S2a) — WAJIB 8/8
+      - name: Integrasi storefront publik (S2a) — WAJIB 9/9
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

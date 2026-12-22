@@ -25,9 +25,16 @@ function call(ctx: Ctx): StorefrontCall {
   return { pool: ctx.deps.appPool, site: ctx.site, correlationId: ctx.correlationId };
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyInput = any;
-const input = objectInput<AnyInput>();
+// Bentuk input untuk klien; nilai divalidasi domain (BAD_REQUEST bila tidak sah).
+const slugInput = objectInput<{ slug: string; sort?: 'terbaru' | 'nama'; page?: number }>();
+const searchInput = objectInput<{
+  q: string;
+  categorySlug?: string;
+  sort?: 'relevansi' | 'terbaru' | 'nama';
+  page?: number;
+}>();
+const sitemapInput = objectInput<{ page?: number }>();
+const liveOfferInput = objectInput<{ skuIds: string[] }>();
 
 export const storefrontRouter = router({
   context: router({
@@ -36,19 +43,19 @@ export const storefrontRouter = router({
   catalog: router({
     home: storefrontProcedure.query(({ ctx }) => getHomePage(call(ctx))),
     category: storefrontProcedure
-      .input(input)
+      .input(slugInput)
       .query(({ ctx, input: i }) => getCategoryPage(call(ctx), i)),
     product: storefrontProcedure
-      .input(input)
+      .input(slugInput)
       .query(({ ctx, input: i }) => getProductPage(call(ctx), i)),
     search: storefrontProcedure
-      .input(input)
+      .input(searchInput)
       .query(({ ctx, input: i }) => searchStorefront(call(ctx), i)),
     sitemap: storefrontProcedure
-      .input(input)
-      .query(({ ctx, input: i }) => getSitemap(call(ctx), i)),
+      .input(sitemapInput)
+      .query(({ ctx, input: i }) => getSitemap(call(ctx), { page: i.page })),
     liveOffer: storefrontProcedure
-      .input(input)
+      .input(liveOfferInput)
       .query(({ ctx, input: i }) => getLiveOffers(call(ctx), i)),
   }),
 });
