@@ -6,6 +6,10 @@
  */
 import {
   approveManualJournal,
+  cashBook,
+  exportAccounting,
+  generalLedger,
+  trialBalance,
   approveMapping,
   cancelManualJournal,
   createManualJournal,
@@ -115,5 +119,37 @@ export const accountingRouter = router({
     reverse: companyProcedure
       .input(input)
       .mutation(({ ctx, input: i }) => reverseManualJournal(call(ctx), i)),
+  }),
+  // S6b — laporan (kontrak 06 §8, 07 §2.2).
+  report: router({
+    generalLedger: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => generalLedger(call(ctx), i)),
+    trialBalance: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => trialBalance(call(ctx), i)),
+    cashBook: companyProcedure.input(input).query(({ ctx, input: i }) => cashBook(call(ctx), i)),
+  }),
+  // Ekspor CSV unduh langsung (DEC-R1A-12): lewat POST, tidak di-cache. Audit `audit_logs` di S10
+  // (DEF-R1A-46); sampai itu dicatat di log server terstruktur.
+  export: router({
+    create: companyProcedure.input(input).mutation(async ({ ctx, input: i }) => {
+      const result = await exportAccounting(call(ctx), i);
+      process.stdout.write(
+        `${JSON.stringify({
+          level: 'info',
+          event: 'accounting.export.create',
+          correlationId: ctx.request.correlationId,
+          userId: ctx.request.userId,
+          tenantId: ctx.request.tenantId,
+          companyId: ctx.request.companyId,
+          kind: (i as { kind?: unknown }).kind,
+          from: (i as { from?: unknown }).from,
+          to: (i as { to?: unknown }).to,
+          rowCount: result.rowCount,
+        })}\n`,
+      );
+      return result;
+    }),
   }),
 });
