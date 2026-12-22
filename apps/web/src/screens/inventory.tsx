@@ -1,10 +1,12 @@
 /**
- * SCR-019 (bagian S3a, baca saja) — gudang, lokasi, saldo stok, riwayat
- * movement, reservasi. Kontrak R1a `05-kontrak-trpc-inventory.md` §2.1 dan §5.
+ * SCR-019/020 — gudang, lokasi, saldo stok, riwayat movement, reservasi (S3a),
+ * adjustment dan stock opname (S3b). Kontrak R1a `05-kontrak-trpc-inventory.md`
+ * §2.1, §2.3 dan §5.
  *
  * Batas yang disengaja:
- *  - Tanpa tombol adjustment (S3b). Kelola gudang/lokasi ada di tab
- *    "Gudang & lokasi" (`inventory-warehouses.tsx`, DEC-R1A-04).
+ *  - Kelola gudang/lokasi ada di tab "Gudang & lokasi" (`inventory-warehouses.tsx`,
+ *    DEC-R1A-04); adjustment dan opname di `inventory-adjustments.tsx` dan
+ *    `inventory-stock-counts.tsx`.
  *  - Saldo di produksi kosong sampai ada jalur masuk stok (kontrak 04 §0).
  *  - Akses dihitung server per gudang (P-05): pemegang scope WAREHOUSE/BRANCH
  *    tidak membawa `inventory.read` di `context.me`, jadi layar tidak menebak
@@ -31,14 +33,18 @@ import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { WarehousesCard } from './inventory-warehouses.js';
+import { AdjustmentsCard } from './inventory-adjustments.js';
+import { StockCountsCard } from './inventory-stock-counts.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 
-type Tab = 'balances' | 'movements' | 'reservations' | 'warehouses';
+type Tab = 'balances' | 'movements' | 'reservations' | 'adjustments' | 'counts' | 'warehouses';
 
 const TABS: readonly { readonly key: Tab; readonly label: string }[] = [
   { key: 'balances', label: 'Saldo stok' },
   { key: 'movements', label: 'Riwayat movement' },
   { key: 'reservations', label: 'Reservasi' },
+  { key: 'adjustments', label: 'Adjustment' },
+  { key: 'counts', label: 'Stock opname' },
   { key: 'warehouses', label: 'Gudang & lokasi' },
 ];
 
@@ -117,6 +123,12 @@ export function InventoryScreen(): JSX.Element {
         <ReservationsCard warehouses={warehouses.data ?? []} whLabel={whLabel} tz={timeZone} />
       );
       break;
+    case 'adjustments':
+      body = <AdjustmentsCard warehouses={warehouses.data ?? []} whLabel={whLabel} tz={timeZone} />;
+      break;
+    case 'counts':
+      body = <StockCountsCard warehouses={warehouses.data ?? []} whLabel={whLabel} tz={timeZone} />;
+      break;
     default:
       body = <WarehousesCard onChanged={warehouses.reload} />;
   }
@@ -127,8 +139,8 @@ export function InventoryScreen(): JSX.Element {
         <div>
           <h1 className="page-title">Stok dan gudang</h1>
           <p className="page-subtitle">
-            Saldo dibaca dari ledger movement (satu sumber quantity). Penyesuaian stok dan stock
-            opname menyusul.
+            Saldo dibaca dari ledger movement (satu sumber quantity). Koreksi stok lewat adjustment
+            atau stock opname yang disetujui.
           </p>
         </div>
       </div>

@@ -129,6 +129,7 @@ export function ConfirmBar({
   pending,
   confirmDisabled = false,
   error,
+  fields = [],
   tone = 'primary',
   onConfirm,
   onCancel,
@@ -140,6 +141,8 @@ export function ConfirmBar({
   readonly pending: boolean;
   readonly confirmDisabled?: boolean;
   readonly error: unknown;
+  /** Field yang errornya sudah tampil di isian sendiri (tidak diulang di banner). */
+  readonly fields?: readonly string[];
   readonly tone?: 'primary' | 'danger';
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
@@ -153,7 +156,7 @@ export function ConfirmBar({
           ))}
         </ul>
       </Banner>
-      <FormError error={error} fields={[]} />
+      <FormError error={error} fields={fields} />
       <div className="row">
         <button
           type="button"
