@@ -115,7 +115,7 @@ Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tid
 | Constraint / trigger | Kode |
 |---|---|
 | `inventory_adjustment_warehouse`, `inventory_document_location_warehouse` | `VALIDATION_FAILED` (field `warehouseId`/`locationId`) |
-| `inventory_adjustment_lines_draft_only`, `stock_count_lines_counting_only`, `inventory_adjustments_status_ck` | `INVALID_STATE_TRANSITION` |
+| `inventory_adjustment_lines_draft_only`, `stock_count_lines_counting_only`, `inventory_adjustments_status_ck`, `stock_counts_status_ck` | `INVALID_STATE_TRANSITION` |
 | `inventory_adjustment_lines_uq`, `stock_count_lines_uq` | `VALIDATION_FAILED` (baris ganda) |
 | `inventory_adjustments_posting_ck`, `stock_counts_posting_ck` | `INTERNAL_ERROR` |
 | Kode dari akuntansi (`ACCOUNT_MAPPING_MISSING`, `PERIOD_CLOSED`, `POLICY_APPROVAL_REQUIRED`, `VALIDATION_FAILED` `BEFORE_FIRST_PERIOD`) | Diteruskan apa adanya |
