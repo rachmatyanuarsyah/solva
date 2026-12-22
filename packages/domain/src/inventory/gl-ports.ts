@@ -1,0 +1,181 @@
+/**
+ * Port produksi Accounting untuk mesin posting inventory — R1a S3b
+ * (kontrak R1a `04` §5.6, `06` §5.1; 15-akuntansi P-12/P-13).
+ *
+ * - `ADJUSTMENT`, `STOCK_COUNT`, dan `REVERSAL` atas keduanya: gerbang pengesahan
+ *   kebijakan, periode `CURRENT` (waktu transaksi = `inventory_postings.posted_at`),
+ *   lalu jurnal `SYSTEM` per arah movement.
+ * - Jenis posting lain ditolak `ACCOUNT_MAPPING_MISSING`
+ *   (`POSTING_TYPE_NOT_AVAILABLE`) di langkah periode, sebelum menulis apa pun.
+ *
+ * Accounting tidak membaca tabel inventory: data posting asal untuk reversal diisi
+ * mesin inventory (architecture 7.4).
+ */
+import { AppError } from '@solva/shared';
+import { assertPolicyApproved } from '../accounting/policy.js';
+import { resolvePeriod } from '../accounting/periods.js';
+import {
+  lockJournalMappings,
+  postSystemJournal,
+  reverseSystemJournal,
+} from '../accounting/journal.js';
+import type { JournalSide, SystemJournalLine } from '../accounting/journal.js';
+import { VALUE_SCALE, formatScaled, parseScaled } from './decimal.js';
+import type { GlOutcome, InventoryPostingPorts } from './posting.js';
+
+/** Jenis posting yang punya tabel posting akuntansi di S3b. */
+const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT']);
+
+/** Arah movement → purpose (15-akuntansi: P-12 masuk, P-13 keluar). */
+const PURPOSE_OF: Readonly<Record<string, 'P-12' | 'P-13'>> = {
+  ADJUSTMENT_IN: 'P-12',
+  ADJUSTMENT_OUT: 'P-13',
+};
+
+function supported(postingType: string, originPostingType: string | undefined): boolean {
+  if (postingType === 'REVERSAL')
+    return originPostingType !== undefined && SUPPORTED.has(originPostingType);
+  return SUPPORTED.has(postingType);
+}
+
+function notAvailable(correlationId: string, postingType: string): AppError {
+  return new AppError(
+    'ACCOUNT_MAPPING_MISSING',
+    'Jurnal untuk jenis posting inventory ini belum tersedia',
+    correlationId,
+    { reason: 'POSTING_TYPE_NOT_AVAILABLE', postingType },
+  );
+}
+
+const DESCRIPTION: Readonly<Record<string, string>> = {
+  ADJUSTMENT: 'Adjustment persediaan',
+  STOCK_COUNT: 'Selisih stock opname',
+};
+
+export const PRODUCTION_PORTS: InventoryPostingPorts = {
+  async resolvePostingPeriod(tx, input) {
+    const { scope } = input;
+    if (!supported(input.postingType, input.originPostingType)) {
+      throw notAvailable(scope.correlationId, input.originPostingType ?? input.postingType);
+    }
+    // Gerbang pengesahan lebih dulu: ditolak sebelum lock pool, tanpa baris tertinggal.
+    await assertPolicyApproved(tx, scope);
+    const period = await resolvePeriod(tx, scope, { mode: 'CURRENT' });
+    return period.periodId;
+  },
+
+  async writeInventoryJournal(tx, input) {
+    const { scope } = input;
+    if (!supported(input.postingType, input.originPostingType)) {
+      throw notAvailable(scope.correlationId, input.originPostingType ?? input.postingType);
+    }
+
+    if (input.postingType === 'REVERSAL') {
+      const origin = input.originGlOutcomes ?? [];
+      if (origin.length === 0) {
+        throw new AppError('INTERNAL_ERROR', 'Posting asal tanpa gl link', scope.correlationId);
+      }
+      const out: GlOutcome[] = [];
+      for (const o of origin) {
+        if (o.journalEntryId === null) {
+          out.push({
+            postingPurpose: o.postingPurpose,
+            journalEntryId: null,
+            skipReason: 'NO_GL_IMPACT',
+          });
+          continue;
+        }
+        const r = await reverseSystemJournal(tx, scope, {
+          journalEntryId: o.journalEntryId,
+          sourceType: 'INVENTORY_POSTING',
+          sourceId: input.postingId,
+          postingPurpose: o.postingPurpose,
+          documentDate: input.documentDate,
+          effectivePeriodId: input.effectivePeriodId,
+          description: `Pembalikan ${DESCRIPTION[input.originPostingType ?? ''] ?? 'posting persediaan'}`,
+        });
+        out.push({
+          postingPurpose: o.postingPurpose,
+          journalEntryId: r.journalEntryId,
+          skipReason: null,
+        });
+      }
+      return out;
+    }
+
+    // Kelompokkan per arah movement, lalu per gudang (dimensi INVENTORY, override per gudang).
+    const groups = new Map<'P-12' | 'P-13', Map<string, bigint>>();
+    for (const l of input.lines) {
+      const purpose = PURPOSE_OF[l.movementType];
+      if (purpose === undefined) {
+        throw new AppError(
+          'INTERNAL_ERROR',
+          `Jenis movement ${l.movementType} tidak sah untuk ${input.postingType}`,
+          scope.correlationId,
+        );
+      }
+      const value = parseScaled(l.valueDelta, VALUE_SCALE) ?? 0n;
+      const abs = value < 0n ? -value : value;
+      const byWarehouse = groups.get(purpose) ?? new Map<string, bigint>();
+      byWarehouse.set(l.warehouseId, (byWarehouse.get(l.warehouseId) ?? 0n) + abs);
+      groups.set(purpose, byWarehouse);
+    }
+
+    // Kunci semua mapping + akun kedua purpose lebih dulu (06 §5.3: mapping → akun →
+    // counter), supaya jurnal kedua tidak mengambil lock mapping setelah counter.
+    const mappingKeys: { purpose: string; warehouseId?: string }[] = [
+      { purpose: 'INVENTORY_ADJUSTMENT' },
+    ];
+    for (const byWarehouse of groups.values())
+      for (const warehouseId of byWarehouse.keys())
+        mappingKeys.push({ purpose: 'INVENTORY', warehouseId });
+    await lockJournalMappings(tx, scope, mappingKeys);
+
+    const out: GlOutcome[] = [];
+    // Urutan tetap (P-12 lalu P-13): urutan lock counter deterministik.
+    for (const purpose of ['P-12', 'P-13'] as const) {
+      const byWarehouse = groups.get(purpose);
+      if (byWarehouse === undefined) continue;
+      let total = 0n;
+      for (const v of byWarehouse.values()) total += v;
+      const inventorySide: JournalSide = purpose === 'P-12' ? 'DEBIT' : 'CREDIT';
+      const adjustmentSide: JournalSide = purpose === 'P-12' ? 'CREDIT' : 'DEBIT';
+      const lines: SystemJournalLine[] = [
+        ...[...byWarehouse.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([warehouseId, amount]) => ({
+            purpose: 'INVENTORY',
+            side: inventorySide,
+            amount: formatScaled(amount, VALUE_SCALE),
+            warehouseId,
+          })),
+        {
+          purpose: 'INVENTORY_ADJUSTMENT',
+          side: adjustmentSide,
+          amount: formatScaled(total, VALUE_SCALE),
+        },
+      ];
+      // Selalu dipanggil walau nilainya 0: mapping tetap dicek (3.1.12.4, 06 §5.3).
+      const r = await postSystemJournal(tx, scope, {
+        sourceType: 'INVENTORY_POSTING',
+        sourceId: input.postingId,
+        postingPurpose: purpose,
+        documentDate: input.documentDate,
+        effectivePeriodId: input.effectivePeriodId,
+        description: DESCRIPTION[input.postingType] ?? 'Posting persediaan',
+        documentTotal: formatScaled(total, VALUE_SCALE),
+        anchorSide: inventorySide,
+        lines,
+      });
+      out.push(
+        r.status === 'SKIPPED'
+          ? { postingPurpose: purpose, journalEntryId: null, skipReason: 'NO_GL_IMPACT' }
+          : { postingPurpose: purpose, journalEntryId: r.journalEntryId, skipReason: null },
+      );
+    }
+    if (out.length === 0) {
+      throw new AppError('INTERNAL_ERROR', 'Posting tanpa baris', scope.correlationId);
+    }
+    return out;
+  },
+};

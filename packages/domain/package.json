@@ -33,6 +33,7 @@
     "test:catalog": "node --import tsx --test tests/integration/catalog-pricing.test.mjs",
     "test:auth": "node --import tsx --test tests/integration/auth-resolvers.test.mjs",
     "test:inventory": "node --import tsx --test tests/integration/inventory-core.test.mjs",
+    "test:inventory:gl": "node --import tsx --test tests/integration/inventory-gl.test.mjs",
     "test:inventory:read": "node --import tsx --test tests/integration/inventory-read.test.mjs",
     "test:inventory:admin": "node --import tsx --test tests/integration/inventory-warehouse-admin.test.mjs",
     "test:accounting": "node --import tsx --test tests/integration/accounting-core.test.mjs tests/integration/accounting-admin.test.mjs"
