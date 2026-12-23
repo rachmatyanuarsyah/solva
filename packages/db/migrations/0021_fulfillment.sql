@@ -14,7 +14,11 @@
 --   5. cost_snapshots (Costing, append-only, §2.5).
 --   6. sales_invoices + sales_invoice_lines (Accounting, append-only, §2.6).
 --   7. refunds_reason_ck + LINE_CANCELLED (§2.8); refunds_source_ck / refunds_closing_uq tetap.
+--      inventory_posting_gl_links_purpose_ck + P-03 (jurnal COGS handover, §5 butir 5).
 --   8. RLS FORCE + grant app_rw (§2.8). Tanpa BYPASSRLS atau SECURITY DEFINER baru.
+--
+-- Nomor FUL-/INV- dialokasikan lewat ensureDocumentSequence + allocateDocumentNumbers (pola
+-- SO-), jadi baris document_sequences dibuat saat nomor pertama; tanpa backfill.
 --
 -- Forward-only, idempotent.
 
@@ -41,7 +45,8 @@ ALTER TABLE order_lines ADD COLUMN IF NOT EXISTS qty_cancelled numeric(20, 6) NO
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'order_lines_qty_cancelled_ck') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'order_lines_qty_cancelled_ck'
+                   AND conrelid = 'order_lines'::regclass) THEN
     ALTER TABLE order_lines ADD CONSTRAINT order_lines_qty_cancelled_ck
       CHECK (qty_cancelled >= 0 AND qty_cancelled <= qty);
   END IF;
@@ -56,7 +61,8 @@ DECLARE
   order_status text;
 BEGIN
   -- Baris order DRAFT boleh diubah/dihapus (10 §7.3); order dikunci agar status tidak berubah
-  -- di tengah pengeditan.
+  -- di tengah pengeditan. Lock order diambil SETELAH lock baris; aman karena setiap pemanggil
+  -- mengunci orders FOR UPDATE lebih dulu (11 §1.2) — pemanggil baru wajib mengikuti urutan itu.
   -- FOR NO KEY UPDATE (bukan FOR SHARE): dua pengeditan baris draft yang sama lalu
   -- memperbarui header tidak saling menunggu upgrade kunci (deadlock).
   SELECT status INTO order_status FROM orders
@@ -81,6 +87,10 @@ BEGIN
     IF TG_OP = 'DELETE' THEN
       RETURN OLD;
     END IF;
+    IF NEW.qty_cancelled <> 0 THEN
+      RAISE EXCEPTION 'order_lines: baris draft tanpa qty batal'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+    END IF;
     RETURN NEW;
   END IF;
   IF TG_OP = 'DELETE' THEN
@@ -91,14 +101,36 @@ BEGIN
     RAISE EXCEPTION 'order_lines: baris order tidak dapat diubah'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
   END IF;
-  -- Pembatalan per qty (11 §6) hanya menambah.
+  -- Pembatalan per qty (11 §6) hanya menambah, dan hanya untuk order yang sedang dipenuhi.
   IF NEW.qty_cancelled < OLD.qty_cancelled THEN
     RAISE EXCEPTION 'order_lines: qty_cancelled hanya dapat naik'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  IF NEW.qty_cancelled <> OLD.qty_cancelled
+     AND order_status NOT IN ('CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_FULFILLED') THEN
+    RAISE EXCEPTION 'order_lines: qty batal hanya untuk order % yang sedang dipenuhi', order_status
       USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
   END IF;
   RETURN NEW;
 END;
 $$;
+
+-- Baris baru selalu tanpa qty batal (checkout, draft order manual).
+CREATE OR REPLACE FUNCTION order_lines_insert_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.qty_cancelled <> 0 THEN
+    RAISE EXCEPTION 'order_lines: baris baru tanpa qty batal'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS order_lines_insert_guard ON order_lines;
+CREATE TRIGGER order_lines_insert_guard
+  BEFORE INSERT ON order_lines
+  FOR EACH ROW EXECUTE FUNCTION order_lines_insert_guard();
 
 -- ---------------------------------------------------------------------------
 -- 3. orders_transition (11 §2.4)
@@ -148,13 +180,16 @@ CREATE TABLE IF NOT EXISTS fulfillments (
   CONSTRAINT fulfillments_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   -- Target FK komposit baris (fulfillment_id, order_id).
   CONSTRAINT fulfillments_order_uq UNIQUE (tenant_id, company_id, id, order_id),
+  -- Target FK pecahan: order dan gudang sama dengan asal (11 §4.3).
+  CONSTRAINT fulfillments_order_warehouse_uq UNIQUE (tenant_id, company_id, id, order_id, warehouse_id),
   CONSTRAINT fulfillments_number_uq UNIQUE (tenant_id, company_id, fulfillment_number),
   CONSTRAINT fulfillments_order_fk FOREIGN KEY (tenant_id, company_id, order_id)
     REFERENCES orders (tenant_id, company_id, id),
   CONSTRAINT fulfillments_warehouse_fk FOREIGN KEY (tenant_id, company_id, warehouse_id)
     REFERENCES warehouses (tenant_id, company_id, id),
-  CONSTRAINT fulfillments_split_fk FOREIGN KEY (tenant_id, company_id, split_from_id, order_id)
-    REFERENCES fulfillments (tenant_id, company_id, id, order_id),
+  CONSTRAINT fulfillments_split_fk
+    FOREIGN KEY (tenant_id, company_id, split_from_id, order_id, warehouse_id)
+    REFERENCES fulfillments (tenant_id, company_id, id, order_id, warehouse_id),
   CONSTRAINT fulfillments_posting_fk FOREIGN KEY (tenant_id, company_id, inventory_posting_id)
     REFERENCES inventory_postings (tenant_id, company_id, id),
   CONSTRAINT fulfillments_number_ck CHECK (fulfillment_number ~ '^FUL-[0-9]{4}-[0-9]{6}$'),
@@ -181,10 +216,17 @@ CREATE INDEX IF NOT EXISTS fulfillments_order_idx ON fulfillments (tenant_id, co
 CREATE INDEX IF NOT EXISTS fulfillments_queue_idx
   ON fulfillments (tenant_id, company_id, warehouse_id, status, created_at);
 
--- Gudang fulfillment wajib PHYSICAL (11 §2.1).
+-- Gudang fulfillment wajib PHYSICAL; fulfillment selalu lahir PENDING tanpa kolom handover
+-- (11 §2.1, §4.2–§4.3).
 CREATE OR REPLACE FUNCTION fulfillments_warehouse() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF NEW.status <> 'PENDING' OR NEW.exception_reason IS NOT NULL
+     OR NEW.handed_over_at IS NOT NULL OR NEW.handed_over_by IS NOT NULL
+     OR NEW.inventory_posting_id IS NOT NULL OR NEW.sales_invoice_id IS NOT NULL THEN
+    RAISE EXCEPTION 'fulfillments: fulfillment baru wajib PENDING'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'fulfillments_warehouse';
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM warehouses w
      WHERE w.tenant_id = NEW.tenant_id AND w.company_id = NEW.company_id
@@ -277,6 +319,9 @@ CREATE TABLE IF NOT EXISTS fulfillment_lines (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT fulfillment_lines_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   CONSTRAINT fulfillment_lines_line_uq UNIQUE (tenant_id, company_id, fulfillment_id, order_line_id),
+  -- Target FK baris invoice dan cost snapshot (11 §2.5–§2.6).
+  CONSTRAINT fulfillment_lines_invoice_ref_uq
+    UNIQUE (tenant_id, company_id, id, fulfillment_id, order_id, order_line_id, sku_id),
   -- Baris dan fulfillment milik order yang sama (FK komposit dua arah ke order).
   CONSTRAINT fulfillment_lines_fulfillment_fk
     FOREIGN KEY (tenant_id, company_id, fulfillment_id, order_id)
@@ -303,12 +348,13 @@ CREATE OR REPLACE FUNCTION fulfillment_lines_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   f_status text;
+  f_warehouse uuid;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'fulfillment_lines: DELETE ditolak'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'fulfillment_lines_guard';
   END IF;
-  SELECT status INTO f_status FROM fulfillments
+  SELECT status, warehouse_id INTO f_status, f_warehouse FROM fulfillments
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.fulfillment_id;
   IF TG_OP = 'INSERT' THEN
     IF NOT EXISTS (
@@ -319,8 +365,20 @@ BEGIN
       RAISE EXCEPTION 'fulfillment_lines: baris tidak sesuai order line'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'fulfillment_lines_guard';
     END IF;
-    IF f_status IN ('HANDED_OVER', 'CANCELLED') THEN
-      RAISE EXCEPTION 'fulfillment_lines: fulfillment % tidak dapat ditambah baris', f_status
+    -- Baris hanya dibuat saat pembuatan otomatis atau pemecahan, keduanya ke PENDING.
+    IF f_status <> 'PENDING' THEN
+      RAISE EXCEPTION 'fulfillment_lines: baris hanya untuk fulfillment PENDING (status %)', f_status
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'fulfillment_lines_guard';
+    END IF;
+    -- Reservasi milik order line, SKU, dan gudang fulfillment ini (Invariant R, 11 §2.2).
+    IF NEW.reservation_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM inventory_reservations r
+       WHERE r.tenant_id = NEW.tenant_id AND r.company_id = NEW.company_id
+         AND r.id = NEW.reservation_id AND r.source_type = 'ORDER_LINE'
+         AND r.source_id = NEW.order_line_id AND r.sku_id = NEW.sku_id
+         AND r.warehouse_id = f_warehouse
+    ) THEN
+      RAISE EXCEPTION 'fulfillment_lines: reservasi bukan milik baris ini'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'fulfillment_lines_guard';
     END IF;
     IF NEW.qty_cancelled <> 0 THEN
@@ -407,6 +465,8 @@ CREATE TABLE IF NOT EXISTS cost_snapshots (
   tenant_id uuid NOT NULL,
   company_id uuid NOT NULL,
   snapshot_type text NOT NULL DEFAULT 'ACTUAL',
+  order_id uuid NOT NULL,
+  fulfillment_id uuid NOT NULL,
   order_line_id uuid NOT NULL,
   fulfillment_line_id uuid NOT NULL,
   warehouse_id uuid NOT NULL,
@@ -422,8 +482,13 @@ CREATE TABLE IF NOT EXISTS cost_snapshots (
   CONSTRAINT cost_snapshots_order_line_fk FOREIGN KEY (tenant_id, company_id, order_line_id)
     REFERENCES order_lines (tenant_id, company_id, id),
   CONSTRAINT cost_snapshots_fulfillment_line_fk
-    FOREIGN KEY (tenant_id, company_id, fulfillment_line_id)
-    REFERENCES fulfillment_lines (tenant_id, company_id, id),
+    FOREIGN KEY (tenant_id, company_id, fulfillment_line_id, fulfillment_id, order_id,
+                 order_line_id, sku_id)
+    REFERENCES fulfillment_lines (tenant_id, company_id, id, fulfillment_id, order_id,
+                                  order_line_id, sku_id),
+  CONSTRAINT cost_snapshots_fulfillment_fk
+    FOREIGN KEY (tenant_id, company_id, fulfillment_id, order_id, warehouse_id)
+    REFERENCES fulfillments (tenant_id, company_id, id, order_id, warehouse_id),
   CONSTRAINT cost_snapshots_warehouse_fk FOREIGN KEY (tenant_id, company_id, warehouse_id)
     REFERENCES warehouses (tenant_id, company_id, id),
   CONSTRAINT cost_snapshots_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id)
@@ -457,6 +522,7 @@ CREATE TABLE IF NOT EXISTS sales_invoices (
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT sales_invoices_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   CONSTRAINT sales_invoices_order_uq UNIQUE (tenant_id, company_id, id, order_id),
+  CONSTRAINT sales_invoices_line_ref_uq UNIQUE (tenant_id, company_id, id, order_id, fulfillment_id),
   CONSTRAINT sales_invoices_number_uq UNIQUE (tenant_id, company_id, invoice_number),
   CONSTRAINT sales_invoices_fulfillment_uq UNIQUE (tenant_id, company_id, fulfillment_id),
   CONSTRAINT sales_invoices_fulfillment_fk FOREIGN KEY (tenant_id, company_id, fulfillment_id, order_id)
@@ -476,7 +542,8 @@ CREATE INDEX IF NOT EXISTS sales_invoices_order_idx ON sales_invoices (tenant_id
 -- fulfillments.sales_invoice_id → invoice fulfillment itu sendiri (dibuat sebelum handover).
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fulfillments_invoice_fk') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fulfillments_invoice_fk'
+                   AND conrelid = 'fulfillments'::regclass) THEN
     ALTER TABLE fulfillments ADD CONSTRAINT fulfillments_invoice_fk
       FOREIGN KEY (tenant_id, company_id, sales_invoice_id, order_id)
       REFERENCES sales_invoices (tenant_id, company_id, id, order_id);
@@ -490,6 +557,7 @@ CREATE TABLE IF NOT EXISTS sales_invoice_lines (
   company_id uuid NOT NULL,
   sales_invoice_id uuid NOT NULL,
   order_id uuid NOT NULL,
+  fulfillment_id uuid NOT NULL,
   line_kind text NOT NULL,
   order_line_id uuid,
   fulfillment_line_id uuid,
@@ -502,13 +570,18 @@ CREATE TABLE IF NOT EXISTS sales_invoice_lines (
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT sales_invoice_lines_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
   CONSTRAINT sales_invoice_lines_invoice_fk
-    FOREIGN KEY (tenant_id, company_id, sales_invoice_id, order_id)
-    REFERENCES sales_invoices (tenant_id, company_id, id, order_id),
+    FOREIGN KEY (tenant_id, company_id, sales_invoice_id, order_id, fulfillment_id)
+    REFERENCES sales_invoices (tenant_id, company_id, id, order_id, fulfillment_id),
   CONSTRAINT sales_invoice_lines_order_line_fk FOREIGN KEY (tenant_id, company_id, order_line_id)
     REFERENCES order_lines (tenant_id, company_id, id),
+  -- Baris barang = baris fulfillment invoice itu (order, order line, SKU sama).
   CONSTRAINT sales_invoice_lines_fulfillment_line_fk
-    FOREIGN KEY (tenant_id, company_id, fulfillment_line_id)
-    REFERENCES fulfillment_lines (tenant_id, company_id, id),
+    FOREIGN KEY (tenant_id, company_id, fulfillment_line_id, fulfillment_id, order_id,
+                 order_line_id, sku_id)
+    REFERENCES fulfillment_lines (tenant_id, company_id, id, fulfillment_id, order_id,
+                                  order_line_id, sku_id),
+  CONSTRAINT sales_invoice_lines_goods_uq UNIQUE (tenant_id, company_id, sales_invoice_id,
+                                                  fulfillment_line_id),
   CONSTRAINT sales_invoice_lines_sku_fk FOREIGN KEY (tenant_id, company_id, sku_id)
     REFERENCES skus (tenant_id, company_id, id),
   CONSTRAINT sales_invoice_lines_kind_ck CHECK (
@@ -527,6 +600,9 @@ CREATE TABLE IF NOT EXISTS sales_invoice_lines (
 
 CREATE INDEX IF NOT EXISTS sales_invoice_lines_invoice_idx
   ON sales_invoice_lines (tenant_id, company_id, sales_invoice_id);
+-- Baris "Penggantian ongkos kirim" sekali per order (invoice pertama, 11 §2.6).
+CREATE UNIQUE INDEX IF NOT EXISTS sales_invoice_lines_shipping_uq
+  ON sales_invoice_lines (tenant_id, company_id, order_id) WHERE line_kind = 'SHIPPING_REIMBURSEMENT';
 
 -- Append-only (11 §2.3, §2.5, §2.6).
 CREATE OR REPLACE FUNCTION fulfillment_append_only() RETURNS trigger
@@ -561,6 +637,15 @@ ALTER TABLE refunds ADD CONSTRAINT refunds_reason_ck CHECK (reason IN (
   'LINE_CANCELLED'
 ));
 
+-- P-03 (COGS handover) dicatat di inventory_posting_gl_links seperti P-12/P-13 (11 §5).
+DO $$
+BEGIN
+  ALTER TABLE inventory_posting_gl_links DROP CONSTRAINT IF EXISTS inventory_posting_gl_links_purpose_ck;
+  ALTER TABLE inventory_posting_gl_links ADD CONSTRAINT inventory_posting_gl_links_purpose_ck
+    CHECK (posting_purpose IN ('P-03', 'P-12', 'P-13'));
+END;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- 8. RLS (ADR-0029, WITH CHECK = USING) dan grant
 -- ---------------------------------------------------------------------------
@@ -576,10 +661,12 @@ BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_tenant_isolation', t);
     EXECUTE format('CREATE POLICY %I ON %I USING %s WITH CHECK %s', t || '_tenant_isolation', t, pred, pred);
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM app_rw', t);
+      EXECUTE format('GRANT SELECT, INSERT ON TABLE public.%I TO app_rw', t);
+    END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
-    GRANT SELECT, INSERT ON fulfillments, fulfillment_lines, fulfillment_events, cost_snapshots,
-      sales_invoices, sales_invoice_lines TO app_rw;
     GRANT UPDATE (status, exception_reason, handed_over_at, handed_over_by, inventory_posting_id,
                   sales_invoice_id, updated_at) ON fulfillments TO app_rw;
     GRANT UPDATE (qty, qty_cancelled, updated_at) ON fulfillment_lines TO app_rw;

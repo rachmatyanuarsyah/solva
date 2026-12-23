@@ -172,7 +172,7 @@ jobs:
         run: node --test packages/db/tests/0020_manual_order_storefront.test.mjs
 
       # R1a S7a: fulfillment, cost snapshot, invoice, batal per qty (kontrak r1a 11 §2).
-      - name: Gate fulfillment 0021 (S7a) — WAJIB 4/4
+      - name: Gate fulfillment 0021 (S7a) — WAJIB 5/5
         run: node --test packages/db/tests/0021_fulfillment.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1

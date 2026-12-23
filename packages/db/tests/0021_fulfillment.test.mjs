@@ -627,9 +627,9 @@ test('AT-FUL-03/04 (DB): transisi fulfillment, kolom handover, baris, append-onl
       () =>
         db.query(
           `INSERT INTO sales_invoice_lines (id, tenant_id, company_id, sales_invoice_id, order_id,
-              line_kind, description, qty, unit_price, line_net_amount)
-           VALUES ($1, $2, $3, $4, $5, 'GOODS', 'Kopi', 1, 1, 1)`,
-          [randomUUID(), f.tenant, f.co, inv, o],
+              fulfillment_id, line_kind, description, qty, unit_price, line_net_amount)
+           VALUES ($1, $2, $3, $4, $5, $6, 'GOODS', 'Kopi', 1, 1, 1)`,
+          [randomUUID(), f.tenant, f.co, inv, o, fu],
         ),
       'sales_invoice_lines_kind_ck',
       'baris barang tanpa order line',
@@ -664,6 +664,121 @@ test('AT-FUL-03/04 (DB): transisi fulfillment, kolom handover, baris, append-onl
       'pecahan order lain',
     );
   });
+});
+
+test('AT-FUL-03/04 (DB): fulfillment lahir PENDING, pecahan gudang sama, reservasi milik baris, P-03', async () => {
+  const f = F.A1;
+  const { o, line } = await confirmedOrder(f);
+  await inTx(async () => {
+    await rejects(
+      () => insertFulfillment(f, o, { status: 'PACKED' }),
+      'fulfillments_warehouse',
+      'lahir PACKED',
+    );
+  });
+  const fu = await insertFulfillment(f, o);
+  await inTx(async () => {
+    const w2 = randomUUID();
+    await db.query(
+      `INSERT INTO warehouses (id, tenant_id, company_id, code, name, warehouse_type, is_sellable,
+          created_by)
+       VALUES ($1, $2, $3, $4, 'W2', 'PHYSICAL', true, $5)`,
+      [w2, f.tenant, f.co, `W2-${w2.slice(0, 6)}`, ACTOR],
+    );
+    await rejects(
+      () => insertFulfillment(f, o, { splitFrom: fu, warehouse: w2 }),
+      'fulfillments_split_fk',
+      'pecahan gudang lain',
+    );
+  });
+  // Reservasi: milik order line, SKU, dan gudang fulfillment.
+  const other = await confirmedOrder(f);
+  const resv = randomUUID();
+  await db.query(
+    `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id,
+        quantity_on_hand)
+     VALUES ($1, $2, $3, $4, $5, 10)
+     ON CONFLICT DO NOTHING`,
+    [randomUUID(), f.tenant, f.co, f.wh, f.sku],
+  );
+  await db.query(
+    `INSERT INTO inventory_reservations (id, tenant_id, company_id, warehouse_id, sku_id,
+        source_type, source_id, quantity, status, created_by)
+     VALUES ($1, $2, $3, $4, $5, 'ORDER_LINE', $6, 3, 'ACTIVE', $7)`,
+    [resv, f.tenant, f.co, f.wh, f.sku, other.line, ACTOR],
+  );
+  await inTx(async () => {
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO fulfillment_lines (id, tenant_id, company_id, fulfillment_id, order_id,
+              order_line_id, sku_id, qty, reservation_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 3, $8)`,
+          [randomUUID(), f.tenant, f.co, fu, o, line, f.sku, resv],
+        ),
+      'fulfillment_lines_guard',
+      'reservasi order line lain',
+    );
+  });
+  // Baris hanya ke fulfillment PENDING.
+  await inTx(async () => {
+    await db.query(`UPDATE fulfillments SET status = 'ALLOCATED' WHERE id = $1`, [fu]);
+    await rejects(
+      () => insertFulfillmentLine(f, fu, o, line),
+      'fulfillment_lines_guard',
+      'baris ke ALLOCATED',
+    );
+  });
+  // qty batal order line hanya saat order dipenuhi; baris baru tanpa qty batal.
+  await inTx(async () => {
+    const placed = await insertOrder(f);
+    const l2 = randomUUID();
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id,
+              product_id, sku_code, product_name, sku_name, track_inventory, qty, unit_price,
+              price_source, line_gross_amount, line_net_amount, qty_cancelled, warehouse_id)
+           VALUES ($1, $2, $3, $4, 1, $5, $6, 'SKU', 'Kopi', '250 g', true, 2, 20000, 'SKU_BASE',
+              40000, 40000, 1, $7)`,
+          [l2, f.tenant, f.co, placed, f.sku, f.product, f.wh],
+        ),
+      'order_lines_immutable',
+      'baris baru dengan qty batal',
+    );
+    await db.query(
+      `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id,
+          product_id, sku_code, product_name, sku_name, track_inventory, qty, unit_price,
+          price_source, line_gross_amount, line_net_amount, warehouse_id)
+       VALUES ($1, $2, $3, $4, 1, $5, $6, 'SKU', 'Kopi', '250 g', true, 2, 20000, 'SKU_BASE',
+          40000, 40000, $7)`,
+      [l2, f.tenant, f.co, placed, f.sku, f.product, f.wh],
+    );
+    await rejects(
+      () => db.query(`UPDATE order_lines SET qty_cancelled = 1 WHERE id = $1`, [l2]),
+      'order_lines_immutable',
+      'qty batal saat PLACED',
+    );
+  });
+  // Ongkir sekali per order.
+  await inTx(async () => {
+    const inv = await insertInvoice(f, o, fu, { shipping: '10000', total: '70000' });
+    const ship = () =>
+      db.query(
+        `INSERT INTO sales_invoice_lines (id, tenant_id, company_id, sales_invoice_id, order_id,
+            fulfillment_id, line_kind, description, qty, unit_price, line_net_amount)
+         VALUES ($1, $2, $3, $4, $5, $6, 'SHIPPING_REIMBURSEMENT', 'Penggantian ongkos kirim',
+            1, 10000, 10000)`,
+        [randomUUID(), f.tenant, f.co, inv, o, fu],
+      );
+    await ship();
+    await rejects(ship, 'sales_invoice_lines_shipping_uq', 'ongkir kedua');
+  });
+  const { rows } = await db.query(
+    `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE conname = 'inventory_posting_gl_links_purpose_ck'`,
+  );
+  assert.match(rows[0].def, /P-03/);
 });
 
 test('AT-FUL-09 (DB): RLS company lain dan grant kolom app_rw', async () => {
