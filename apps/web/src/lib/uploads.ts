@@ -1,0 +1,93 @@
+/**
+ * Unggah bukti transfer oleh staf — kontrak R1a `10` §7.3, ADR-0048.
+ *
+ * `POST /api/uploads/payment-proof` dengan body byte file mentah (bukan tRPC), header
+ * `X-Order-Id` dan `Idempotency-Key`; session lewat cookie, company dari session aktif. Server
+ * mewajibkan `Origin` = host admin, yang dipenuhi `fetch` same-origin dari browser.
+ */
+import { ApiError, isWireErrorCode } from './errors.js';
+
+const UPLOAD_PATH = '/api/uploads/payment-proof';
+
+export interface ProofUploadResult {
+  readonly proofId: string;
+  readonly paymentStatus: string;
+}
+
+export async function uploadPaymentProof(
+  orderId: string,
+  file: Blob,
+  idempotencyKey: string,
+): Promise<ProofUploadResult> {
+  let response: Response;
+  try {
+    response = await fetch(UPLOAD_PATH, {
+      method: 'POST',
+      headers: {
+        'content-type': file.type === '' ? 'application/octet-stream' : file.type,
+        'x-order-id': orderId,
+        'idempotency-key': idempotencyKey,
+      },
+      body: file,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiError({
+      code: 'NETWORK_ERROR',
+      message: 'Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.',
+      correlationId: 'tidak-ada',
+    });
+  }
+  let parsed: unknown = null;
+  try {
+    parsed = (await response.json()) as unknown;
+  } catch {
+    parsed = null;
+  }
+  if (response.ok) {
+    const r = parsed as Partial<ProofUploadResult> | null;
+    if (typeof r?.proofId === 'string' && typeof r.paymentStatus === 'string') {
+      return { proofId: r.proofId, paymentStatus: r.paymentStatus };
+    }
+    throw new ApiError({
+      code: 'MALFORMED_RESPONSE',
+      message: 'Server membalas dengan bentuk yang tidak dikenal.',
+      correlationId: 'tidak-ada',
+    });
+  }
+  const err = (parsed as { error?: Record<string, unknown> } | null)?.error;
+  const retry = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+  if (err !== undefined && isWireErrorCode(err['code'])) {
+    const details = err['details'];
+    throw new ApiError(
+      {
+        code: err['code'],
+        message:
+          typeof err['message'] === 'string' && err['message'] !== ''
+            ? err['message']
+            : 'Permintaan ditolak server.',
+        correlationId:
+          typeof err['correlationId'] === 'string' ? err['correlationId'] : 'tidak-ada',
+        ...(typeof details === 'object' && details !== null
+          ? { details: details as Record<string, unknown> }
+          : {}),
+      },
+      Number.isFinite(retry) && retry >= 0 ? retry : undefined,
+    );
+  }
+  if (response.status === 404 || response.status === 405) {
+    throw new ApiError({
+      code: 'ENDPOINT_UNAVAILABLE',
+      message: `Unggah bukti belum tersedia di server (HTTP ${String(response.status)}).`,
+      correlationId: 'tidak-ada',
+    });
+  }
+  throw new ApiError({
+    code: response.status === 413 ? 'VALIDATION_FAILED' : 'INTERNAL_ERROR',
+    message:
+      response.status === 413
+        ? 'Ukuran file maksimal 5 MB.'
+        : `Server gagal memproses unggahan (HTTP ${String(response.status)}). Coba lagi.`,
+    correlationId: 'tidak-ada',
+  });
+}

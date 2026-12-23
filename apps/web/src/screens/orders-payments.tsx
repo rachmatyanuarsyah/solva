@@ -315,10 +315,16 @@ function ProofList({
               {x.contentType === 'application/pdf' ? 'PDF' : 'Gambar'} ·{' '}
               {Math.ceil(x.sizeBytes / 1024)} KB
             </span>
+            {x.uploadedBy === 'USER' && (
+              <Badge tone="neutral">{x.uploadedByCaller ? 'Diunggah Anda' : 'Diunggah staf'}</Badge>
+            )}
             {x.duplicateOrderNumbers.length > 0 && (
               <Badge tone="warning">Sama dengan {x.duplicateOrderNumbers.join(', ')}</Badge>
             )}
             {x.rejectReason !== null && <span className="small">Alasan: {x.rejectReason}</span>}
+            {x.selfVerificationReason !== null && (
+              <span className="small">Alasan verifikasi sendiri: {x.selfVerificationReason}</span>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -416,6 +422,7 @@ function ReceiptForm({
   const [transferDate, setTransferDate] = useState(today);
   const [senderName, setSenderName] = useState('');
   const [override, setOverride] = useState('');
+  const [selfReason, setSelfReason] = useState('');
   const [check, setCheck] = useState({ amount: false, date: false, account: false, sender: false });
   const mutation = useMutationProcedure<RecordReceiptInput, RecordReceiptResult>(
     PAYMENT_PROCEDURES.recordReceipt,
@@ -435,7 +442,8 @@ function ReceiptForm({
     check.date &&
     check.account &&
     check.sender &&
-    (!duplicate || override.trim().length >= OVERRIDE_MIN);
+    (!duplicate || override.trim().length >= OVERRIDE_MIN) &&
+    (!proof.uploadedByCaller || [...selfReason.trim()].length >= OVERRIDE_MIN);
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     if (!valid) return;
@@ -448,6 +456,7 @@ function ReceiptForm({
       senderName: senderName.trim(),
       checklist: check,
       ...(duplicate ? { duplicateOverrideReason: override.trim() } : {}),
+      ...(proof.uploadedByCaller ? { selfVerificationReason: selfReason.trim() } : {}),
     });
     if (r !== null) onDone(r);
   };
@@ -551,6 +560,22 @@ function ReceiptForm({
           />
         </Field>
       )}
+      {proof.uploadedByCaller && (
+        <Field
+          id="rcpt-selfVerificationReason"
+          label="Alasan memverifikasi bukti unggahan sendiri"
+          hint="Bukti ini Anda unggah sendiri. Jelaskan dari mana bukti diterima dan bagaimana mutasi dicek. 10–500 karakter; dicatat di audit."
+        >
+          <textarea
+            id="rcpt-selfVerificationReason"
+            className="input"
+            rows={2}
+            maxLength={500}
+            value={selfReason}
+            onChange={edit(setSelfReason)}
+          />
+        </Field>
+      )}
       <FormError
         error={mutation.error}
         fields={[
@@ -559,6 +584,7 @@ function ReceiptForm({
           'transferDate',
           'senderName',
           'duplicateOverrideReason',
+          'selfVerificationReason',
         ]}
       />
       <div className="row">
