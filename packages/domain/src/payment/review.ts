@@ -38,7 +38,7 @@ import {
 } from '../order/payment-ops.js';
 import type { OrderForPayment } from '../order/payment-ops.js';
 import { reReserveOrderInTx, restoreLateOrderInTx } from '../order/lifecycle.js';
-import { createClosingRefund, lateWindowOpen, paymentClosed } from './lifecycle.js';
+import { createClosingRefund, dbNow, lateWindowOpen, paymentClosed } from './lifecycle.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import { PROOF_VIEW_TTL_SECONDS } from '../storage/object-store.js';
 import type { ObjectStore } from '../storage/object-store.js';
@@ -662,7 +662,8 @@ async function settleLatePayment(
 }> {
   const { order, paymentId, receiptId } = input;
   const params = await readPaymentParameters(tx);
-  const open = lateWindowOpen(input.expiredAt, params.latePaymentWindowDays, new Date());
+  // Jam database, sama dengan job penutupan jendela (10 §6.1).
+  const open = lateWindowOpen(input.expiredAt, params.latePaymentWindowDays, await dbNow(tx));
   const receivedText = formatScaled(input.received, VALUE_SCALE);
   const events: PendingEvent[] = [];
   const paymentEvents: { type: string; from: string | null; to: string | null }[] = [];

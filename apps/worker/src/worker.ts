@@ -56,7 +56,18 @@ export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
     name: 'payment.expiry',
     everyMs: 60_000,
     run: (pool, log) =>
-      runPaymentExpiryJob(pool, { onError: companyErrorLogger('payment.expiry', log) }),
+      runPaymentExpiryJob(pool, {
+        onError: companyErrorLogger('payment.expiry', log),
+        onOrderError: (company, orderId, error) =>
+          log({
+            level: 'error',
+            msg: 'job.payment.expiry.order_error',
+            tenantId: company.tenantId,
+            companyId: company.companyId,
+            orderId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      }),
   },
   // S5b (10 §6.4): alert rasio order kedaluwarsa setiap jam.
   {

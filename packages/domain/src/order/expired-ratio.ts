@@ -52,20 +52,37 @@ async function windowCounts(
   now: Date,
 ): Promise<{ last24h: ExpiredRatioWindow; baseline: ExpiredRatioWindow[] }> {
   // Indeks 0 = 24 jam terakhir; 1..14 = hari pembanding (24 jam per hari, mundur).
+  // Satu lintasan per tabel, dibatasi waktu: order kedaluwarsa paling lama
+  // `deadline_hours` (≤ 168 jam) setelah ditempatkan, jadi order yang relevan untuk
+  // pembilang ditempatkan ≤ 15 + 8 hari lalu.
   const { rows } = await tx.query<{ bucket: number; placed: number; expired: number }>(
-    `WITH buckets AS (
-       SELECT b, $2::timestamptz - make_interval(hours => 24 * (b + 1)) AS lo,
-                 $2::timestamptz - make_interval(hours => 24 * b) AS hi
-         FROM generate_series(0, $3) AS b
+    `WITH bounds AS (
+       SELECT $2::timestamptz AS now_at,
+              $2::timestamptz - make_interval(days => $3 + 1) AS lo
+     ),
+     placed AS (
+       SELECT floor(extract(epoch FROM (b.now_at - o.placed_at)) / 86400)::int AS bucket,
+              count(*)::int AS n
+         FROM orders o, bounds b
+        WHERE o.storefront_id = $1 AND o.placed_at >= b.lo AND o.placed_at < b.now_at
+        GROUP BY 1
+     ),
+     expired AS (
+       SELECT floor(extract(epoch FROM (b.now_at - h.occurred_at)) / 86400)::int AS bucket,
+              count(*)::int AS n
+         FROM order_status_history h
+         JOIN orders o ON o.id = h.order_id, bounds b
+        WHERE o.storefront_id = $1
+          AND o.placed_at >= b.lo - interval '8 days'
+          AND h.to_status = 'EXPIRED'
+          AND h.occurred_at >= b.lo AND h.occurred_at < b.now_at
+        GROUP BY 1
      )
-     SELECT bk.b AS bucket,
-            (SELECT count(*)::int FROM orders o
-              WHERE o.storefront_id = $1 AND o.placed_at >= bk.lo AND o.placed_at < bk.hi)
-              AS placed,
-            (SELECT count(*)::int FROM order_status_history h JOIN orders o ON o.id = h.order_id
-              WHERE o.storefront_id = $1 AND h.to_status = 'EXPIRED'
-                AND h.occurred_at >= bk.lo AND h.occurred_at < bk.hi) AS expired
-       FROM buckets bk ORDER BY bk.b`,
+     SELECT g.b AS bucket, coalesce(p.n, 0) AS placed, coalesce(e.n, 0) AS expired
+       FROM generate_series(0, $3) AS g(b)
+       LEFT JOIN placed p ON p.bucket = g.b
+       LEFT JOIN expired e ON e.bucket = g.b
+      ORDER BY g.b`,
     [storefrontId, now.toISOString(), EXPIRED_RATIO_BASELINE_DAYS],
   );
   const byBucket = new Map(rows.map((r) => [r.bucket, { placed: r.placed, expired: r.expired }]));

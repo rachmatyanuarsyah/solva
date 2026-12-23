@@ -19,7 +19,7 @@ import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/reco
 import { appendEvent } from '../outbox/outbox.js';
 import { findOrderIdByAccessToken } from '../order/payment-ops.js';
 import { readPaymentParameters } from '../registry/parameters.js';
-import { lateWindowOpen } from './lifecycle.js';
+import { CLOSING_REFUND_SQL, lateWindowOpen } from './lifecycle.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from '../order/secrets.js';
 import {
   PROOF_MAX_BYTES,
@@ -59,6 +59,7 @@ interface PaymentRow {
   status: string;
   deadline_at: Date;
   expired_at: Date | null;
+  db_now: Date;
   closed: boolean;
   submitted: number;
   total: number;
@@ -118,10 +119,9 @@ async function readPayment(
   lock: boolean,
 ): Promise<PaymentRow | undefined> {
   const { rows } = await tx.query<PaymentRow>(
-    `SELECT p.id, p.status, p.deadline_at, p.expired_at,
+    `SELECT p.id, p.status, p.deadline_at, p.expired_at, now() AS db_now,
             EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id
-                     AND r.reason IN ('LATE_PAYMENT_UNRESERVABLE', 'LATE_PAYMENT_OUT_OF_WINDOW',
-                                      'ORDER_CANCELLED')) AS closed,
+                     AND r.reason IN ${CLOSING_REFUND_SQL}) AS closed,
             (SELECT count(*)::int FROM payment_proofs x
               WHERE x.payment_id = p.id AND x.status = 'SUBMITTED') AS submitted,
             (SELECT count(*)::int FROM payment_proofs x WHERE x.payment_id = p.id) AS total
@@ -175,7 +175,7 @@ export async function uploadGuestProof(
       submitted: p.submitted,
       total: p.total,
       now: now(),
-      lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, now()),
+      lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, p.db_now),
     });
     if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
     return { paymentId: p.id, done: null };
@@ -243,7 +243,7 @@ export async function uploadGuestProof(
         submitted: p.submitted,
         total: p.total,
         now: now(),
-        lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, now()),
+        lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, p.db_now),
       });
       if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
       await tx.query(

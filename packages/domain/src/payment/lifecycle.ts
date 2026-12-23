@@ -27,6 +27,8 @@ export interface LockedPaymentRow {
   readonly amountReceived: string;
   readonly deadlineAt: Date;
   readonly expiredAt: Date | null;
+  /** Jam database saat payment dikunci (pembanding batas waktu/jendela, bukan jam aplikasi). */
+  readonly dbNow: Date;
 }
 
 /** Kunci payment order (`FOR UPDATE`); order sudah dikunci pemanggil. */
@@ -42,8 +44,10 @@ export async function lockPaymentForOrder(
     amount_received: string;
     deadline_at: Date;
     expired_at: Date | null;
+    db_now: Date;
   }>(
-    `SELECT id, order_id, status, amount_due::text, amount_received::text, deadline_at, expired_at
+    `SELECT id, order_id, status, amount_due::text, amount_received::text, deadline_at, expired_at,
+            now() AS db_now
        FROM payments WHERE order_id = $1 FOR UPDATE`,
     [orderId],
   );
@@ -58,6 +62,7 @@ export async function lockPaymentForOrder(
         amountReceived: r.amount_received,
         deadlineAt: r.deadline_at,
         expiredAt: r.expired_at,
+        dbNow: r.db_now,
       };
 }
 
@@ -209,10 +214,14 @@ export async function cancelPaymentInTx(
     readonly payment: LockedPaymentRow;
     readonly actor: PaymentActor;
   },
-): Promise<{ readonly paymentStatus: string; readonly refundId: string | null }> {
+): Promise<{
+  readonly paymentStatus: string;
+  readonly refundId: string | null;
+  readonly refundAmount: string | null;
+}> {
   const { payment } = input;
   const base = { tenantId: input.tenantId, companyId: input.companyId, paymentId: payment.id };
-  await rejectSubmittedProofsBySystem(tx, payment.id, 'ORDER_CANCELLED');
+  const rejected = await rejectSubmittedProofsBySystem(tx, payment.id, 'ORDER_CANCELLED');
   let status = payment.status;
   if (status === 'UNDER_REVIEW') {
     await tx.query(
@@ -220,22 +229,26 @@ export async function cancelPaymentInTx(
         WHERE id = $1`,
       [payment.id],
     );
-    status = 'PENDING';
-  }
-  if (status === 'PENDING') {
-    await tx.query(
-      `UPDATE payments SET status = 'CANCELLED', cancelled_at = now(), updated_at = now()
-        WHERE id = $1`,
-      [payment.id],
-    );
+    // Riwayat mengikuti transisi yang sah (payments_transition): bukti ditolak sistem,
+    // UNDER_REVIEW → PENDING, lalu PENDING → CANCELLED.
     await insertPaymentEvent(tx, {
       ...base,
-      type: 'CANCELLED',
-      from: payment.status,
-      to: 'CANCELLED',
+      type: 'PROOF_REJECTED',
+      from: 'UNDER_REVIEW',
+      to: 'PENDING',
       actor: input.actor,
+      data: { reason: 'ORDER_CANCELLED', rejectedProofs: rejected },
     });
-    status = 'CANCELLED';
+    status = 'PENDING';
+  } else if (rejected > 0) {
+    await insertPaymentEvent(tx, {
+      ...base,
+      type: 'PROOF_REJECTED',
+      from: status,
+      to: status,
+      actor: input.actor,
+      data: { reason: 'ORDER_CANCELLED', rejectedProofs: rejected },
+    });
   }
   const refund = await createClosingRefund(tx, {
     tenantId: input.tenantId,
@@ -245,8 +258,59 @@ export async function cancelPaymentInTx(
     reason: 'ORDER_CANCELLED',
     actor: input.actor,
   });
-  return { paymentStatus: status, refundId: refund?.refundId ?? null };
+  const from = status;
+  if (status === 'PENDING') {
+    await tx.query(
+      `UPDATE payments SET status = 'CANCELLED', cancelled_at = now(), updated_at = now()
+        WHERE id = $1`,
+      [payment.id],
+    );
+    status = 'CANCELLED';
+  }
+  // Event CANCELLED juga untuk payment PAID (status tetap PAID): mencatat pembatalan order
+  // dan refund penutupnya di riwayat payment.
+  await insertPaymentEvent(tx, {
+    ...base,
+    type: 'CANCELLED',
+    from,
+    to: status,
+    actor: input.actor,
+    data: {
+      orderCancelled: true,
+      refundId: refund?.refundId ?? null,
+      refundAmount: refund?.amount ?? null,
+    },
+  });
+  return {
+    paymentStatus: status,
+    refundId: refund?.refundId ?? null,
+    refundAmount: refund?.amount ?? null,
+  };
 }
+
+/** Hasil pembatalan yang sudah terjadi (ulang permintaan batal customer, 10 §6.3). */
+export async function cancellationOutcome(
+  tx: PoolClient,
+  orderId: string,
+): Promise<{ readonly paymentStatus: string | null; readonly refundId: string | null }> {
+  const { rows } = await tx.query<{ status: string; refund_id: string | null }>(
+    `SELECT p.status,
+            (SELECT r.id FROM refunds r WHERE r.payment_id = p.id AND r.reason = 'ORDER_CANCELLED')
+              AS refund_id
+       FROM payments p WHERE p.order_id = $1`,
+    [orderId],
+  );
+  return { paymentStatus: rows[0]?.status ?? null, refundId: rows[0]?.refund_id ?? null };
+}
+
+/** Jam database (pembanding batas waktu/jendela dalam transaksi). */
+export async function dbNow(tx: PoolClient): Promise<Date> {
+  const { rows } = await tx.query<{ now: Date }>(`SELECT now() AS now`);
+  return (rows[0] as { now: Date }).now;
+}
+
+/** Klausa SQL refund penutup untuk subquery (satu sumber dengan CLOSING_REFUND_REASONS). */
+export const CLOSING_REFUND_SQL = `('${CLOSING_REFUND_REASONS.join("', '")}')`;
 
 /** Kandidat expiry: payment `PENDING` lewat batas waktu (indeks `payments_pending_deadline_idx`). */
 export async function listExpiringPayments(

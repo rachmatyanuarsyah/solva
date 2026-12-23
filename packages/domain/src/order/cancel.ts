@@ -18,7 +18,11 @@ import { writeAudit } from '../audit/audit.js';
 import { checkUuid, runMutation } from '../catalog/mutation.js';
 import type { DomainCall, PendingEvent } from '../catalog/mutation.js';
 import { appendEvent } from '../outbox/outbox.js';
-import { cancelPaymentInTx, lockPaymentForOrder } from '../payment/lifecycle.js';
+import {
+  cancelPaymentInTx,
+  cancellationOutcome,
+  lockPaymentForOrder,
+} from '../payment/lifecycle.js';
 import type { PaymentActor } from '../payment/lifecycle.js';
 import { withStorefrontWriteContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
@@ -62,7 +66,7 @@ async function cancelLocked(
   const payment = await lockPaymentForOrder(tx, order.id);
   const pay =
     payment === null
-      ? { paymentStatus: null, refundId: null }
+      ? { paymentStatus: null, refundId: null, refundAmount: null }
       : await cancelPaymentInTx(tx, {
           tenantId: ctx.tenantId,
           companyId: ctx.companyId,
@@ -103,6 +107,7 @@ async function cancelLocked(
         refundId: pay.refundId,
         orderId: order.id,
         paymentId: payment.id,
+        amount: pay.refundAmount,
         reason: 'ORDER_CANCELLED',
       },
     });
@@ -129,9 +134,19 @@ export async function cancelGuestOrder(
   if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
   const tokenHash = hashOrderToken(token);
   return withStorefrontWriteContext(call.pool, call.site, cid, async (tx) => {
+    // Batas tunggu lock seperti runMutation (04 §5.5): permintaan publik tidak menggantung
+    // di belakang posting inventory yang lama.
+    await tx.query(`SET LOCAL lock_timeout = '5s'`);
+    await tx.query(`SET LOCAL statement_timeout = '30s'`);
     const orderId = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
     if (orderId === null) throw notFound();
     const order = await lockOrder(tx, orderId, cid);
+    // Ulang setelah respons hilang (api.md 10.4): order yang sudah dibatalkan mengembalikan
+    // hasil yang sama, bukan galat. Idempotensi alami lewat status di bawah lock.
+    if (order.status === 'CANCELLED') {
+      const done = await cancellationOutcome(tx, orderId);
+      return { orderId, orderStatus: 'CANCELLED', ...done };
+    }
     if (order.status !== 'PLACED') throw notCancellable(cid);
     const { result, events } = await cancelLocked(
       tx,

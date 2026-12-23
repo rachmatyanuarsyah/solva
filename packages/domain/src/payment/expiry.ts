@@ -20,6 +20,7 @@ import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
 import { expireOrderInTx, lockOrderSkipLocked } from '../order/lifecycle.js';
 import { appendEvent } from '../outbox/outbox.js';
 import { uuidv5 } from '../provisioning/provision.js';
+import { VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import {
   createClosingRefund,
@@ -71,7 +72,7 @@ async function expireOne(pool: Pool, c: CompanyRef, orderId: string): Promise<bo
     if (
       payment === null ||
       payment.status !== 'PENDING' ||
-      payment.deadlineAt.getTime() >= Date.now()
+      payment.deadlineAt.getTime() >= payment.dbNow.getTime()
     ) {
       return false;
     }
@@ -99,7 +100,7 @@ async function expireOne(pool: Pool, c: CompanyRef, orderId: string): Promise<bo
       payload: {
         paymentId: payment.id,
         orderId,
-        partiallyReceived: payment.amountReceived !== '0.0000',
+        partiallyReceived: (parseScaled(payment.amountReceived, VALUE_SCALE) ?? 0n) > 0n,
       },
     });
     return true;
@@ -120,7 +121,7 @@ async function closeOne(
     if (
       payment === null ||
       payment.status !== 'EXPIRED' ||
-      lateWindowOpen(payment.expiredAt, windowDays, new Date()) ||
+      lateWindowOpen(payment.expiredAt, windowDays, payment.dbNow) ||
       (await paymentClosed(tx, payment.id))
     ) {
       return false;
@@ -164,7 +165,10 @@ async function closeOne(
 
 export function runPaymentExpiryJob(
   pool: Pool,
-  options: { onError?: (company: CompanyRef, e: unknown) => void } = {},
+  options: {
+    onError?: (company: CompanyRef, e: unknown) => void;
+    onOrderError?: (company: CompanyRef, orderId: string, e: unknown) => void;
+  } = {},
 ): Promise<JobReport> {
   return forEachCompany(
     pool,
@@ -177,9 +181,19 @@ export function runPaymentExpiryJob(
           closing: await listWindowClosingPayments(tx, params.latePaymentWindowDays, BATCH),
         };
       });
+      // Satu order gagal tidak menghentikan order lain di company ini (dicatat, lalu lanjut).
       let n = 0;
-      for (const p of candidates) if (await expireOne(pool, c, p.orderId)) n += 1;
-      for (const p of closing) if (await closeOne(pool, c, p.orderId, windowDays)) n += 1;
+      const safely = async (orderId: string, fn: () => Promise<boolean>) => {
+        try {
+          if (await fn()) n += 1;
+        } catch (error) {
+          options.onOrderError?.(c, orderId, error);
+        }
+      };
+      for (const p of candidates) await safely(p.orderId, () => expireOne(pool, c, p.orderId));
+      for (const p of closing) {
+        await safely(p.orderId, () => closeOne(pool, c, p.orderId, windowDays));
+      }
       return n;
     },
     options.onError,

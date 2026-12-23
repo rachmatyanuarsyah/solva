@@ -937,6 +937,18 @@ describe('S5b expiry, late payment, pembatalan', () => {
     const proof = (
       await q(`SELECT id FROM payment_proofs WHERE payment_id = $1`, [review.paymentId])
     ).rows[0].id;
+    // Receipt dan job expiry bersamaan (order lain lewat batas waktu): tanpa deadlock.
+    const conc = await order(fx);
+    const concUp = await upload(fx, conc.orderToken, jpeg());
+    const other = await order(fx);
+    await pastDeadline(other.paymentId);
+    const [concRes] = await Promise.all([
+      recordReceipt(staff(fx), receiptInput(conc, concUp.proofId, fx)),
+      runPaymentExpiryJob(pool),
+    ]);
+    assert.equal(concRes.paymentStatus, 'PAID');
+    assert.equal((await status(other)).order_status, 'EXPIRED');
+
     await rejectProof(staff(fx), {
       proofId: proof,
       reason: 'Foto buram',
@@ -1004,6 +1016,32 @@ describe('S5b expiry, late payment, pembatalan', () => {
       'tertutup',
     );
     assert.equal(closed.details.reason, 'PAYMENT_NOT_ACCEPTING_PROOF');
+    const closedReceipt = await rejectsCode(
+      recordReceipt(staff(fx), receiptInput(short, upS.proofId, fx)),
+      'INVALID_STATE_TRANSITION',
+      'receipt setelah tertutup',
+    );
+    assert.equal(closedReceipt.details.reason, 'PAYMENT_CLOSED');
+
+    // (b2) Line tidak lagi dapat direservasi (SKU dinonaktifkan) → refund, bukan galat.
+    const arch = await order(fx);
+    await pastDeadline(arch.paymentId);
+    await runPaymentExpiryJob(pool);
+    const upA = await upload(fx, arch.orderToken, jpeg());
+    await q(`UPDATE skus SET status = 'INACTIVE' WHERE id = $1`, [arch.skuId]);
+    const resA = await recordReceipt(staff(fx), receiptInput(arch, upA.proofId, fx));
+    assert.equal(resA.orderStatus, 'EXPIRED');
+    assert.deepEqual(await refunds(arch.paymentId), [
+      { reason: 'LATE_PAYMENT_UNRESERVABLE', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
+    const leftover = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events o
+          WHERE o.event_type = 'inventory.reserved' AND o.payload->'payload'->'lines' @> $1::jsonb`,
+        [JSON.stringify([{ skuId: arch.skuId }])],
+      )
+    ).rows[0].n;
+    assert.ok(leftover <= 1, 'tidak ada event reservasi dari savepoint yang dibatalkan');
 
     // (c) Luar jendela (bukti diunggah saat jendela masih buka) → refund LATE_PAYMENT_OUT_OF_WINDOW.
     const outW = await order(fx);
@@ -1043,6 +1081,22 @@ describe('S5b expiry, late payment, pembatalan', () => {
     assert.deepEqual(await refunds(part.paymentId), [
       { reason: 'LATE_PAYMENT_OUT_OF_WINDOW', amount: '10000.0000', status: 'REQUESTED' },
     ]);
+
+    // (e) Jendela tutup tanpa penerimaan, bukti SUBMITTED → bukti ditolak saja, tanpa refund.
+    const none = await order(fx);
+    await pastDeadline(none.paymentId);
+    await runPaymentExpiryJob(pool);
+    const n1 = await upload(fx, none.orderToken, jpeg());
+    await backdate(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
+      none.paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+    assert.equal(
+      (await q(`SELECT reject_reason FROM payment_proofs WHERE id = $1`, [n1.proofId])).rows[0]
+        .reject_reason,
+      'PAYMENT_CLOSED',
+    );
+    assert.deepEqual(await refunds(none.paymentId), []);
   });
 
   it('AT-PAY-12: pembatalan customer dan admin', async () => {
@@ -1058,12 +1112,32 @@ describe('S5b expiry, late payment, pembatalan', () => {
       refundId: null,
     });
     assert.equal((await activeReservations(a.orderId)).length, 0);
-    const again = await rejectsCode(
-      cancelGuestOrder(sfCall(fx.site), { orderToken: a.orderToken }),
-      'INVALID_STATE_TRANSITION',
-      'sudah batal',
+    // Ulang setelah respons hilang → hasil yang sama (idempotensi alami).
+    const again = await cancelGuestOrder(sfCall(fx.site), { orderToken: a.orderToken });
+    assert.deepEqual(again, ra);
+
+    // UNDER_REVIEW tanpa penerimaan (customer) → bukti ditolak sistem, tanpa refund.
+    const u = await order(fx);
+    const u1 = await upload(fx, u.orderToken, jpeg());
+    const ru = await cancelGuestOrder(sfCall(fx.site), { orderToken: u.orderToken });
+    assert.equal(ru.paymentStatus, 'CANCELLED');
+    assert.equal(ru.refundId, null);
+    const ue = (
+      await q(
+        `SELECT event_type, from_status, to_status FROM payment_events
+          WHERE payment_id = $1 ORDER BY occurred_at, id`,
+        [u.paymentId],
+      )
+    ).rows.map((e) => `${e.event_type}:${e.from_status}>${e.to_status}`);
+    assert.deepEqual(ue.slice(-2), [
+      'PROOF_REJECTED:UNDER_REVIEW>PENDING',
+      'CANCELLED:PENDING>CANCELLED',
+    ]);
+    assert.equal(
+      (await q(`SELECT reject_reason FROM payment_proofs WHERE id = $1`, [u1.proofId])).rows[0]
+        .reject_reason,
+      'ORDER_CANCELLED',
     );
-    assert.equal(again.details.reason, 'ORDER_NOT_CANCELLABLE');
 
     // PLACED dengan penerimaan parsial + bukti kedua sedang direview (customer).
     const b = await order(fx);
@@ -1114,6 +1188,23 @@ describe('S5b expiry, late payment, pembatalan', () => {
       )
     ).rows[0];
     assert.equal(audit.after_snapshot.reasonLength, 'Stok rusak'.length);
+
+    // Admin membatalkan order PLACED.
+    const pl = await order(fx);
+    const rpl = await cancelOrder(staff(fx, ADMIN_PERMS), {
+      orderId: pl.orderId,
+      reason: 'Permintaan pembeli via telepon',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(rpl.paymentStatus, 'CANCELLED');
+    const refundEvent = (
+      await q(
+        `SELECT payload FROM outbox_events WHERE event_type = 'refund.requested'
+          AND aggregate_id = $1`,
+        [rc.refundId],
+      )
+    ).rows[0];
+    assert.equal(refundEvent.payload.payload.amount, '25000.0000');
 
     // EXPIRED → ORDER_NOT_CANCELLABLE.
     const d = await order(fx);

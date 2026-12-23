@@ -113,7 +113,8 @@ export async function cancelOrderInTx(
 /**
  * Late payment lunas dalam jendela (10 §6.2): reservasi ulang semua line tracked di gudang
  * snapshot line (`order_lines.warehouse_id`), tanpa kedaluwarsa. Atomik: satu line gagal →
- * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini).
+ * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
+ * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
  * Order tanpa line tracked → `true` tanpa memanggil `reserve`.
  */
 export async function reReserveOrderInTx(
@@ -149,7 +150,10 @@ export async function reReserveOrderInTx(
     return true;
   } catch (error) {
     await tx.query('ROLLBACK TO SAVEPOINT late_payment_reserve');
-    if (error instanceof AppError && error.code === 'INSUFFICIENT_STOCK') return false;
+    // Stok kurang ATAU line tidak lagi dapat direservasi (SKU diarsipkan/tidak tracked,
+    // gudang nonaktif: VALIDATION_FAILED) → tidak dapat dipulihkan, refund (10 §6.2).
+    // Galat database (deadlock/lock timeout) diteruskan agar runMutation mengulang.
+    if (error instanceof AppError && error.code !== 'CONFLICT') return false;
     throw error;
   }
 }
