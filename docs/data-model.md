@@ -89,6 +89,7 @@ company_memberships(
 
 storefronts(
   id PK, tenant_id, company_id, channel_id, name, status,
+  kind CHECK (kind IN ('PUBLIC','MANUAL_ORDER')) DEFAULT 'PUBLIC',  -- MANUAL_ORDER: internal, channel MANUAL, tanpa domain, satu per company (DEC-R1A-34)
   FOREIGN KEY (tenant_id, company_id) REFERENCES companies(tenant_id, id),
   UNIQUE (tenant_id, company_id, id)
 )

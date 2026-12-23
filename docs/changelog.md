@@ -238,6 +238,7 @@ Keputusan pemilik produk:
 | DEC-R1A-33 | Tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh; selisih pecahan diselesaikan saat invoice S7 (ditetapkan 2026-12-23, temuan review PR #147) |
 | DEC-R1A-34 | Order manual memakai storefront internal "Order manual" per company di channel `MANUAL` (tanpa domain, tidak dihitung `max_storefronts`), menutup DEF-R1A-83 (ditetapkan 2026-12-23) |
 | DEC-R1A-35 | Semua aksi order manual memakai permission `order.createManual`; unggah bukti oleh admin memakai `payment.proof.review` (ditetapkan 2026-12-23) |
+| DEC-R1A-36 | Receipt atas bukti yang diunggah pengguna yang sama boleh dicatat dengan alasan wajib (10–500 karakter) dan audit `payment.receipt.self_verified` (ditetapkan 2026-12-23, temuan review PR #162) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -251,6 +252,6 @@ Keputusan pemilik produk:
 | S5c: alur kirim notifikasi (klaim `SKIP LOCKED`, `Idempotency-Key` provider), mesin status pengiriman, webhook Resend bertanda tangan dengan tenant dari tag email tanpa `SECURITY DEFINER`, hash penerima HMAC (DEF-R1A-78–80, DEF-R1A-79 mohon tinjau pemilik); tabel event → template → penerima; pengingat bayar sekali per batas waktu; lease klaim, cek ulang alamat sebelum kirim, pemetaan galat provider; webhook 503 bila `SENT` belum tercatat; secret per proses; penjaga order `DRAFT` migration `0019` | `10` §7.1, §7.3, §11, §13; `09` §2.0; `03`; deployment 13.2 |
 | Review kode S5c (#158, DEF-R1A-81): render memakai bukti/refund terbaru, email rasio expired tanpa nama storefront; `payment_confirmed` dilewati untuk late payment; webhook 503 hanya untuk `PENDING`; worker membaca `CHECKOUT_IDENTITY_HASH_KEY`/`ORDER_ACCESS_TOKEN_KEY` | `10` §7.1; `03`; deployment 13.2 |
 | Review tautan email (PR kode #160, PR docs #161): token di-redact juga dari `Location`; hanya bentuk kanonik `/pesanan/akses`; risiko cookie order ditimpa situs lain diterima (DEF-R1A-82, mohon tinjau pemilik); filter log Caddy production | `10` §7.2; `03`; deployment 13.2 |
-| S5c order manual: storefront internal channel `MANUAL`, procedure `order.createManual`/`updateDraft`/`discardDraft`/`place`, unggah bukti oleh admin (DEC-R1A-34–35, DEF-R1A-83) | `10` §7.3; 3.1.3; `03` |
+| S5c order manual: storefront internal channel `MANUAL` (`storefronts.kind`, migration `0020`), procedure `order.createManual`/`updateDraft`/`discardDraft`/`place`, unggah bukti oleh admin, verifikasi oleh pengunggah dengan alasan (DEC-R1A-34–36, DEF-R1A-83) | `10` §7.3, §8, §12; 3.1.3; 3.1.1; data-model 9.4; api.md 10.5; `03` |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

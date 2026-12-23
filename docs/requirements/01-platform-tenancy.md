@@ -28,7 +28,7 @@
 | Branch | Cabang operasional | Company |
 | Warehouse | Lokasi stok `PHYSICAL` atau `IN_TRANSIT` (3.1.12) | Company |
 | Channel | `WEBSITE`, `MARKETPLACE` [R3], `MANUAL` | Company |
-| Storefront | Situs publik milik satu company dan satu channel `WEBSITE` (3.1.3) | Company |
+| Storefront | Situs publik milik satu company dan satu channel `WEBSITE` (3.1.3); pengecualian: storefront internal "Order manual" di channel `MANUAL`, tanpa domain (DEC-R1A-34) | Company |
 | User | Identitas login staf, global | Platform |
 | Customer | Pembeli; identitas terpisah dari User | Company |
 
@@ -61,13 +61,13 @@ Sebelum R1b, semua tenant berstatus `ACTIVE` dan perubahan status dilakukan lewa
 ##### 3.1.1.5 Provisioning [R0]
 
 - R0–R1a: provisioning lewat skrip CLI idempotent yang dijalankan operator platform dan tercatat di audit log. Provisioning tenant selain tenant pertama ditolak `POLICY_REVIEW_REQUIRED` sampai versi kebijakan posting aktif berstatus `ACCOUNTANT_REVIEWED` (3.1.15.11). R1b: lewat platform console. R6: self-service.
-- **Provisioning company** membuat: COA dari template, accounting period tahun fiskal berjalan, sequence penomoran, warehouse `IN_TRANSIT` dan lokasi sistemnya, mapping akun default, profil pajak (modul `tax.vat` `DISABLED`), modul default, dan satu storefront dengan subdomain platform.
+- **Provisioning company** membuat: COA dari template, accounting period tahun fiskal berjalan, sequence penomoran, warehouse `IN_TRANSIT` dan lokasi sistemnya, mapping akun default, profil pajak (modul `tax.vat` `DISABLED`), modul default, satu storefront dengan subdomain platform, serta channel `MANUAL` dengan storefront internal "Order manual" tanpa domain (DEC-R1A-34).
 
 ##### 3.1.1.6 Paket dan entitlement [R1b]
 
 | Batas | Penegakan |
 |---|---|
-| `max_companies`, `max_users`, `max_warehouses`, `max_storefronts`, `max_custom_domains` | Hard limit; pembuatan ditolak `ENTITLEMENT_LIMIT_REACHED` |
+| `max_companies`, `max_users`, `max_warehouses`, `max_storefronts`, `max_custom_domains` | Hard limit; pembuatan ditolak `ENTITLEMENT_LIMIT_REACHED`. Storefront internal "Order manual" tidak dihitung `max_storefronts` (DEC-R1A-34) |
 | `max_orders_per_month` | Soft limit; checkout tidak pernah diblokir; kelebihan memicu alert dan ditandai untuk penagihan |
 | `storage_gb` | Upload media diblokir saat terlampaui; bukti bayar tetap diterima |
 | `api_rate_per_minute` | Rate limit per tenant |

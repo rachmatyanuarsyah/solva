@@ -52,7 +52,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `pricing.priceList.*`, `pricing.calculate` | Marketing, Finance | FR-040, FR-043 |
 | `promotion.voucher.*` | Marketing | FR-048 |
 | `tax.vat.activate` / `.deactivate`, `tax.export.create` | Finance (maker-checker) | FR-052, FR-055 |
-| `order.cancelLines`, `order.admin.createManual` | Customer Support | FR-059, FR-063 |
+| `order.cancelLines`, `order.createManual` (+ `order.updateDraft`, `order.discardDraft`, `order.place`; kontrak R1a `10` §7.3) | Customer Support | FR-059, FR-063 |
 | `payment.uploadProof` | Customer, admin | FR-030, FR-066 |
 | `payment.recordReceipt`, `payment.rejectProof` | Finance | FR-066–FR-068 |
 | `payment.bankStatement.import` / `.confirmMatch` | Finance | FR-071 |
