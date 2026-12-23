@@ -220,3 +220,22 @@ Dua temuan `doc-defect` yang menunggu keputusan Principal Architect ditutup. Ked
 | §5 kontrak checkout dipecah: 5.1 admin S4a, 5.2 storefront S4b | `09` §5 |
 | Review independen PR #143: cookie order `Path=/` (navigasi `.data`), `STOREFRONT_PUBLIC_SCHEME`, Origin dicocokkan penuh (skema + host + port), ringkasan dimuat ulang setelah `PRICE_CHANGED`, error field tanpa input ditampilkan, tambah ke keranjang berhenti bila jumlah sekarang tidak terbaca | `09` §5.2, deployment.md |
 
+### A.23 Ruang lingkup S5 dan kontrak pembayaran (2026-12-23)
+
+Keputusan pemilik produk:
+
+| ID | Keputusan |
+|---|---|
+| DEC-R1A-24 | S5 dipecah S5a (bukti, review, receipt + P-01, SLA), S5b (expiry, late payment, pembatalan, alert rasio expired), S5c (notifikasi email, order manual) |
+| DEC-R1A-25 | Mode kode unik `ADD_1_999` (FR-067) pindah dari R1a ke R1b bersama impor mutasi (FR-071); R1a hanya `NONE` |
+| DEC-R1A-26 | S5 hanya membuat refund `REQUESTED`; persetujuan, jurnal P-04, dan pembayaran refund di S9 |
+| DEC-R1A-27 | File bukti transfer di object storage privat S3-compatible (Spaces); signed URL ≤ 5 menit, diaudit |
+| DEC-R1A-28 | Penyedia captcha: Cloudflare Turnstile (menutup DEF-R1A-57) |
+
+| Perubahan | Bagian |
+|---|---|
+| Kontrak baru `10` (S5a–S5c, captcha), AT-PAY-01–15 | `10` |
+| FR-067 → R1b | 3.1.9 |
+| Rencana `00`: baris S5a/S5b/S5c; FR-059 (sisa) dan FR-062 ke S7 | `00` |
+| DEF-R1A-66–69; DEF-R1A-57 diputuskan; DEF-R1A-61 dirinci | `03` |
+

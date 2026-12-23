@@ -23,7 +23,7 @@ Hanya parameter berikut yang dapat dikonfigurasi. Field entitas (mis. `pricing_r
 | `payments.manual_transfer.deadline_hours` | Company | 24 | 1–168 | R1a | 3.1.8.3 |
 | `payments.manual_transfer.review_sla_hours` | Company | 12 | 1–72 | R1a | 3.1.9.3 |
 | `payments.manual_transfer.late_payment_window_days` | Company | 7 | 0–30 | R1a | 3.1.8.3 |
-| `payments.manual_transfer.unique_code_mode` | Company | `NONE` | `NONE`, `ADD_1_999` | R1a | 3.1.9.2 |
+| `payments.manual_transfer.unique_code_mode` | Company | `NONE` | `NONE`, `ADD_1_999` | R1a (`ADD_1_999`: R1b, DEC-R1A-25) | 3.1.9.2 |
 | `payments.manual_transfer.underpayment_tolerance` | Company | 0 | 0–10.000 (IDR) | R1b | 3.1.9.3 |
 | `order.completion_days_after_delivery` | Company | 7 | 0–60 | R1a | 3.1.8.1 |
 | `shipping.auto_deliver_days_after_booked` | Company | 7 | 2–30 | R1a | 3.1.10.3 |

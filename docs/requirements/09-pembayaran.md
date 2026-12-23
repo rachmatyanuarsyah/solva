@@ -7,7 +7,7 @@
 |---|---|---|---|
 | FR-065 | Transfer bank manual dengan instruksi bayar | Must | R1a |
 | FR-066 | Mode kode unik `NONE`: verifikasi hanya bersumber dari bukti transfer | Must | R1a |
-| FR-067 | Mode kode unik `ADD_1_999`: pencocokan mutasi; kode bukan bagian tagihan | Should | R1a |
+| FR-067 | Mode kode unik `ADD_1_999`: pencocokan mutasi; kode bukan bagian tagihan | Should | R1b (bersama FR-071, DEC-R1A-25) |
 | FR-068 | Receipt parsial, kelebihan bayar, dan penolakan bukti | Must | R1a |
 | FR-069 | Deteksi file bukti duplikat | Should | R1a |
 | FR-070 | SLA review admin dengan alert | Must | R1a |
