@@ -19,6 +19,9 @@
  *   SSR-11  Checkout: tanpa cart → ke /keranjang; PRICE_CHANGED → ringkasan server + key
  *           sama; sukses → cookie order (Path=/pesanan), cart dihapus, 303 ke /pesanan.
  *   SSR-12  /pesanan: token hanya dari cookie; tidak ada/tidak dikenal → 404; no-store.
+ *   SSR-15  Captcha Turnstile (kontrak R1a 10 §10): widget + <noscript> bila mode bukan OFF;
+ *           `captchaToken` diteruskan (kosong → null), tidak dipantulkan di HTML; pesan
+ *           field captcha tampil.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
  *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
  *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
@@ -650,6 +653,57 @@ describe('storefront SSR', () => {
     assert.equal(call2.input.idempotencyKey, key);
     assert.equal(call2.input.deviceId, call1.input.deviceId);
     assert.ok(!(second.headers.get('location') ?? '').includes(ORDER_TOKEN), 'token tidak di URL');
+  });
+
+  it('SSR-15: captcha Turnstile di checkout', async () => {
+    const baseOptions = (await checkoutApi().call('a.test', 'checkout.options', {})).data;
+    let reply = {
+      ok: false,
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      details: { fieldErrors: { captchaToken: ['Verifikasi captcha gagal; ulangi'] } },
+    };
+    const { h, api } = handlerWith({
+      api: checkoutApi({
+        'checkout.options': () => ({
+          ok: true,
+          data: { ...baseOptions, captchaMode: 'ADAPTIVE', captchaSiteKey: 'site-key-publik' },
+        }),
+        'order.checkout': () => reply,
+      }),
+    });
+    const cookie = `solva_cart=${CART_TOKEN}`;
+    const html = await (await get(h, 'http://a.test/checkout', { headers: { cookie } })).text();
+    assert.match(html, /<legend>Verifikasi<\/legend>/);
+    assert.match(html, /Aktifkan JavaScript untuk melanjutkan checkout/);
+    const key = /name="idempotencyKey" value="([0-9a-f-]{36})"/.exec(html)?.[1];
+    const expected = /name="expected" value="([^"]+)"/.exec(html)?.[1].replace(/&quot;/g, '"');
+    const fields = {
+      idempotencyKey: key,
+      expected,
+      'customer.email': 'rina@contoh.test',
+      'customer.fullName': 'Rina Anggraini',
+      'customer.phone': '081234567890',
+      shippingMethodId: PICKUP,
+      captchaToken: 'token-rahasia-sekali-pakai',
+    };
+    const bad = await post(h, 'http://a.test/checkout', fields, { cookie });
+    assert.equal(bad.status, 422);
+    const badHtml = await bad.text();
+    assert.match(badHtml, /Verifikasi captcha gagal; ulangi/);
+    assert.doesNotMatch(badHtml, /token-rahasia-sekali-pakai/, 'token tidak dipantulkan');
+    const call = api.calls.find((c) => c.procedure === 'order.checkout');
+    assert.equal(call.input.captchaToken, 'token-rahasia-sekali-pakai');
+    // Tanpa token (widget gagal dimuat) → null, server yang memutuskan.
+    reply = { ok: true, data: { orderId: 'o1', orderNumber: 'SO-1', orderToken: ORDER_TOKEN } };
+    const noToken = { ...fields };
+    delete noToken.captchaToken;
+    const ok = await post(h, 'http://a.test/checkout', noToken, { cookie });
+    assert.equal(ok.status, 303);
+    assert.equal(
+      api.calls.filter((c) => c.procedure === 'order.checkout')[1].input.captchaToken,
+      null,
+    );
   });
 
   it('SSR-12: /pesanan dari cookie, 404 tanpa token', async () => {

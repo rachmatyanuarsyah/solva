@@ -44,7 +44,8 @@ import {
   TaxCalculationError,
 } from '../tax/calculator.js';
 import type { CaptchaVerifier } from '../storefront/captcha.js';
-import { effectiveCaptchaMode } from '../storefront/captcha.js';
+import { ADAPTIVE_BUCKET_SHARE, effectiveCaptchaMode } from '../storefront/captcha.js';
+import { normalizeHost } from '../storefront/sites.js';
 import { withStorefrontContext, withStorefrontWriteContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
 import { hashOrderToken, identityHash, orderAccessToken } from './secrets.js';
@@ -60,6 +61,10 @@ export interface CheckoutCall extends StorefrontCall {
   /** Alamat klien (ADR-0045/0046), untuk batas per IP dan verifikasi captcha. */
   readonly clientIp: string;
   readonly captcha?: CaptchaVerifier;
+  /** Host request storefront (header `Host`); dicocokkan dengan hostname hasil captcha. */
+  readonly requestHost?: string;
+  /** Bagian bucket `storefront.checkout.ip` yang sudah terpakai (0–1), untuk `ADAPTIVE`. */
+  readonly checkoutBucketUsage?: number;
 }
 
 export interface CheckoutAddress {
@@ -347,35 +352,79 @@ async function replayResult(
 // Captcha (sebelum transaksi)
 // ---------------------------------------------------------------------------
 
+/**
+ * `ADAPTIVE` (`09` §6): wajib bila alamat klien sudah memakai ≥ 50% bucket checkout, atau
+ * perangkat/IP tinggal satu order dari batas order belum lunas. Dimensi email TIDAK dipakai:
+ * captcha yang muncul hanya untuk email tertentu membuka probe keberadaan order milik orang
+ * lain (DEF-R1A-65); perangkat dan IP adalah milik pemanggil sendiri.
+ */
+async function adaptiveRequired(call: CheckoutCall, parsed: ParsedInput): Promise<boolean> {
+  if ((call.checkoutBucketUsage ?? 0) >= ADAPTIVE_BUCKET_SHARE) return true;
+  const { tenantId, storefrontId } = call.site;
+  const hash = (dimension: IdentityDimension, value: string) =>
+    identityHash(call.secrets, { tenantId, storefrontId, dimension, value });
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const params = await readCheckoutParameters(tx, storefrontId);
+    const dims = [
+      {
+        column: 'checkout_device_hash',
+        value: hash('DEVICE', parsed.deviceId),
+        limit: params.maxUnpaidOrders,
+      },
+      {
+        column: 'checkout_ip_hash',
+        value: hash('IP', call.clientIp),
+        limit: params.maxUnpaidOrdersPerIp,
+      },
+    ];
+    for (const d of dims) {
+      if (d.limit === 0) continue; // 0 = tanpa batas
+      const { rows } = await tx.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM orders
+          WHERE storefront_id = $1 AND status = 'PLACED' AND ${d.column} = $2`,
+        [storefrontId, d.value],
+      );
+      if ((rows[0]?.n ?? 0) >= d.limit - 1) return true;
+    }
+    return false;
+  });
+}
+
 async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<void> {
   const verifier = call.captcha;
-  if (verifier === undefined) return; // mode efektif OFF (DEF-R1A-57)
+  if (verifier === undefined) return; // mode efektif OFF
   const params = await withStorefrontContext(call.pool, call.site, call.correlationId, (tx) =>
     readCheckoutParameters(tx, call.site.storefrontId),
   );
-  // ADAPTIVE dinilai penuh (kedekatan batas, laju) saat penyedia dipilih (DEF-R1A-57); sampai
-  // itu verifier yang terpasang diperlakukan wajib untuk ADAPTIVE dan ALWAYS.
-  if (effectiveCaptchaMode(params.captcha, verifier) === 'OFF') return;
-  let ok = false;
-  if (parsed.captchaToken !== null) {
-    try {
-      ok = await verifier.verify(parsed.captchaToken, call.clientIp);
-    } catch (error) {
-      process.stderr.write(
-        `[${call.correlationId}] captcha: ${error instanceof Error ? error.name : 'Error'}\n`,
-      );
-      throw new AppError(
-        'PROVIDER_UNAVAILABLE',
-        'Verifikasi sedang tidak tersedia; coba lagi',
-        call.correlationId,
-      );
-    }
-  }
-  if (!ok) {
+  const mode = effectiveCaptchaMode(params.captcha, verifier);
+  if (mode === 'OFF') return;
+  if (mode === 'ADAPTIVE' && !(await adaptiveRequired(call, parsed))) return;
+  const fail = (): never => {
     throw new AppError('VALIDATION_FAILED', 'Verifikasi captcha gagal', call.correlationId, {
       fieldErrors: { captchaToken: ['Verifikasi captcha gagal; ulangi'] },
     });
+  };
+  if (parsed.captchaToken === null) fail();
+  let verdict: { ok: boolean; hostname: string | null };
+  try {
+    verdict = await verifier.verify(
+      parsed.captchaToken as string,
+      call.clientIp,
+      parsed.idempotencyKey,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `[${call.correlationId}] captcha: ${error instanceof Error ? error.name : 'Error'}\n`,
+    );
+    throw new AppError(
+      'PROVIDER_UNAVAILABLE',
+      'Verifikasi sedang tidak tersedia; coba lagi',
+      call.correlationId,
+    );
   }
+  // Token dari widget di host lain (mis. situs penyerang dengan site key yang sama) ditolak.
+  const expected = normalizeHost(call.requestHost);
+  if (!verdict.ok || expected === null || normalizeHost(verdict.hostname) !== expected) fail();
 }
 
 // ---------------------------------------------------------------------------

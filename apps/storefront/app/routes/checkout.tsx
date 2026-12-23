@@ -11,8 +11,9 @@
  * 3. Sukses → token order ke cookie `httpOnly` (Path=/), cookie cart dihapus,
  *    redirect 303 ke `/pesanan`. Token tidak pernah masuk URL.
  *
- * `deviceId` dari cookie `solva_device` (dibuat di action bila belum ada). Captcha: penyedia
- * belum dipilih (DEF-R1A-57), jadi `captchaToken` selalu null.
+ * `deviceId` dari cookie `solva_device` (dibuat di action bila belum ada). Captcha: widget
+ * Turnstile (`10` §10) tampil bila mode efektif bukan `OFF`; token dikirim sebagai
+ * `captchaToken` (kosong → null). Server yang memutuskan wajib atau tidak (`ADAPTIVE`).
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -36,6 +37,7 @@ import {
   setCookie,
 } from '../lib/cookies';
 import { formatPrice, sumDecimals } from '../lib/format';
+import { TurnstileWidget } from '../lib/turnstile';
 import type { CheckoutOptions, CheckoutResult } from '../lib/types';
 import type { Route } from './+types/checkout';
 
@@ -106,7 +108,8 @@ export async function action({ context, request }: Route.ActionArgs) {
   const shippingMethodId = strField(form, 'shippingMethodId');
   const values = Object.fromEntries(
     [...form.entries()].filter(
-      (e): e is [string, string] => typeof e[1] === 'string' && e[0] !== 'expected',
+      (e): e is [string, string] =>
+        typeof e[1] === 'string' && e[0] !== 'expected' && e[0] !== 'captchaToken',
     ),
   );
   if (expected === null) {
@@ -114,6 +117,7 @@ export async function action({ context, request }: Route.ActionArgs) {
       {
         values,
         quote: null,
+        attempt: randomUUID(),
         error: {
           code: 'BAD_REQUEST',
           message: 'Formulir tidak lengkap. Muat ulang halaman.',
@@ -164,7 +168,7 @@ export async function action({ context, request }: Route.ActionArgs) {
       address,
       expected: { lines: chosen.lines, shippingAmount: chosen.shippingAmount, total: chosen.total },
       deviceId,
-      captchaToken: null,
+      captchaToken: strField(form, 'captchaToken') === '' ? null : strField(form, 'captchaToken'),
     },
     context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
   );
@@ -213,7 +217,8 @@ export async function action({ context, request }: Route.ActionArgs) {
     }
   }
   return data(
-    { values, quote, error: actionError(res) },
+    // `attempt`: token captcha sekali pakai, widget di-reset tiap percobaan gagal.
+    { values, quote, attempt: randomUUID(), error: actionError(res) },
     { status: res.status >= 400 ? res.status : 422, headers },
   );
 }
@@ -248,6 +253,7 @@ const INPUT_FIELDS = new Set([
   'customer.fullName',
   'customer.phone',
   'shippingMethodId',
+  'captchaToken',
   ...ADDRESS_FIELDS.map((f) => `address.${f}`),
 ]);
 
@@ -445,6 +451,16 @@ export default function CheckoutPage({ loaderData, actionData }: Route.Component
             pesanan dibuat.
           </p>
         </fieldset>
+        {options.captchaMode !== 'OFF' && options.captchaSiteKey !== null && (
+          <fieldset>
+            <legend>Verifikasi</legend>
+            <TurnstileWidget
+              siteKey={options.captchaSiteKey}
+              resetKey={actionData?.attempt ?? idempotencyKey}
+            />
+            <FieldError errors={error} name="captchaToken" />
+          </fieldset>
+        )}
         <button type="submit" disabled={busy || !ready || methods.length === 0}>
           {quote === null ? 'Buat pesanan' : 'Konfirmasi total & buat pesanan'}
         </button>

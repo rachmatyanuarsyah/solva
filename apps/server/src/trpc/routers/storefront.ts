@@ -104,14 +104,18 @@ export const storefrontRouter = router({
   order: router({
     checkout: storefrontProcedure.input(checkoutInput).mutation(({ ctx, input: i }) => {
       const clientIp = clientAddress(ctx.req, ctx.deps.trustedProxies);
-      enforceRateLimit(
-        ctx.deps.authDeps.rateLimiter,
-        'storefront.checkout.ip',
-        clientIp,
-        ctx.correlationId,
-      );
+      const limiter = ctx.deps.authDeps.rateLimiter;
+      enforceRateLimit(limiter, 'storefront.checkout.ip', clientIp, ctx.correlationId);
       return placeGuestOrder(
-        { ...call(ctx), ...captchaOf(ctx), secrets: ctx.deps.checkoutSecrets, clientIp },
+        {
+          ...call(ctx),
+          ...captchaOf(ctx),
+          secrets: ctx.deps.checkoutSecrets,
+          clientIp,
+          // Captcha ADAPTIVE (09 §6) + pencocokan hostname Turnstile (10 §10).
+          checkoutBucketUsage: limiter.usage('storefront.checkout.ip', clientIp),
+          ...(ctx.req.headers.host === undefined ? {} : { requestHost: ctx.req.headers.host }),
+        },
         i,
       );
     }),

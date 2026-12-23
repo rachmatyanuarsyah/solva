@@ -36,7 +36,7 @@ export interface ServerDeps {
   readonly trustedProxies: TrustedProxies;
   /** Kunci HMAC checkout (kontrak R1a 09 §2.0). */
   readonly checkoutSecrets: CheckoutSecrets;
-  /** Penyedia captcha (DEF-R1A-57); tanpa ini mode efektif OFF. */
+  /** Turnstile (DEC-R1A-28, `10` §10); tanpa ini mode efektif OFF. */
   readonly captcha?: CaptchaVerifier;
   /** Object storage privat bukti transfer (kontrak R1a 10 §3). */
   readonly objectStore: ObjectStore;

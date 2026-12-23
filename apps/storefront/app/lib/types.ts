@@ -129,6 +129,8 @@ export interface CheckoutShippingMethod {
 export interface CheckoutOptions {
   readonly guestCheckoutEnabled: boolean;
   readonly captchaMode: 'OFF' | 'ADAPTIVE' | 'ALWAYS';
+  /** Site key Turnstile; `null` bila mode efektif `OFF`. */
+  readonly captchaSiteKey: string | null;
   readonly transferReady: boolean;
   readonly shippingMethods: readonly CheckoutShippingMethod[];
   readonly maxQtyPerSku: number;

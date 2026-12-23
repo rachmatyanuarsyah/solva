@@ -200,6 +200,8 @@ export async function setCartLine(
 export interface CheckoutOptions {
   readonly guestCheckoutEnabled: boolean;
   readonly captchaMode: CaptchaMode;
+  /** Site key publik widget (`null` bila mode efektif `OFF`), kontrak `10` §10. */
+  readonly captchaSiteKey: string | null;
   /** Ada rekening transfer bertanda: tanpa itu checkout ditolak `INTEGRATION_NOT_CONFIGURED`. */
   readonly transferReady: boolean;
   readonly shippingMethods: readonly CheckoutShippingMethod[];
@@ -220,6 +222,10 @@ export function getCheckoutOptions(
     return {
       guestCheckoutEnabled: params.guestEnabled,
       captchaMode: effectiveCaptchaMode(params.captcha, call.captcha),
+      captchaSiteKey:
+        effectiveCaptchaMode(params.captcha, call.captcha) === 'OFF'
+          ? null
+          : (call.captcha?.siteKey ?? null),
       transferReady: (await listTransferAccounts(tx)).length > 0,
       shippingMethods: await listCheckoutShippingMethods(tx, storefrontId),
       maxQtyPerSku: params.maxQtyPerSku,

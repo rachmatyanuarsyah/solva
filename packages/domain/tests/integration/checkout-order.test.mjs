@@ -28,7 +28,9 @@
  *                 riwayat status) → NOT_FOUND.
  *   AT-CHK-16     checkout.options: metode kirim, mode captcha efektif OFF tanpa verifier,
  *                 transferReady; captcha wajib dengan verifier → VALIDATION_FAILED; penyedia
- *                 error → PROVIDER_UNAVAILABLE; replay dengan token captcha bekas → hasil asal.
+ *                 error → PROVIDER_UNAVAILABLE; replay dengan token captcha bekas → hasil asal;
+ *                 ADAPTIVE: bucket ≥ 50% atau perangkat/IP dekat batas → wajib, email tidak;
+ *                 hostname hasil captcha harus host storefront; site key di options.
  *   AT-CHK-17     Pajak (modul tax.vat aktif): harga belum termasuk pajak → pajak ditambahkan;
  *                 termasuk pajak → total tidak berubah (tanpa pajak ganda).
  *   AT-CHK-18     Probe batas: `expected` salah dengan email yang sudah di batas →
@@ -217,13 +219,28 @@ async function sku(fx, { price = '25000', track = true, stock = 100, cost = null
 
 const sfCall = (site) => ({ pool, site, correlationId: randomUUID() });
 
-function coCall(site, { ip, captcha } = {}) {
+function coCall(site, { ip, captcha, host = 'toko.test', usage } = {}) {
   ipSeq += 1;
   return {
     ...sfCall(site),
     secrets: SECRETS,
     clientIp: ip ?? `10.9.${String(Math.floor(ipSeq / 250))}.${String((ipSeq % 250) + 1)}`,
+    requestHost: host,
+    ...(usage === undefined ? {} : { checkoutBucketUsage: usage }),
     ...(captcha === undefined ? {} : { captcha }),
+  };
+}
+
+/** Verifier palsu: token `lolos` sah di host `toko.test`; `lain` sah di host lain. */
+function fakeVerifier(seen = []) {
+  return {
+    siteKey: '1x00000000000000000000AA',
+    async verify(t, ip, key) {
+      seen.push([t, ip, key]);
+      if (t === 'lolos') return { ok: true, hostname: 'toko.test' };
+      if (t === 'lain') return { ok: true, hostname: 'penyerang.test' };
+      return { ok: false, hostname: null };
+    },
   };
 }
 
@@ -997,46 +1014,98 @@ describe('S4a checkout guest', () => {
     );
     assert.equal(opts.cart.subtotal, '50000.0000');
     const seen = [];
-    const verifier = {
-      async verify(t, ip) {
-        seen.push([t, ip]);
-        return t === 'lolos';
-      },
-    };
-    assert.equal(
-      (await getCheckoutOptions({ ...sfCall(fx.site), captcha: verifier }, { cartToken: token }))
-        .captchaMode,
-      'ADAPTIVE',
+    const verifier = fakeVerifier(seen);
+    const withVerifier = await getCheckoutOptions(
+      { ...sfCall(fx.site), captcha: verifier },
+      { cartToken: token },
     );
+    assert.equal(withVerifier.captchaMode, 'ADAPTIVE');
+    assert.equal(withVerifier.captchaSiteKey, verifier.siteKey);
+    assert.equal(opts.captchaSiteKey, null, 'tanpa verifier: tanpa site key');
     const input = checkoutInput(token, [{ skuId: s1, unitPrice: '25000', qty: 2 }], {
       shippingMethodId: fx.pickup,
     });
+    // ADAPTIVE, bucket < 50%, perangkat/IP baru → tanpa captcha, penyedia tidak dipanggil.
+    const t0 = await cartWith(fx, [[s1, 1]]);
+    const free = await placeGuestOrder(
+      coCall(fx.site, { captcha: verifier, usage: 0.2 }),
+      checkoutInput(t0, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+        shippingMethodId: fx.pickup,
+      }),
+    );
+    assert.ok(free.orderId);
+    assert.equal(seen.length, 0);
+    // Bucket ≥ 50% → wajib.
     const err = await rejectsCode(
-      placeGuestOrder(coCall(fx.site, { captcha: verifier, ip: '198.51.100.9' }), input),
+      placeGuestOrder(
+        coCall(fx.site, { captcha: verifier, ip: '198.51.100.9', usage: 0.5 }),
+        input,
+      ),
       'VALIDATION_FAILED',
       'tanpa token captcha',
     );
     assert.ok('captchaToken' in err.details.fieldErrors);
-    const ok = await placeGuestOrder(coCall(fx.site, { captcha: verifier, ip: '198.51.100.9' }), {
-      ...input,
-      captchaToken: 'lolos',
-    });
+    // Token sah dari host lain → ditolak (hostname harus host storefront).
+    await rejectsCode(
+      placeGuestOrder(coCall(fx.site, { captcha: verifier, ip: '198.51.100.9', usage: 0.5 }), {
+        ...input,
+        captchaToken: 'lain',
+      }),
+      'VALIDATION_FAILED',
+      'hostname lain',
+    );
+    const ok = await placeGuestOrder(
+      coCall(fx.site, { captcha: verifier, ip: '198.51.100.9', usage: 0.5, host: 'TOKO.test:443' }),
+      { ...input, captchaToken: 'lolos' },
+    );
     assert.ok(ok.orderId);
-    assert.deepEqual(seen.at(-1), ['lolos', '198.51.100.9'], 'IP mentah ke penyedia');
+    assert.deepEqual(
+      seen.at(-1),
+      ['lolos', '198.51.100.9', input.idempotencyKey],
+      'IP mentah + idempotency key ke penyedia',
+    );
     // Retry setelah timeout dengan token captcha yang sama (sekali pakai): hasil asal.
     const used = {
+      siteKey: 'x',
       async verify() {
-        return false;
+        return { ok: false, hostname: null };
       },
     };
-    const again = await placeGuestOrder(coCall(fx.site, { captcha: used }), {
+    const again = await placeGuestOrder(coCall(fx.site, { captcha: used, usage: 1 }), {
       ...input,
       captchaToken: 'lolos',
     });
     assert.equal(again.orderId, ok.orderId);
     assert.equal(again.orderToken, ok.orderToken);
+    // Perangkat tinggal satu order dari batas (default 2) → wajib walau bucket rendah;
+    // email yang sudah punya order TIDAK memicu captcha (DEF-R1A-65).
+    const device = randomUUID();
+    const tA = await cartWith(fx, [[s1, 1]]);
+    const inA = checkoutInput(tA, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+      shippingMethodId: fx.pickup,
+    });
+    await placeGuestOrder(coCall(fx.site, { captcha: verifier }), { ...inA, deviceId: device });
+    const tB = await cartWith(fx, [[s1, 1]]);
+    const inB = checkoutInput(tB, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+      shippingMethodId: fx.pickup,
+    });
+    await rejectsCode(
+      placeGuestOrder(coCall(fx.site, { captcha: verifier }), { ...inB, deviceId: device }),
+      'VALIDATION_FAILED',
+      'perangkat dekat batas',
+    );
+    const tC = await cartWith(fx, [[s1, 1]]);
+    const inC = checkoutInput(tC, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+      shippingMethodId: fx.pickup,
+    });
+    const sameEmail = await placeGuestOrder(coCall(fx.site, { captcha: verifier }), {
+      ...inC,
+      customer: inA.customer,
+    });
+    assert.ok(sameEmail.orderId, 'email dekat batas tidak memunculkan captcha');
     // Penyedia tidak terjangkau → PROVIDER_UNAVAILABLE.
     const down = {
+      siteKey: 'x',
       async verify() {
         throw new Error('timeout');
       },
@@ -1044,7 +1113,7 @@ describe('S4a checkout guest', () => {
     const t3 = await cartWith(fx, [[s1, 1]]);
     await rejectsCode(
       placeGuestOrder(
-        coCall(fx.site, { captcha: down }),
+        coCall(fx.site, { captcha: down, usage: 1 }),
         checkoutInput(t3, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
           shippingMethodId: fx.pickup,
           extra: { captchaToken: 'x' },
