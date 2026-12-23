@@ -12,7 +12,8 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, isUuid, uuidv7 } from '@solva/shared';
-import { getCashBankAccount } from '../accounting/admin.js';
+import { getCashBankAccount, listReceiptBankAccounts } from '../accounting/admin.js';
+import type { ReceiptBankAccount } from '../accounting/admin.js';
 import { postSystemJournal } from '../accounting/journal.js';
 import type { SystemJournalLine } from '../accounting/journal.js';
 import { resolvePeriod } from '../accounting/periods.js';
@@ -405,7 +406,7 @@ export async function loadPaymentDetail(
 export function getPayment(
   call: DomainCall,
   input: { paymentId?: unknown },
-): Promise<PaymentDetail> {
+): Promise<PaymentDetail & { readonly receiptAccounts: readonly ReceiptBankAccount[] }> {
   return runQuery(
     call,
     READ,
@@ -417,7 +418,9 @@ export function getPayment(
       );
       if (d === null)
         throw new AppError('NOT_FOUND', 'Pembayaran tidak ditemukan', scope.correlationId);
-      return d;
+      // Pilihan rekening tujuan untuk form receipt (tanpa perlu accounting.read).
+      const canRecord = hasCompanyWide(call, 'payment.recordReceipt');
+      return { ...d, receiptAccounts: canRecord ? await listReceiptBankAccounts(tx) : [] };
     },
     (errors) => checkUuid(errors, 'paymentId', input.paymentId),
   );

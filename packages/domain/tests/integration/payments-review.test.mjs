@@ -773,6 +773,13 @@ describe('S5a bukti transfer dan receipt', () => {
 
     const masked = await getPayment(staff(fx), { paymentId: o.paymentId });
     assert.equal(masked.receipts[0].senderName, 'Budi S.');
+    // Pilihan rekening tujuan form receipt: BANK aktif, nomor hanya 4 digit terakhir.
+    assert.ok(masked.receiptAccounts.some((x) => x.id === fx.bank));
+    assert.ok(masked.receiptAccounts.every((x) => (x.accountNumberLast4 ?? '').length <= 4));
+    const readOnly = await getPayment(staff(fx, ['payment.read@COMPANY']), {
+      paymentId: o.paymentId,
+    });
+    assert.deepEqual(readOnly.receiptAccounts, []);
     const full = await getPayment(staff(fx, [...PERMS, 'customer.read@COMPANY']), {
       paymentId: o.paymentId,
     });
