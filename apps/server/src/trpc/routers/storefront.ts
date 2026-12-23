@@ -6,6 +6,7 @@
  * Semua dipanggil lewat POST (server tidak menerima GET, `app.ts`).
  */
 import {
+  cancelGuestOrder,
   enforceRateLimit,
   getCart,
   getCategoryPage,
@@ -124,6 +125,16 @@ export const storefrontRouter = router({
     view: storefrontProcedure
       .input(orderViewInput)
       .query(({ ctx, input: i }) => viewGuestOrder(call(ctx), i)),
+    // Kontrak R1a 10 §6.3, ADR-0047: batal pesanan oleh customer (token), dibatasi per alamat.
+    cancel: storefrontProcedure.input(orderViewInput).mutation(({ ctx, input: i }) => {
+      enforceRateLimit(
+        ctx.deps.authDeps.rateLimiter,
+        'storefront.order_action.ip',
+        clientAddress(ctx.req, ctx.deps.trustedProxies),
+        ctx.correlationId,
+      );
+      return cancelGuestOrder(call(ctx), i);
+    }),
   }),
   cart: router({
     get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),

@@ -8,7 +8,11 @@
 import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
-import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
+import {
+  getPaymentProofSummary,
+  getPaymentsForOrders,
+  latePaymentOpen,
+} from '../payment/payments.js';
 import { proofAcceptance } from '../payment/proofs.js';
 import { withStorefrontContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
@@ -157,6 +161,7 @@ export function viewGuestOrder(
         submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
         total: proofs.length,
         now: call.at ?? new Date(),
+        lateOpen: payment.status === 'EXPIRED' && (await latePaymentOpen(tx, payment.id)),
       }).accepting;
     const snap = o.snapshot;
     return {

@@ -6,6 +6,8 @@
  */
 import type { Pool } from 'pg';
 import {
+  runExpiredRatioJob,
+  runPaymentExpiryJob,
   runReviewSlaJob,
   consumersTransport,
   handleHtmlCacheEvent,
@@ -34,7 +36,35 @@ export interface ScheduledJob {
   readonly run: (pool: Pool, log: (entry: Record<string, unknown>) => void) => Promise<unknown>;
 }
 
+function companyErrorLogger(
+  job: string,
+  log: (entry: Record<string, unknown>) => void,
+): (company: { tenantId: string; companyId: string }, error: unknown) => void {
+  return (company, error) =>
+    log({
+      level: 'error',
+      msg: `job.${job}.company_error`,
+      tenantId: company.tenantId,
+      companyId: company.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+}
+
 export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
+  // S5b (10 §6.1): expiry + penutupan jendela late payment setiap menit.
+  {
+    name: 'payment.expiry',
+    everyMs: 60_000,
+    run: (pool, log) =>
+      runPaymentExpiryJob(pool, { onError: companyErrorLogger('payment.expiry', log) }),
+  },
+  // S5b (10 §6.4): alert rasio order kedaluwarsa setiap jam.
+  {
+    name: 'storefront.expired_ratio',
+    everyMs: 60 * 60_000,
+    run: (pool, log) =>
+      runExpiredRatioJob(pool, { onError: companyErrorLogger('storefront.expired_ratio', log) }),
+  },
   {
     name: 'payment.review_sla',
     everyMs: 15 * 60_000,

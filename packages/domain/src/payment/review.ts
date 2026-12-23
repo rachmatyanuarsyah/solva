@@ -36,6 +36,9 @@ import {
   lockOrder,
   orderPlacedDateLocal,
 } from '../order/payment-ops.js';
+import type { OrderForPayment } from '../order/payment-ops.js';
+import { reReserveOrderInTx, restoreLateOrderInTx } from '../order/lifecycle.js';
+import { createClosingRefund, lateWindowOpen, paymentClosed } from './lifecycle.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import { PROOF_VIEW_TTL_SECONDS } from '../storage/object-store.js';
 import type { ObjectStore } from '../storage/object-store.js';
@@ -504,6 +507,7 @@ interface LockedPayment {
   status: string;
   amount_due: string;
   amount_received: string;
+  expired_at: Date | null;
 }
 
 /** `payment/` membaca order_id tanpa lock, mengunci order lewat `order/`, lalu payment. */
@@ -516,7 +520,7 @@ async function lockPaymentAndOrder(tx: PoolClient, scope: CompanyScope, paymentI
   if (pre[0] === undefined) throw new AppError('NOT_FOUND', 'Pembayaran tidak ditemukan', cid);
   const order = await lockOrder(tx, pre[0].order_id, cid);
   const { rows } = await tx.query<LockedPayment>(
-    `SELECT id, order_id, status, amount_due::text, amount_received::text
+    `SELECT id, order_id, status, amount_due::text, amount_received::text, expired_at
        FROM payments WHERE id = $1 FOR UPDATE`,
     [paymentId],
   );
@@ -628,6 +632,172 @@ export function allocateReceipt(input: {
   };
 }
 
+/**
+ * Late payment (10 §6.2, DEC-R1A-32): receipt untuk payment `EXPIRED` sudah dicatat
+ * (P-01, `late_payment = true`). Payment tetap terkunci; order terkunci.
+ * - lunas + jendela terbuka: reservasi ulang semua line tracked di gudang snapshot. Berhasil
+ *   → payment `PAID`, order `CONFIRMED` (`LATE_PAYMENT`), kelebihan → refund `OVERPAYMENT`.
+ *   Gagal → order tetap `EXPIRED`, refund penutup `LATE_PAYMENT_UNRESERVABLE`.
+ * - parsial + jendela terbuka: tetap `EXPIRED`, `partially_received`.
+ * - jendela tutup (lunas/parsial): refund penutup `LATE_PAYMENT_OUT_OF_WINDOW`.
+ */
+async function settleLatePayment(
+  tx: PoolClient,
+  scope: CompanyScope,
+  input: {
+    readonly order: OrderForPayment;
+    readonly paymentId: string;
+    readonly received: bigint;
+    readonly paid: boolean;
+    readonly excess: bigint;
+    readonly receiptId: string;
+    readonly expiredAt: Date | null;
+  },
+): Promise<{
+  readonly paymentStatus: string;
+  readonly orderStatus: string;
+  readonly refundId: string | null;
+  readonly events: PendingEvent[];
+  readonly paymentEvents: { type: string; from: string | null; to: string | null }[];
+}> {
+  const { order, paymentId, receiptId } = input;
+  const params = await readPaymentParameters(tx);
+  const open = lateWindowOpen(input.expiredAt, params.latePaymentWindowDays, new Date());
+  const receivedText = formatScaled(input.received, VALUE_SCALE);
+  const events: PendingEvent[] = [];
+  const paymentEvents: { type: string; from: string | null; to: string | null }[] = [];
+  const actor = { type: 'USER' as const, id: scope.userId };
+
+  const closeWithRefund = async (
+    reason: 'LATE_PAYMENT_UNRESERVABLE' | 'LATE_PAYMENT_OUT_OF_WINDOW',
+  ) => {
+    await tx.query(
+      `UPDATE payments SET amount_received = $2,
+          partially_received = partially_received OR $3, updated_at = now()
+        WHERE id = $1`,
+      [paymentId, receivedText, !input.paid],
+    );
+    const refund = await createClosingRefund(tx, {
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      orderId: order.id,
+      paymentId,
+      reason,
+      actor,
+    });
+    paymentEvents.push({ type: 'LATE_PAYMENT_REFUND', from: null, to: null });
+    if (refund !== null) {
+      events.push({
+        eventName: 'refund.requested',
+        aggregateType: 'refund',
+        aggregateId: refund.refundId,
+        payload: {
+          refundId: refund.refundId,
+          orderId: order.id,
+          paymentId,
+          amount: refund.amount,
+          reason,
+        },
+      });
+    }
+    return {
+      paymentStatus: 'EXPIRED',
+      orderStatus: order.status,
+      refundId: refund?.refundId ?? null,
+      events,
+      paymentEvents,
+    };
+  };
+
+  if (!open) return closeWithRefund('LATE_PAYMENT_OUT_OF_WINDOW');
+  if (!input.paid) {
+    await tx.query(
+      `UPDATE payments SET amount_received = $2, partially_received = true, updated_at = now()
+        WHERE id = $1`,
+      [paymentId, receivedText],
+    );
+    paymentEvents.push({ type: 'PARTIALLY_RECEIVED', from: 'EXPIRED', to: 'EXPIRED' });
+    return {
+      paymentStatus: 'EXPIRED',
+      orderStatus: order.status,
+      refundId: null,
+      events,
+      paymentEvents,
+    };
+  }
+  const reserved = await reReserveOrderInTx(
+    tx,
+    {
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      userId: scope.userId,
+      correlationId: scope.correlationId,
+    },
+    order.id,
+  );
+  if (!reserved) return closeWithRefund('LATE_PAYMENT_UNRESERVABLE');
+
+  await tx.query(
+    `UPDATE payments SET amount_received = $2, status = 'PAID', paid_at = now(), updated_at = now()
+      WHERE id = $1`,
+    [paymentId, receivedText],
+  );
+  await restoreLateOrderInTx(tx, { order, actor: { type: 'STAFF', id: scope.userId } });
+  paymentEvents.push({ type: 'LATE_PAYMENT_RECOVERED', from: 'EXPIRED', to: 'PAID' });
+  events.push(
+    {
+      eventName: 'payment.paid',
+      aggregateType: 'payment',
+      aggregateId: paymentId,
+      payload: { paymentId, orderId: order.id, amountReceived: receivedText, latePayment: true },
+    },
+    {
+      eventName: 'order.confirmed',
+      aggregateType: 'order',
+      aggregateId: order.id,
+      payload: { orderId: order.id, reason: 'LATE_PAYMENT' },
+    },
+    {
+      eventName: 'order.late_payment_restored',
+      aggregateType: 'order',
+      aggregateId: order.id,
+      payload: { orderId: order.id, paymentId },
+    },
+  );
+  let refundId: string | null = null;
+  if (input.excess > 0n) {
+    refundId = uuidv7();
+    await tx.query(
+      `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
+          source_receipt_id, created_actor_type, created_by_user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, 'OVERPAYMENT', $7, 'USER', $8)`,
+      [
+        refundId,
+        scope.tenantId,
+        scope.companyId,
+        order.id,
+        paymentId,
+        formatScaled(input.excess, VALUE_SCALE),
+        receiptId,
+        scope.userId,
+      ],
+    );
+    events.push({
+      eventName: 'refund.requested',
+      aggregateType: 'refund',
+      aggregateId: refundId,
+      payload: {
+        refundId,
+        orderId: order.id,
+        paymentId,
+        amount: formatScaled(input.excess, VALUE_SCALE),
+        reason: 'OVERPAYMENT',
+      },
+    });
+  }
+  return { paymentStatus: 'PAID', orderStatus: 'CONFIRMED', refundId, events, paymentEvents };
+}
+
 const CHECKLIST_KEYS = ['amount', 'date', 'account', 'sender'] as const;
 
 export function recordReceipt(
@@ -681,15 +851,14 @@ export function recordReceipt(
       const cid = scope.correlationId;
       const paymentId = input.paymentId.toLowerCase();
       const { order, payment } = await lockPaymentAndOrder(tx, scope, paymentId);
-      if (payment.status === 'EXPIRED') {
-        throw new AppError(
-          'INVALID_STATE_TRANSITION',
-          'Pembayaran sudah kedaluwarsa; pemulihan late payment belum tersedia',
-          cid,
-          { reason: 'PAYMENT_EXPIRED' },
-        );
+      // Late payment (10 §6.2): payment EXPIRED yang belum tertutup.
+      const late = payment.status === 'EXPIRED';
+      if (late && (await paymentClosed(tx, paymentId))) {
+        throw new AppError('INVALID_STATE_TRANSITION', 'Pembayaran sudah ditutup', cid, {
+          reason: 'PAYMENT_CLOSED',
+        });
       }
-      if (payment.status !== 'UNDER_REVIEW') {
+      if (!late && payment.status !== 'UNDER_REVIEW') {
         throw new AppError('INVALID_STATE_TRANSITION', 'Pembayaran tidak sedang direview', cid, {
           reason: 'PAYMENT_NOT_UNDER_REVIEW',
         });
@@ -791,9 +960,10 @@ export function recordReceipt(
       await tx.query(
         `INSERT INTO payment_receipts (id, tenant_id, company_id, payment_id, proof_id, amount,
             cash_bank_account_id, transfer_date, sender_name, checklist, journal_entry_id,
-            recorded_by_user_id)
+            recorded_by_user_id, late_payment)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9,
-            '{"amount": true, "date": true, "account": true, "sender": true}'::jsonb, $10, $11)`,
+            '{"amount": true, "date": true, "account": true, "sender": true}'::jsonb, $10, $11,
+            $12)`,
         [
           receiptId,
           scope.tenantId,
@@ -806,6 +976,7 @@ export function recordReceipt(
           input.senderName.trim(),
           journal.journalEntryId,
           scope.userId,
+          late,
         ],
       );
       await tx.query(
@@ -835,7 +1006,25 @@ export function recordReceipt(
       ];
       let refundId: string | null = null;
       let orderStatus = order.status;
-      if (paid) {
+      let paymentStatus = paid ? 'PAID' : 'PENDING';
+      const lateOutcome = late
+        ? await settleLatePayment(tx, scope, {
+            order,
+            paymentId,
+            received,
+            paid,
+            excess: alloc.excess,
+            receiptId,
+            expiredAt: payment.expired_at,
+          })
+        : null;
+      if (lateOutcome !== null) {
+        refundId = lateOutcome.refundId;
+        orderStatus = lateOutcome.orderStatus;
+        paymentStatus = lateOutcome.paymentStatus;
+        events.push(...lateOutcome.events);
+        paymentEvents.push(...lateOutcome.paymentEvents);
+      } else if (paid) {
         await tx.query(
           `UPDATE payments SET amount_received = $2, status = 'PAID', paid_at = now(),
               under_review_since = NULL, updated_at = now()
@@ -922,7 +1111,8 @@ export function recordReceipt(
         resourceId: paymentId,
         before: { status: payment.status, amountReceived: payment.amount_received },
         after: {
-          status: paid ? 'PAID' : 'PENDING',
+          status: paymentStatus,
+          latePayment: late,
           amountReceived: formatScaled(received, VALUE_SCALE),
           receiptId,
           proofId: proof.id,
@@ -947,7 +1137,7 @@ export function recordReceipt(
       return {
         result: {
           receiptId,
-          paymentStatus: paid ? 'PAID' : 'PENDING',
+          paymentStatus,
           amountReceived: formatScaled(received, VALUE_SCALE),
           orderStatus,
           journalEntryId: journal.journalEntryId,
