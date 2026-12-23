@@ -149,6 +149,11 @@ const TRANSACTION_TABLES = new Set([
   'order_lines',
   'order_status_history',
   'payments',
+  // R1a S5a: bukti, receipt, event payment, refund (kontrak r1a 10 §2).
+  'payment_proofs',
+  'payment_receipts',
+  'payment_events',
+  'refunds',
 ]);
 
 /**
@@ -232,6 +237,13 @@ const CREATED_BY_EXEMPT = new Set([
   'carts',
   'cart_lines',
   'payments',
+  // R1a S5a (kontrak r1a 10 §2): pembuat dicatat per kolom aktor (uploaded_by,
+  // recorded_by_user_id, actor_type, created_actor_type), karena customer dan sistem
+  // juga membuat baris.
+  'payment_proofs',
+  'payment_receipts',
+  'payment_events',
+  'refunds',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -252,6 +264,9 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S4a: riwayat status order (kontrak r1a 09 §2.6). order_lines memakai trigger
   // immutable dengan daftar kolom (S5 menambah kolom pembatalan), bukan append-only.
   'order_status_history',
+  // R1a S5a: receipt dan event payment (kontrak r1a 10 §2.3–§2.4).
+  'payment_receipts',
+  'payment_events',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
@@ -282,6 +297,7 @@ const APP_ROLE = 'app_rw';
  * S5 — inventaris TERTUTUP fungsi SECURITY DEFINER (ADR-0034, ADR-0044).
  * Menambah fungsi = menambah baris di sini lewat PR yang disetujui pemilik
  * produk (AGENTS.md §6). `appRw`: apakah koneksi aplikasi BOLEH EXECUTE.
+ * `owner`: pemilik wajib (default solva_resolver).
  */
 const SECDEF_ALLOWLIST = new Map([
   ['resolve_storefront_by_host(text)', { appRw: true }],
@@ -290,6 +306,8 @@ const SECDEF_ALLOWLIST = new Map([
   // 0015 — disetujui pemilik produk 2026-12-22 (DEC-R1A-17, DEC-R1A-18, PR #132).
   ['resolve_storefront_by_host_v2(text)', { appRw: true }],
   ['outbox_pending_tenants(integer)', { appRw: true }],
+  // 0017 — DEC-R1A-29 (kontrak r1a 10 §2.7): pemilik role sempit tanpa BYPASSRLS.
+  ['scheduled_job_companies(uuid,uuid,integer)', { appRw: true, owner: 'solva_scheduler' }],
 ]);
 const SECDEF_SEARCH_PATH = 'search_path=pg_catalog, public, pg_temp';
 
@@ -782,8 +800,9 @@ function runLint(cat) {
       );
       continue;
     }
-    if (f.owner !== RESOLVER_ROLE) {
-      add('S5', f.signature, `dimiliki ${f.owner} — wajib ${RESOLVER_ROLE}`);
+    const owner = allowed.owner ?? RESOLVER_ROLE;
+    if (f.owner !== owner) {
+      add('S5', f.signature, `dimiliki ${f.owner} — wajib ${owner}`);
     }
     if (!(f.proconfig ?? []).includes(SECDEF_SEARCH_PATH)) {
       add('S5', f.signature, `search_path tidak terkunci — wajib "${SECDEF_SEARCH_PATH}"`);
