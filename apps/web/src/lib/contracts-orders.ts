@@ -3,6 +3,7 @@
  * keluaran handler domain (`packages/domain/src/order/admin.ts`,
  * `.../fulfillment/shipping-methods.ts`). Uang = STRING desimal (ADR-011).
  */
+import type { OrderPaymentProofs } from './contracts-payments.js';
 
 export const ORDER_PROCEDURES = {
   orderList: 'order.list',
@@ -120,6 +121,8 @@ export interface OrderDetail {
     readonly uniqueCode: number | null;
     readonly deadlineAt: string;
   } | null;
+  /** Bukti + receipt (S5a); `null` tanpa `payment.read` atau tanpa payment. */
+  readonly paymentProofs: OrderPaymentProofs | null;
 }
 
 export interface StorefrontOption {

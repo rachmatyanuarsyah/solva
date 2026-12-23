@@ -19,8 +19,12 @@
  *   SSR-11  Checkout: tanpa cart → ke /keranjang; PRICE_CHANGED → ringkasan server + key
  *           sama; sukses → cookie order (Path=/pesanan), cart dihapus, 303 ke /pesanan.
  *   SSR-12  /pesanan: token hanya dari cookie; tidak ada/tidak dikenal → 404; no-store.
+ *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
+ *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
+ *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
+ *           status bukti tampil.
  */
-/* global Request, setTimeout, Blob, URLSearchParams */
+/* global Request, setTimeout, Blob, URLSearchParams, FormData, Buffer */
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { join, dirname } from 'node:path';
@@ -89,6 +93,13 @@ function fakeApi(overrides = {}) {
   };
   return {
     calls,
+    async uploadProof(host, input, options = {}) {
+      calls.push({ host, procedure: 'uploadProof', input, options });
+      const h = overrides.uploadProof;
+      return h
+        ? h(host, input)
+        : { ok: true, data: { proofId: 'p1', paymentStatus: 'UNDER_REVIEW' } };
+    },
     async call(host, procedure, input = {}, options = {}) {
       calls.push({ host, procedure, input, options });
       if (overrides[procedure]) return overrides[procedure](host, input);
@@ -850,5 +861,127 @@ describe('storefront SSR', () => {
     );
     assert.equal(r.status, 502);
     assert.ok(!failing.api.calls.some((c) => c.procedure === 'cart.setLine'));
+  });
+
+  it('SSR-14: unggah bukti dari /pesanan', async () => {
+    const viewData = (over = {}) => ({
+      orderNumber: 'SO-2026-000009',
+      status: 'PLACED',
+      placedAt: '2026-12-23T03:00:00.000Z',
+      paymentDeadlineAt: '2026-12-24T03:00:00.000Z',
+      customer: { email: 'ri***@contoh.test', phone: '+62***7890', fullName: 'Rina A.' },
+      shipping: {
+        name: 'Ambil',
+        methodType: 'PICKUP',
+        fee: '0.0000',
+        pickupNote: null,
+        city: null,
+        province: null,
+      },
+      lines: [],
+      totals: {
+        subtotal: '50000.0000',
+        shipping: '0.0000',
+        tax: '0.0000',
+        total: '50000.0000',
+        pricesIncludeTax: true,
+      },
+      payment: {
+        status: 'PENDING',
+        amountDue: '50000.0000',
+        deadlineAt: '2026-12-24T03:00:00.000Z',
+        reference: 'SO-2026-000009',
+        accounts: [],
+        proofs: [
+          {
+            status: 'REJECTED',
+            uploadedAt: '2026-12-23T04:00:00.000Z',
+            rejectReason: 'Foto buram',
+          },
+        ],
+        canUploadProof: true,
+        partiallyReceived: false,
+        amountReceived: '0.0000',
+        ...over,
+      },
+    });
+    let uploadResult = { ok: true, data: { proofId: 'p1', paymentStatus: 'UNDER_REVIEW' } };
+    const { h, api } = handlerWith({
+      api: fakeApi({
+        'order.view': () => ({ ok: true, data: viewData() }),
+        uploadProof: () => uploadResult,
+      }),
+    });
+    const cookie = `solva_order=${ORDER_TOKEN}`;
+    const page = await (await get(h, 'http://a.test/pesanan', { headers: { cookie } })).text();
+    assert.match(page, /encType="multipart\/form-data"/);
+    assert.match(page, /Foto buram/);
+    const key = /name="idempotencyKey" value="([0-9a-f-]{36})"/.exec(page)?.[1];
+    assert.ok(key);
+
+    const send = (bytes, headers = {}) => {
+      const fd = new FormData();
+      fd.set('idempotencyKey', key);
+      fd.set('proof', new Blob([bytes], { type: 'image/jpeg' }), 'bukti.jpg');
+      const req = new Request('http://a.test/pesanan', { method: 'POST', body: fd });
+      return h(
+        new Request(req, {
+          headers: {
+            ...Object.fromEntries(req.headers),
+            origin: 'https://a.test',
+            cookie,
+            'content-length': String(bytes.length + 400),
+            'x-forwarded-for': '203.0.113.7',
+            'x-solva-client-addr': '10.0.0.2',
+            ...headers,
+          },
+        }),
+      );
+    };
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    const ok = await send(jpeg);
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/pesanan');
+    const up = api.calls.find((c) => c.procedure === 'uploadProof');
+    assert.equal(up.input.orderToken, ORDER_TOKEN);
+    assert.equal(up.input.idempotencyKey, key);
+    assert.deepEqual([...up.input.bytes], [...jpeg]);
+    assert.equal(up.options.forwardedFor, '203.0.113.7, 10.0.0.2');
+
+    uploadResult = {
+      ok: false,
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      details: { reason: 'FILE_TYPE' },
+    };
+    const bad = await send(jpeg);
+    assert.equal(bad.status, 422);
+    assert.match(await bad.text(), /JPG, PNG, atau PDF/);
+
+    const before = api.calls.filter((c) => c.procedure === 'uploadProof').length;
+    const big = await send(jpeg, { 'content-length': String(6 * 1024 * 1024) });
+    assert.equal(big.status, 413);
+    assert.equal(
+      api.calls.filter((c) => c.procedure === 'uploadProof').length,
+      before,
+      'API tidak dipanggil untuk body terlalu besar',
+    );
+    // File sedikit di atas 5 MiB (body nyata, tanpa Content-Length) → 413 tanpa API.
+    const overFile = Buffer.alloc(5 * 1024 * 1024 + 10, 1);
+    const over = await send(overFile, { 'content-length': '' });
+    assert.equal(over.status, 413);
+    assert.equal(api.calls.filter((c) => c.procedure === 'uploadProof').length, before);
+    // Tanpa Content-Length, file kecil tetap diterima.
+    uploadResult = { ok: true, data: { proofId: 'p2', paymentStatus: 'UNDER_REVIEW' } };
+    const chunked = await send(jpeg, { 'content-length': '' });
+    assert.equal(chunked.status, 303);
+    // RATE_LIMITED dipetakan ke pesan sendiri.
+    uploadResult = { ok: false, status: 429, code: 'RATE_LIMITED', details: {} };
+    const limited = await send(jpeg);
+    assert.equal(limited.status, 429);
+    assert.match(await limited.text(), /Terlalu banyak percobaan/);
+    // Tanpa cookie token → 404.
+    const noCookie = await send(jpeg, { cookie: '' });
+    assert.equal(noCookie.status, 404);
   });
 });

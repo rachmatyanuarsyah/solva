@@ -4,7 +4,8 @@
  * Token order hanya di cookie `httpOnly` (Path=/pesanan), tidak di URL. Data pembeli
  * dimasking oleh API. Token tidak ada/salah/dicabut/kedaluwarsa → 404 yang sama.
  */
-import { Link, data } from 'react-router';
+import { randomUUID } from 'node:crypto';
+import { Form, Link, data, redirect, useNavigation } from 'react-router';
 import { ORDER_COOKIE, readToken } from '../lib/cookies';
 import { formatDeadline, formatPrice } from '../lib/format';
 import type { GuestOrder } from '../lib/types';
@@ -19,7 +20,88 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
     throw data(null, { status: 502 });
   }
-  return { order: res.data };
+  // Kunci idempotency baru per tampilan form unggah (api.md 10.4).
+  return { order: res.data, uploadKey: randomUUID() };
+}
+
+/** Body form: file ≤ 5 MiB + bagian form lain (kontrak R1a `10` §4.1). */
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_FORM_BYTES = MAX_FILE_BYTES + 64 * 1024;
+
+/**
+ * Baca body form dengan batas, tanpa bergantung pada `Content-Length` (chunked/proxy).
+ * `null` bila melewati batas.
+ */
+async function readFormBounded(request: Request): Promise<FormData | null> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && Number(declared) > MAX_FORM_BYTES) return null;
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader !== undefined) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_FORM_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const body = Buffer.concat(chunks);
+  return new Request(request.url, {
+    method: 'POST',
+    headers: { 'content-type': request.headers.get('content-type') ?? '' },
+    body,
+  }).formData();
+}
+
+const UPLOAD_MESSAGES: Record<string, string> = {
+  FILE_TYPE: 'File harus JPG, PNG, atau PDF.',
+  FILE_SIZE: 'Ukuran file maksimal 5 MB.',
+  PROOF_PENDING_REVIEW: 'Bukti sebelumnya masih diperiksa.',
+  PROOF_LIMIT: 'Batas jumlah bukti untuk pesanan ini sudah tercapai. Hubungi toko.',
+  PAYMENT_NOT_ACCEPTING_PROOF: 'Pesanan ini tidak menerima bukti transfer saat ini.',
+};
+
+export async function action({ context, request }: Route.ActionArgs) {
+  const orderToken = readToken(request, ORDER_COOKIE);
+  if (orderToken === null) throw data(null, { status: 404 });
+  const form = await readFormBounded(request);
+  if (form === null) {
+    return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
+  }
+  const file = form.get('proof');
+  const idempotencyKey = form.get('idempotencyKey');
+  if (!(file instanceof File) || file.size === 0 || typeof idempotencyKey !== 'string') {
+    return data({ error: 'Pilih file bukti transfer.' }, { status: 422 });
+  }
+  // Ditolak di sini, bukan oleh API (yang menutup koneksi sebelum body terkirim).
+  if (file.size > MAX_FILE_BYTES) {
+    return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
+  }
+  if (context.api.uploadProof === undefined) throw data(null, { status: 502 });
+  const res = await context.api.uploadProof(
+    context.host,
+    {
+      orderToken,
+      idempotencyKey,
+      bytes: Buffer.from(await file.arrayBuffer()),
+      contentType: file.type,
+    },
+    context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
+  );
+  if (res.ok) return redirect('/pesanan', 303);
+  if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
+  if (res.code === 'NOT_FOUND') throw data(null, { status: 404 });
+  const reason = typeof res.details?.['reason'] === 'string' ? res.details['reason'] : '';
+  const message =
+    res.code === 'RATE_LIMITED'
+      ? 'Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.'
+      : (UPLOAD_MESSAGES[reason] ?? 'Bukti gagal dikirim. Silakan coba lagi.');
+  return data({ error: message }, { status: res.status >= 400 ? res.status : 422 });
 }
 
 /** Halaman per pengunjung: jangan pernah di-cache (server.ts menolak menyimpannya). */
@@ -38,15 +120,25 @@ const STATUS_LABEL: Record<string, string> = {
   EXPIRED: 'Kedaluwarsa',
 };
 
-export default function OrderPage({ loaderData }: Route.ComponentProps) {
-  const { order } = loaderData;
+const PROOF_LABEL: Record<string, string> = {
+  SUBMITTED: 'Sedang diperiksa',
+  ACCEPTED: 'Diterima',
+  REJECTED: 'Ditolak',
+};
+
+export default function OrderPage({ loaderData, actionData }: Route.ComponentProps) {
+  const { order, uploadKey } = loaderData;
   const pay = order.payment;
+  const busy = useNavigation().state !== 'idle';
   return (
     <section className="order">
       <h1>Pesanan {order.orderNumber}</h1>
       <p>
         Status: <strong>{STATUS_LABEL[order.status] ?? order.status}</strong>
       </p>
+      {pay !== null && pay.status === 'UNDER_REVIEW' && (
+        <p className="notice">Bukti transfer Anda sedang diperiksa toko.</p>
+      )}
       {pay !== null && pay.status === 'PENDING' && (
         <div className="payment">
           <h2>Cara bayar</h2>
@@ -66,6 +158,48 @@ export default function OrderPage({ loaderData }: Route.ComponentProps) {
             Simpan nomor pesanan ini. Halaman ini hanya bisa dibuka dari peramban yang sama.
           </p>
         </div>
+      )}
+      {pay !== null && (pay.proofs ?? []).length > 0 && (
+        <div className="proofs">
+          <h2>Bukti transfer</h2>
+          <ul>
+            {(pay.proofs ?? []).map((p, i) => (
+              <li key={i}>
+                {formatDeadline(p.uploadedAt)} — {PROOF_LABEL[p.status] ?? p.status}
+                {p.rejectReason !== null && <span className="muted"> ({p.rejectReason})</span>}
+              </li>
+            ))}
+          </ul>
+          {pay.partiallyReceived === true && (
+            <p>
+              Diterima {formatPrice(pay.amountReceived ?? '0')} dari {formatPrice(pay.amountDue)}.
+              Transfer sisanya lalu unggah bukti baru.
+            </p>
+          )}
+        </div>
+      )}
+      {pay !== null && pay.canUploadProof === true && (
+        <Form method="post" encType="multipart/form-data" className="upload-proof">
+          <h2>Unggah bukti transfer</h2>
+          {actionData?.error !== undefined && (
+            <p role="alert" className="alert">
+              {actionData.error}
+            </p>
+          )}
+          <input type="hidden" name="idempotencyKey" value={uploadKey} />
+          <label>
+            File (JPG, PNG, atau PDF, maks. 5 MB)
+            <input
+              type="file"
+              name="proof"
+              accept="image/jpeg,image/png,application/pdf"
+              required
+            />
+          </label>
+          <button type="submit" disabled={busy}>
+            Kirim bukti
+          </button>
+        </Form>
       )}
       <h2>Rincian</h2>
       <ul className="summary">

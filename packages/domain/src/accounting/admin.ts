@@ -1882,3 +1882,37 @@ export async function getCashBankAccount(
   );
   return rows[0] ?? null;
 }
+
+export interface ReceiptBankAccount {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly bankName: string | null;
+  /** Hanya 4 digit terakhir (form receipt tidak butuh nomor lengkap). */
+  readonly accountNumberLast4: string | null;
+}
+
+/** Rekening tujuan receipt (kontrak `10` §2.3): BANK aktif company, untuk form receipt S5a. */
+export async function listReceiptBankAccounts(tx: PoolClient): Promise<ReceiptBankAccount[]> {
+  const { rows } = await tx.query<{
+    id: string;
+    code: string;
+    name: string;
+    bank_name: string | null;
+    account_number: string | null;
+  }>(
+    `SELECT id, code, name, bank_name, account_number FROM cash_bank_accounts
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND kind = 'BANK' AND status = 'ACTIVE'
+      ORDER BY code`,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    name: r.name,
+    bankName: r.bank_name,
+    // Nomor ≤ 4 digit tidak dipotong apa pun: tidak dikirim.
+    accountNumberLast4:
+      r.account_number === null || r.account_number.length <= 4 ? null : r.account_number.slice(-4),
+  }));
+}

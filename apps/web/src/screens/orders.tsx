@@ -5,6 +5,8 @@
  *  - "Pesanan": daftar (nomor, tanggal, customer, total, status order/payment, batas waktu)
  *    dengan filter status/nomor/tanggal + paginasi kursor, dan detail (line, sumber harga,
  *    estimasi cost bila boleh, alamat + metode kirim dari snapshot, riwayat status).
+ *  - "Pembayaran" (S5a, kontrak `10` §8): antrean review bukti transfer, receipt, tolak
+ *    (`orders-payments.tsx`). Detail pesanan menampilkan bukti dan receipt.
  *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status.
  *
  * Hak akses ditegakkan server: scope gudang hanya melihat order gudangnya, payment butuh
@@ -32,13 +34,18 @@ import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
+import { PROOF_STATUS_LABEL } from '../lib/contracts-payments.js';
+import { PaymentsTab } from './orders-payments.js';
 
 const STOREFRONT_MANAGE = 'storefront.manage';
 
-type Tab = 'orders' | 'shipping';
+type Tab = 'orders' | 'payments' | 'shipping';
 
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
+  const { hasPermission } = useSession();
+  // Antrean butuh payment.proof.review; kartu review memanggil payment.get (payment.read).
+  const canReview = hasPermission('payment.proof.review') && hasPermission('payment.read');
   const timeZone = useCompanyTimeZone();
   return (
     <div className="stack">
@@ -46,8 +53,8 @@ export function OrdersScreen(): JSX.Element {
         <div>
           <h1 className="page-title">Pesanan</h1>
           <p className="page-subtitle">
-            Pesanan dari toko online dan metode kirim per storefront. Pembayaran diverifikasi di S5;
-            pengiriman di S7.
+            Pesanan dari toko online, review bukti transfer, dan metode kirim per storefront.
+            Pengiriman di S7.
           </p>
         </div>
       </div>
@@ -55,6 +62,7 @@ export function OrdersScreen(): JSX.Element {
         {(
           [
             ['orders', 'Pesanan'],
+            ...(canReview ? ([['payments', 'Pembayaran']] as const) : []),
             ['shipping', 'Metode kirim'],
           ] as const
         ).map(([key, label]) => (
@@ -79,6 +87,8 @@ export function OrdersScreen(): JSX.Element {
           </Banner>
         ) : tab === 'orders' ? (
           <OrdersTab timeZone={timeZone} />
+        ) : tab === 'payments' ? (
+          <PaymentsTab timeZone={timeZone} />
         ) : (
           <ShippingTab />
         )}
@@ -417,9 +427,33 @@ function OrderDetailCard({
                     ? '— (butuh payment.read)'
                     : o.payment === null
                       ? 'Belum ada pembayaran'
-                      : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
+                      : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · tagihan ${formatRupiah(o.payment.amountDue)} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
                 </dd>
               </dl>
+              {o.paymentProofs !== null &&
+                (o.paymentProofs.proofs.length > 0 || o.paymentProofs.receipts.length > 0) && (
+                  <div className="stack-sm">
+                    <h3 className="card-title">Bukti dan receipt</h3>
+                    <ul className="small">
+                      {o.paymentProofs.proofs.map((x) => (
+                        <li key={x.id}>
+                          Bukti {formatDateTime(x.uploadedAt, timeZone)} —{' '}
+                          {PROOF_STATUS_LABEL[x.status] ?? x.status}
+                          {x.rejectReason !== null && ` · ${x.rejectReason}`}
+                        </li>
+                      ))}
+                      {o.paymentProofs.receipts.map((r) => (
+                        <li key={r.id}>
+                          Receipt {formatRupiah(r.amount)} · transfer {r.transferDate}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="small">
+                      Diterima {formatRupiah(o.paymentProofs.amountReceived)}
+                      {o.paymentProofs.partiallyReceived && ' (sebagian)'}
+                    </p>
+                  </div>
+                )}
               <div className="stack-sm">
                 <h3 className="card-title">Riwayat status</h3>
                 <ul className="small">
