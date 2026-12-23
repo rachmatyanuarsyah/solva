@@ -112,6 +112,29 @@ function hostOf(request: Request): string {
   return new URL(request.url).hostname.toLowerCase().replace(/\.$/, '');
 }
 
+/** Path ter-decode huruf kecil (sama dengan pencocokan rute React Router). */
+function decodedPath(rawPathname: string): string {
+  const lower = rawPathname.toLowerCase();
+  try {
+    return decodeURIComponent(lower);
+  } catch {
+    return lower;
+  }
+}
+
+/**
+ * Tautan email `/pesanan/akses/<token>` (kontrak R1a 10 §7.2). Hanya bentuk kanonik (tanpa
+ * percent-encoding, metode GET/HEAD) yang diteruskan ke React Router; bentuk lain dijawab
+ * 404 seragam tanpa memanggil API, sehingga token tidak muncul di log galat rute atau di
+ * path yang tidak tersaring filter log Caddy.
+ */
+const ORDER_ACCESS_PREFIX = '/pesanan/akses/';
+const ORDER_ACCESS_RE = /^\/pesanan\/akses\/[A-Za-z0-9_-]{43}(?:\.data)?\/?$/i;
+
+function isOrderAccessPath(rawPathname: string): boolean {
+  return decodedPath(rawPathname).startsWith(ORDER_ACCESS_PREFIX);
+}
+
 function isPrivatePath(rawPathname: string): boolean {
   // Pencocokan rute React Router tidak peka huruf besar dan memakai path ter-decode, jadi
   // `/Keranjang` atau `/%6beranjang` juga halaman pribadi.
@@ -372,8 +395,10 @@ export function createStorefrontHandler(
         status: 301,
         headers: {
           location: `${scheme}://${info.primaryDomain}${url.pathname}${url.search}`,
-          // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas.
-          'cache-control': 'public, max-age=3600',
+          // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas. Halaman
+          // pribadi (mis. tautan /pesanan/akses/<token>, 10 §7.2) tidak di-cache sama sekali.
+          'cache-control': isPrivatePath(url.pathname) ? 'no-store' : 'public, max-age=3600',
+          ...(isOrderAccessPath(url.pathname) ? { 'referrer-policy': 'no-referrer' } : {}),
         },
       });
     }
@@ -392,11 +417,27 @@ export function createStorefrontHandler(
         if (originValue !== `${scheme}://${url.host}`) return text(403, 'Forbidden');
       }
     }
+    if (isOrderAccessPath(url.pathname)) {
+      const canonical =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        ORDER_ACCESS_RE.test(url.pathname);
+      if (!canonical) {
+        return text(404, 'Not found', {
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+        });
+      }
+    }
     if (isPrivatePath(url.pathname)) {
       const res = await render(request, host, info);
       const out = new Response(res.body, res);
       out.headers.set('cache-control', 'no-store');
       out.headers.set('x-cache', 'BYPASS');
+      // Tautan email /pesanan/akses/<token> (10 §7.2): token tidak bocor lewat Referer,
+      // juga pada 404/429 yang dilempar loader.
+      if (isOrderAccessPath(url.pathname)) {
+        out.headers.set('referrer-policy', 'no-referrer');
+      }
       return out;
     }
 

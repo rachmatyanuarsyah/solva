@@ -1,7 +1,8 @@
 /**
  * `storefront.*` — kontrak R1a `08` §3.2 (FR-023, FR-024, FR-130–FR-132).
  *
- * Procedure publik, query saja, konteks dari `Host` (`storefrontProcedure`). Router
+ * Procedure publik, konteks dari `Host` (`storefrontProcedure`): query katalog/cart/order
+ * dan mutation checkout, cart, batal pesanan, serta tukar tautan email (10 §7.2). Router
  * tipis: validasi input dan perakitan halaman di `@solva/domain` (`storefront/`).
  * Semua dipanggil lewat POST (server tidak menerima GET, `app.ts`).
  */
@@ -13,6 +14,7 @@ import {
   getCheckoutOptions,
   placeGuestOrder,
   viewGuestOrder,
+  redeemOrderLink,
   getHomePage,
   getLiveOffers,
   getProductPage,
@@ -134,6 +136,16 @@ export const storefrontRouter = router({
         ctx.correlationId,
       );
       return cancelGuestOrder(call(ctx), i);
+    }),
+    // Kontrak R1a 10 §7.2: tukar tautan email; bucket ADR-0047 yang sama dengan batal.
+    redeemLink: storefrontProcedure.input(orderViewInput).mutation(({ ctx, input: i }) => {
+      enforceRateLimit(
+        ctx.deps.authDeps.rateLimiter,
+        'storefront.order_action.ip',
+        clientAddress(ctx.req, ctx.deps.trustedProxies),
+        ctx.correlationId,
+      );
+      return redeemOrderLink(call(ctx), i);
     }),
   }),
   cart: router({

@@ -186,7 +186,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Kunci checkout dan email sama dengan api (kontrak R1a 10 §7.1): hash penerima dan
+    # tautan pesanan di email harus cocok dengan yang diterbitkan api.
+    env_file:
+      - .env
     environment:
+      NODE_ENV: development
       APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
       REDIS_URL: redis://redis:6379
     mem_limit: 128m

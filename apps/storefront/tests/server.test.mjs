@@ -25,6 +25,9 @@
  *   SSR-16  Batal pesanan di /pesanan (kontrak R1a 10 §6.3): konfirmasi wajib, token + XFF ke
  *           API, ORDER_NOT_CANCELLABLE dipetakan; status kedaluwarsa + jendela late payment +
  *           pengembalian dana tampil.
+ *   SSR-17  Tautan email /pesanan/akses/:token (kontrak R1a 10 §7.2): sah → cookie order
+ *           (Path=/) + 303 ke /pesanan; tidak sah/format salah → 404 yang sama; no-store +
+ *           no-referrer; token + XFF ke order.redeemLink; RATE_LIMITED → 429.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
  *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
  *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
@@ -1045,6 +1048,83 @@ describe('storefront SSR', () => {
     assert.match(exp, /Pengembalian dana/);
     assert.match(exp, /pembayaran lewat batas waktu/);
     assert.doesNotMatch(exp, /name="intent" value="cancel"/);
+  });
+
+  it('SSR-17: tautan email /pesanan/akses → cookie + 303, tidak sah → 404', async () => {
+    let reply = { ok: true, data: { valid: true } };
+    const { h, api } = handlerWith({
+      api: fakeApi({ 'order.redeemLink': () => reply }),
+    });
+    const ok = await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`, {
+      headers: { 'x-forwarded-for': '203.0.113.9', 'x-solva-client-addr': '10.0.0.2' },
+    });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/pesanan');
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+    assert.equal(ok.headers.get('referrer-policy'), 'no-referrer');
+    const cookie = ok.headers.get('set-cookie');
+    assert.match(cookie, new RegExp(`solva_order=${ORDER_TOKEN}`));
+    assert.match(cookie, /Path=\//);
+    assert.match(cookie, /HttpOnly/);
+    const call = api.calls.find((c) => c.procedure === 'order.redeemLink');
+    assert.equal(call.input.orderToken, ORDER_TOKEN);
+    assert.equal(call.options.forwardedFor, '203.0.113.9, 10.0.0.2');
+
+    reply = { ok: true, data: { valid: false } };
+    const bad = await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(bad.status, 404);
+    assert.equal(bad.headers.get('cache-control'), 'no-store');
+    assert.equal(bad.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(bad.headers.get('set-cookie'), null);
+    const before = api.calls.filter((c) => c.procedure === 'order.redeemLink').length;
+    const malformed = await get(h, 'http://a.test/pesanan/akses/pendek');
+    assert.equal(malformed.status, 404);
+    assert.equal(api.calls.filter((c) => c.procedure === 'order.redeemLink').length, before);
+
+    reply = { ok: false, status: 429, code: 'RATE_LIMITED' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 429);
+    reply = { ok: false, status: 503, code: 'TENANT_SUSPENDED' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 503);
+    reply = { ok: false, status: 500, code: 'INTERNAL_ERROR' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 502);
+
+    // Bentuk non-kanonik dan metode lain: 404 seragam, tanpa API, tanpa token di body.
+    const count = () => api.calls.filter((c) => c.procedure === 'order.redeemLink').length;
+    const n = count();
+    for (const path of [
+      `/pesanan/%61kses/${ORDER_TOKEN}`,
+      `/pesanan/akses/${ORDER_TOKEN.slice(0, 10)}%41${ORDER_TOKEN.slice(13)}`,
+    ]) {
+      const r = await get(h, `http://a.test${path}`);
+      assert.equal(r.status, 404, path);
+      assert.equal(r.headers.get('referrer-policy'), 'no-referrer', path);
+      assert.ok(!(await r.text()).includes(ORDER_TOKEN.slice(0, 20)), path);
+    }
+    const p = await post(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`, {}, {});
+    assert.equal(p.status, 404);
+    assert.ok(!(await p.text()).includes(ORDER_TOKEN));
+    assert.equal(count(), n);
+  });
+
+  it('SSR-17b: cookie tautan Secure; 301 alias tanpa cache + no-referrer', async () => {
+    const { h, api } = handlerWith({
+      api: fakeApi({ 'order.redeemLink': () => ({ ok: true, data: { valid: true } }) }),
+    });
+    const ok = await get(h, `https://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(ok.status, 303);
+    const cookie = ok.headers.get('set-cookie');
+    assert.match(cookie, /Secure/);
+    assert.match(cookie, /SameSite=Lax/);
+    assert.match(cookie, /Max-Age=2592000/);
+    const alias = await get(h, `https://alias.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(alias.status, 301);
+    assert.equal(alias.headers.get('cache-control'), 'no-store');
+    assert.equal(alias.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(alias.headers.get('location'), `https://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(
+      api.calls.filter((c) => c.procedure === 'order.redeemLink' && c.host === 'alias.test').length,
+      0,
+    );
   });
 
   it('SSR-14: unggah bukti dari /pesanan', async () => {

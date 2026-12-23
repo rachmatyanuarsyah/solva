@@ -10,6 +10,8 @@ export default [
   route('keranjang', 'routes/cart.tsx'),
   route('checkout', 'routes/checkout.tsx'),
   route('pesanan', 'routes/order.tsx'),
+  // Kontrak R1a 10 §7.2: tautan email → cookie + 303 ke /pesanan.
+  route('pesanan/akses/:token', 'routes/order-access.tsx'),
   route('robots.txt', 'routes/robots.ts'),
   route('sitemap.xml', 'routes/sitemap.ts', { id: 'sitemap-index' }),
   route('sitemaps/:file', 'routes/sitemap.ts', { id: 'sitemap-page' }),

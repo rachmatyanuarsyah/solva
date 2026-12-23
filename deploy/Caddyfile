@@ -68,8 +68,16 @@
 		reverse_proxy {$STOREFRONT_UPSTREAM}
 	}
 
+	# Kontrak R1a 10 §7.2: token di path tautan email tidak masuk log akses.
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp "(?i)/pesanan/akses/[^?#]*" "/pesanan/akses/[redacted]"
+				# Redirect 301 dari domain non-primer membawa token di Location.
+				resp_headers>Location regexp "(?i)/pesanan/akses/[^?#]*" "/pesanan/akses/[redacted]"
+			}
+		}
 	}
 }
