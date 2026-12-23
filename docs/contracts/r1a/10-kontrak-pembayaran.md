@@ -289,12 +289,12 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 | `payment.paid`                    | `payment_confirmed`                  | Customer         |
 | `payment.proof_rejected`          | `payment_proof_rejected` (+ alasan)  | Customer         |
 | `order.expired`                   | `order_expired`                      | Customer         |
-| `order.late_payment_restored`     | `late_payment_restored`              | Customer         |
+| `order.late_payment_restored`     | `late_payment_restored` (+ pembayaran dikonfirmasi) | Customer |
 | `refund.requested`                | `refund_requested`                   | Customer         |
 | `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
 | `storefront.expired_ratio_spiked` | `expired_ratio_spiked`               | Admin            |
 
-Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
+`payment.paid` untuk pembayaran yang memulihkan order kedaluwarsa (§6.2; payload `latePayment: true`, dipancarkan dalam transaksi yang sama dengan `order.late_payment_restored`) tidak mengirim `payment_confirmed`, karena customer sudah menerima `late_payment_restored` dari event yang sama (DEF-R1A-81). Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 
 **Pengingat bayar.** Job 15 menit (§9) memilih payment `PENDING` dengan `deadline_at − notifications.payment_reminder_hours_before ≤ now() < deadline_at` (parameter 0 = mati). Job tidak membuat event outbox; job langsung membuat delivery dengan `event_id` = UUIDv5(`{payment_id}:{deadline_at}:reminder`), sehingga satu pengingat per batas waktu (unik `notification_deliveries_key_uq`, `ON CONFLICT DO NOTHING`).
 
@@ -312,7 +312,7 @@ Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 1. Consumer outbox membuat baris `PENDING` dalam transaksi event, tanpa panggilan provider.
 2. Transaksi klaim: baris `PENDING` dengan `next_attempt_at ≤ now()` diambil `FOR UPDATE SKIP LOCKED`; `attempts` naik 1 dan `next_attempt_at` = `now()` + backoff ke-`attempts` (§11), lalu commit. `next_attempt_at` itu menjadi lease: worker lain tidak mengklaim baris sampai lease habis, dan worker yang mati membuat baris diklaim lagi setelahnya. Baris dengan `attempts` sudah 6 saat diklaim → `FAILED` (`MAX_ATTEMPTS`) tanpa kirim. Jadi maksimal 6 percobaan (1 + 5 ulang).
 3. Sebelum kirim, alamat dibaca dari pemiliknya dan di-HMAC ulang. Bila tidak sama dengan `recipient_hash` → `FAILED` (`RECIPIENT_CHANGED`) tanpa kirim; email tidak pernah dikirim ke alamat yang bukan milik baris itu.
-4. Isi email dirender deterministik dari snapshot order, baris delivery, dan data payment, tanpa waktu kirim. Provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery. Resend menyimpan kunci 24 jam; total backoff ±15 jam < 24 jam, jadi retry tidak mengirim ganda. Worker yang mati lebih dari 24 jam dapat mengirim ganda; ini diterima.
+4. Isi email dirender dari snapshot order, baris delivery, dan data payment, tanpa waktu kirim. `payment_proof_rejected` dan `refund_requested` memakai bukti ditolak/refund terbaru, karena delivery tidak menyimpan referensi subjek event; retry yang isinya berubah karena itu berakhir `FAILED` (`invalid_idempotent_request`, DEF-R1A-81). Provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery. Resend menyimpan kunci 24 jam; total backoff ±15 jam < 24 jam, jadi retry tidak mengirim ganda. Worker yang mati lebih dari 24 jam dapat mengirim ganda; ini diterima.
 5. Hasil dicatat di transaksi baru:
    - berhasil → `SENT` + `provider_message_id` + `sent_at`;
    - 409 `concurrent_idempotent_requests` → status tetap, dicoba lagi setelah lease;
@@ -323,10 +323,10 @@ Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 
    Kode dan format galat dicek ke dokumentasi resmi Resend saat implementasi.
 
-**Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
+**Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront order; email admin tanpa order (`expired_ratio_spiked`, tanpa nama storefront, DEF-R1A-81) memakai nama `Solva`. Reply-to = email kontak storefront bila ada.
 
 - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
-- Setiap proses hanya memegang secret miliknya: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Di production, proses gagal start bila env miliknya kosong.
+- Secret provider dipisah per proses: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Kunci checkout dibagi api dan worker: worker membaca `CHECKOUT_IDENTITY_HASH_KEY` (hash penerima) dan `ORDER_ACCESS_TOKEN_KEY` (tautan §7.2) dengan nilai **sama** dengan api, sehingga worker dapat menurunkan token order mana pun (DEF-R1A-81). Di production, proses gagal start bila env miliknya kosong.
 - Di luar production tanpa env: worker memakai adapter log (tanpa alamat dan tanpa isi); route webhook 404.
 
 **Route `POST /webhooks/resend`** (api.md 10.7, DEF-R1A-78):
@@ -343,11 +343,12 @@ Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
   - `email.suppressed` → `BOUNCED` (`last_error` = `SUPPRESSED`);
   - `email.failed` → `BOUNCED` (`last_error` = `PROVIDER_FAILED`), karena mesin status `0019` tidak mengizinkan `SENT → FAILED` (DEF-R1A-80);
   - event lain → jawab 200 tanpa perubahan dan tanpa disimpan.
-- Dalam satu transaksi: insert `notification_webhook_events` (unik global `(provider, provider_event_id)`, id Svix; `ON CONFLICT DO NOTHING`), lalu cari delivery berdasarkan `delivery_id` dan `provider_message_id` = `data.email_id`.
-  - Konflik dedup → 200.
-  - Delivery masih `PENDING` atau `provider_message_id` masih kosong (webhook datang sebelum `SENT` tercatat) → rollback dan jawab 503, sehingga Svix mengulang.
-  - Delivery tidak ditemukan → rollback, log, 200.
-  - Transisi tidak sah (mis. `DELIVERED` setelah `BOUNCED`) → event tetap tercatat, status tidak berubah, 200.
+- Dalam satu transaksi, delivery dicari berdasarkan `delivery_id` (`FOR UPDATE`), lalu:
+  - tidak ditemukan → log, 200, tanpa disimpan;
+  - masih `PENDING` (webhook datang sebelum `SENT` tercatat) → 503 tanpa disimpan, sehingga Svix mengulang;
+  - `provider_message_id` kosong (status `FAILED`, mis. provider menerima email tetapi hasilnya tidak tercatat) → log, 200, status tetap, tanpa disimpan; `FAILED` final (DEF-R1A-81);
+  - `provider_message_id` ≠ `data.email_id` → log, 200, tanpa disimpan;
+  - selain itu: insert `notification_webhook_events` (unik global `(provider, provider_event_id)`, id Svix; `ON CONFLICT DO NOTHING`). Konflik dedup → 200 tanpa perubahan. Transisi tidak sah (mis. `DELIVERED` setelah `BOUNCED`) → event tercatat, status tidak berubah, 200.
 - Batas laju 600 request/menit per IP (§11). IP Svix dipakai bersama, jadi batas ini praktis berlaku global; jawaban 429 diulang Svix.
 - Payload mentah tidak disimpan, hanya jenis event dan id; berbeda dengan api.md 10.7 (DEF-R1A-78).
 
