@@ -108,7 +108,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0018_payment_expiry.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0020_manual_order_storefront.sql
-          # idempotensi 0009–0020: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0021_fulfillment.sql
+          # idempotensi 0009–0021: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0011_inventory_warehouse_manage.sql
@@ -121,6 +122,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0018_payment_expiry.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0020_manual_order_storefront.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0021_fulfillment.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -168,6 +170,10 @@ jobs:
 
       - name: Gate storefront order manual 0020 (S5c) — WAJIB 3/3
         run: node --test packages/db/tests/0020_manual_order_storefront.test.mjs
+
+      # R1a S7a: fulfillment, cost snapshot, invoice, batal per qty (kontrak r1a 11 §2).
+      - name: Gate fulfillment 0021 (S7a) — WAJIB 4/4
+        run: node --test packages/db/tests/0021_fulfillment.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
