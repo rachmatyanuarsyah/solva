@@ -48,6 +48,7 @@
     "test:notifications": "node --test tests/integration/notifications.test.mjs",
     "test:manual-orders": "node --test tests/integration/manual-orders.test.mjs",
     "test:fulfillment-allocation": "node --test tests/integration/fulfillment-allocation.test.mjs",
+    "test:fulfillment-flow": "node --test tests/integration/fulfillment-flow.test.mjs",
     "test:order:admin": "node --test tests/integration/order-admin.test.mjs"
   },
   "dependencies": {
