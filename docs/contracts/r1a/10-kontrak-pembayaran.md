@@ -360,8 +360,8 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
   - sah → cookie `solva_order` (Path=/) disetel, lalu redirect 303 ke `/pesanan`;
   - tidak sah → 404 yang sama.
 - Respons route ini `Cache-Control: no-store` dan `Referrer-Policy: no-referrer`. Path di-redact di log akses storefront (`/pesanan/akses/[redacted]`), termasuk header `Location` redirect dari domain non-primer.
-- Hanya bentuk kanonik (GET/HEAD, tanpa percent-encoding) yang diproses; bentuk lain → 404 seragam tanpa memanggil API.
-- Tautan GET yang menyetel cookie dapat dipicu situs lain (`SameSite=Lax`): penyerang dapat membuat browser korban memegang token order milik penyerang, menimpa cookie order korban. Risiko diterima di R1a (DEF-R1A-82).
+- Hanya bentuk kanonik yang diproses: GET/HEAD, `/pesanan/akses/` (huruf besar/kecil bebas) + token base64url 43 karakter tanpa percent-encoding, opsional `.data` atau `/` di akhir. Bentuk lain → 404 seragam tanpa memanggil API; bentuk itu dapat tetap tercatat tanpa redaksi di log akses (bukan tautan dari email).
+- Tautan GET yang menyetel cookie dapat dipicu lewat navigasi top-level dari situs lain (apa pun nilai `SameSite`): penyerang dapat membuat browser korban memegang token order milik penyerang, menimpa cookie order korban. Risiko diterima di R1a (DEF-R1A-82).
 - Route ini menggantikan `/order/{token}` di `09` §3.3 (token sama, path disesuaikan rute `/pesanan`).
 
 ### 7.3 Order manual (FR-063, 3.1.8.5)
