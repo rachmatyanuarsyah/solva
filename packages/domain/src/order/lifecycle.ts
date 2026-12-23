@@ -17,6 +17,7 @@ import { readWarehousePriority } from '../registry/parameters.js';
 import type { ReservationScope } from '../inventory/reservations.js';
 import type { OrderActor, OrderForPayment } from './payment-ops.js';
 import { transitionOrder } from './payment-ops.js';
+import { createOrderFulfillmentsInTx } from './fulfillment-flow.js';
 
 const ORDER_COLUMNS = `id, order_number, status, storefront_id, total_amount, shipping_amount, placed_at`;
 
@@ -175,5 +176,9 @@ export async function restoreLateOrderInTx(
     to: 'CONFIRMED',
     reason: 'LATE_PAYMENT',
     actor: input.actor,
+  });
+  await createOrderFulfillmentsInTx(tx, {
+    orderId: input.order.id,
+    actor: input.actor.type === 'STAFF' ? { type: 'USER', id: input.actor.id } : { type: 'SYSTEM' },
   });
 }

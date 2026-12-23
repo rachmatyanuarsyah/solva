@@ -347,6 +347,47 @@ export async function listActiveReservationIdsForSource(
   return rows.map((r) => r.id);
 }
 
+/** Reservasi aktif beserta sisa qty (`quantity_remaining`), untuk pembuatan fulfillment (`11` §4.2). */
+export interface ActiveReservation {
+  readonly reservationId: string;
+  readonly sourceId: string;
+  readonly warehouseId: string;
+  readonly skuId: string;
+  readonly remaining: string;
+}
+
+/**
+ * Reservasi `ACTIVE` untuk sumber tertentu, urut `id`. Tanpa permission, konteks company (RLS);
+ * pemanggil (modul Fulfillment) sudah mengunci order pemilik sumber.
+ */
+export async function listActiveReservationsForSource(
+  tx: PoolClient,
+  input: { readonly sourceType: ReservationSourceType; readonly sourceIds: readonly string[] },
+): Promise<ActiveReservation[]> {
+  if (input.sourceIds.length === 0) return [];
+  const { rows } = await tx.query<{
+    id: string;
+    source_id: string;
+    warehouse_id: string;
+    sku_id: string;
+    remaining: string;
+  }>(
+    `SELECT id, source_id, warehouse_id, sku_id, quantity_remaining::text AS remaining
+       FROM inventory_reservations
+      WHERE source_type = $1 AND source_id = ANY($2::uuid[]) AND status = 'ACTIVE'
+        AND quantity_remaining > 0
+      ORDER BY id`,
+    [input.sourceType, input.sourceIds.map((id) => id.toLowerCase())],
+  );
+  return rows.map((r) => ({
+    reservationId: r.id,
+    sourceId: r.source_id,
+    warehouseId: r.warehouse_id,
+    skuId: r.sku_id,
+    remaining: r.remaining,
+  }));
+}
+
 /** Order `CONFIRMED`: kosongkan `expires_at` reservasi aktif (3.1.12.5 butir 6). */
 export async function clearReservationExpiry(
   tx: PoolClient,

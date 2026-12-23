@@ -12,6 +12,7 @@
  * `SUBMITTED` ditolak (`ORDER_CANCELLED`), payment dibatalkan (`PAID` tetap `PAID`), refund
  * `ORDER_CANCELLED` sebesar penerimaan yang belum direfund, order `CANCELLED`.
  */
+import { cancelOrderFulfillments } from '../fulfillment/fulfillments.js';
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
 import { writeAudit } from '../audit/audit.js';
@@ -63,6 +64,15 @@ async function cancelLocked(
   },
 ): Promise<{ result: CancelOrderResult; events: PendingEvent[] }> {
   const { order } = input;
+  // Urutan lock 11 §1.2: order → fulfillment → payment.
+  await cancelOrderFulfillments(
+    tx,
+    { tenantId: ctx.tenantId, companyId: ctx.companyId, correlationId: ctx.correlationId },
+    {
+      orderId: order.id,
+      actor: ctx.userId === null ? { type: 'SYSTEM' } : { type: 'USER', id: ctx.userId },
+    },
+  );
   const payment = await lockPaymentForOrder(tx, order.id);
   const pay =
     payment === null

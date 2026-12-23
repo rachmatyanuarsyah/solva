@@ -366,6 +366,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:fulfillment-allocation
 
+      # R1a S7a: fulfillment otomatis, alokasi, pecah, transisi kerja (kontrak r1a 11 §4, AT-FUL-02..05).
+      - name: Integrasi fulfillment (S7a) — WAJIB 6/6
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:fulfillment-flow
+
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
         env:

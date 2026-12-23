@@ -10,6 +10,7 @@ import {
   clearReservationExpiry,
   listActiveReservationIdsForSource,
 } from '../inventory/reservations.js';
+import { createOrderFulfillmentsInTx } from './fulfillment-flow.js';
 
 export interface OrderForPayment {
   readonly id: string;
@@ -153,6 +154,11 @@ export async function confirmOrderInTx(
   if (active.length > 0) {
     await clearReservationExpiry(tx, { sourceType: 'ORDER_LINE', sourceIds: lines });
   }
+  // Fulfillment dibuat dalam transaksi konfirmasi yang sama (`11` §4.2, DEC-R1A-42).
+  await createOrderFulfillmentsInTx(tx, {
+    orderId: input.order.id,
+    actor: input.actor.type === 'STAFF' ? { type: 'USER', id: input.actor.id } : { type: 'SYSTEM' },
+  });
 }
 
 /** Order belum lunas milik storefront (filter antrean review pembayaran). */
