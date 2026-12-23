@@ -109,7 +109,7 @@ Kolom: `payment_id`, `event_type` (`PROOF_SUBMITTED`, `PROOF_REJECTED`, `RECEIPT
 
 ### 2.5 `refunds` (minimal, DEC-R1A-26)
 
-Kolom: `id`, `order_id`, `payment_id`, `amount` > 0, `reason` (`OVERPAYMENT`, `LATE_PAYMENT_UNRESERVABLE`, `LATE_PAYMENT_OUT_OF_WINDOW`, `ORDER_CANCELLED`), `status` (`REQUESTED` saja di S5; CHECK diperluas S9), `source_receipt_id` NULL, `created_at`.
+Kolom: `id`, `order_id`, `payment_id`, `amount` > 0, `created_actor_type` (`USER` + `created_by_user_id`, `SYSTEM`, `CUSTOMER`), `reason` (`OVERPAYMENT`, `LATE_PAYMENT_UNRESERVABLE`, `LATE_PAYMENT_OUT_OF_WINDOW`, `ORDER_CANCELLED`), `status` (`REQUESTED` saja di S5; CHECK diperluas S9), `source_receipt_id` NULL, `created_at`.
 
 - **Jumlah refund baru** selalu `amount_received − SUM(refund aktif payment ini)` (untuk `OVERPAYMENT`: kelebihan receipt itu). Bila hasilnya ≤ 0, refund tidak dibuat. Dihitung dengan payment `FOR UPDATE`.
 - Invarian `SUM(refund aktif) ≤ amount_received` dijaga trigger `refunds_within_received` ([K]). Trigger mengunci baris payment (`FOR UPDATE`) sebelum menjumlah, sehingga dua insert bersamaan tidak bisa melewati batas.
@@ -129,7 +129,7 @@ RETURNS TABLE (tenant_id uuid, company_id uuid)
 ```
 
 - `SECURITY DEFINER`, `STABLE`, `search_path` tetap. Pemilik: role baru `solva_scheduler` (`NOLOGIN`, tanpa `BYPASSRLS`) dengan `SELECT` hanya pada kolom `tenants (id, status)` dan `companies (id, tenant_id, status)`; kebijakan RLS khusus role ini pada kedua tabel itu. Pola sama dengan `outbox_pending_tenants` (0015), dengan pemilik yang lebih sempit.
-- Hanya mengembalikan pasangan ID company `ACTIVE` dari tenant yang tidak `SUSPENDED`, urut `(tenant_id, company_id)`, paging dengan kursor, `p_limit` ≤ 500. Tidak mengembalikan kolom lain.
+- Hanya mengembalikan pasangan ID company `ACTIVE` dari tenant `ACTIVE` atau `OFFBOARDING` (bukan `SUSPENDED`, `PROVISIONING`, `CLOSED`), urut `(tenant_id, company_id)`, paging dengan kursor, `p_limit` ≤ 500. Tidak mengembalikan kolom lain.
 - `EXECUTE` untuk `app_rw` (role yang dipakai worker dan API), dicabut dari `PUBLIC`. Tes negatif: role tanpa grant → ditolak; `solva_scheduler` tidak dapat membaca tabel lain.
 - Persetujuan pemilik (DEC-R1A-29) dicatat di sini, tetapi PR migration `0017` tetap wajib mendapat approval pemilik di PR (AGENTS §6).
 - Pekerjaan per company berjalan di transaksi dengan konteks tenant/company (RLS) biasa.

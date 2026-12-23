@@ -31,6 +31,7 @@
  *   C-1  Kolom status wajib punya CHECK berisi daftar nilai
  *   P-1  PK wajib uuid (kecuali ledger berurutan)
  *   S1..S4  ADR-0034 (resolver, app_rw, hak tulis)
+ *   S6   solva_scheduler: tanpa login/BYPASSRLS, hanya SELECT kolom status (DEC-R1A-29)
  *
  * Pemakaian:
  *   DATABASE_URL=postgres://... node scripts/schema-lint.mjs
@@ -149,6 +150,11 @@ const TRANSACTION_TABLES = new Set([
   'order_lines',
   'order_status_history',
   'payments',
+  // R1a S5a: bukti, receipt, event payment, refund (kontrak r1a 10 §2).
+  'payment_proofs',
+  'payment_receipts',
+  'payment_events',
+  'refunds',
 ]);
 
 /**
@@ -232,6 +238,13 @@ const CREATED_BY_EXEMPT = new Set([
   'carts',
   'cart_lines',
   'payments',
+  // R1a S5a (kontrak r1a 10 §2): pembuat dicatat per kolom aktor (uploaded_by,
+  // recorded_by_user_id, actor_type, created_actor_type), karena customer dan sistem
+  // juga membuat baris.
+  'payment_proofs',
+  'payment_receipts',
+  'payment_events',
+  'refunds',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -252,6 +265,9 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S4a: riwayat status order (kontrak r1a 09 §2.6). order_lines memakai trigger
   // immutable dengan daftar kolom (S5 menambah kolom pembatalan), bukan append-only.
   'order_status_history',
+  // R1a S5a: receipt dan event payment (kontrak r1a 10 §2.3–§2.4).
+  'payment_receipts',
+  'payment_events',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
@@ -276,12 +292,22 @@ const MONEY_COLUMNS = new Set([
 
 /** Role yang wajib ada dan diperiksa S1/S2. */
 const RESOLVER_ROLE = 'solva_resolver';
+/** S6 — pemilik scheduled_job_companies() (0017, DEC-R1A-29). */
+const SCHEDULER_ROLE = 'solva_scheduler';
+const SCHEDULER_ALLOWED_PRIVS = new Set([
+  'tenants.id:SELECT',
+  'tenants.status:SELECT',
+  'companies.id:SELECT',
+  'companies.tenant_id:SELECT',
+  'companies.status:SELECT',
+]);
 const APP_ROLE = 'app_rw';
 
 /**
  * S5 — inventaris TERTUTUP fungsi SECURITY DEFINER (ADR-0034, ADR-0044).
  * Menambah fungsi = menambah baris di sini lewat PR yang disetujui pemilik
  * produk (AGENTS.md §6). `appRw`: apakah koneksi aplikasi BOLEH EXECUTE.
+ * `owner`: pemilik wajib (default solva_resolver).
  */
 const SECDEF_ALLOWLIST = new Map([
   ['resolve_storefront_by_host(text)', { appRw: true }],
@@ -290,6 +316,8 @@ const SECDEF_ALLOWLIST = new Map([
   // 0015 — disetujui pemilik produk 2026-12-22 (DEC-R1A-17, DEC-R1A-18, PR #132).
   ['resolve_storefront_by_host_v2(text)', { appRw: true }],
   ['outbox_pending_tenants(integer)', { appRw: true }],
+  // 0017 — DEC-R1A-29 (kontrak r1a 10 §2.7): pemilik role sempit tanpa BYPASSRLS.
+  ['scheduled_job_companies(uuid,uuid,integer)', { appRw: true, owner: 'solva_scheduler' }],
 ]);
 const SECDEF_SEARCH_PATH = 'search_path=pg_catalog, public, pg_temp';
 
@@ -404,14 +432,31 @@ const Q = {
   roles: `
     SELECT rolname, rolcanlogin, rolbypassrls, rolsuper
       FROM pg_roles
-     WHERE rolname IN ('solva_resolver', 'app_rw')`,
+     WHERE rolname IN ('solva_resolver', 'app_rw', 'solva_scheduler')`,
 
   roleMemberships: `
     SELECT m.roleid::regrole::text AS granted_role,
            m.member::regrole::text AS member_role,
            m.admin_option
       FROM pg_auth_members m
-     WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'solva_resolver')`,
+     WHERE m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('solva_resolver', 'solva_scheduler'))`,
+
+  // S6 — hak solva_scheduler (DEC-R1A-29): hanya SELECT kolom status tenants/companies.
+  schedulerPrivs: `
+    SELECT c.relname AS table_name, a.attname AS column_name, p.privilege_type
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) p
+      LEFT JOIN pg_attribute a ON false
+     WHERE c.relkind = 'r' AND p.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'solva_scheduler')
+    UNION ALL
+    SELECT c.relname, a.attname, p.privilege_type
+      FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      CROSS JOIN LATERAL aclexplode(a.attacl) p
+     WHERE a.attacl IS NOT NULL
+       AND p.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'solva_scheduler')`,
 
   secdefFunctions: `
     SELECT p.oid::regprocedure::text AS signature,
@@ -737,8 +782,22 @@ function runLint(cat) {
     add(
       'S1',
       'pg_auth_members',
-      `role ${RESOLVER_ROLE} diberikan kepada ${m.member_role}${m.admin_option ? ' (WITH ADMIN OPTION)' : ''} — tidak ada role lain yang boleh SET ROLE menjadi resolver`,
+      `role ${m.granted_role} diberikan kepada ${m.member_role}${m.admin_option ? ' (WITH ADMIN OPTION)' : ''} — tidak ada role lain yang boleh SET ROLE menjadi role SECURITY DEFINER`,
     );
+  }
+
+  // S6 — solva_scheduler: tanpa login/BYPASSRLS, hak baca kolom status saja (DEC-R1A-29).
+  const scheduler = roles.get(SCHEDULER_ROLE);
+  if (scheduler) {
+    if (scheduler.rolcanlogin) add('S6', SCHEDULER_ROLE, 'rolcanlogin = true');
+    if (scheduler.rolbypassrls) add('S6', SCHEDULER_ROLE, 'rolbypassrls = true');
+    if (scheduler.rolsuper) add('S6', SCHEDULER_ROLE, 'rolsuper = true');
+    for (const p of cat.schedulerPrivs ?? []) {
+      const key = `${p.table_name}.${p.column_name ?? '*'}:${p.privilege_type}`;
+      if (!SCHEDULER_ALLOWED_PRIVS.has(key)) {
+        add('S6', SCHEDULER_ROLE, `hak di luar daftar: ${key}`);
+      }
+    }
   }
 
   const expectedRoles = [RESOLVER_ROLE, APP_ROLE];
@@ -782,8 +841,9 @@ function runLint(cat) {
       );
       continue;
     }
-    if (f.owner !== RESOLVER_ROLE) {
-      add('S5', f.signature, `dimiliki ${f.owner} — wajib ${RESOLVER_ROLE}`);
+    const owner = allowed.owner ?? RESOLVER_ROLE;
+    if (f.owner !== owner) {
+      add('S5', f.signature, `dimiliki ${f.owner} — wajib ${owner}`);
     }
     if (!(f.proconfig ?? []).includes(SECDEF_SEARCH_PATH)) {
       add('S5', f.signature, `search_path tidak terkunci — wajib "${SECDEF_SEARCH_PATH}"`);
@@ -899,7 +959,7 @@ try {
     }
     if (!violations.length) {
       console.log(
-        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S5 lolos',
+        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S6 lolos',
       );
     }
   }

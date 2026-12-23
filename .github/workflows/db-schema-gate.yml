@@ -104,7 +104,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0014_manual_journals.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0015_storefront_public.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0016_checkout.sql
-          # idempotensi 0009–0016: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0017_payments.sql
+          # idempotensi 0009–0017: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0011_inventory_warehouse_manage.sql
@@ -113,6 +114,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0014_manual_journals.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0015_storefront_public.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0016_checkout.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0017_payments.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -146,6 +148,9 @@ jobs:
 
       - name: Gate checkout 0016 (S4a) — WAJIB 10/10
         run: node --test packages/db/tests/0016_checkout.test.mjs
+
+      - name: Gate pembayaran 0017 (S5a) — WAJIB 8/8
+        run: node --test packages/db/tests/0017_payments.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
