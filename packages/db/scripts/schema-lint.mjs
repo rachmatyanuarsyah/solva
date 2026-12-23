@@ -157,6 +157,9 @@ const TRANSACTION_TABLES = new Set([
   'refunds',
   // R1a S5b: alert terjadwal sekali per 24 jam (kontrak r1a 10 §6.4).
   'scheduled_alert_state',
+  // R1a S5c: notifikasi email (kontrak r1a 10 §7.1).
+  'notification_deliveries',
+  'notification_webhook_events',
 ]);
 
 /**
@@ -270,6 +273,8 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S5a: receipt dan event payment (kontrak r1a 10 §2.3–§2.4).
   'payment_receipts',
   'payment_events',
+  // R1a S5c: dedup event webhook provider (kontrak r1a 10 §7.1).
+  'notification_webhook_events',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
