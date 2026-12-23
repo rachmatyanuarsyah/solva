@@ -155,6 +155,8 @@ const TRANSACTION_TABLES = new Set([
   'payment_receipts',
   'payment_events',
   'refunds',
+  // R1a S5b: alert terjadwal sekali per 24 jam (kontrak r1a 10 §6.4).
+  'scheduled_alert_state',
 ]);
 
 /**
