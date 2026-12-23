@@ -65,7 +65,13 @@ export interface GuestOrderView {
     readonly canUploadProof: boolean;
     readonly partiallyReceived: boolean;
     readonly amountReceived: string;
+    /** Payment `EXPIRED` yang masih menerima bukti late payment (10 §6.2). */
+    readonly latePaymentOpen: boolean;
+    /** Refund yang diajukan (jumlah + alasan), 10 §8 S5b. */
+    readonly refunds: readonly { readonly amount: string; readonly reason: string }[];
   } | null;
+  /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
+  readonly canCancel: boolean;
 }
 
 export function maskEmail(email: string): string {
@@ -153,6 +159,10 @@ export function viewGuestOrder(
     const summary =
       payment === undefined ? undefined : await getPaymentProofSummary(tx, payment.id);
     const proofs = summary?.proofs ?? [];
+    const lateOpen =
+      payment !== undefined &&
+      payment.status === 'EXPIRED' &&
+      (await latePaymentOpen(tx, payment.id));
     const canUploadProof =
       payment !== undefined &&
       proofAcceptance({
@@ -161,7 +171,7 @@ export function viewGuestOrder(
         submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
         total: proofs.length,
         now: call.at ?? new Date(),
-        lateOpen: payment.status === 'EXPIRED' && (await latePaymentOpen(tx, payment.id)),
+        lateOpen,
       }).accepting;
     const snap = o.snapshot;
     return {
@@ -217,7 +227,13 @@ export function viewGuestOrder(
               canUploadProof,
               partiallyReceived: summary?.partiallyReceived ?? false,
               amountReceived: summary?.amountReceived ?? '0.0000',
+              latePaymentOpen: lateOpen,
+              refunds: (summary?.refunds ?? []).map((r) => ({
+                amount: r.amount,
+                reason: r.reason,
+              })),
             },
+      canCancel: o.status === 'PLACED',
     };
   });
 }

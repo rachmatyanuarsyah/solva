@@ -3,6 +3,9 @@
  *
  * Token order hanya di cookie `httpOnly` (Path=/pesanan), tidak di URL. Data pembeli
  * dimasking oleh API. Token tidak ada/salah/dicabut/kedaluwarsa → 404 yang sama.
+ *
+ * Action: unggah bukti (multipart, kontrak R1a `10` §4.1) atau batal pesanan
+ * (`intent=cancel`, urlencoded + konfirmasi, `10` §6.3; batas laju ADR-0047 di API).
  */
 import { randomUUID } from 'node:crypto';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
@@ -66,12 +69,59 @@ const UPLOAD_MESSAGES: Record<string, string> = {
   PAYMENT_NOT_ACCEPTING_PROOF: 'Pesanan ini tidak menerima bukti transfer saat ini.',
 };
 
+const CANCEL_MESSAGES: Record<string, string> = {
+  ORDER_NOT_CANCELLABLE: 'Pesanan ini tidak dapat dibatalkan lagi.',
+};
+
+async function cancelAction(
+  context: Route.ActionArgs['context'],
+  orderToken: string,
+  form: FormData,
+) {
+  if (form.get('confirm') !== 'yes') {
+    return data(
+      { error: 'Centang konfirmasi untuk membatalkan pesanan.', intent: 'cancel' as const },
+      { status: 422 },
+    );
+  }
+  const res = await context.api.call<unknown>(
+    context.host,
+    'order.cancel',
+    { orderToken },
+    context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
+  );
+  if (res.ok) return redirect('/pesanan', 303);
+  if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
+  if (res.code === 'NOT_FOUND') throw data(null, { status: 404 });
+  const reason = typeof res.details?.['reason'] === 'string' ? res.details['reason'] : '';
+  const message =
+    res.code === 'RATE_LIMITED'
+      ? 'Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.'
+      : (CANCEL_MESSAGES[reason] ?? 'Pesanan gagal dibatalkan. Silakan coba lagi.');
+  return data(
+    { error: message, intent: 'cancel' as const },
+    { status: res.status >= 400 ? res.status : 422 },
+  );
+}
+
 export async function action({ context, request }: Route.ActionArgs) {
   const orderToken = readToken(request, ORDER_COOKIE);
   if (orderToken === null) throw data(null, { status: 404 });
   const form = await readFormBounded(request);
+  if (form !== null && form.get('intent') === 'cancel') {
+    return cancelAction(context, orderToken, form);
+  }
   if (form === null) {
-    return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
+    // Hanya unggahan multipart yang wajar sebesar ini; body lain mendapat pesan umum.
+    const multipart = (request.headers.get('content-type') ?? '').startsWith('multipart/');
+    return data(
+      {
+        error: multipart
+          ? (UPLOAD_MESSAGES['FILE_SIZE'] as string)
+          : 'Permintaan terlalu besar. Muat ulang halaman lalu coba lagi.',
+      },
+      { status: 413 },
+    );
   }
   const file = form.get('proof');
   const idempotencyKey = form.get('idempotencyKey');
@@ -113,6 +163,13 @@ export function meta() {
   return [{ title: 'Pesanan Anda' }, { name: 'robots', content: 'noindex' }];
 }
 
+const REFUND_LABEL: Record<string, string> = {
+  OVERPAYMENT: 'kelebihan bayar',
+  LATE_PAYMENT_UNRESERVABLE: 'stok tidak lagi tersedia',
+  LATE_PAYMENT_OUT_OF_WINDOW: 'pembayaran lewat batas waktu',
+  ORDER_CANCELLED: 'pesanan dibatalkan',
+};
+
 const STATUS_LABEL: Record<string, string> = {
   PLACED: 'Menunggu pembayaran',
   CONFIRMED: 'Pembayaran diterima',
@@ -130,6 +187,8 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
   const { order, uploadKey } = loaderData;
   const pay = order.payment;
   const busy = useNavigation().state !== 'idle';
+  const isCancel =
+    actionData !== undefined && 'intent' in actionData && actionData.intent === 'cancel';
   return (
     <section className="order">
       <h1>Pesanan {order.orderNumber}</h1>
@@ -138,6 +197,27 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
       </p>
       {pay !== null && pay.status === 'UNDER_REVIEW' && (
         <p className="notice">Bukti transfer Anda sedang diperiksa toko.</p>
+      )}
+      {order.status === 'EXPIRED' && (
+        <p className="notice">
+          Batas waktu pembayaran sudah lewat.
+          {pay?.latePaymentOpen === true
+            ? ' Bila Anda sudah mentransfer, unggah bukti di bawah. Pesanan dipulihkan bila stok masih tersedia; bila tidak, dana dikembalikan.'
+            : ''}
+        </p>
+      )}
+      {(pay?.refunds ?? []).length > 0 && (
+        <div className="refunds">
+          <h2>Pengembalian dana</h2>
+          <ul>
+            {(pay?.refunds ?? []).map((r, i) => (
+              <li key={i}>
+                {formatPrice(r.amount)} — {REFUND_LABEL[r.reason] ?? 'pengembalian dana'}. Toko akan
+                menghubungi Anda untuk proses pengembalian.
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {pay !== null && pay.status === 'PENDING' && (
         <div className="payment">
@@ -181,7 +261,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
       {pay !== null && pay.canUploadProof === true && (
         <Form method="post" encType="multipart/form-data" className="upload-proof">
           <h2>Unggah bukti transfer</h2>
-          {actionData?.error !== undefined && (
+          {actionData?.error !== undefined && !isCancel && (
             <p role="alert" className="alert">
               {actionData.error}
             </p>
@@ -231,6 +311,32 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
         </p>
       )}
       {order.shipping.pickupNote !== null && <p>Ambil di: {order.shipping.pickupNote}</p>}
+      {order.canCancel === true && (
+        <Form method="post" className="cancel-order">
+          <h2>Batalkan pesanan</h2>
+          {actionData?.error !== undefined && isCancel && (
+            <p role="alert" className="alert" id="cancel-error">
+              {actionData.error}
+            </p>
+          )}
+          <input type="hidden" name="intent" value="cancel" />
+          <label>
+            <input
+              type="checkbox"
+              name="confirm"
+              value="yes"
+              required
+              {...(actionData?.error !== undefined && isCancel
+                ? { 'aria-invalid': true, 'aria-describedby': 'cancel-error' }
+                : {})}
+            />{' '}
+            Saya ingin membatalkan pesanan ini. Dana yang sudah diterima toko akan dikembalikan.
+          </label>
+          <button type="submit" disabled={busy}>
+            Batalkan pesanan
+          </button>
+        </Form>
+      )}
       <p>
         <Link to="/">Kembali belanja</Link>
       </p>

@@ -8,6 +8,7 @@ import type { OrderPaymentProofs } from './contracts-payments.js';
 export const ORDER_PROCEDURES = {
   orderList: 'order.list',
   orderGet: 'order.get',
+  orderCancel: 'order.cancel',
   shippingStorefronts: 'shipping.storefrontList',
   shippingList: 'shipping.method.list',
   shippingCreate: 'shipping.method.create',

@@ -22,6 +22,9 @@
  *   SSR-15  Captcha Turnstile (kontrak R1a 10 §10): widget + <noscript> bila mode bukan OFF;
  *           `captchaToken` diteruskan (kosong → null), tidak dipantulkan di HTML; pesan
  *           field captcha tampil.
+ *   SSR-16  Batal pesanan di /pesanan (kontrak R1a 10 §6.3): konfirmasi wajib, token + XFF ke
+ *           API, ORDER_NOT_CANCELLABLE dipetakan; status kedaluwarsa + jendela late payment +
+ *           pengembalian dana tampil.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
  *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
  *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
@@ -915,6 +918,133 @@ describe('storefront SSR', () => {
     );
     assert.equal(r.status, 502);
     assert.ok(!failing.api.calls.some((c) => c.procedure === 'cart.setLine'));
+  });
+
+  it('SSR-16: batal pesanan, status kedaluwarsa, pengembalian dana di /pesanan', async () => {
+    const base = {
+      orderNumber: 'SO-2026-000010',
+      status: 'PLACED',
+      placedAt: '2026-12-23T03:00:00.000Z',
+      paymentDeadlineAt: '2026-12-24T03:00:00.000Z',
+      customer: { email: 'ri***@contoh.test', phone: '+62***7890', fullName: 'Rina A.' },
+      shipping: {
+        name: 'Ambil',
+        methodType: 'PICKUP',
+        fee: '0.0000',
+        pickupNote: null,
+        city: null,
+        province: null,
+      },
+      lines: [],
+      totals: {
+        subtotal: '50000.0000',
+        shipping: '0.0000',
+        tax: '0.0000',
+        total: '50000.0000',
+        pricesIncludeTax: true,
+      },
+      payment: {
+        status: 'PENDING',
+        amountDue: '50000.0000',
+        deadlineAt: '2026-12-24T03:00:00.000Z',
+        reference: 'SO-2026-000010',
+        accounts: [],
+        proofs: [],
+        canUploadProof: true,
+        partiallyReceived: false,
+        amountReceived: '0.0000',
+        latePaymentOpen: false,
+        refunds: [],
+      },
+      canCancel: true,
+    };
+    let view = base;
+    let cancelReply = { ok: true, data: { orderId: 'o1', orderStatus: 'CANCELLED' } };
+    const { h, api } = handlerWith({
+      api: fakeApi({
+        'order.view': () => ({ ok: true, data: view }),
+        'order.cancel': () => cancelReply,
+      }),
+    });
+    const cookie = `solva_order=${ORDER_TOKEN}`;
+    const page = await (await get(h, 'http://a.test/pesanan', { headers: { cookie } })).text();
+    assert.match(page, /Batalkan pesanan/);
+    assert.match(page, /name="intent" value="cancel"/);
+
+    const noConfirm = await post(h, 'http://a.test/pesanan', { intent: 'cancel' }, { cookie });
+    assert.equal(noConfirm.status, 422);
+    assert.match(await noConfirm.text(), /Centang konfirmasi/);
+    assert.equal(api.calls.filter((c) => c.procedure === 'order.cancel').length, 0);
+
+    const ok = await post(
+      h,
+      'http://a.test/pesanan',
+      { intent: 'cancel', confirm: 'yes' },
+      { cookie, 'x-forwarded-for': '203.0.113.9', 'x-solva-client-addr': '10.0.0.2' },
+    );
+    assert.equal(ok.status, 303);
+    const call = api.calls.find((c) => c.procedure === 'order.cancel');
+    assert.equal(call.input.orderToken, ORDER_TOKEN);
+    assert.equal(call.options.forwardedFor, '203.0.113.9, 10.0.0.2');
+
+    // Body multipart tanpa intent (unggahan) tidak memanggil order.cancel.
+    const before = api.calls.filter((c) => c.procedure === 'order.cancel').length;
+    const fd = new FormData();
+    fd.set('confirm', 'yes');
+    const mp = new Request('http://a.test/pesanan', { method: 'POST', body: fd });
+    const noIntent = await h(
+      new Request(mp, {
+        headers: { ...Object.fromEntries(mp.headers), origin: 'https://a.test', cookie },
+      }),
+    );
+    assert.equal(noIntent.status, 422);
+    assert.equal(api.calls.filter((c) => c.procedure === 'order.cancel').length, before);
+
+    cancelReply = { ok: false, status: 429, code: 'RATE_LIMITED', details: {} };
+    const limited = await post(
+      h,
+      'http://a.test/pesanan',
+      { intent: 'cancel', confirm: 'yes' },
+      { cookie },
+    );
+    assert.equal(limited.status, 429);
+    const limitedHtml = await limited.text();
+    assert.match(limitedHtml, /Terlalu banyak percobaan/);
+    assert.match(limitedHtml, /id="cancel-error"/, 'pesan di form batal, bukan form unggah');
+
+    cancelReply = {
+      ok: false,
+      status: 422,
+      code: 'INVALID_STATE_TRANSITION',
+      details: { reason: 'ORDER_NOT_CANCELLABLE' },
+    };
+    const late = await post(
+      h,
+      'http://a.test/pesanan',
+      { intent: 'cancel', confirm: 'yes' },
+      { cookie },
+    );
+    assert.equal(late.status, 422);
+    assert.match(await late.text(), /tidak dapat dibatalkan lagi/);
+
+    // Kedaluwarsa + jendela late payment + refund; tombol batal tidak tampil.
+    view = {
+      ...base,
+      status: 'EXPIRED',
+      canCancel: false,
+      payment: {
+        ...base.payment,
+        status: 'EXPIRED',
+        latePaymentOpen: true,
+        refunds: [{ amount: '10000.0000', reason: 'LATE_PAYMENT_OUT_OF_WINDOW' }],
+      },
+    };
+    const exp = await (await get(h, 'http://a.test/pesanan', { headers: { cookie } })).text();
+    assert.match(exp, /Batas waktu pembayaran sudah lewat/);
+    assert.match(exp, /unggah bukti di bawah/);
+    assert.match(exp, /Pengembalian dana/);
+    assert.match(exp, /pembayaran lewat batas waktu/);
+    assert.doesNotMatch(exp, /name="intent" value="cancel"/);
   });
 
   it('SSR-14: unggah bukti dari /pesanan', async () => {

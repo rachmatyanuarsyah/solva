@@ -228,13 +228,7 @@ function PaymentReviewCard({
                   payment={p}
                   proof={submitted}
                   timeZone={timeZone}
-                  onRecorded={(r) =>
-                    refresh(
-                      r.paymentStatus === 'PAID'
-                        ? `Receipt dicatat. Pembayaran lunas, pesanan ${r.orderStatus === 'CONFIRMED' ? 'dikonfirmasi' : r.orderStatus}.${r.refundId === null ? '' : ' Kelebihan bayar dicatat sebagai permintaan refund.'}`
-                        : 'Receipt parsial dicatat. Customer dapat mengunggah bukti pelunasan.',
-                    )
-                  }
+                  onRecorded={(r) => refresh(receiptMessage(r))}
                   onRejected={() => refresh('Bukti ditolak. Customer dapat mengunggah bukti baru.')}
                 />
               )}
@@ -245,6 +239,19 @@ function PaymentReviewCard({
       </div>
     </section>
   );
+}
+
+/** Pesan hasil receipt, termasuk late payment (kontrak R1a `10` §6.2). */
+function receiptMessage(r: RecordReceiptResult): string {
+  if (r.paymentStatus === 'PAID') {
+    return `Receipt dicatat. Pembayaran lunas, pesanan ${r.orderStatus === 'CONFIRMED' ? 'dikonfirmasi' : r.orderStatus}.${r.refundId === null ? '' : ' Kelebihan bayar diajukan sebagai refund.'}`;
+  }
+  if (r.paymentStatus === 'EXPIRED') {
+    return r.refundId !== null
+      ? 'Late payment dicatat, tetapi pesanan tidak dapat dipulihkan (stok tidak tersedia atau di luar jendela). Seluruh dana diajukan refund.'
+      : 'Late payment parsial dicatat. Customer dapat mengunggah bukti pelunasan selama jendela late payment.';
+  }
+  return 'Receipt parsial dicatat. Customer dapat mengunggah bukti pelunasan.';
 }
 
 function ProofList({
