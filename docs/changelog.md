@@ -245,6 +245,7 @@ Keputusan pemilik produk:
 | DEC-R1A-40 | Handover sebagian lewat pemecahan fulfillment; setiap fulfillment di-handover utuh (ditetapkan 2026-12-24) |
 | DEC-R1A-41 | `PICKING` dan `PACKED` boleh dilewati; handover dari `ALLOCATED`/`PICKING`/`PACKED` (ditetapkan 2026-12-24) |
 | DEC-R1A-42 | Fulfillment dibuat otomatis dalam transaksi konfirmasi order, satu per gudang reservasi (ditetapkan 2026-12-24) |
+| DEC-R1A-43 | Kontrak S7 `11` §9 (prioritas gudang 1–20, urutan pengurangan qty batal, refund `ceil` kumulatif, sisa pembulatan ke `ROUNDING_DIFFERENCE`, baris ongkir di invoice pertama, pecah dari `EXCEPTION`, penomoran `FUL-`/`INV-`), arah modul Order → Fulfillment (architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui (ditetapkan 2026-12-24, review PR #171) |
 
 | Perubahan | Bagian |
 |---|---|

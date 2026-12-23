@@ -9,8 +9,7 @@
 > - DEC-R1A-40: handover sebagian lewat **pemecahan fulfillment**; setiap fulfillment di-handover utuh (§4.3).
 > - DEC-R1A-41: `PICKING` dan `PACKED` boleh dilewati; handover boleh dari `ALLOCATED`, `PICKING`, atau `PACKED` (§2.1).
 > - DEC-R1A-42: fulfillment dibuat otomatis dalam transaksi yang sama saat order `CONFIRMED`, satu per gudang reservasi (§4.2).
->
-> Review independen PR #171 menambah aturan di §1 (batas modul, DEF-R1A-87), §2.6 (pembagian nilai kumulatif), §3 (ketersediaan storefront), §4–§6 (konkurensi), dan §9; mohon ditinjau pemilik bersama tabel §9.
+> - DEC-R1A-43: tabel §9, arah modul Order → Fulfillment (perubahan architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui setelah review independen PR #171.
 
 ## 0. Lingkup
 
@@ -249,7 +248,7 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - `shipping_pass_through_entries`: S7b mem-backfill `COLLECTED` dari porsi ongkir P-01 dan `REFUNDED` dari refund ongkir S5/S7a; entri `COURIER_BILLED`/`SURPLUS_CLOSED` di S8.
 - Alamat lengkap untuk scope gudang (`09` §3.2, PII): keputusan pemilik di kontrak S7b.
 
-## 9. Keputusan kontrak (tanpa sumber, mohon ditinjau pemilik)
+## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43)
 
 | Konstanta / aturan | Nilai | Alasan |
 |---|---|---|
