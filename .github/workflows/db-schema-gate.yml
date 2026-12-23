@@ -105,7 +105,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0015_storefront_public.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0016_checkout.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0017_payments.sql
-          # idempotensi 0009–0017: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0018_payment_expiry.sql
+          # idempotensi 0009–0018: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0009_inventory_core.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0010_inventory_reversal_unique.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0011_inventory_warehouse_manage.sql
@@ -115,6 +116,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0015_storefront_public.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0016_checkout.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0017_payments.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0018_payment_expiry.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -151,6 +153,10 @@ jobs:
 
       - name: Gate pembayaran 0017 (S5a) — WAJIB 8/8
         run: node --test packages/db/tests/0017_payments.test.mjs
+
+      # R1a S5b: indeks job expiry + scheduled_alert_state (kontrak r1a 10 §6).
+      - name: Gate expiry 0018 (S5b) — WAJIB 2/2
+        run: node --test packages/db/tests/0018_payment_expiry.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

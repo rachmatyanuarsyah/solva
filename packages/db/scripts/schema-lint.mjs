@@ -155,6 +155,7 @@ const TRANSACTION_TABLES = new Set([
   'payment_receipts',
   'payment_events',
   'refunds',
+  'scheduled_alert_state',
 ]);
 
 /**
