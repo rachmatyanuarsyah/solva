@@ -20,6 +20,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 8 | [`08-erd-storefront.md`](08-erd-storefront.md) | Kontrak S2a: storefront publik SSR, resolver, pencarian FTS, redirect, SEO teknis, cache HTML, acceptance AT-SF | DRAFT |
 | 9 | [`09-kontrak-checkout.md`](09-kontrak-checkout.md) | Kontrak S4: cart, checkout guest, order `PLACED`, payment `PENDING`, metode kirim, acceptance AT-CHK | DRAFT |
 | 10 | [`10-kontrak-pembayaran.md`](10-kontrak-pembayaran.md) | Kontrak S5: bukti transfer, receipt + P-01, expiry, late payment, pembatalan, notifikasi, order manual, captcha Turnstile, acceptance AT-PAY | DRAFT |
+| 11 | [`11-kontrak-fulfillment.md`](11-kontrak-fulfillment.md) | Kontrak S7: alokasi gudang, fulfillment, handover (issue WAC, cost snapshot, invoice, P-02/P-03), pembatalan per line/qty, garis besar shipment S7b, acceptance AT-FUL | DRAFT |
 
 ## Yang dikunci slice 1
 

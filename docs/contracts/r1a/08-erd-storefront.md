@@ -145,7 +145,7 @@ Loader SSR `apps/storefront` memanggil API lewat tRPC HTTP jaringan internal. Br
 
 ### 4.3 Ketersediaan
 
-Σ `quantity_available` SKU di gudang default company (`getDefaultSellableWarehouseId`, `PHYSICAL`, `is_sellable`, `ACTIVE`) lewat `getAvailability`; `> 0` → `InStock`, selain itu `OutOfStock`. Hanya status, bukan angka (DEF-R1A-51).
+Σ `quantity_available` SKU di daftar gudang efektif storefront (`fulfillment.warehouse_priority` difilter `PHYSICAL`, `is_sellable`, `ACTIVE`; tanpa nilai atau semua terlewati → gudang default company) lewat `getAvailability`; `> 0` → `InStock`, selain itu `OutOfStock`. Hanya status, bukan angka. Sejak S7a (kontrak `11` §3; sebelumnya gudang default saja, DEF-R1A-51).
 
 ### 4.4 Gambar
 

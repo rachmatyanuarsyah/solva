@@ -107,7 +107,7 @@ flowchart TB
 | Pricing & Promotion | Price list, kalkulator, voucher | `price_lists`, `vouchers` | Catalog, Costing (baca cost basis) |
 | Tax | Mesin pajak, profil, tax point, ekspor faktur | `company_tax_profiles`, `tax_point_entries` | — |
 | Storefront & Customer | Resolver domain, cart, akun customer, batas checkout | `storefronts`, `customer_accounts`, `carts` | Catalog, Pricing, Inventory, Order |
-| Order | Order, state machine, expiry, late payment | `orders`, `order_lines` | Pricing, Tax, Inventory, Payment |
+| Order | Order, state machine, expiry, late payment | `orders`, `order_lines` | Pricing, Tax, Inventory, Payment, Fulfillment (Order mengorkestrasi use case yang mengubah status order dan fulfillment; Fulfillment tidak memanggil Order — kontrak R1a `11` §1.1) |
 | Payment | Payment, receipt, bukti, impor mutasi, refund | `payments`, `refunds`, `bank_statement_*` | Order, Tax, Accounting |
 | Fulfillment | Fulfillment, shipment, titipan ongkir | `fulfillments`, `shipments`, `shipping_pass_through_entries` | Inventory, Costing, Accounting |
 | Returns | Return request, credit note | `return_requests`, `sales_credit_notes` | Inventory, Payment, Accounting |

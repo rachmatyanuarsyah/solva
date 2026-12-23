@@ -240,6 +240,12 @@ Keputusan pemilik produk:
 | DEC-R1A-35 | Semua aksi order manual memakai permission `order.createManual`; unggah bukti oleh admin memakai `payment.proof.review` (ditetapkan 2026-12-23) |
 | DEC-R1A-36 | Receipt atas bukti yang diunggah pengguna yang sama boleh dicatat dengan alasan wajib (10–500 karakter) dan audit `payment.receipt.self_verified` (ditetapkan 2026-12-23, temuan review PR #162) |
 | DEC-R1A-37 | ADR-0048: unggah bukti oleh staf dibatasi per pengguna (`admin.upload.user`, 30 / 10 menit) (ditetapkan 2026-12-24, temuan review PR #167) |
+| DEC-R1A-38 | S7 dipecah S7a (fulfillment sampai handover) dan S7b (shipment, `DELIVERED`/`COMPLETED` otomatis); tagihan kurir dan penutupan titipan ongkir (FR-080, P-09, P-15) pindah ke S8 (ditetapkan 2026-12-24) |
+| DEC-R1A-39 | Alokasi gudang berprioritas (FR-075, `fulfillment.warehouse_priority`) dibangun di S7a (ditetapkan 2026-12-24) |
+| DEC-R1A-40 | Handover sebagian lewat pemecahan fulfillment; setiap fulfillment di-handover utuh (ditetapkan 2026-12-24) |
+| DEC-R1A-41 | `PICKING` dan `PACKED` boleh dilewati; handover dari `ALLOCATED`/`PICKING`/`PACKED` (ditetapkan 2026-12-24) |
+| DEC-R1A-42 | Fulfillment dibuat otomatis dalam transaksi konfirmasi order, satu per gudang reservasi (ditetapkan 2026-12-24) |
+| DEC-R1A-43 | Kontrak S7 `11` §9 (prioritas gudang 1–20, urutan pengurangan qty batal, refund `ceil` kumulatif, sisa pembulatan ke `ROUNDING_DIFFERENCE`, baris ongkir di invoice pertama, pecah dari `EXCEPTION`, penomoran `FUL-`/`INV-`), arah modul Order → Fulfillment (architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui (ditetapkan 2026-12-24, review PR #171) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -257,5 +263,6 @@ Keputusan pemilik produk:
 | Review kode order manual (#164): nama pengirim email order manual = nama tampilan company (DEF-R1A-84); `order.place` opsional `expectedUpdatedAt`; `STALE_DRAFT`; batas 100 baris dan qty 9.999 (§11); varian teks keempat template dan fallback reply-to | `10` §7.1, §7.3, §11; `03` |
 | Rincian unggah bukti staf dan DEC-R1A-36: pemeriksaan Origin = Host, hash idempotency varian staf, `uploadedByUserId` di event (pengunggah tidak menerima `payment_proof_new`), `payment.get` `uploadedByCaller` + `selfVerificationReason` | `10` §7.3 |
 | ADR-0048 (DEC-R1A-37): unggah bukti oleh staf dibatasi `admin.upload.user` 30 / 10 menit per pengguna; bucket per order ADR-0047 tidak lagi dipakai varian staf (bucket IP memang tidak berlaku) | `adr/0048`, `10` §7.3 |
+| Kontrak S7 (`11`): alokasi gudang + ketersediaan storefront sesuai prioritas (menutup DEF-R1A-51), fulfillment, handover + invoice + P-02/P-03, pembagian nilai kumulatif dan sisa pembulatan (DEF-R1A-74), pembatalan per line/qty; S7b garis besar; architecture 7.4: Order boleh memanggil Fulfillment (DEF-R1A-87); status slice S4a–S5c diperbarui; DEF-R1A-85–88 | `11`, `00`, `03`, `08` §4.3, `09` §3.2, `10` §6.3, architecture 7.4 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

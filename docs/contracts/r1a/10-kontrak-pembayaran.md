@@ -256,7 +256,7 @@ Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`l
 | Procedure                 | Siapa                                 | Aturan                                                                                            |
 | ------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `storefront.order.cancel` | Customer (token; batas laju ADR-0047) | Order `PLACED` (payment `PENDING`/`UNDER_REVIEW`, termasuk yang sudah menerima sebagian, 3.1.8.2) |
-| `order.cancel`            | `order.cancel`                        | Order `PLACED` atau `CONFIRMED` (belum ada fulfillment, S7), alasan 3–500 karakter; audit         |
+| `order.cancel`            | `order.cancel`                        | Order `PLACED`, `CONFIRMED`, atau `IN_FULFILLMENT` tanpa fulfillment `HANDED_OVER` (S7a, `11` §6), alasan 3–500 karakter; audit |
 
 Status lain → `ORDER_NOT_CANCELLABLE`. Efek dalam satu transaksi (urutan lock §1):
 
@@ -266,7 +266,7 @@ Status lain → `ORDER_NOT_CANCELLABLE`. Efek dalam satu transaksi (urutan lock 
 - refund `REQUESTED` `ORDER_CANCELLED` sebesar `amount_received − SUM(refund aktif)` bila > 0;
 - order `CANCELLED`, event `order.cancelled`.
 
-Pembatalan per line/qty: S7 (DEF-R1A-68).
+Pembatalan per line/qty: `order.cancelLines`, S7a (`11` §6, DEF-R1A-68). Sejak S7a, pembatalan penuh juga membatalkan semua fulfillment order.
 
 ### 6.4 Alert rasio order kedaluwarsa (DEF-R1A-61, 3.1.3.4)
 
