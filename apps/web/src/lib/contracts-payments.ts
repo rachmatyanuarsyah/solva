@@ -152,4 +152,25 @@ export interface OrderPaymentProofs {
     readonly transferDate: string;
     readonly recordedAt: string;
   }[];
+  readonly refunds: readonly {
+    readonly id: string;
+    readonly amount: string;
+    readonly reason: string;
+    readonly status: string;
+    readonly createdAt: string;
+  }[];
+}
+
+export const REFUND_REASON_LABEL: Readonly<Record<string, string>> = {
+  OVERPAYMENT: 'Kelebihan bayar',
+  LATE_PAYMENT_UNRESERVABLE: 'Late payment, stok tidak tersedia',
+  LATE_PAYMENT_OUT_OF_WINDOW: 'Late payment di luar jendela',
+  ORDER_CANCELLED: 'Pesanan dibatalkan',
+};
+
+export interface CancelOrderResult {
+  readonly orderId: string;
+  readonly orderStatus: 'CANCELLED';
+  readonly paymentStatus: string | null;
+  readonly refundId: string | null;
 }

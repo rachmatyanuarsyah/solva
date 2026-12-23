@@ -48,6 +48,14 @@ export interface PaymentProofSummary {
     readonly transferDate: string;
     readonly recordedAt: string;
   }[];
+  /** Refund (S5: `REQUESTED` saja), 10 §2.5. */
+  readonly refunds: readonly {
+    readonly id: string;
+    readonly amount: string;
+    readonly reason: string;
+    readonly status: string;
+    readonly createdAt: string;
+  }[];
 }
 
 /** Ringkasan bukti + receipt payment (konteks company, RLS) — untuk order.view/order.get. */
@@ -79,9 +87,27 @@ export async function getPaymentProofSummary(
        FROM payment_receipts WHERE payment_id = $1 ORDER BY recorded_at, id`,
     [paymentId],
   );
+  const { rows: refunds } = await tx.query<{
+    id: string;
+    amount: string;
+    reason: string;
+    status: string;
+    created_at: Date;
+  }>(
+    `SELECT id, amount::text, reason, status, created_at FROM refunds
+      WHERE payment_id = $1 ORDER BY created_at, id`,
+    [paymentId],
+  );
   return {
     paymentId,
     amountReceived: pay[0]?.amount_received ?? '0.0000',
+    refunds: refunds.map((r) => ({
+      id: r.id,
+      amount: r.amount,
+      reason: r.reason,
+      status: r.status,
+      createdAt: r.created_at.toISOString(),
+    })),
     partiallyReceived: pay[0]?.partially_received ?? false,
     proofs: proofs.map((p) => ({
       id: p.id,

@@ -967,6 +967,10 @@ describe('S5b expiry, late payment, pembatalan', () => {
     await pastDeadline(ok.paymentId);
     await runPaymentExpiryJob(pool);
     assert.equal((await status(ok)).order_status, 'EXPIRED');
+    const v0 = await viewGuestOrder(sfCall(fx.site), { orderToken: ok.orderToken });
+    assert.equal(v0.payment.latePaymentOpen, true);
+    assert.equal(v0.payment.canUploadProof, true);
+    assert.equal(v0.canCancel, false, 'order EXPIRED tidak dapat dibatalkan');
     const up = await upload(fx, ok.orderToken, jpeg());
     assert.equal(up.paymentStatus, 'EXPIRED');
     const queue = await reviewQueue(staff(fx), {});
@@ -1144,8 +1148,13 @@ describe('S5b expiry, late payment, pembatalan', () => {
     const b1 = await upload(fx, b.orderToken, jpeg());
     await recordReceipt(staff(fx), receiptInput(b, b1.proofId, fx, { amount: '10000' }));
     const b2 = await upload(fx, b.orderToken, jpeg());
+    const vb = await viewGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
+    assert.equal(vb.canCancel, true);
     const rb = await cancelGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
     assert.equal(rb.paymentStatus, 'CANCELLED');
+    const vb2 = await viewGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
+    assert.deepEqual(vb2.payment.refunds, [{ amount: '10000.0000', reason: 'ORDER_CANCELLED' }]);
+    assert.equal(vb2.canCancel, false);
     assert.deepEqual(await refunds(b.paymentId), [
       { reason: 'ORDER_CANCELLED', amount: '10000.0000', status: 'REQUESTED' },
     ]);

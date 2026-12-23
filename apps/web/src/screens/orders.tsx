@@ -32,9 +32,10 @@ import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
-import { Field, FormError, SubmitButton } from '../components/form.js';
+import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
-import { PROOF_STATUS_LABEL } from '../lib/contracts-payments.js';
+import { PROOF_STATUS_LABEL, REFUND_REASON_LABEL } from '../lib/contracts-payments.js';
+import type { CancelOrderResult } from '../lib/contracts-payments.js';
 import { PaymentsTab } from './orders-payments.js';
 
 const STOREFRONT_MANAGE = 'storefront.manage';
@@ -431,7 +432,9 @@ function OrderDetailCard({
                 </dd>
               </dl>
               {o.paymentProofs !== null &&
-                (o.paymentProofs.proofs.length > 0 || o.paymentProofs.receipts.length > 0) && (
+                (o.paymentProofs.proofs.length > 0 ||
+                  o.paymentProofs.receipts.length > 0 ||
+                  o.paymentProofs.refunds.length > 0) && (
                   <div className="stack-sm">
                     <h3 className="card-title">Bukti dan receipt</h3>
                     <ul className="small">
@@ -445,6 +448,12 @@ function OrderDetailCard({
                       {o.paymentProofs.receipts.map((r) => (
                         <li key={r.id}>
                           Receipt {formatRupiah(r.amount)} · transfer {r.transferDate}
+                        </li>
+                      ))}
+                      {o.paymentProofs.refunds.map((r) => (
+                        <li key={r.id}>
+                          Refund {formatRupiah(r.amount)} ·{' '}
+                          {REFUND_REASON_LABEL[r.reason] ?? r.reason} · {r.status}
                         </li>
                       ))}
                     </ul>
@@ -469,12 +478,116 @@ function OrderDetailCard({
                   ))}
                 </ul>
               </div>
+              {(o.status === 'PLACED' || o.status === 'CONFIRMED') && (
+                <CancelOrderPanel order={o} onDone={detail.reload} />
+              )}
             </>
           )}
         </AsyncBoundary>
       </div>
     </section>
   );
+}
+
+/**
+ * Batal order penuh (kontrak R1a `10` §6.3): permission `order.cancel`, alasan 3–500, dampak
+ * ditulis sebelum konfirmasi. Server menegakkan status dan izin.
+ */
+function CancelOrderPanel({
+  order,
+  onDone,
+}: {
+  readonly order: OrderDetail;
+  readonly onDone: () => void;
+}): JSX.Element | null {
+  const { hasPermission } = useSession();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [done, setDone] = useState<CancelOrderResult | null>(null);
+  const mutation = useMutationProcedure<{ orderId: string; reason: string }, CancelOrderResult>(
+    ORDER_PROCEDURES.orderCancel,
+    { idempotent: true },
+  );
+  if (!hasPermission('order.cancel')) return null;
+  if (done !== null) {
+    return (
+      <Banner tone="info" title="Pesanan dibatalkan">
+        <p>
+          Payment:{' '}
+          {done.paymentStatus === null
+            ? '—'
+            : (PAYMENT_STATUS_LABEL[done.paymentStatus] ?? done.paymentStatus)}
+          {done.refundId !== null && ' · refund diajukan (diproses di modul refund)'}
+        </p>
+      </Banner>
+    );
+  }
+  if (!open) {
+    return (
+      <div className="row">
+        <button type="button" className="btn btn-danger btn-sm" onClick={() => setOpen(true)}>
+          Batalkan pesanan
+        </button>
+      </div>
+    );
+  }
+  const received = hasReceived(order);
+  const valid = reason.trim().length >= 3 && reason.trim().length <= 500;
+  return (
+    <div className="stack-sm">
+      <Field
+        id="cancel-reason"
+        label="Alasan pembatalan"
+        hint="3–500 karakter. Tidak ditampilkan ke customer."
+      >
+        <textarea
+          id="cancel-reason"
+          className="input"
+          rows={2}
+          maxLength={500}
+          value={reason}
+          onChange={(e) => {
+            mutation.resetKey();
+            setReason(e.target.value);
+          }}
+        />
+      </Field>
+      <ConfirmBar
+        title="Batalkan pesanan ini?"
+        tone="danger"
+        impact={[
+          'Reservasi stok dilepas.',
+          'Bukti transfer yang menunggu review ditolak.',
+          order.status === 'CONFIRMED'
+            ? 'Payment tetap Lunas; seluruh dana yang diterima diajukan refund.'
+            : received
+              ? 'Dana yang sudah diterima diajukan refund.'
+              : 'Payment dibatalkan.',
+          'Tidak dapat diurungkan.',
+        ]}
+        confirmLabel="Batalkan pesanan"
+        pendingLabel="Membatalkan…"
+        pending={mutation.pending}
+        confirmDisabled={!valid}
+        error={mutation.error}
+        fields={['reason']}
+        onConfirm={() => {
+          void mutation.run({ orderId: order.id, reason: reason.trim() }).then((r) => {
+            if (r !== null) {
+              setDone(r);
+              onDone();
+            }
+          });
+        }}
+        onCancel={() => setOpen(false)}
+      />
+    </div>
+  );
+}
+
+function hasReceived(order: OrderDetail): boolean {
+  const amt = order.paymentProofs?.amountReceived ?? '0';
+  return /[1-9]/.test(amt);
 }
 
 // ---------------------------------------------------------------------------

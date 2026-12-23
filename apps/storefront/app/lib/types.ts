@@ -192,5 +192,10 @@ export interface GuestOrder {
     readonly canUploadProof?: boolean;
     readonly partiallyReceived?: boolean;
     readonly amountReceived?: string;
+    /** Payment kedaluwarsa yang masih menerima bukti (late payment, 10 §6.2). */
+    readonly latePaymentOpen?: boolean;
+    readonly refunds?: readonly { readonly amount: string; readonly reason: string }[];
   } | null;
+  /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
+  readonly canCancel?: boolean;
 }
