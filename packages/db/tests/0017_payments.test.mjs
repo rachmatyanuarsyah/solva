@@ -406,11 +406,32 @@ async function insertReceipt(f, paymentId, proofId, over = {}) {
   return id;
 }
 
-async function receive(paymentId, amount) {
-  await db.query(`UPDATE payments SET amount_received = amount_received + $2 WHERE id = $1`, [
-    paymentId,
-    amount,
-  ]);
+/** Payment PENDING → UNDER_REVIEW (no-op bila sudah). */
+async function toReview(paymentId) {
+  await db.query(
+    `UPDATE payments SET status = 'UNDER_REVIEW', under_review_since = now()
+      WHERE id = $1 AND status = 'PENDING'`,
+    [paymentId],
+  );
+}
+
+/** amount_received = jumlah receipt (payments_immutable). */
+async function syncReceived(paymentId) {
+  await db.query(
+    `UPDATE payments SET amount_received = (
+        SELECT coalesce(sum(amount), 0) FROM payment_receipts WHERE payment_id = $1)
+      WHERE id = $1`,
+    [paymentId],
+  );
+}
+
+/** Alur receipt lengkap: review → receipt → bukti ACCEPTED → amount_received. */
+async function pay(f, paymentId, proofId, amount = '40000') {
+  await toReview(paymentId);
+  const r = await insertReceipt(f, paymentId, proofId, { amount });
+  await acceptProof(proofId);
+  await syncReceived(paymentId);
+  return r;
 }
 
 async function insertRefund(f, o, p, amount, reason, receiptId = null) {
@@ -514,13 +535,9 @@ test('AT-PAY-M1: migrator wajib superuser; idempotent; default kolom; RLS FORCE'
 test('AT-PAY-09 [K]: RLS memisahkan company/tenant; FK komposit menolak lintas payment', async () => {
   await inTx(async () => {
     const a = await orderWithPayment(F.A1);
-    const a2 = await orderWithPayment(F.A2);
     const proofA = await insertProof(F.A1, a.p);
-    const proofA2 = await insertProof(F.A2, a2.p);
-    await acceptProof(proofA);
-    const receiptA = await insertReceipt(F.A1, a.p, proofA);
-    await receive(a.p, '40000');
-    await insertRefund(F.A1, a.o, a.p, '1000', 'OVERPAYMENT', receiptA);
+    const receiptA = await pay(F.A1, a.p, proofA, '50000');
+    await insertRefund(F.A1, a.o, a.p, '10000', 'OVERPAYMENT', receiptA);
     await db.query(
       `INSERT INTO payment_events (id, tenant_id, company_id, payment_id, event_type, actor_type)
        VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', 'CUSTOMER')`,
@@ -535,21 +552,16 @@ test('AT-PAY-09 [K]: RLS memisahkan company/tenant; FK komposit menolak lintas p
     ]) {
       await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [ctx.tenant]);
       await db.query(`SELECT set_config('app.company_id', $1, true)`, [ctx.company]);
-      for (const [t, col] of [
-        ['payment_proofs', 'payment_id'],
-        ['payment_receipts', 'payment_id'],
-        ['payment_events', 'payment_id'],
-        ['refunds', 'payment_id'],
-      ]) {
-        const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${t} WHERE ${col} = $1`, [
-          a.p,
-        ]);
+      for (const t of ['payment_proofs', 'payment_receipts', 'payment_events', 'refunds']) {
+        const { rows } = await db.query(
+          `SELECT count(*)::int AS n FROM ${t} WHERE payment_id = $1`,
+          [a.p],
+        );
         assert.equal(rows[0].n, expect, `${t} dari konteks ${ctx.company}`);
       }
     }
     // WITH CHECK: app_rw di company A2 tidak dapat menulis baris A1.
     await db.query(`SELECT set_config('app.company_id', $1, true)`, [F.A2.co]);
-    await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [F.A2.tenant]);
     await rejectsCode(
       () =>
         db.query(
@@ -562,38 +574,40 @@ test('AT-PAY-09 [K]: RLS memisahkan company/tenant; FK komposit menolak lintas p
     );
     await db.query('ROLLBACK TO SAVEPOINT rls');
 
-    // FK komposit.
+    // Bukti/receipt/refund lintas payment atau company.
     await rejects(
       () => insertProof(F.A2, a.p),
-      'payment_proofs_payment_fk',
+      // Trigger batas (BEFORE INSERT) tidak menemukan payment di company A2.
+      'payment_proofs_limit',
       'bukti company A2 untuk payment A1',
     );
-    await acceptProof(proofA2);
-    await rejects(
-      () => insertReceipt(F.A1, a.p, proofA2),
-      'payment_receipts_proof_fk',
-      'receipt dengan bukti company lain',
-    );
+    const a2 = await orderWithPayment(F.A2);
+    const proofA2 = await insertProof(F.A2, a2.p);
     const other = await orderWithPayment(F.A1);
     const proofOther = await insertProof(F.A1, other.p);
+    await toReview(other.p);
+    // Guard (BEFORE INSERT) menolak lebih dulu: bukti tidak ditemukan untuk payment itu.
     await rejects(
-      () => insertReceipt(F.A1, a.p, proofOther),
-      'payment_receipts_proof_fk',
-      'receipt payment A dengan bukti payment lain',
+      () => insertReceipt(F.A1, other.p, proofA2),
+      'payment_receipts_guard',
+      'receipt dengan bukti company lain',
+    );
+    await rejects(
+      () => insertReceipt(F.A1, other.p, proofA),
+      'payment_receipts_guard',
+      'receipt payment lain dengan bukti payment A',
     );
     await rejects(
       () => insertReceipt(F.A1, other.p, proofOther, { bank: F.A2.bank }),
       'payment_receipts_cash_bank_fk',
       'rekening company lain',
     );
+    const receiptOther = await pay(F.A1, other.p, proofOther);
     await rejects(
       () => insertRefund(F.A1, other.o, a.p, '1', 'ORDER_CANCELLED'),
       'refunds_payment_fk',
       'refund dengan order lain',
     );
-    await acceptProof(proofOther);
-    const receiptOther = await insertReceipt(F.A1, other.p, proofOther);
-    await receive(other.p, '40000');
     await rejects(
       () => insertRefund(F.A1, a.o, a.p, '1', 'OVERPAYMENT', receiptOther),
       'refunds_receipt_fk',
@@ -641,18 +655,34 @@ test('AT-PAY-01: payment_proofs — kunci, hash, tipe, ukuran, batas, review sek
     const first = await insertProof(F.A1, p);
     await rejects(() => insertProof(F.A1, p), 'payment_proofs_one_submitted_uq', 'dua SUBMITTED');
     await rejects(
+      () => acceptProof(first),
+      'payment_proofs_accept_receipt',
+      'ACCEPTED tanpa receipt',
+    );
+    await rejects(
       () =>
         db.query(
-          `UPDATE payment_proofs SET status = 'REJECTED', reviewed_at = now() WHERE id = $1`,
-          [first],
+          `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2,
+              reviewed_at = now() WHERE id = $1`,
+          [first, userA],
         ),
       'payment_proofs_review_ck',
       'tolak tanpa alasan',
     );
+    await rejects(
+      () =>
+        db.query(
+          `UPDATE payment_proofs SET status = 'REJECTED', reviewed_at = now(),
+              reject_reason = 'buram' WHERE id = $1`,
+          [first],
+        ),
+      'payment_proofs_review_ck',
+      'tolak pengguna tanpa reviewer',
+    );
     await db.query(
-      `UPDATE payment_proofs SET status = 'REJECTED', reviewed_at = now(), reject_reason = 'buram'
-        WHERE id = $1`,
-      [first],
+      `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2, reviewed_at = now(),
+          reject_reason = 'buram' WHERE id = $1`,
+      [first, userA],
     );
     await rejects(() => acceptProof(first), 'payment_proofs_immutable', 'review kedua');
     await rejects(
@@ -665,8 +695,17 @@ test('AT-PAY-01: payment_proofs — kunci, hash, tipe, ukuran, batas, review sek
       'payment_proofs_immutable',
       'DELETE',
     );
+    // Penolakan sistem tanpa reviewer.
+    const sys = await insertProof(F.A1, p);
+    await db.query(
+      `UPDATE payment_proofs SET status = 'REJECTED', reviewed_at = now(),
+          reject_reason = 'ORDER_CANCELLED' WHERE id = $1`,
+      [sys],
+    );
     // Override duplikat hanya untuk ACCEPTED dengan alasan ≥ 10 karakter.
     const second = await insertProof(F.A1, p);
+    await toReview(p);
+    await insertReceipt(F.A1, p, second);
     await rejects(
       () =>
         db.query(
@@ -683,23 +722,75 @@ test('AT-PAY-01: payment_proofs — kunci, hash, tipe, ukuran, batas, review sek
       [second, userA],
     );
     // Total 10 bukti per payment.
-    for (let i = 2; i < 10; i += 1) {
+    for (let i = 3; i < 10; i += 1) {
       const id = await insertProof(F.A1, p);
       await db.query(
-        `UPDATE payment_proofs SET status = 'REJECTED', reviewed_at = now(), reject_reason = 'x x'
-          WHERE id = $1`,
-        [id],
+        `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2,
+            reviewed_at = now(), reject_reason = 'x x' WHERE id = $1`,
+        [id, userA],
       );
     }
     await rejects(() => insertProof(F.A1, p), 'payment_proofs_limit', 'bukti ke-11');
   });
+
+  // Dua bukti paralel saat sudah 9: payment dikunci, yang kedua kena batas.
+  const { p } = await orderWithPayment(F.A1);
+  for (let i = 0; i < 9; i += 1) {
+    const id = await insertProof(F.A1, p);
+    await db.query(
+      `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2,
+          reviewed_at = now(), reject_reason = 'x x' WHERE id = $1`,
+      [id, userA],
+    );
+  }
+  const c1 = new Client({ connectionString: dbUrl });
+  const c2 = new Client({ connectionString: dbUrl });
+  await c1.connect();
+  await c2.connect();
+  try {
+    const ins = (c) => {
+      const id = randomUUID();
+      return c.query(
+        `INSERT INTO payment_proofs (id, tenant_id, company_id, payment_id, object_key, sha256,
+            content_type, size_bytes, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'image/png', 10, 'CUSTOMER')`,
+        [id, F.A1.tenant, F.A1.co, p, `proofs/${F.A1.tenant}/${F.A1.co}/${p}/${id}`, sha()],
+      );
+    };
+    await c1.query('BEGIN');
+    await c2.query('BEGIN');
+    await ins(c1);
+    const second = ins(c2).then(
+      () => null,
+      (e) => e,
+    );
+    await c1.query('COMMIT');
+    const err = await second;
+    await c2.query('ROLLBACK');
+    assert.equal(err?.constraint, 'payment_proofs_limit', `paralel: ${err?.message}`);
+  } finally {
+    await c1.end();
+    await c2.end();
+  }
+
+  // Guard isolasi: REPEATABLE READ ditolak (kunci + hitung butuh snapshot per statement).
+  await inTx(async () => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    const { p: p2 } = await orderWithPayment(F.A1);
+    await rejects(() => insertProof(F.A1, p2), 'payment_proofs_limit', 'REPEATABLE READ');
+  });
 });
 
-test('AT-PAY-06 [K]: payment_receipts — satu per bukti, rupiah bulat, checklist, append-only', async () => {
+test('AT-PAY-06 [K]: payment_receipts — dari bukti SUBMITTED, rupiah bulat, append-only', async () => {
   await inTx(async () => {
     const { p } = await orderWithPayment(F.A1);
     const proof = await insertProof(F.A1, p);
-    await acceptProof(proof);
+    await rejects(
+      () => insertReceipt(F.A1, p, proof),
+      'payment_receipts_guard',
+      'payment masih PENDING',
+    );
+    await toReview(p);
     await rejects(
       () => insertReceipt(F.A1, p, proof, { amount: '100.50' }),
       'payment_receipts_amount_ck',
@@ -734,6 +825,12 @@ test('AT-PAY-06 [K]: payment_receipts — satu per bukti, rupiah bulat, checklis
       'payment_receipts_proof_uq',
       'receipt kedua',
     );
+    await acceptProof(proof);
+    await rejects(
+      () => insertReceipt(F.A1, p, proof),
+      'payment_receipts_guard',
+      'receipt untuk bukti ACCEPTED',
+    );
     await rejects(
       () => db.query(`UPDATE payment_receipts SET amount = 1 WHERE id = $1`, [r]),
       'payment_append_only',
@@ -743,6 +840,18 @@ test('AT-PAY-06 [K]: payment_receipts — satu per bukti, rupiah bulat, checklis
       () => db.query(`DELETE FROM payment_receipts WHERE id = $1`, [r]),
       'payment_append_only',
       'DELETE receipt',
+    );
+    // Bukti ditolak tidak dapat menjadi dasar receipt.
+    const rejected = await insertProof(F.A1, p);
+    await db.query(
+      `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2,
+          reviewed_at = now(), reject_reason = 'buram' WHERE id = $1`,
+      [rejected, userA],
+    );
+    await rejects(
+      () => insertReceipt(F.A1, p, rejected),
+      'payment_receipts_guard',
+      'receipt untuk bukti REJECTED',
     );
   });
 });
@@ -756,13 +865,16 @@ test('AT-PAY-04 [K]: refunds — total ≤ diterima, penutup tunggal, immutable'
       'refund tanpa penerimaan',
     );
     const proof = await insertProof(F.A1, p);
-    await acceptProof(proof);
-    const r = await insertReceipt(F.A1, p, proof, { amount: '50000' });
-    await receive(p, '50000');
+    const r = await pay(F.A1, p, proof, '50000');
     await rejects(
       () => insertRefund(F.A1, o, p, '1', 'OVERPAYMENT'),
       'refunds_source_ck',
       'kelebihan tanpa receipt',
+    );
+    await rejects(
+      () => insertRefund(F.A1, o, p, '0.5', 'ORDER_CANCELLED'),
+      'refunds_amount_ck',
+      'refund sen',
     );
     await insertRefund(F.A1, o, p, '10000', 'OVERPAYMENT', r);
     await rejects(
@@ -793,39 +905,34 @@ test('AT-PAY-04 [K]: refunds — total ≤ diterima, penutup tunggal, immutable'
     );
   });
 
-  // Dua insert paralel tidak melewati amount_received (trigger mengunci payment).
+  // Paralel: kelebihan vs penutup, keduanya muat sendiri tetapi tidak berdua. Hanya kunci
+  // payment di trigger yang membuat insert kedua gagal (indeks unik tidak berlaku di sini).
   const { o, p } = await orderWithPayment(F.A1);
   const proof = await insertProof(F.A1, p);
-  await acceptProof(proof);
-  await insertReceipt(F.A1, p, proof);
-  await receive(p, '40000');
+  const receipt = await pay(F.A1, p, proof, '40000');
   const c1 = new Client({ connectionString: dbUrl });
   const c2 = new Client({ connectionString: dbUrl });
   await c1.connect();
   await c2.connect();
   try {
-    const ins = (c, reason) =>
+    const ins = (c, reason, src) =>
       c.query(
         `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
-            created_actor_type)
-         VALUES ($1, $2, $3, $4, $5, 30000, $6, 'SYSTEM')`,
-        [randomUUID(), F.A1.tenant, F.A1.co, o, p, reason],
+            source_receipt_id, created_actor_type)
+         VALUES ($1, $2, $3, $4, $5, 30000, $6, $7, 'SYSTEM')`,
+        [randomUUID(), F.A1.tenant, F.A1.co, o, p, reason, src],
       );
     await c1.query('BEGIN');
     await c2.query('BEGIN');
-    await ins(c1, 'ORDER_CANCELLED');
-    const second = ins(c2, 'LATE_PAYMENT_UNRESERVABLE').then(
+    await ins(c1, 'OVERPAYMENT', receipt);
+    const second = ins(c2, 'ORDER_CANCELLED', null).then(
       () => null,
       (e) => e,
     );
     await c1.query('COMMIT');
     const err = await second;
     await c2.query('ROLLBACK');
-    assert.ok(err, 'insert kedua wajib gagal');
-    assert.ok(
-      ['refunds_within_received', 'refunds_closing_uq'].includes(err.constraint),
-      `paralel: ${err.message}`,
-    );
+    assert.equal(err?.constraint, 'refunds_within_received', `paralel: ${err?.message}`);
     const { rows } = await db.query(
       `SELECT coalesce(sum(amount), 0)::text AS s FROM refunds WHERE payment_id = $1`,
       [p],
@@ -840,45 +947,67 @@ test('AT-PAY-04 [K]: refunds — total ≤ diterima, penutup tunggal, immutable'
 test('AT-PAY-07 [K]: transisi payments/orders, kolom payment, events append-only', async () => {
   await inTx(async () => {
     const { o, p } = await orderWithPayment(F.A1);
-    const setPay = (status, extra = '') =>
-      db.query(`UPDATE payments SET status = '${status}'${extra} WHERE id = $1`, [p]);
+    const upd = (sql) => db.query(`UPDATE payments SET ${sql} WHERE id = $1`, [p]);
     await rejects(
-      () => setPay('PAID', ', paid_at = now()'),
+      () => upd(`status = 'PAID', paid_at = now()`),
       'payments_transition',
       'PENDING → PAID',
     );
-    await rejects(() => setPay('UNDER_REVIEW'), 'payments_under_review_ck', 'tanpa waktu review');
-    await setPay('UNDER_REVIEW', ', under_review_since = now()');
+    await rejects(() => upd(`paid_at = now()`), 'payments_immutable', 'paid_at saat PENDING');
+    await rejects(() => upd(`status = 'UNDER_REVIEW'`), 'payments_under_review_ck', 'tanpa waktu');
     await rejects(
-      () => setPay('CANCELLED', ', under_review_since = NULL, cancelled_at = now()'),
+      () => upd(`status = 'UNDER_REVIEW', under_review_since = now() + interval '30 days'`),
+      'payments_immutable',
+      'waktu review di masa depan',
+    );
+    const proof = await insertProof(F.A1, p);
+    await toReview(p);
+    await rejects(
+      () => upd(`under_review_since = now() - interval '1 hour'`),
+      'payments_immutable',
+      'waktu review tanpa transisi',
+    );
+    await rejects(
+      () => upd(`amount_received = 40000`),
+      'payments_immutable',
+      'amount_received tanpa receipt',
+    );
+    await insertReceipt(F.A1, p, proof, { amount: '30000' });
+    await acceptProof(proof);
+    await syncReceived(p);
+    await rejects(
+      () => upd(`status = 'PAID', under_review_since = NULL, paid_at = now()`),
+      'payments_paid_amount_ck',
+      'PAID dengan penerimaan kurang',
+    );
+    const proof2 = await insertProof(F.A1, p);
+    await insertReceipt(F.A1, p, proof2, { amount: '10000' });
+    await acceptProof(proof2);
+    await syncReceived(p);
+    await rejects(
+      () => upd(`status = 'CANCELLED', under_review_since = NULL, cancelled_at = now()`),
       'payments_transition',
       'UNDER_REVIEW → CANCELLED',
     );
     await rejects(
-      () => setPay('PAID', ', under_review_since = NULL'),
-      'payments_status_time_ck',
-      'tanpa paid_at',
+      () => upd(`status = 'PAID', under_review_since = NULL`),
+      'payments_immutable',
+      'PAID tanpa paid_at',
     );
-    await setPay('PAID', ', under_review_since = NULL, paid_at = now()');
+    await upd(`status = 'PAID', under_review_since = NULL, paid_at = now()`);
     await rejects(
-      () => setPay('CANCELLED', ', cancelled_at = now()'),
+      () => upd(`status = 'CANCELLED', cancelled_at = now()`),
       'payments_transition',
       'PAID → CANCELLED',
     );
     await rejects(
-      () => db.query(`UPDATE payments SET paid_at = now() + interval '1 day' WHERE id = $1`, [p]),
+      () => upd(`paid_at = now() + interval '1 day'`),
       'payments_immutable',
       'paid_at kedua',
     );
-    await receive(p, '40000');
+    await upd(`partially_received = true`);
     await rejects(
-      () => db.query(`UPDATE payments SET amount_received = 1 WHERE id = $1`, [p]),
-      'payments_immutable',
-      'amount_received turun',
-    );
-    await db.query(`UPDATE payments SET partially_received = true WHERE id = $1`, [p]);
-    await rejects(
-      () => db.query(`UPDATE payments SET partially_received = false WHERE id = $1`, [p]),
+      () => upd(`partially_received = false`),
       'payments_immutable',
       'partially_received kembali false',
     );
@@ -896,6 +1025,10 @@ test('AT-PAY-07 [K]: transisi payments/orders, kolom payment, events append-only
       'payments_transition',
       'EXPIRED → CANCELLED',
     );
+    const lateProof = await insertProof(F.A1, late.p);
+    await insertReceipt(F.A1, late.p, lateProof);
+    await acceptProof(lateProof);
+    await syncReceived(late.p);
     await db.query(`UPDATE payments SET status = 'PAID', paid_at = now() WHERE id = $1`, [late.p]);
 
     // orders
@@ -931,6 +1064,17 @@ test('AT-PAY-07 [K]: transisi payments/orders, kolom payment, events append-only
         ),
       'payment_events_actor_ck',
       'USER tanpa id',
+    );
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO payment_events (id, tenant_id, company_id, payment_id, event_type,
+              actor_type, to_status)
+           VALUES ($1, $2, $3, $4, 'PAID', 'SYSTEM', 'LUNAS')`,
+          [randomUUID(), F.A1.tenant, F.A1.co, p],
+        ),
+      'payment_events_status_ck',
+      'status event tidak dikenal',
     );
   });
 });

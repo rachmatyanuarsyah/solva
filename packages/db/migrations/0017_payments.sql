@@ -60,6 +60,15 @@ BEGIN
       AND (status <> 'CANCELLED' OR cancelled_at IS NOT NULL)
     );
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paid_amount_ck') THEN
+    ALTER TABLE payments ADD CONSTRAINT payments_paid_amount_ck CHECK (
+      status NOT IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED') OR amount_received >= amount_due
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'payments_under_review_idx') THEN
+    CREATE INDEX payments_under_review_idx ON payments (tenant_id, company_id, under_review_since)
+      WHERE status = 'UNDER_REVIEW';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_tenant_company_id_order_uq') THEN
     ALTER TABLE payments
       ADD CONSTRAINT payments_tenant_company_id_order_uq UNIQUE (tenant_id, company_id, id, order_id);
@@ -113,7 +122,9 @@ CREATE TABLE IF NOT EXISTS payment_proofs (
     OR (status = 'ACCEPTED' AND reviewed_at IS NOT NULL AND reviewed_by_user_id IS NOT NULL
       AND reject_reason IS NULL)
     OR (status = 'REJECTED' AND reviewed_at IS NOT NULL AND reject_reason IS NOT NULL
-      AND char_length(btrim(reject_reason)) BETWEEN 3 AND 500)
+      AND char_length(btrim(reject_reason)) BETWEEN 3 AND 500
+      -- Penolakan tanpa reviewer hanya untuk penolakan sistem (10 §2.2).
+      AND (reviewed_by_user_id IS NOT NULL OR reject_reason IN ('ORDER_CANCELLED', 'PAYMENT_CLOSED')))
   ),
   CONSTRAINT payment_proofs_override_ck CHECK (
     duplicate_override_reason IS NULL
@@ -123,6 +134,8 @@ CREATE TABLE IF NOT EXISTS payment_proofs (
 
 CREATE UNIQUE INDEX IF NOT EXISTS payment_proofs_one_submitted_uq
   ON payment_proofs (tenant_id, company_id, payment_id) WHERE status = 'SUBMITTED';
+CREATE INDEX IF NOT EXISTS payment_proofs_submitted_idx
+  ON payment_proofs (tenant_id, company_id, created_at, id) WHERE status = 'SUBMITTED';
 CREATE INDEX IF NOT EXISTS payment_proofs_sha256_idx
   ON payment_proofs (tenant_id, company_id, sha256);
 
@@ -133,9 +146,18 @@ LANGUAGE plpgsql AS $$
 DECLARE
   n integer;
 BEGIN
+  -- Kunci + hitung hanya aman di READ COMMITTED (snapshot baru per statement).
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'payment_proofs: wajib READ COMMITTED'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_limit';
+  END IF;
   PERFORM 1 FROM payments
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.payment_id
    FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_proofs: payment tidak ditemukan'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_limit';
+  END IF;
   SELECT count(*) INTO n FROM payment_proofs
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id
      AND payment_id = NEW.payment_id;
@@ -176,6 +198,14 @@ BEGIN
   IF OLD.status <> 'SUBMITTED' THEN
     RAISE EXCEPTION 'payment_proofs: bukti % sudah direview', OLD.status
       USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_immutable';
+  END IF;
+  -- Bukti ACCEPTED wajib punya receipt (receipt di-insert lebih dulu, 10 §5 butir 7).
+  IF NEW.status = 'ACCEPTED' AND NOT EXISTS (
+    SELECT 1 FROM payment_receipts r
+     WHERE r.tenant_id = NEW.tenant_id AND r.company_id = NEW.company_id AND r.proof_id = NEW.id
+  ) THEN
+    RAISE EXCEPTION 'payment_proofs: bukti diterima tanpa receipt'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_accept_receipt';
   END IF;
   RETURN NEW;
 END;
@@ -227,6 +257,37 @@ CREATE TABLE IF NOT EXISTS payment_receipts (
   )
 );
 
+-- Receipt hanya dari bukti SUBMITTED milik payment UNDER_REVIEW/EXPIRED ([K], 10 §2.3, §5).
+CREATE OR REPLACE FUNCTION payment_receipts_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  proof_status text;
+  pay_status text;
+BEGIN
+  SELECT status INTO pay_status FROM payments
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.payment_id
+   FOR UPDATE;
+  SELECT status INTO proof_status FROM payment_proofs
+   WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.proof_id
+     AND payment_id = NEW.payment_id
+   FOR UPDATE;
+  IF proof_status IS DISTINCT FROM 'SUBMITTED' THEN
+    RAISE EXCEPTION 'payment_receipts: bukti wajib SUBMITTED (status %)', proof_status
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_receipts_guard';
+  END IF;
+  IF pay_status IS NULL OR pay_status NOT IN ('UNDER_REVIEW', 'EXPIRED') THEN
+    RAISE EXCEPTION 'payment_receipts: payment % tidak menerima receipt', pay_status
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_receipts_guard';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payment_receipts_guard ON payment_receipts;
+CREATE TRIGGER payment_receipts_guard
+  BEFORE INSERT ON payment_receipts
+  FOR EACH ROW EXECUTE FUNCTION payment_receipts_guard();
+
 CREATE OR REPLACE FUNCTION payment_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -266,7 +327,15 @@ CREATE TABLE IF NOT EXISTS payment_events (
   CONSTRAINT payment_events_sla_ck CHECK (
     (event_type = 'REVIEW_SLA_BREACHED') = (review_period_start IS NOT NULL)
   ),
-  CONSTRAINT payment_events_data_ck CHECK (jsonb_typeof(data) = 'object')
+  CONSTRAINT payment_events_data_ck CHECK (jsonb_typeof(data) = 'object'),
+  CONSTRAINT payment_events_status_ck CHECK (
+    (from_status IS NULL OR from_status IN (
+      'PENDING', 'UNDER_REVIEW', 'PAID', 'EXPIRED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'
+    ))
+    AND (to_status IS NULL OR to_status IN (
+      'PENDING', 'UNDER_REVIEW', 'PAID', 'EXPIRED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'
+    ))
+  )
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS payment_events_sla_uq
@@ -296,7 +365,7 @@ CREATE TABLE IF NOT EXISTS refunds (
     REFERENCES payments (tenant_id, company_id, id, order_id),
   CONSTRAINT refunds_receipt_fk FOREIGN KEY (tenant_id, company_id, payment_id, source_receipt_id)
     REFERENCES payment_receipts (tenant_id, company_id, payment_id, id),
-  CONSTRAINT refunds_amount_ck CHECK (amount > 0),
+  CONSTRAINT refunds_amount_ck CHECK (amount > 0 AND amount = trunc(amount)),
   CONSTRAINT refunds_reason_ck CHECK (reason IN (
     'OVERPAYMENT', 'LATE_PAYMENT_UNRESERVABLE', 'LATE_PAYMENT_OUT_OF_WINDOW', 'ORDER_CANCELLED'
   )),
@@ -313,6 +382,7 @@ CREATE TABLE IF NOT EXISTS refunds (
 CREATE UNIQUE INDEX IF NOT EXISTS refunds_closing_uq
   ON refunds (tenant_id, company_id, payment_id)
   WHERE reason IN ('LATE_PAYMENT_UNRESERVABLE', 'LATE_PAYMENT_OUT_OF_WINDOW', 'ORDER_CANCELLED');
+CREATE INDEX IF NOT EXISTS refunds_payment_idx ON refunds (tenant_id, company_id, payment_id);
 CREATE UNIQUE INDEX IF NOT EXISTS refunds_overpayment_uq
   ON refunds (tenant_id, company_id, source_receipt_id) WHERE source_receipt_id IS NOT NULL;
 
@@ -323,9 +393,18 @@ DECLARE
   received numeric;
   total numeric;
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'refunds: wajib READ COMMITTED'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'refunds_within_received';
+  END IF;
   SELECT amount_received INTO received FROM payments
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = NEW.payment_id
    FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'refunds: payment tidak ditemukan'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'refunds_within_received';
+  END IF;
+  -- S9: perluas ke semua refund aktif (bukan hanya REQUESTED) saat status bertambah.
   SELECT coalesce(sum(amount), 0) INTO total FROM refunds
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id
      AND payment_id = NEW.payment_id AND status = 'REQUESTED';
@@ -388,8 +467,31 @@ BEGIN
     RAISE EXCEPTION 'payments: hanya status dan kolom penerimaan yang dapat diubah'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
   END IF;
-  IF NEW.amount_received < OLD.amount_received THEN
-    RAISE EXCEPTION 'payments: amount_received hanya dapat naik'
+  -- amount_received selalu = jumlah receipt (receipt di-insert lebih dulu, 10 §5).
+  IF NEW.amount_received <> OLD.amount_received AND NEW.amount_received <> (
+    SELECT coalesce(sum(r.amount), 0) FROM payment_receipts r
+     WHERE r.tenant_id = NEW.tenant_id AND r.company_id = NEW.company_id AND r.payment_id = NEW.id
+  ) THEN
+    RAISE EXCEPTION 'payments: amount_received wajib sama dengan jumlah receipt'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
+  END IF;
+  -- Waktu review dan transisi hanya berubah bersama status yang sesuai.
+  IF NEW.under_review_since IS DISTINCT FROM OLD.under_review_since AND NEW.status = OLD.status THEN
+    RAISE EXCEPTION 'payments: under_review_since hanya berubah bersama status'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
+  END IF;
+  IF (NEW.paid_at IS DISTINCT FROM OLD.paid_at AND NEW.status <> 'PAID')
+     OR (NEW.expired_at IS DISTINCT FROM OLD.expired_at AND NEW.status <> 'EXPIRED')
+     OR (NEW.cancelled_at IS DISTINCT FROM OLD.cancelled_at AND NEW.status <> 'CANCELLED')
+     OR (NEW.status <> OLD.status AND NEW.status = 'PAID' AND NEW.paid_at IS NOT DISTINCT FROM OLD.paid_at)
+     OR (NEW.status <> OLD.status AND NEW.status = 'EXPIRED' AND NEW.expired_at IS NOT DISTINCT FROM OLD.expired_at)
+     OR (NEW.status <> OLD.status AND NEW.status = 'CANCELLED' AND NEW.cancelled_at IS NOT DISTINCT FROM OLD.cancelled_at) THEN
+    RAISE EXCEPTION 'payments: waktu transisi hanya disetel bersama transisinya'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
+  END IF;
+  IF NEW.under_review_since IS DISTINCT FROM OLD.under_review_since
+     AND NEW.under_review_since > now() THEN
+    RAISE EXCEPTION 'payments: under_review_since tidak boleh di masa depan'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_immutable';
   END IF;
   IF OLD.partially_received AND NOT NEW.partially_received THEN
@@ -459,6 +561,8 @@ CREATE TRIGGER orders_transition
 -- ---------------------------------------------------------------------------
 -- 8. scheduled_job_companies() (10 §2.7, DEC-R1A-29)
 -- ---------------------------------------------------------------------------
+-- Migrator wajib superuser untuk bagian ini (CREATE ROLE, ALTER … OWNER TO); guard di atas
+-- menerima BYPASSRLS non-superuser seperti 0015, tetapi deployment memakai superuser.
 -- Pemilik: solva_scheduler — NOLOGIN, tanpa BYPASSRLS, hanya SELECT kolom status
 -- tenants/companies. Tidak ada role yang menjadi anggota solva_scheduler.
 DO $$

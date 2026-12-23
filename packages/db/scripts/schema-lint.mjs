@@ -31,6 +31,7 @@
  *   C-1  Kolom status wajib punya CHECK berisi daftar nilai
  *   P-1  PK wajib uuid (kecuali ledger berurutan)
  *   S1..S4  ADR-0034 (resolver, app_rw, hak tulis)
+ *   S6   solva_scheduler: tanpa login/BYPASSRLS, hanya SELECT kolom status (DEC-R1A-29)
  *
  * Pemakaian:
  *   DATABASE_URL=postgres://... node scripts/schema-lint.mjs
@@ -291,6 +292,15 @@ const MONEY_COLUMNS = new Set([
 
 /** Role yang wajib ada dan diperiksa S1/S2. */
 const RESOLVER_ROLE = 'solva_resolver';
+/** S6 — pemilik scheduled_job_companies() (0017, DEC-R1A-29). */
+const SCHEDULER_ROLE = 'solva_scheduler';
+const SCHEDULER_ALLOWED_PRIVS = new Set([
+  'tenants.id:SELECT',
+  'tenants.status:SELECT',
+  'companies.id:SELECT',
+  'companies.tenant_id:SELECT',
+  'companies.status:SELECT',
+]);
 const APP_ROLE = 'app_rw';
 
 /**
@@ -422,14 +432,31 @@ const Q = {
   roles: `
     SELECT rolname, rolcanlogin, rolbypassrls, rolsuper
       FROM pg_roles
-     WHERE rolname IN ('solva_resolver', 'app_rw')`,
+     WHERE rolname IN ('solva_resolver', 'app_rw', 'solva_scheduler')`,
 
   roleMemberships: `
     SELECT m.roleid::regrole::text AS granted_role,
            m.member::regrole::text AS member_role,
            m.admin_option
       FROM pg_auth_members m
-     WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'solva_resolver')`,
+     WHERE m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('solva_resolver', 'solva_scheduler'))`,
+
+  // S6 — hak solva_scheduler (DEC-R1A-29): hanya SELECT kolom status tenants/companies.
+  schedulerPrivs: `
+    SELECT c.relname AS table_name, a.attname AS column_name, p.privilege_type
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) p
+      LEFT JOIN pg_attribute a ON false
+     WHERE c.relkind = 'r' AND p.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'solva_scheduler')
+    UNION ALL
+    SELECT c.relname, a.attname, p.privilege_type
+      FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid AND c.relkind = 'r'
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      CROSS JOIN LATERAL aclexplode(a.attacl) p
+     WHERE a.attacl IS NOT NULL
+       AND p.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'solva_scheduler')`,
 
   secdefFunctions: `
     SELECT p.oid::regprocedure::text AS signature,
@@ -755,8 +782,22 @@ function runLint(cat) {
     add(
       'S1',
       'pg_auth_members',
-      `role ${RESOLVER_ROLE} diberikan kepada ${m.member_role}${m.admin_option ? ' (WITH ADMIN OPTION)' : ''} — tidak ada role lain yang boleh SET ROLE menjadi resolver`,
+      `role ${m.granted_role} diberikan kepada ${m.member_role}${m.admin_option ? ' (WITH ADMIN OPTION)' : ''} — tidak ada role lain yang boleh SET ROLE menjadi role SECURITY DEFINER`,
     );
+  }
+
+  // S6 — solva_scheduler: tanpa login/BYPASSRLS, hak baca kolom status saja (DEC-R1A-29).
+  const scheduler = roles.get(SCHEDULER_ROLE);
+  if (scheduler) {
+    if (scheduler.rolcanlogin) add('S6', SCHEDULER_ROLE, 'rolcanlogin = true');
+    if (scheduler.rolbypassrls) add('S6', SCHEDULER_ROLE, 'rolbypassrls = true');
+    if (scheduler.rolsuper) add('S6', SCHEDULER_ROLE, 'rolsuper = true');
+    for (const p of cat.schedulerPrivs ?? []) {
+      const key = `${p.table_name}.${p.column_name ?? '*'}:${p.privilege_type}`;
+      if (!SCHEDULER_ALLOWED_PRIVS.has(key)) {
+        add('S6', SCHEDULER_ROLE, `hak di luar daftar: ${key}`);
+      }
+    }
   }
 
   const expectedRoles = [RESOLVER_ROLE, APP_ROLE];
@@ -918,7 +959,7 @@ try {
     }
     if (!violations.length) {
       console.log(
-        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S5 lolos',
+        '  ✓ L-1..L-10 (kontrak 06-checklist-dor.md §5) + A-1/A-2/C-1/P-1 + S1..S6 lolos',
       );
     }
   }
