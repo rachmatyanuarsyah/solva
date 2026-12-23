@@ -848,7 +848,7 @@ describe('Router tRPC', () => {
           port: target.port,
           path: target.pathname,
           method: 'POST',
-          headers: { host: 'tidak-ada.test', ...ip },
+          headers: { host: 'tidak-ada.test', 'x-order-token': 'x'.repeat(43), ...ip },
         },
         (res) => {
           res.resume();
@@ -963,13 +963,15 @@ describe('Router tRPC', () => {
         req.on('error', reject);
         req.end(body);
       });
-    const ownA = client();
-    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    // Owner B: batas login per email (10 / 5 menit) sudah dipakai tes lain untuk owner A.
+    const ownB = client();
+    const login = await ownB.call('auth.login', { email: b.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
     const origin = `http://${host}`;
     const base_ = {
       'x-order-id': randomUUID(),
       'idempotency-key': randomUUID(),
-      cookie: ownA.cookie,
+      cookie: ownB.cookie,
     };
     const both = await post({ ...base_, origin, 'x-order-token': 'x'.repeat(43) });
     assert.equal(both.status, 400);
