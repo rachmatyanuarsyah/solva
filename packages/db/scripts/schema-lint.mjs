@@ -160,6 +160,13 @@ const TRANSACTION_TABLES = new Set([
   // R1a S5c: notifikasi email (kontrak r1a 10 §7.1).
   'notification_deliveries',
   'notification_webhook_events',
+  // R1a S7a: fulfillment, cost snapshot, invoice (kontrak r1a 11 §2).
+  'fulfillments',
+  'fulfillment_lines',
+  'fulfillment_events',
+  'cost_snapshots',
+  'sales_invoices',
+  'sales_invoice_lines',
 ]);
 
 /**
@@ -218,6 +225,9 @@ const CREATED_BY_REQUIRED = new Set([
   'stock_count_lines',
   // R1a S4a (kontrak r1a 09 §2): master metode kirim dibuat staf.
   'shipping_methods',
+  // R1a S7a (kontrak r1a 11 §2): dibuat staf atau sistem (aktor sistem untuk pembuatan otomatis).
+  'fulfillments',
+  'sales_invoices',
 ]);
 
 /**
@@ -250,6 +260,12 @@ const CREATED_BY_EXEMPT = new Set([
   'payment_receipts',
   'payment_events',
   'refunds',
+  // R1a S7a (kontrak r1a 11 §2): baris/riwayat/snapshot turunan dokumen induk yang mencatat
+  // pembuatnya; aktor riwayat di kolom actor_type/actor_id.
+  'fulfillment_lines',
+  'fulfillment_events',
+  'cost_snapshots',
+  'sales_invoice_lines',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -275,6 +291,11 @@ const APPEND_ONLY_TABLES = new Set([
   'payment_events',
   // R1a S5c: dedup event webhook provider (kontrak r1a 10 §7.1).
   'notification_webhook_events',
+  // R1a S7a: riwayat fulfillment, cost snapshot, invoice (kontrak r1a 11 §2.3–§2.6).
+  'fulfillment_events',
+  'cost_snapshots',
+  'sales_invoices',
+  'sales_invoice_lines',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
@@ -295,6 +316,12 @@ const MONEY_COLUMNS = new Set([
   'credit',
   // R1a S3b: unit cost cadangan baris adjustment/opname (kontrak r1a 04 §9).
   'fallback_unit_cost',
+  // R1a S7a: nilai issue dan invoice (kontrak r1a 11 §2.5–§2.6).
+  'issue_value',
+  'subtotal_net',
+  'shipping_reimbursement',
+  'rounding_settlement',
+  'line_net_amount',
 ]);
 
 /** Role yang wajib ada dan diperiksa S1/S2. */
