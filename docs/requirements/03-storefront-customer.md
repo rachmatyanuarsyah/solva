@@ -21,7 +21,7 @@
 
 ##### 3.1.3.1 Storefront dan domain
 
-- `storefronts` milik tepat satu company dan satu channel `WEBSITE`. Jumlahnya dibatasi `max_storefronts`.
+- `storefronts` milik tepat satu company dan satu channel `WEBSITE`. Jumlahnya dibatasi `max_storefronts`. Pengecualian: storefront internal "Order manual" per company di channel `MANUAL`, tanpa domain dan tidak dihitung `max_storefronts`, khusus order manual (FR-063, DEC-R1A-34, kontrak R1a `10` §7.3).
 - `storefront_domains` adalah registry domain unik global, bertipe `PLATFORM_SUBDOMAIN` atau `CUSTOM`, dengan FK komposit `(tenant_id, company_id, storefront_id)` ke `storefronts(tenant_id, company_id, id)` (Bagian 9.4).
 - Lifecycle domain: `PENDING_VERIFICATION → VERIFIED → ACTIVE`, atau `FAILED`/`DISABLED`.
   - `VERIFIED`: kepemilikan DNS terbukti; boleh dipakai **hanya** untuk penerbitan sertifikat (ACME challenge).
