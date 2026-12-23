@@ -1,0 +1,231 @@
+/**
+ * Job kirim notifikasi — kontrak R1a `10` §7.1 "Pengiriman" (langkah 2–5).
+ *
+ * 1. Transaksi klaim: baris jatuh tempo `FOR UPDATE SKIP LOCKED`, `attempts` + 1,
+ *    `next_attempt_at` = now() + backoff (lease), commit.
+ * 2. Transaksi baca: alamat dibaca ulang dan di-HMAC (beda → `RECIPIENT_CHANGED`), isi
+ *    dirender deterministik.
+ * 3. Provider dipanggil DI LUAR transaksi dengan `Idempotency-Key` = id delivery.
+ * 4. Transaksi catat hasil.
+ */
+import type { Pool, PoolClient } from 'pg';
+import { withTenantContext } from '@solva/db';
+import { listTransferAccounts } from '../accounting/admin.js';
+import { getCustomerEmail } from '../customer/accounts.js';
+import { forEachCompany } from '../jobs/scheduled.js';
+import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
+import { getOrderNotificationContext } from '../order/payment-ops.js';
+import { hashOrderToken, orderAccessToken } from '../order/secrets.js';
+import type { CheckoutSecrets } from '../order/secrets.js';
+import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
+import { getActiveUserEmail } from '../rbac/enforce.js';
+import { getStorefrontMailInfo } from '../storefront/sites.js';
+import { recipientHash } from './deliveries.js';
+import type { EmailMessage, EmailSender, SendResult } from './sender.js';
+import { isNotificationTemplate, renderNotification } from './templates.js';
+import type { TemplateData } from './templates.js';
+
+/** Backoff setelah percobaan ke-n (`10` §11): 1, 5, 30 menit, 2 jam, 12 jam. */
+export const NOTIFICATION_BACKOFF_SECONDS = [60, 300, 1800, 7200, 43_200] as const;
+/** 1 percobaan + 5 ulang (`10` §7.1). */
+export const NOTIFICATION_MAX_ATTEMPTS = 6;
+const CLAIM_BATCH = 50;
+
+/** Lease/backoff untuk percobaan ke-`attempt` (1-based) yang baru diklaim. */
+export function notificationLeaseSeconds(attempt: number): number {
+  const i = Math.min(Math.max(attempt, 1), NOTIFICATION_BACKOFF_SECONDS.length) - 1;
+  return NOTIFICATION_BACKOFF_SECONDS[i] as number;
+}
+
+export interface NotificationSendDeps {
+  readonly sender: EmailSender;
+  readonly secrets: CheckoutSecrets;
+  /** Skema tautan storefront (`STOREFRONT_PUBLIC_SCHEME`), default `https`. */
+  readonly publicScheme?: 'http' | 'https';
+  /**
+   * Sertakan tautan `/pesanan/akses/<token>` (`10` §7.2). Dimatikan sampai route storefront
+   * tersedia, agar email tidak memuat tautan 404.
+   */
+  readonly includeOrderLink?: boolean;
+  readonly onError?: (company: CompanyRef, error: unknown) => void;
+}
+
+interface Claimed {
+  id: string;
+  attempts: number;
+  template_key: string;
+  recipient_type: 'CUSTOMER' | 'USER';
+  recipient_id: string;
+  recipient_hash: Buffer;
+  order_id: string | null;
+}
+
+type Prepared =
+  | { readonly kind: 'SEND'; readonly message: EmailMessage }
+  | { readonly kind: 'FAIL'; readonly code: string };
+
+async function claim(tx: PoolClient, companyId: string): Promise<Claimed[]> {
+  const { rows } = await tx.query<Claimed>(
+    `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id
+       FROM notification_deliveries
+      WHERE company_id = $1 AND status = 'PENDING' AND next_attempt_at <= now()
+      ORDER BY next_attempt_at
+      LIMIT ${String(CLAIM_BATCH)}
+      FOR UPDATE SKIP LOCKED`,
+    [companyId],
+  );
+  const out: Claimed[] = [];
+  for (const r of rows) {
+    if (r.attempts >= NOTIFICATION_MAX_ATTEMPTS) {
+      await tx.query(
+        `UPDATE notification_deliveries SET status = 'FAILED', last_error = 'MAX_ATTEMPTS',
+                updated_at = now() WHERE id = $1`,
+        [r.id],
+      );
+      continue;
+    }
+    const attempt = r.attempts + 1;
+    await tx.query(
+      `UPDATE notification_deliveries SET attempts = $2,
+              next_attempt_at = now() + make_interval(secs => $3), updated_at = now()
+        WHERE id = $1`,
+      [r.id, attempt, notificationLeaseSeconds(attempt)],
+    );
+    out.push({ ...r, attempts: attempt });
+  }
+  return out;
+}
+
+async function prepare(
+  tx: PoolClient,
+  c: CompanyRef,
+  d: Claimed,
+  deps: NotificationSendDeps,
+): Promise<Prepared> {
+  if (!isNotificationTemplate(d.template_key)) return { kind: 'FAIL', code: 'UNKNOWN_TEMPLATE' };
+  const email =
+    d.recipient_type === 'CUSTOMER'
+      ? await getCustomerEmail(tx, d.recipient_id)
+      : await getActiveUserEmail(tx, d.recipient_id);
+  if (email === null) return { kind: 'FAIL', code: 'RECIPIENT_MISSING' };
+  // Alamat tidak pernah dikirim ke penerima lain selain yang di-hash saat event (`10` §7.1).
+  if (!recipientHash(deps.secrets.identityKey, c.tenantId, email).equals(d.recipient_hash)) {
+    return { kind: 'FAIL', code: 'RECIPIENT_CHANGED' };
+  }
+
+  let data: TemplateData = { storefrontName: 'Solva' };
+  if (d.order_id !== null) {
+    const order = await getOrderNotificationContext(tx, d.order_id);
+    if (order === null) return { kind: 'FAIL', code: 'ORDER_MISSING' };
+    const site = await getStorefrontMailInfo(tx, order.storefrontId);
+    const payment = (await getPaymentsForOrders(tx, [order.id])).get(order.id);
+    if (d.template_key === 'payment_reminder' && payment?.status !== 'PENDING') {
+      // Pengingat basi: payment sudah dibayar/kedaluwarsa sebelum terkirim.
+      return { kind: 'FAIL', code: 'OBSOLETE' };
+    }
+    let orderLink: string | null = null;
+    if (deps.includeOrderLink === true && site?.host && order.accessTokenHash !== null) {
+      const token = orderAccessToken(deps.secrets, { tenantId: c.tenantId, orderId: order.id });
+      // Token yang dicabut atau diganti tidak pernah dikirim (`10` §7.2).
+      if (hashOrderToken(token).equals(order.accessTokenHash)) {
+        orderLink = `${deps.publicScheme ?? 'https'}://${site.host}/pesanan/akses/${token}`;
+      }
+    }
+    const summary =
+      payment === undefined ||
+      (d.template_key !== 'payment_proof_rejected' && d.template_key !== 'refund_requested')
+        ? undefined
+        : await getPaymentProofSummary(tx, payment.id);
+    const rejected = summary?.proofs
+      .filter((p) => p.status === 'REJECTED')
+      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
+    const refund = summary?.refunds
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    const needsAccounts =
+      d.template_key === 'order_placed' || d.template_key === 'payment_reminder';
+    data = {
+      storefrontName: site?.name ?? 'Solva',
+      orderNumber: order.orderNumber,
+      customerName: d.recipient_type === 'CUSTOMER' ? order.customerName : '',
+      totalAmount: order.totalAmount,
+      ...(payment === undefined
+        ? {}
+        : { amountDue: payment.amountDue, deadlineAt: new Date(payment.deadlineAt) }),
+      ...(needsAccounts ? { transferAccounts: await listTransferAccounts(tx) } : {}),
+      rejectReason: rejected?.rejectReason ?? null,
+      refundAmount: refund?.amount ?? null,
+      orderLink,
+    };
+  }
+  const rendered = renderNotification(d.template_key, data);
+  return {
+    kind: 'SEND',
+    message: {
+      idempotencyKey: d.id,
+      fromName: data.storefrontName,
+      to: email,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      tags: [
+        { name: 'tenant_id', value: c.tenantId },
+        { name: 'company_id', value: c.companyId },
+        { name: 'delivery_id', value: d.id },
+      ],
+    },
+  };
+}
+
+async function record(
+  tx: PoolClient,
+  d: Claimed,
+  outcome: SendResult | { kind: 'FAILED'; code: string },
+): Promise<void> {
+  if (outcome.kind === 'SENT') {
+    await tx.query(
+      `UPDATE notification_deliveries SET status = 'SENT', provider_message_id = $2,
+              sent_at = now(), last_error = NULL, updated_at = now()
+        WHERE id = $1 AND status = 'PENDING'`,
+      [d.id, outcome.messageId],
+    );
+    return;
+  }
+  const final = outcome.kind === 'FAILED' || d.attempts >= NOTIFICATION_MAX_ATTEMPTS;
+  await tx.query(
+    `UPDATE notification_deliveries
+        SET status = CASE WHEN $3 THEN 'FAILED' ELSE status END, last_error = $2,
+            updated_at = now()
+      WHERE id = $1 AND status = 'PENDING'`,
+    [d.id, outcome.code.slice(0, 120), final],
+  );
+}
+
+/** Satu putaran job kirim untuk semua company (`10` §7.1, §9). */
+export function runNotificationSendJob(pool: Pool, deps: NotificationSendDeps): Promise<JobReport> {
+  return forEachCompany(
+    pool,
+    async (c) => {
+      const ctx = { tenantId: c.tenantId, companyId: c.companyId };
+      const claimed = await withTenantContext(pool, ctx, (tx) => claim(tx, c.companyId));
+      let processed = 0;
+      for (const d of claimed) {
+        const prepared = await withTenantContext(pool, ctx, (tx) => prepare(tx, c, d, deps));
+        let outcome: SendResult;
+        if (prepared.kind === 'FAIL') {
+          outcome = { kind: 'FAILED', code: prepared.code };
+        } else {
+          try {
+            outcome = await deps.sender.send(prepared.message);
+          } catch {
+            outcome = { kind: 'RETRY', code: 'SENDER_ERROR' };
+          }
+        }
+        await withTenantContext(pool, ctx, (tx) => record(tx, d, outcome));
+        processed += 1;
+      }
+      return processed;
+    },
+    deps.onError,
+  );
+}

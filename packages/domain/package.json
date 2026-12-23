@@ -45,6 +45,7 @@
     "test:checkout:cart": "node --test tests/integration/checkout-cart.test.mjs",
     "test:checkout:order": "node --test tests/integration/checkout-order.test.mjs",
     "test:payments": "node --test tests/integration/payments-review.test.mjs",
+    "test:notifications": "node --test tests/integration/notifications.test.mjs",
     "test:order:admin": "node --test tests/integration/order-admin.test.mjs"
   },
   "dependencies": {

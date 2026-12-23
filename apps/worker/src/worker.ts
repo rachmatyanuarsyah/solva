@@ -1,11 +1,14 @@
 /**
  * Loop worker: relay outbox lintas tenant + consumer (kontrak R0 `04`, R1a `08` §5.1).
  *
- * S2a hanya memasang consumer `storefront.cache.invalidate`. Antrean BullMQ, job
- * terjadwal, dan email menyusul (S2b/S5).
+ * Consumer: `storefront.cache.invalidate` (S2a) dan notifikasi email (S5c, kontrak R1a
+ * `10` §7.1). Antrean BullMQ belum dipakai di R1a.
  */
 import type { Pool } from 'pg';
 import {
+  handleNotificationEvent,
+  runNotificationSendJob,
+  runPaymentReminderJob,
   runExpiredRatioJob,
   runPaymentExpiryJob,
   runReviewSlaJob,
@@ -14,6 +17,7 @@ import {
   perTickInvalidator,
   runRelayForPendingTenants,
   type HtmlCacheInvalidator,
+  type NotificationSendDeps,
   type TenantRelayReport,
 } from '@solva/domain';
 
@@ -23,6 +27,8 @@ export interface WorkerDeps {
   readonly log?: (entry: Record<string, unknown>) => void;
   /** Job terjadwal (kontrak R1a 10 §9); default `DEFAULT_SCHEDULED_JOBS`. */
   readonly jobs?: readonly ScheduledJob[];
+  /** Notifikasi email (10 §7.1); tanpa ini consumer notifikasi tidak dipasang. */
+  readonly notifications?: { readonly identityKey: Buffer };
 }
 
 /**
@@ -93,6 +99,33 @@ export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
   },
 ];
 
+/**
+ * Job notifikasi (kontrak R1a `10` §7.1, §9): kirim setiap 30 detik (lease per baris membuat
+ * worker paralel aman), pengingat bayar setiap 15 menit.
+ */
+export function notificationJobs(deps: Omit<NotificationSendDeps, 'onError'>): ScheduledJob[] {
+  return [
+    {
+      name: 'notification.send',
+      everyMs: 30_000,
+      run: (pool, log) =>
+        runNotificationSendJob(pool, {
+          ...deps,
+          onError: companyErrorLogger('notification.send', log),
+        }),
+    },
+    {
+      name: 'notification.payment_reminder',
+      everyMs: 15 * 60_000,
+      run: (pool, log) =>
+        runPaymentReminderJob(pool, {
+          identityKey: deps.secrets.identityKey,
+          onError: companyErrorLogger('notification.payment_reminder', log),
+        }),
+    },
+  ];
+}
+
 /** Jalankan job yang jatuh tempo; `nextRun` disimpan pemanggil. Galat job dicatat, tidak dilempar. */
 export async function runDueJobs(
   deps: WorkerDeps,
@@ -125,8 +158,15 @@ export async function runDueJobs(
 export function runWorkerTick(deps: WorkerDeps, signal?: AbortSignal): Promise<TenantRelayReport> {
   const log = deps.log ?? defaultLog;
   const cache = perTickInvalidator(deps.cache);
+  const notifications = deps.notifications;
   const transport = consumersTransport([
     (envelope) => handleHtmlCacheEvent(deps.pool, cache, envelope),
+    ...(notifications === undefined
+      ? []
+      : [
+          (envelope: Parameters<typeof handleNotificationEvent>[2]) =>
+            handleNotificationEvent(deps.pool, notifications.identityKey, envelope),
+        ]),
   ]);
   return runRelayForPendingTenants(deps.pool, transport, {
     ...(signal === undefined ? {} : { signal }),

@@ -36,3 +36,15 @@ export async function getOrCreateGuestCustomer(
   );
   return (existing[0] as { id: string }).id;
 }
+
+/**
+ * Alamat email customer untuk notifikasi (kontrak R1a `10` §7.1). Konteks company (RLS).
+ * Dipanggil modul Notifikasi saat kirim; alamat tidak disimpan di tabel notifikasi.
+ */
+export async function getCustomerEmail(tx: PoolClient, customerId: string): Promise<string | null> {
+  const { rows } = await tx.query<{ email: string }>(
+    `SELECT email FROM customer_accounts WHERE id = $1`,
+    [customerId],
+  );
+  return rows[0]?.email ?? null;
+}

@@ -183,3 +183,22 @@ export async function getStorefrontInfo(
     isPrimaryHost: site.isPrimaryHost,
   };
 }
+
+/**
+ * Nama dan host storefront untuk email (kontrak R1a `10` §7.1–§7.2). Konteks company (RLS).
+ * Host = domain `ACTIVE` utama, atau domain `ACTIVE` lain bila tidak ada yang utama.
+ */
+export async function getStorefrontMailInfo(
+  tx: PoolClient,
+  storefrontId: string,
+): Promise<{ name: string; host: string | null } | null> {
+  const { rows } = await tx.query<{ name: string; host: string | null }>(
+    `SELECT s.name,
+            (SELECT d.domain FROM storefront_domains d
+              WHERE d.storefront_id = s.id AND d.status = 'ACTIVE'
+              ORDER BY d.is_primary DESC, d.domain LIMIT 1) AS host
+       FROM storefronts s WHERE s.id = $1`,
+    [storefrontId],
+  );
+  return rows[0] ?? null;
+}

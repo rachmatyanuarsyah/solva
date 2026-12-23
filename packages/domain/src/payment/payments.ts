@@ -189,3 +189,22 @@ export async function latePaymentOpen(tx: PoolClient, paymentId: string): Promis
   );
   return rows[0]?.open === true;
 }
+
+/**
+ * Payment `PENDING` dalam jendela pengingat (`10` §7.1): batas waktu belum lewat dan tinggal
+ * ≤ `hoursBefore` jam. Konteks company (RLS). Dibatasi 500 per putaran.
+ */
+export async function listPaymentsDueForReminder(
+  tx: PoolClient,
+  hoursBefore: number,
+): Promise<{ paymentId: string; orderId: string; deadlineAt: Date }[]> {
+  const { rows } = await tx.query<{ id: string; order_id: string; deadline_at: Date }>(
+    `SELECT id, order_id, deadline_at FROM payments
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND status = 'PENDING' AND deadline_at > now()
+        AND deadline_at - make_interval(hours => $1) <= now()
+      ORDER BY deadline_at LIMIT 500`,
+    [hoursBefore],
+  );
+  return rows.map((r) => ({ paymentId: r.id, orderId: r.order_id, deadlineAt: r.deadline_at }));
+}
