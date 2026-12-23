@@ -7,6 +7,9 @@
  *    estimasi cost bila boleh, alamat + metode kirim dari snapshot, riwayat status).
  *  - "Pembayaran" (S5a, kontrak `10` §8): antrean review bukti transfer, receipt, tolak
  *    (`orders-payments.tsx`). Detail pesanan menampilkan bukti dan receipt.
+ *  - "Order manual" (S5c, kontrak `10` §7.3, `order.createManual`): draft, tempatkan, buang
+ *    (`orders-manual.tsx`). Order manual yang sudah ditempatkan ada di daftar pesanan dengan
+ *    filter storefront "Order manual"; detail pesanan memuat unggah bukti oleh staf.
  *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status.
  *
  * Hak akses ditegakkan server: scope gudang hanya melihat order gudangnya, payment butuh
@@ -37,16 +40,18 @@ import { Pager, useCursorPager } from '../components/pager.js';
 import { PROOF_STATUS_LABEL, REFUND_REASON_LABEL } from '../lib/contracts-payments.js';
 import type { CancelOrderResult } from '../lib/contracts-payments.js';
 import { PaymentsTab } from './orders-payments.js';
+import { ManualOrdersTab, StaffProofUpload } from './orders-manual.js';
 
 const STOREFRONT_MANAGE = 'storefront.manage';
 
-type Tab = 'orders' | 'payments' | 'shipping';
+type Tab = 'orders' | 'manual' | 'payments' | 'shipping';
 
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
   const { hasPermission } = useSession();
   // Antrean butuh payment.proof.review; kartu review memanggil payment.get (payment.read).
   const canReview = hasPermission('payment.proof.review') && hasPermission('payment.read');
+  const canManual = hasPermission('order.createManual');
   const timeZone = useCompanyTimeZone();
   return (
     <div className="stack">
@@ -63,6 +68,7 @@ export function OrdersScreen(): JSX.Element {
         {(
           [
             ['orders', 'Pesanan'],
+            ...(canManual ? ([['manual', 'Order manual']] as const) : []),
             ...(canReview ? ([['payments', 'Pembayaran']] as const) : []),
             ['shipping', 'Metode kirim'],
           ] as const
@@ -88,6 +94,8 @@ export function OrdersScreen(): JSX.Element {
           </Banner>
         ) : tab === 'orders' ? (
           <OrdersTab timeZone={timeZone} />
+        ) : tab === 'manual' ? (
+          <ManualOrdersTab timeZone={timeZone} />
         ) : tab === 'payments' ? (
           <PaymentsTab timeZone={timeZone} />
         ) : (
@@ -110,7 +118,12 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
     ORDER_PROCEDURES.shippingStorefronts,
     {},
   );
-  const storefrontName = new Map((storefronts.data ?? []).map((s) => [s.id, s.name]));
+  const storefrontName = new Map(
+    (storefronts.data ?? []).map((s) => [
+      s.id,
+      s.kind === 'MANUAL_ORDER' ? 'Order manual' : s.name,
+    ]),
+  );
   const [orderNumber, setOrderNumber] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -161,7 +174,7 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                 <option value="">Semua storefront</option>
                 {(storefronts.data ?? []).map((sf) => (
                   <option key={sf.id} value={sf.id}>
-                    {sf.name}
+                    {sf.kind === 'MANUAL_ORDER' ? 'Order manual' : sf.name}
                   </option>
                 ))}
               </select>
@@ -281,6 +294,7 @@ function OrderDetailCard({
   readonly onClose: () => void;
 }): JSX.Element {
   const detail = useQueryProcedure<OrderDetail>(ORDER_PROCEDURES.orderGet, { orderId });
+  const { hasPermission } = useSession();
   const o = detail.data;
   // Hasil batal disimpan di sini: setelah reload, status CANCELLED melepas panel batal.
   const [cancelled, setCancelled] = useState<CancelOrderResult | null>(null);
@@ -492,6 +506,9 @@ function OrderDetailCard({
                   </p>
                 </Banner>
               )}
+              {canStaffUpload(o, hasPermission('payment.proof.review')) && (
+                <StaffProofUpload orderId={o.id} onUploaded={detail.reload} />
+              )}
               {(o.status === 'PLACED' || o.status === 'CONFIRMED') && (
                 <CancelOrderPanel
                   order={o}
@@ -590,6 +607,16 @@ function CancelOrderPanel({
       />
     </div>
   );
+}
+
+/**
+ * Tampilkan unggah bukti staf bila payment masih menunggu bukti dan tidak ada bukti yang
+ * sedang direview. Late payment (EXPIRED) dan aturan lain tetap diputuskan server.
+ */
+function canStaffUpload(order: OrderDetail, canReview: boolean): boolean {
+  if (!canReview || order.payment === null) return false;
+  const pending = order.paymentProofs?.proofs.some((p) => p.status === 'SUBMITTED') ?? false;
+  return order.status === 'PLACED' && order.payment.status === 'PENDING' && !pending;
 }
 
 /** `null` bila penerimaan tidak terlihat (tanpa `payment.read`). */

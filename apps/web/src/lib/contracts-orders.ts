@@ -130,6 +130,8 @@ export interface StorefrontOption {
   readonly id: string;
   readonly name: string;
   readonly status: string;
+  /** `MANUAL_ORDER` = storefront internal order manual (kontrak R1a `10` §7.3). */
+  readonly kind: 'PUBLIC' | 'MANUAL_ORDER';
 }
 
 export interface ShippingMethod {

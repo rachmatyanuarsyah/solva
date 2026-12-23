@@ -52,11 +52,14 @@ export interface PaymentProofView {
   readonly contentType: string;
   readonly sizeBytes: number;
   readonly uploadedBy: string;
+  /** Bukti diunggah pengguna yang sedang login: receipt butuh alasan (DEC-R1A-36). */
+  readonly uploadedByCaller: boolean;
   readonly uploadedAt: string;
   readonly rejectReason: string | null;
   readonly reviewedAt: string | null;
   readonly duplicateOrderNumbers: readonly string[];
   readonly duplicateOverrideReason: string | null;
+  readonly selfVerificationReason: string | null;
 }
 
 export interface ReceiptBankAccount {
@@ -124,6 +127,8 @@ export interface RecordReceiptInput {
     readonly sender: boolean;
   };
   readonly duplicateOverrideReason?: string;
+  /** Wajib bila bukti diunggah pemanggil sendiri (DEC-R1A-36), 10–500 karakter. */
+  readonly selfVerificationReason?: string;
 }
 
 export interface RecordReceiptResult {
