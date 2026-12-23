@@ -266,7 +266,7 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     await tx.query(
       `INSERT INTO channels (id, tenant_id, company_id, code, name, status, created_by)
        VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6)
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (tenant_id, company_id, code) DO NOTHING`,
       [ch.id, tenantId(co.tenant), co.id, ch.code, ch.name, user('owner-a').id],
     );
   }
@@ -275,18 +275,27 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
   for (const s of FIXTURES.storefronts) {
     const co = company(s.company);
     await setTenant(tx, tenantId(co.tenant));
+    const manual = 'kind' in s && s.kind === 'MANUAL_ORDER';
+    // Channel dicari menurut kode: migration 0020 mungkin sudah membuat channel MANUAL dan
+    // storefront internalnya dengan id acak (seed ulang tetap idempotent).
     const r = await tx.query(
       `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, kind,
           created_by)
-       VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6,$7)
-       ON CONFLICT DO NOTHING`,
+       SELECT $1, $2, $3, ch.id, $5, 'ACTIVE', $6, $7
+         FROM channels ch
+        WHERE ch.tenant_id = $2 AND ch.company_id = $3 AND ch.code = $4
+       ${
+         manual
+           ? `ON CONFLICT (tenant_id, company_id) WHERE kind = 'MANUAL_ORDER' DO NOTHING`
+           : 'ON CONFLICT (id) DO NOTHING'
+       }`,
       [
         s.id,
         tenantId(co.tenant),
         co.id,
-        channel(s.channel).id,
+        channel(s.channel).code,
         s.name,
-        'kind' in s ? s.kind : 'PUBLIC',
+        manual ? 'MANUAL_ORDER' : 'PUBLIC',
         user('owner-a').id,
       ],
     );

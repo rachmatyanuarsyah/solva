@@ -15,7 +15,10 @@
 --      (ON CONFLICT, aktor sistem). Provisioning membuat yang sama untuk company baru.
 --   5. payment_proofs.self_verification_reason (DEC-R1A-36): receipt atas bukti yang
 --      diunggah pengguna yang sama wajib alasan 10–500 karakter; payment_proofs_immutable
---      menambah kolom itu ke daftar kolom hasil review; grant UPDATE kolom.
+--      menambah kolom itu ke daftar kolom hasil review dan mewajibkan peninjau = pencatat
+--      receipt; grant UPDATE kolom.
+--   6. channels_code_guard: kode channel yang dipakai storefront tidak dapat diubah (sisi
+--      channel dari aturan MANUAL_ORDER ⇔ channel MANUAL).
 --   Catatan: komentar header 0019 menyebut dedup webhook "per tenant"; constraint-nya
 --   global (provider, provider_event_id), sesuai kontrak 10 §7.1.
 --
@@ -31,6 +34,34 @@ BEGIN
     SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)
   ) THEN
     RAISE EXCEPTION '0020: migrator % wajib superuser atau BYPASSRLS', current_user;
+  END IF;
+END;
+$$;
+
+-- Kunci tabel singkat: storefronts dibaca resolver host; gagal cepat daripada mengantre.
+SET LOCAL lock_timeout = '5s';
+
+-- Pra-syarat data run pertama: tidak ada storefront lama di channel MANUAL (storefront R1a
+-- hanya WEBSITE) dan tidak ada bukti ACCEPTED yang diunggah dan ditinjau orang yang sama.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'storefronts'
+                    AND column_name = 'kind') THEN
+    IF EXISTS (
+      SELECT 1 FROM storefronts s JOIN channels c
+        ON c.tenant_id = s.tenant_id AND c.company_id = s.company_id AND c.id = s.channel_id
+       WHERE c.code = 'MANUAL'
+    ) THEN
+      RAISE EXCEPTION '0020: ada storefront di channel MANUAL; pindahkan sebelum migration (10 §7.3)';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM payment_proofs
+       WHERE status = 'ACCEPTED' AND uploaded_by_user_id IS NOT NULL
+         AND uploaded_by_user_id = reviewed_by_user_id
+    ) THEN
+      RAISE EXCEPTION '0020: ada bukti diterima oleh pengunggahnya sendiri tanpa alasan';
+    END IF;
   END IF;
 END;
 $$;
@@ -76,6 +107,28 @@ DROP TRIGGER IF EXISTS storefronts_kind_guard ON storefronts;
 CREATE TRIGGER storefronts_kind_guard
   BEFORE INSERT OR UPDATE OF kind, channel_id ON storefronts
   FOR EACH ROW EXECUTE FUNCTION storefronts_kind_guard();
+
+-- Sisi channel dari aturan ⇔: kode channel yang dipakai storefront tidak dapat diubah
+-- (app_rw memegang UPDATE channels.code sejak 0001).
+CREATE OR REPLACE FUNCTION channels_code_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.code IS DISTINCT FROM OLD.code AND EXISTS (
+    SELECT 1 FROM storefronts s
+     WHERE s.tenant_id = OLD.tenant_id AND s.company_id = OLD.company_id
+       AND s.channel_id = OLD.id
+  ) THEN
+    RAISE EXCEPTION 'channels: kode channel yang dipakai storefront tidak dapat diubah'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'channels_code_guard';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS channels_code_guard ON channels;
+CREATE TRIGGER channels_code_guard
+  BEFORE UPDATE OF code ON channels
+  FOR EACH ROW EXECUTE FUNCTION channels_code_guard();
 
 -- ---------------------------------------------------------------------------
 -- 3. Storefront internal tanpa domain
@@ -124,6 +177,7 @@ ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS self_verification_reason tex
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payment_proofs_self_verify_ck') THEN
+    -- NOT VALID lalu VALIDATE (di bawah): pemindaian tanpa kunci eksklusif selama scan.
     ALTER TABLE payment_proofs
       ADD CONSTRAINT payment_proofs_self_verify_ck CHECK (
         -- Alasan hanya untuk bukti yang diterima oleh pengunggahnya sendiri, dan wajib ada
@@ -135,10 +189,11 @@ BEGIN
           AND status = 'ACCEPTED' AND uploaded_by_user_id IS NOT NULL
           AND uploaded_by_user_id = reviewed_by_user_id
           AND char_length(btrim(self_verification_reason)) BETWEEN 10 AND 500)
-      );
+      ) NOT VALID;
   END IF;
 END;
 $$;
+ALTER TABLE payment_proofs VALIDATE CONSTRAINT payment_proofs_self_verify_ck;
 
 -- Sama dengan 0017, ditambah self_verification_reason sebagai kolom hasil review.
 CREATE OR REPLACE FUNCTION payment_proofs_immutable() RETURNS trigger
@@ -168,6 +223,16 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'payment_proofs: bukti diterima tanpa receipt'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_accept_receipt';
+  END IF;
+  -- DEC-R1A-36: peninjau = pencatat receipt, sehingga payment_proofs_self_verify_ck
+  -- (pengunggah = peninjau) berlaku untuk pencatat receipt.
+  IF NEW.status = 'ACCEPTED' AND NOT EXISTS (
+    SELECT 1 FROM payment_receipts r
+     WHERE r.tenant_id = NEW.tenant_id AND r.company_id = NEW.company_id AND r.proof_id = NEW.id
+       AND r.recorded_by_user_id = NEW.reviewed_by_user_id
+  ) THEN
+    RAISE EXCEPTION 'payment_proofs: peninjau bukti harus pencatat receipt'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_proofs_accept_reviewer';
   END IF;
   RETURN NEW;
 END;

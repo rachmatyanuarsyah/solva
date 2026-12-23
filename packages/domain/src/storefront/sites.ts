@@ -130,26 +130,40 @@ async function storefrontTx<T>(
 }
 
 /**
- * Semua storefront company konteks, termasuk DISABLED (dapat aktif lagi); dipakai port
- * redirect CMS & SEO.
+ * Storefront company konteks, termasuk DISABLED (dapat aktif lagi); dipakai port redirect
+ * CMS & SEO, cache HTML, dan alert rasio expired. Storefront internal order manual
+ * (`kind = 'MANUAL_ORDER'`, kontrak R1a `10` §7.3) tidak ikut kecuali `includeManualOrder`.
  */
-export async function listCompanyStorefrontIds(tx: PoolClient): Promise<string[]> {
+export async function listCompanyStorefrontIds(
+  tx: PoolClient,
+  options: { includeManualOrder?: boolean } = {},
+): Promise<string[]> {
   const { rows } = await tx.query<{ id: string }>(
     `SELECT id FROM storefronts
       WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND ($1 OR kind = 'PUBLIC')
       ORDER BY id`,
+    [options.includeManualOrder === true],
   );
   return rows.map((r) => r.id);
 }
 
-/** Storefront company konteks (id, nama, status), urut nama. */
+/**
+ * Storefront company konteks (id, nama, status, kind), urut nama — layar metode kirim
+ * memakai juga storefront internal order manual (`10` §7.3).
+ */
 export async function listCompanyStorefronts(
   tx: PoolClient,
-): Promise<{ id: string; name: string; status: string }[]> {
-  const { rows } = await tx.query<{ id: string; name: string; status: string }>(
-    `SELECT id, name, status FROM storefronts
+): Promise<{ id: string; name: string; status: string; kind: 'PUBLIC' | 'MANUAL_ORDER' }[]> {
+  const { rows } = await tx.query<{
+    id: string;
+    name: string;
+    status: string;
+    kind: 'PUBLIC' | 'MANUAL_ORDER';
+  }>(
+    `SELECT id, name, status, kind FROM storefronts
       WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
-      ORDER BY name, id`,
+      ORDER BY kind DESC, name, id`,
   );
   return rows;
 }

@@ -399,18 +399,26 @@ before(async () => {
   ]);
   const tA = await seedTenant('a');
   const tB = await seedTenant('b');
-  // A1 sudah punya channel MANUAL (fixture 0017); A2 hanya WEBSITE.
   F.A1 = await seedCompany('A1', tA);
   F.B1 = await seedCompany('B1', tB);
   for (const f of [F.A1, F.B1]) {
     await seedCheckout(f);
     await seedBank(f);
+    // Fixture 0017 menaruh storefront kedua di channel MANUAL; R1a hanya punya storefront
+    // WEBSITE, jadi channel itu dijadikan MARKETPLACE sebelum 0020.
+    await db.query(`UPDATE channels SET code = 'MARKETPLACE' WHERE id = $1`, [f.channel2]);
   }
-  F.A2 = { tenant: tA, co: randomUUID() };
+  // A2: channel MANUAL tanpa storefront (dipakai ulang oleh 0020).
+  F.A2 = { tenant: tA, co: randomUUID(), manualChannel: randomUUID() };
   await db.query(
     `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
      VALUES ($1, $2, 'PT A2', 'A2', 'ACTIVE', $3)`,
     [F.A2.co, tA, ACTOR],
+  );
+  await db.query(
+    `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by)
+     VALUES ($1, $2, $3, 'MANUAL', 'Manual', $4)`,
+    [F.A2.manualChannel, tA, F.A2.co, ACTOR],
   );
   userA = await seedUser('finance-a');
 });
@@ -420,6 +428,19 @@ after(async () => {
   await admin?.query(`DROP DATABASE IF EXISTS ${DB_MAIN}`);
   await admin?.end();
 });
+
+/** Jalankan fn sebagai app_rw dengan konteks, selalu ROLLBACK. */
+async function asApp(ctx, fn) {
+  await db.query('BEGIN');
+  try {
+    await db.query('SET LOCAL ROLE app_rw');
+    await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [ctx.tenant]);
+    await db.query(`SELECT set_config('app.company_id', $1, true)`, [ctx.co]);
+    return await fn();
+  } finally {
+    await db.query('ROLLBACK');
+  }
+}
 
 async function manualStorefronts(co) {
   const { rows } = await db.query(
@@ -445,6 +466,17 @@ test('migrasi 0020: migrator wajib superuser; idempotent; satu storefront intern
   await db.query(`DROP OWNED BY ${role}`);
   await db.query(`DROP ROLE ${role}`);
 
+  // Pra-syarat: storefront lama di channel MANUAL → migration berhenti dengan pesan jelas.
+  const bad = randomUUID();
+  await db.query(
+    `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by)
+     VALUES ($1, $2, $3, $4, 'Lama', $5)`,
+    [bad, F.A2.tenant, F.A2.co, F.A2.manualChannel, ACTOR],
+  );
+  await assert.rejects(db.query(migrationSql(FILE)), /storefront di channel MANUAL/);
+  await db.query('ROLLBACK');
+  await db.query(`DELETE FROM storefronts WHERE id = $1`, [bad]);
+
   await db.query(migrationSql(FILE));
   await db.query(migrationSql(FILE));
   for (const f of [F.A1, F.A2, F.B1]) {
@@ -454,8 +486,8 @@ test('migrasi 0020: migrator wajib superuser; idempotent; satu storefront intern
     assert.equal(rows[0].name, 'Order manual');
     assert.equal(rows[0].status, 'ACTIVE');
   }
-  // Channel MANUAL A1 yang sudah ada dipakai ulang.
-  assert.equal((await manualStorefronts(F.A1.co))[0].channel_id, F.A1.channel2);
+  // Channel MANUAL A2 yang sudah ada dipakai ulang.
+  assert.equal((await manualStorefronts(F.A2.co))[0].channel_id, F.A2.manualChannel);
   const { rows: pub } = await db.query(`SELECT kind FROM storefronts WHERE id = $1`, [
     F.A1.storefront,
   ]);
@@ -538,6 +570,40 @@ test('AT-PAY-15 (lapisan DB): storefront MANUAL_ORDER — unik, channel MANUAL, 
     // Nama/status storefront internal tetap dapat diubah DB (dijaga aplikasi, 10 §7.3).
     await db.query(`UPDATE storefronts SET updated_at = now() WHERE id = $1`, [manual.id]);
   });
+  // Sebagai app_rw di bawah RLS: penjaga yang sama berlaku.
+  await asApp(f, async () => {
+    await rejects(
+      () => db.query(`UPDATE channels SET code = 'MARKETPLACE' WHERE id = $1`, [manual.channel_id]),
+      'channels_code_guard',
+      'kode channel MANUAL yang dipakai storefront',
+    );
+    await rejects(
+      () => db.query(`UPDATE channels SET code = 'MANUAL' WHERE id = $1`, [f.channel]),
+      'channels_code_guard',
+      'kode channel WEBSITE yang dipakai storefront',
+    );
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain,
+              domain_type, created_by)
+           VALUES ($1, $2, $3, $4, $5, 'CUSTOM', $6)`,
+          [randomUUID(), f.tenant, f.co, manual.id, `app-${f.co.slice(0, 8)}.test`, ACTOR],
+        ),
+      'storefront_domains_public_only',
+      'app_rw: domain untuk storefront internal',
+    );
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, kind, created_by)
+           VALUES ($1, $2, $3, $4, 'Dua', 'MANUAL_ORDER', $5)`,
+          [randomUUID(), f.tenant, f.co, f.channel, ACTOR],
+        ),
+      'storefronts_kind_guard',
+      'app_rw: MANUAL_ORDER di channel WEBSITE',
+    );
+  });
 });
 
 test('DEC-R1A-36: bukti diterima oleh pengunggahnya sendiri wajib alasan', async () => {
@@ -593,6 +659,80 @@ test('DEC-R1A-36: bukti diterima oleh pengunggahnya sendiri wajib alasan', async
       );
     });
     await acceptProof(proof, userA);
+  }
+  // Peninjau ≠ pencatat receipt → ditolak; alasan tidak dapat diubah setelah diterima;
+  // alasan spasi saja / > 500 karakter ditolak; isi bukti tetap immutable.
+  {
+    const { p } = await orderWithPayment(f);
+    const proof = await insertProof(f, p, { by: 'USER', userId: uploader });
+    await toReview(p);
+    await insertReceipt(f, p, proof, { user: userA });
+    await inTx(async () => {
+      await rejects(
+        () => acceptProof(proof, uploader),
+        'payment_proofs_accept_reviewer',
+        'peninjau ≠ pencatat',
+      );
+    });
+    for (const reason of [' '.repeat(20), 'x'.repeat(501)]) {
+      await inTx(async () => {
+        await rejects(
+          () =>
+            db.query(
+              `UPDATE payment_proofs SET status = 'ACCEPTED', reviewed_by_user_id = $2,
+                  reviewed_at = now(), self_verification_reason = $3 WHERE id = $1`,
+              [proof, userA, reason],
+            ),
+          'payment_proofs_self_verify_ck',
+          `alasan tidak sah (${String(reason.length)})`,
+        );
+      });
+    }
+    await inTx(async () => {
+      await rejects(
+        () => db.query(`UPDATE payment_proofs SET sha256 = $2 WHERE id = $1`, [proof, sha()]),
+        'payment_proofs_immutable',
+        'isi bukti immutable',
+      );
+      await rejects(
+        () =>
+          db.query(
+            `UPDATE payment_proofs SET status = 'REJECTED', reviewed_by_user_id = $2,
+                reviewed_at = now(), reject_reason = 'Buram', self_verification_reason = $3
+              WHERE id = $1`,
+            [proof, uploader, 'Alasan untuk bukti ditolak'],
+          ),
+        'payment_proofs_self_verify_ck',
+        'alasan pada REJECTED',
+      );
+    });
+    await acceptProof(proof, userA);
+    await inTx(async () => {
+      await rejects(
+        () =>
+          db.query(`UPDATE payment_proofs SET self_verification_reason = $2 WHERE id = $1`, [
+            proof,
+            'Alasan susulan setelah diterima',
+          ]),
+        'payment_proofs_immutable',
+        'alasan setelah ACCEPTED',
+      );
+    });
+  }
+  // Sebagai app_rw: UPDATE kolom alasan diizinkan grant (hasil review mandiri).
+  {
+    const { p } = await orderWithPayment(f);
+    const proof = await insertProof(f, p, { by: 'USER', userId: uploader });
+    await toReview(p);
+    await insertReceipt(f, p, proof, { user: uploader });
+    await asApp(f, async () => {
+      await db.query(
+        `UPDATE payment_proofs SET status = 'ACCEPTED', reviewed_by_user_id = $2,
+            reviewed_at = now(), self_verification_reason = 'Hanya satu staf Finance'
+          WHERE id = $1`,
+        [proof, uploader],
+      );
+    });
   }
   // Bukti customer: tanpa alasan.
   {
