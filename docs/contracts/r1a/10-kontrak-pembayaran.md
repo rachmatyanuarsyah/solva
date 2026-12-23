@@ -242,7 +242,7 @@ Galat lock/timeout (`55P03`, `57014`, `40P01`) → `CONFLICT`, sama dengan check
 
 Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`late_payment = true`), lalu:
 
-- **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba `reserve` ulang semua line tracked di gudang snapshot line (`order_lines.warehouse_id`, immutable), dalam transaksi yang sama.
+- **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba reservasi ulang semua line tracked lewat alokasi berprioritas storefront order (`11` §3; daftar gudang efektif saat ini, boleh berbeda dari `order_lines.warehouse_id` yang immutable), dalam transaksi yang sama. Tidak ada gudang sellable atau stok kurang → tidak dapat direservasi (butir berikut).
   - Berhasil → payment `PAID`, order `CONFIRMED` (alasan `LATE_PAYMENT`), event `LATE_PAYMENT_RECOVERED`. Kelebihan bayar → refund `OVERPAYMENT` seperti §5.
   - Gagal untuk satu line → savepoint dibatalkan, order tetap `EXPIRED`, refund `REQUESTED` `LATE_PAYMENT_UNRESERVABLE` sebesar seluruh penerimaan yang belum direfund; payment tertutup.
   - Order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
