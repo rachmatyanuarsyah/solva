@@ -246,5 +246,6 @@ Keputusan pemilik produk:
 | DEC-R1A-33, DEF-R1A-74–75; replay unggah bukti per order + hash isi; audit tanpa teks bebas | `10` §2.1, §4.1, §8; `03` |
 | S5b: `refund.requested` dan `storefront.expired_ratio_spiked` masuk katalog event (DEF-R1A-73); pembilang alert rasio dari riwayat status order; kolom `id` di `scheduled_alert_state` | architecture 7.7.3; `10` §6.4; `03` |
 | Turnstile: kedua key dibaca API, site key lewat `checkout.options`; `ADAPTIVE` tanpa dimensi email; CSP ditunda (DEF-R1A-76–77, mohon tinjau pemilik); catatan deploy `TURNSTILE_*` | `10` §10; `03`; deployment 13.2 |
+| S5c: alur kirim notifikasi (klaim `SKIP LOCKED`, `Idempotency-Key` provider), mesin status pengiriman, webhook Resend bertanda tangan dengan tenant dari tag email tanpa `SECURITY DEFINER`, hash penerima HMAC (DEF-R1A-78–80, DEF-R1A-79 mohon tinjau pemilik); tabel event → template → penerima; pengingat bayar sekali per batas waktu; lease klaim, cek ulang alamat sebelum kirim, pemetaan galat provider; webhook 503 bila `SENT` belum tercatat; secret per proses; penjaga order `DRAFT` migration `0019` | `10` §7.1, §7.3, §11, §13; `09` §2.0; `03`; deployment 13.2 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

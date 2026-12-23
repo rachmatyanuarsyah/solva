@@ -64,7 +64,7 @@ Penjaga lain di migration 0016:
 
 ### 2.0 Hash identitas dan token
 
-- **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, tepat 32 byte (base64), beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.
+- **Hash identitas** (email, perangkat, IP) = HMAC-SHA256 dengan kunci rahasia server `CHECKOUT_IDENTITY_HASH_KEY` (env, tepat 32 byte (base64), beda per lingkungan), pesan `{tenant_id}:{storefront_id}:{dimensi}:{nilai ternormalisasi}`. `tenant_id` bukan rahasia, jadi tidak dipakai sebagai salt. Kunci tidak diputar di R1a: rotasi mengosongkan batas order belum lunas yang sedang berjalan (hash lama tidak cocok) dan dapat membuat notifikasi yang diproses ulang terkirim sekali lagi (hash penerima `10` §7.1), jadi dilakukan hanya saat insiden dan dicatat di runbook. Server gagal start bila kunci kosong di production.
 - **Token order** = `base64url(HMAC-SHA256(ORDER_ACCESS_TOKEN_KEY, "{tenant_id}:{order_id}"))`. Token tidak disimpan; `orders.access_token_hash` = SHA-256 token untuk pencarian. Karena dapat diturunkan ulang, replay idempotency mengembalikan token yang sama tanpa menyimpannya di `idempotency_records`. Masa berlaku dan pencabutan: §3.3.
 - Kedua kunci masuk `.env.example` tanpa nilai.
 

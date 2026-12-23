@@ -14,6 +14,8 @@
 > - DEC-R1A-31: tautan email memakai token order yang sama lewat `/pesanan/akses/<token>`, yang ditukar menjadi cookie (§7.2).
 > - DEC-R1A-32: aturan late payment yang tidak diatur 3.1.8.3 (§6.2).
 > - DEC-R1A-33: tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh (§2.1).
+>
+> S5c (PR docs #157): alur kirim, webhook Resend, dan penjaga order `DRAFT` dirinci di §7.1 dan §7.3; DEF-R1A-78–79 mohon ditinjau pemilik.
 
 ## 0. Lingkup
 
@@ -275,17 +277,79 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 ### 7.1 Modul notifikasi (FR-125–FR-127, email.md)
 
 - Consumer outbox di worker. Template di kode (Bahasa Indonesia) per `template_key`. Variabel diambil dari snapshot order, tidak dari input klien. Template yang dapat diedit per storefront (`notifications.template.*`, api.md 10.5) ditunda: DEF-R1A-72.
-- `notification_deliveries`:
-  - unik `(event_id, template_key, recipient_ref)`;
-  - `recipient_ref` = referensi `customer_accounts`/`users` + hash alamat; **tidak ada alamat plaintext** di tabel ini atau di log; alamat dibaca saat kirim dari pemiliknya;
-  - `status` (`PENDING`, `SENT`, `DELIVERED`, `BOUNCED`, `COMPLAINED`, `FAILED`), `attempts`, `provider_message_id`, `last_error` (di-redact), `next_attempt_at`;
-  - backoff 1, 5, 30 menit, 2 jam, 12 jam (§11), lalu `FAILED`.
-- Adapter `EmailSender` → Resend (env `RESEND_API_KEY`, `EMAIL_FROM`, `RESEND_WEBHOOK_SECRET`). Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
-  - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
-  - Tanpa kunci di selain production → adapter log. Panggilan provider selalu di luar transaksi.
-- Route `POST /webhooks/resend` (api.md 10.7): tanda tangan diverifikasi, idempotent per id event provider; memperbarui `DELIVERED`/`BOUNCED`/`COMPLAINED`.
-- **Customer:** order ditempatkan + instruksi bayar, pengingat (`notifications.payment_reminder_hours_before`, job 15 menit), bukti diterima, pembayaran dikonfirmasi, bukti ditolak (dengan alasan), order kedaluwarsa, late payment dipulihkan/direfund. Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
-- **Admin/Finance** (pengguna company dengan `payment.proof.review`): bukti baru, SLA review terlampaui, rasio expired melonjak.
+
+**Event, template, penerima.** Customer = `orders.customer_account_id`; order tanpa customer tidak mendapat email. Admin = setiap pengguna aktif company dengan `payment.proof.review`, satu delivery per pengguna.
+
+| Pemicu                            | `template_key`                       | Penerima         |
+| --------------------------------- | ------------------------------------ | ---------------- |
+| `order.placed`                    | `order_placed` (+ instruksi bayar)   | Customer         |
+| Job pengingat (di bawah)          | `payment_reminder`                   | Customer         |
+| `payment.proof_uploaded`          | `payment_proof_received`             | Customer         |
+| `payment.proof_uploaded`          | `payment_proof_new`                  | Admin            |
+| `payment.paid`                    | `payment_confirmed`                  | Customer         |
+| `payment.proof_rejected`          | `payment_proof_rejected` (+ alasan)  | Customer         |
+| `order.expired`                   | `order_expired`                      | Customer         |
+| `order.late_payment_restored`     | `late_payment_restored`              | Customer         |
+| `refund.requested`                | `refund_requested`                   | Customer         |
+| `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
+| `storefront.expired_ratio_spiked` | `expired_ratio_spiked`               | Admin            |
+
+Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
+
+**Pengingat bayar.** Job 15 menit (§9) memilih payment `PENDING` dengan `deadline_at − notifications.payment_reminder_hours_before ≤ now() < deadline_at` (parameter 0 = mati). Job tidak membuat event outbox; job langsung membuat delivery dengan `event_id` = UUIDv5(`{payment_id}:{deadline_at}:reminder`), sehingga satu pengingat per batas waktu (unik `notification_deliveries_key_uq`, `ON CONFLICT DO NOTHING`).
+
+**`notification_deliveries`** (migration `0019`):
+
+- unik `(tenant_id, company_id, event_id, template_key, recipient_ref)`;
+- `recipient_ref` = `customer:<id>:<hash>` atau `user:<id>:<hash>`, dengan `<hash>` = 64 karakter hex huruf kecil (`notification_deliveries_ref_ck`). **Tidak ada alamat plaintext** di tabel ini atau di log; alamat dibaca saat kirim dari pemiliknya, lewat fungsi modul pemilik (ADR-001);
+- hash alamat = HMAC-SHA256 dengan `CHECKOUT_IDENTITY_HASH_KEY` (`09` §2.0), pesan `notification:{tenant_id}:{alamat ternormalisasi}`, normalisasi trim + huruf kecil (sama dengan `email_normalized`, `09` §2.1). Prefiks `notification:` memisahkan domain hash dari hash batas checkout, yang diawali UUID. SHA-256 polos tidak dipakai karena alamat email mudah ditebak (DEF-R1A-79);
+- event yang diproses ulang setelah customer mengganti email, atau setelah rotasi kunci, menghasilkan `recipient_ref` baru, sehingga email dapat terkirim lagi. Ini diterima: idempotensi 3.1.17 per penerima;
+- `status` (`PENDING`, `SENT`, `DELIVERED`, `BOUNCED`, `COMPLAINED`, `FAILED`), `attempts`, `provider_message_id`, `last_error` (kode galat saja, tanpa alamat), `next_attempt_at`;
+- transisi status: `PENDING → SENT | FAILED`, `SENT → DELIVERED | BOUNCED | COMPLAINED`, `DELIVERED → BOUNCED | COMPLAINED`; selain itu ditolak trigger, sehingga email yang sudah terkirim tidak dikirim ulang.
+
+**Pengiriman** (job kirim di worker, iterasi `scheduled_job_companies()` seperti §9):
+
+1. Consumer outbox membuat baris `PENDING` dalam transaksi event, tanpa panggilan provider.
+2. Transaksi klaim: baris `PENDING` dengan `next_attempt_at ≤ now()` diambil `FOR UPDATE SKIP LOCKED`; `attempts` naik 1 dan `next_attempt_at` = `now()` + backoff ke-`attempts` (§11), lalu commit. `next_attempt_at` itu menjadi lease: worker lain tidak mengklaim baris sampai lease habis, dan worker yang mati membuat baris diklaim lagi setelahnya. Baris dengan `attempts` sudah 6 saat diklaim → `FAILED` (`MAX_ATTEMPTS`) tanpa kirim. Jadi maksimal 6 percobaan (1 + 5 ulang).
+3. Sebelum kirim, alamat dibaca dari pemiliknya dan di-HMAC ulang. Bila tidak sama dengan `recipient_hash` → `FAILED` (`RECIPIENT_CHANGED`) tanpa kirim; email tidak pernah dikirim ke alamat yang bukan milik baris itu.
+4. Isi email dirender deterministik dari snapshot order, baris delivery, dan data payment, tanpa waktu kirim. Provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery. Resend menyimpan kunci 24 jam; total backoff ±15 jam < 24 jam, jadi retry tidak mengirim ganda. Worker yang mati lebih dari 24 jam dapat mengirim ganda; ini diterima.
+5. Hasil dicatat di transaksi baru:
+   - berhasil → `SENT` + `provider_message_id` + `sent_at`;
+   - 409 `concurrent_idempotent_requests` → status tetap, dicoba lagi setelah lease;
+   - 409 `invalid_idempotent_request` (isi berubah, mis. token dicabut di antara percobaan) → `FAILED`, karena email mungkin sudah terkirim;
+   - galat validasi (400/422) → `FAILED`;
+   - 429, 5xx, timeout, galat jaringan → dicoba lagi setelah lease; gagal pada percobaan ke-6 → `FAILED`;
+   - 401/403 (API key atau domain) → dicoba lagi dan log level error, karena ini masalah konfigurasi, bukan masalah per email.
+
+   Kode dan format galat dicek ke dokumentasi resmi Resend saat implementasi.
+
+**Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
+
+- `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
+- Setiap proses hanya memegang secret miliknya: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Di production, proses gagal start bila env miliknya kosong.
+- Di luar production tanpa env: worker memakai adapter log (tanpa alamat dan tanpa isi); route webhook 404.
+
+**Route `POST /webhooks/resend`** (api.md 10.7, DEF-R1A-78):
+
+- Body dibatasi 64 KiB sebelum verifikasi. Tanda tangan Svix (`svix-id`, `svix-timestamp`, `svix-signature`) diverifikasi dengan `RESEND_WEBHOOK_SECRET` atas body mentah. Timestamp di luar ±5 menit ditolak; perbandingan constant-time.
+- Tenant dan company diambil dari tag email (`tenant_id`, `company_id`, `delivery_id`) yang dipasang saat kirim (DEF-R1A-79):
+  - Tag dapat dipercaya karena payload bertanda tangan dan hanya pemegang API key yang dapat memasangnya. Webhook berjalan di `withTenantContext` biasa, **tanpa fungsi `SECURITY DEFINER` baru**.
+  - Asumsinya satu akun dan satu API key Resend per deployment, dipegang server. Bila kelak tenant memakai akun atau API key Resend sendiri (DEF-R1A-72), keputusan ini wajib ditinjau ulang.
+  - Tag diperiksa sebagai UUID sebelum dipakai. Tag hilang atau bukan UUID → log terstruktur (tanpa payload), jawab 200, tidak disimpan.
+- Pemetaan:
+  - `email.delivered` → `DELIVERED`;
+  - `email.bounced` → `BOUNCED`;
+  - `email.complained` → `COMPLAINED`;
+  - `email.suppressed` → `BOUNCED` (`last_error` = `SUPPRESSED`);
+  - `email.failed` → `BOUNCED` (`last_error` = `PROVIDER_FAILED`), karena mesin status `0019` tidak mengizinkan `SENT → FAILED` (DEF-R1A-80);
+  - event lain → jawab 200 tanpa perubahan dan tanpa disimpan.
+- Dalam satu transaksi: insert `notification_webhook_events` (unik global `(provider, provider_event_id)`, id Svix; `ON CONFLICT DO NOTHING`), lalu cari delivery berdasarkan `delivery_id` dan `provider_message_id` = `data.email_id`.
+  - Konflik dedup → 200.
+  - Delivery masih `PENDING` atau `provider_message_id` masih kosong (webhook datang sebelum `SENT` tercatat) → rollback dan jawab 503, sehingga Svix mengulang.
+  - Delivery tidak ditemukan → rollback, log, 200.
+  - Transisi tidak sah (mis. `DELIVERED` setelah `BOUNCED`) → event tetap tercatat, status tidak berubah, 200.
+- Batas laju 600 request/menit per IP (§11). IP Svix dipakai bersama, jadi batas ini praktis berlaku global; jawaban 429 diulang Svix.
+- Payload mentah tidak disimpan, hanya jenis event dan id; berbeda dengan api.md 10.7 (DEF-R1A-78).
 
 ### 7.2 Tautan email ke pesanan (DEC-R1A-31)
 
@@ -299,7 +363,16 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 
 ### 7.3 Order manual (FR-063, 3.1.8.5)
 
-Migration S5c melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
+Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. Penjaga tambahan:
+
+- `orders_draft_ck`: `DRAFT` hanya untuk order staf (`created_actor_type='STAFF'`) tanpa token akses. Token dipasang sekali saat `DRAFT → PLACED`; token yang dicabut setelah itu tidak dapat dipasang lagi.
+- `payments_order_not_draft`: payment dibuat saat `order.place`, tidak untuk `DRAFT`.
+- Baris draft dengan reservasi `ACTIVE` tidak dapat diubah atau dihapus; reservasi dibuat saat `order.place`.
+- Draft staf yang dibuang (`DRAFT → CANCELLED`) memiliki `placed_at` dan `payment_deadline_at` kosong.
+- Grant `app_rw`: UPDATE kolom header `orders` yang dapat berubah saat `DRAFT`, UPDATE kolom non-identitas `order_lines` (bukan `id`, `order_id`, `tenant_id`, `company_id`, `created_at`), dan DELETE `order_lines`; semuanya dijaga trigger.
+- INSERT baris ke order non-`DRAFT` belum dijaga trigger (sama dengan S4a); lapisan aplikasi (`order.updateDraft`) wajib memeriksa status `DRAFT` dengan kunci baris order.
+
+Procedure: `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
 
 ## 8. Audit dan layar
 
@@ -350,6 +423,7 @@ Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubaha
 | Alokasi ongkir      | `floor` skala 0, sisa di receipt pelunas | Tidak ada pecahan rupiah di `SHIPPING_PASS_THROUGH`                                      |
 | Alert rasio expired | minimal 5 order expired / 24 jam         | Toko kecil tidak terus menerima alert                                                    |
 | Backoff notifikasi  | 1, 5, 30 menit, 2 jam, 12 jam            | Total ±15 jam; cukup untuk gangguan provider sesaat tanpa mengirim email yang sudah basi |
+| Webhook Resend      | timestamp ±5 menit, 600 request/menit/IP | Toleransi replay umum Svix; jauh di atas laju status email R1a, 429 diulang Svix         |
 | Signed GET bukti    | 5 menit                                  | security.md 12.4 (≤ 5 menit)                                                             |
 
 ## 12. Acceptance test
@@ -378,3 +452,4 @@ Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubaha
 - DEF-R1A-73: katalog event architecture 7.7.3 belum memuat `refund.requested` dan `storefront.expired_ratio_spiked`. Event order yang sudah ada di katalog (`order.confirmed`, `order.expired`, `order.cancelled`, `order.late_payment_restored`) dipancarkan sesuai §5–§6.
 - Email transaksional akun customer (S2b) memakai modul notifikasi §7.1. Bila S2b dikerjakan lebih dulu, modul dibangun di S2b dengan kontrak ini.
 - api.md 10.5 belum mencantumkan procedure baru di §4 (lanjutan DEF-R1A-62).
+- Komentar header migration `0019` menyebut dedup webhook "per tenant"; constraint sebenarnya global `(provider, provider_event_id)` (§7.1). Komentar diperbaiki di migration berikutnya.
