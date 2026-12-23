@@ -140,8 +140,8 @@ Invoice tidak pernah diedit atau dihapus; koreksi lewat retur/credit note (R1b).
 ### 2.7 Prioritas gudang (`fulfillment.warehouse_priority`)
 
 - Disimpan di `config_parameters` per storefront (`storefront_id` terisi), tipe `JSON` array UUID; tanpa baris = default (gudang default company). Ini penyimpanan nilai parameter pertama di level storefront; aturan umum penyimpanan parameter company tetap DEF-R1A-48.
-- Procedure `fulfillment.warehousePriority.get` (`config.read`) dan `fulfillment.warehousePriority.set` (`config.manage`, `expectedVersion`, idempotency): validasi saat disimpan — gudang milik company, `PHYSICAL`, `is_sellable`, `ACTIVE`, tanpa duplikat, 1–20 entri (§9); daftar kosong = kembali ke default (baris dihapus). Audit `config.parameter.updated` (before/after daftar id). Event `config.parameter_changed` (katalog 7.7.3) → worker menginvalidasi cache HTML storefront itu (`08` §5).
-- Saat dipakai (§3), gudang yang tidak lagi memenuhi syarat dilewati. Bila **semua** terlewati, dipakai gudang default company; bila gudang default juga tidak sellable → `INSUFFICIENT_STOCK` (checkout) dan ketersediaan `OutOfStock`.
+- Procedure `fulfillment.warehousePriority.get` (`config.read`) dan `fulfillment.warehousePriority.set` (`config.manage`, `expectedVersion`, idempotency): validasi saat disimpan — gudang milik company, `PHYSICAL`, `is_sellable`, `ACTIVE`, tanpa duplikat, 1–20 entri (§9), atau daftar kosong = kembali ke default, disimpan sebagai `[]` (baris tidak dihapus, supaya versi terus naik dan versi lama tidak pernah berlaku lagi). Penyimpanan compare-and-set: versi 0 → insert baru (sudah ada → `CONFLICT` `STALE_SETTING`); selain itu update hanya bila versi sama. Daftar sama dengan yang tersimpan → tanpa versi baru, audit, atau event. Nilai divalidasi oleh service ini, bukan definisi parameter di DB (definisi lama `STRING` tetap aman sampai seed registry berikutnya). Audit `config.parameter.updated` (before/after daftar id). Event `config.parameter_changed` (katalog 7.7.3) → worker menginvalidasi cache HTML storefront (consumer saat ini membersihkan cache semua storefront; `08` §5).
+- Saat dipakai (§3), gudang yang tidak lagi memenuhi syarat dilewati. Bila **semua** terlewati, dipakai gudang default company; bila tidak ada gudang sellable sama sekali → checkout dan `order.place` ditolak `INTEGRATION_NOT_CONFIGURED` (toko belum siap, `09` §3.2 butir 11), late payment → refund `LATE_PAYMENT_UNRESERVABLE` (`10` §6.2), dan ketersediaan `OutOfStock`.
 
 ### 2.8 Grant dan keamanan
 
@@ -149,14 +149,14 @@ RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` unt
 
 ## 3. Alokasi gudang dan ketersediaan (FR-075, 3.1.10.2, 3.1.3, DEC-R1A-39)
 
-`allocateReservations(tx, { storefrontId, lines: [{ orderLineId, skuId, qty }] })` di modul Inventory, dipakai `order.checkout`, `order.place` (manual), dan late payment (`10` §6.2):
+`resolveSellableWarehouses(tx, prioritas)` lalu `allocateReservations(tx, scope, { sourceType, warehouseIds, expiresAt, lines: [{ sourceId, skuId, qty }] })` → `{ refs, firstWarehouse }` di modul Inventory (nilai parameter dibaca lewat service registry), dipakai `order.checkout`, `order.place` (manual), dan late payment (`10` §6.2):
 
 1. Daftar gudang efektif = parameter storefront difilter syarat §2.7 (fallback §2.7).
-2. Lock sesuai `04` §5.3 untuk **semua** kandidat `(gudang, SKU)` sekaligus: gudang `FOR SHARE` → SKU → `inventory_balances` `FOR UPDATE` urut `(warehouse_id, sku_id)`. Lalu rencana dihitung di memori, lalu reservasi di-insert lewat jalur insert `reserve` (tanpa lock ulang).
-3. Per line ber-stok, urut `line_no`: gudang pertama dengan `quantity_available` ≥ qty line → satu reservasi. Tidak ada → qty dipecah mengikuti urutan prioritas (`min(sisa, available)` per gudang, available dikurangi rencana line sebelumnya). Total tidak cukup → `INSUFFICIENT_STOCK` untuk seluruh panggilan (atomik, FR-090), dengan `details.unsellableSkuIds` seperti sekarang.
+2. Lock sesuai `04` §5.3 untuk **semua** kandidat `(gudang, SKU)` sekaligus: gudang `FOR SHARE` (syarat §2.7 diperiksa ulang di bawah lock; gudang yang berubah status dilewati) → SKU → `inventory_balances` `FOR UPDATE` urut `(warehouse_id, sku_id)`. Lalu rencana dihitung di memori, lalu reservasi di-insert lewat jalur insert `reserve` (tanpa lock ulang).
+3. Per line ber-stok, urut `line_no`: gudang pertama dengan `quantity_available` ≥ qty line → satu reservasi. Tidak ada → qty dipecah mengikuti urutan prioritas (`min(sisa, available)` per gudang, available dikurangi rencana line sebelumnya). Total tidak cukup → `INSUFFICIENT_STOCK` untuk seluruh panggilan (atomik, FR-090), dengan `details.skuId` (SKU pertama yang kurang), sama dengan perilaku checkout sebelum S7a. `details.unsellableSkuIds` tetap hanya untuk SKU yang tidak dapat dijual (`09`).
 4. Checkout dan order manual memanggil alokasi **sebelum** insert `order_lines` (id line dibuat lebih dulu), supaya `warehouse_id` (gudang pertama line) dan `estimated_unit_cost` ditulis sekali saat insert (`order_lines` immutable). Late payment tidak mengubah `order_lines`.
 
-**Ketersediaan storefront** (menutup DEF-R1A-51): `08` §4.3 berubah dari "gudang default" menjadi Σ `quantity_available` SKU di daftar gudang efektif storefront (langkah 1), sehingga yang tampil tersedia sama dengan yang dapat dialokasikan. `getAvailability` menerima daftar gudang; cache HTML diinvalidasi saat parameter berubah (§2.7).
+**Ketersediaan storefront** (menutup DEF-R1A-51): `08` §4.3 berubah dari "gudang default" menjadi "ada gudang di daftar efektif storefront (langkah 1) dengan `quantity_available > 0`" (pool negatif tidak menutupi stok gudang lain, sama seperti alokasi), sehingga yang tampil tersedia sama dengan yang dapat dialokasikan. `getAvailability` menerima daftar gudang; cache HTML diinvalidasi saat parameter berubah (§2.7).
 
 ## 4. Fulfillment
 
