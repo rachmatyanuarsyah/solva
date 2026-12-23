@@ -231,11 +231,16 @@ Keputusan pemilik produk:
 | DEC-R1A-26 | S5 hanya membuat refund `REQUESTED`; persetujuan, jurnal P-04, dan pembayaran refund di S9 |
 | DEC-R1A-27 | File bukti transfer di object storage privat S3-compatible (Spaces); signed URL ≤ 5 menit, diaudit |
 | DEC-R1A-28 | Penyedia captcha: Cloudflare Turnstile (menutup DEF-R1A-57) |
+| DEC-R1A-29 | Fungsi `SECURITY DEFINER` sempit `scheduled_job_companies()` untuk job terjadwal lintas tenant (disetujui pemilik, AGENTS §6) |
+| DEC-R1A-30 | ADR-0047: bucket batas laju unggah bukti dan batal pesanan |
+| DEC-R1A-31 | Tautan email `/pesanan/akses/<token>` memakai token order yang sama, ditukar menjadi cookie |
+| DEC-R1A-32 | Late payment parsial: order tetap `EXPIRED`, refund otomatis saat jendela tutup; order `EXPIRED` tidak dapat dibatalkan; kelebihan saat pemulihan direfund; `EXPIRED → REFUNDED` di S9 |
 
 | Perubahan | Bagian |
 |---|---|
 | Kontrak baru `10` (S5a–S5c, captcha), AT-PAY-01–15 | `10` |
 | FR-067 → R1b | 3.1.9 |
 | Rencana `00`: baris S5a/S5b/S5c; FR-059 (sisa) dan FR-062 ke S7 | `00` |
-| DEF-R1A-66–69; DEF-R1A-57 diputuskan; DEF-R1A-61 dirinci | `03` |
+| DEF-R1A-66–73; DEF-R1A-57 diputuskan; DEF-R1A-61 dirinci | `03` |
+| ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

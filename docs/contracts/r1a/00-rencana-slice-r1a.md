@@ -34,4 +34,4 @@ Catatan: urutan kerja yang diputuskan pemilik produk 2026-12-18 (DEC-R1A-03): **
 
 Go-live R1a memerlukan seluruh kriteria [K] R1a (roadmap 17.3) dan pengesahan internal Owner (3.1.15.11).
 
-Catatan S5 (diputuskan pemilik produk 2026-12-23, DEC-R1A-24–28): S5 dipecah S5a/S5b/S5c. Mode kode unik `ADD_1_999` (FR-067) pindah ke R1b bersama impor mutasi. S5 hanya membuat refund `REQUESTED`; persetujuan dan pembayaran refund di S9. Bukti di object storage privat. Captcha: Cloudflare Turnstile, PR tersendiri setelah S5a.
+Catatan S5 (diputuskan pemilik produk 2026-12-23, DEC-R1A-24–32): S5 dipecah S5a/S5b/S5c. Mode kode unik `ADD_1_999` (FR-067) pindah ke R1b bersama impor mutasi. S5 hanya membuat refund `REQUESTED`; persetujuan dan pembayaran refund di S9. Bukti di object storage privat. Captcha: Cloudflare Turnstile, PR tersendiri setelah S5a.
