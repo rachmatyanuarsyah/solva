@@ -829,6 +829,20 @@ describe('S5c order manual (AT-PAY-15)', () => {
       /RATE_LIMITED/,
     );
     assert.deepEqual(seen, [r1]);
+    // Tanpa permission: ditolak sebelum hitungan batas laju.
+    const unseen = [];
+    await rejectsCode(
+      () =>
+        uploadStaffProof(staffAs(fx, r1, MANUAL), {
+          orderId: o.orderId,
+          idempotencyKey: randomUUID(),
+          beforeLookup: (u) => unseen.push(u),
+          readBody: () => Promise.resolve(JPEG()),
+        }),
+      'FORBIDDEN',
+      'tanpa permission tidak dihitung',
+    );
+    assert.deepEqual(unseen, []);
     await rejectsCode(
       () => staffUpload(staffAs(fx, r1), o.orderId, Buffer.from('bukan gambar')),
       'VALIDATION_FAILED',

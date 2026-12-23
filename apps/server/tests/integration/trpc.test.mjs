@@ -942,7 +942,7 @@ describe('Router tRPC', () => {
     assert.equal(discard.status, 404);
   });
 
-  it('RTR-29: unggah bukti oleh staf — varian, Origin, session, order', async () => {
+  it('RTR-29: unggah bukti oleh staf — varian, Origin, session, order, batas laju', async () => {
     const target = new URL(`${base}/uploads/payment-proof`);
     const host = target.host;
     const post = (headers, body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])) =>
@@ -958,7 +958,9 @@ describe('Router tRPC', () => {
           (res) => {
             let raw = '';
             res.on('data', (c) => (raw += c));
-            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+            res.on('end', () =>
+              resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(raw) }),
+            );
           },
         );
         req.on('error', reject);
@@ -999,6 +1001,11 @@ describe('Router tRPC', () => {
     const blocked = await post({ ...base_, origin, 'x-order-id': randomUUID() });
     assert.equal(blocked.status, 429);
     assert.equal(blocked.body.error.code, 'RATE_LIMITED');
+    assert.ok(Number(blocked.headers['retry-after']) > 0);
+    assert.equal(
+      Number(blocked.headers['retry-after']),
+      blocked.body.error.details.retryAfterSeconds,
+    );
   });
 
   it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {
