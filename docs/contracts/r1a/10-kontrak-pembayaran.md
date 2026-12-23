@@ -327,8 +327,12 @@ Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `paymen
   - `success=false`, atau `hostname` bukan host storefront request → token ditolak (`VALIDATION_FAILED` field `captchaToken`);
   - galat jaringan/timeout → `PROVIDER_UNAVAILABLE`;
   - endpoint dan format dicek ke dokumentasi resmi saat implementasi.
-- Env: `TURNSTILE_SITE_KEY` (storefront), `TURNSTILE_SECRET_KEY` (api). Tanpa keduanya → tanpa verifier (mode efektif `OFF`, `09` §6).
-- Storefront: widget (mode "Managed") dimuat hanya bila mode captcha efektif bukan `OFF`, dengan CSP `challenges.cloudflare.com` hanya di `/checkout`.
+- Env `TURNSTILE_SITE_KEY` dan `TURNSTILE_SECRET_KEY`, keduanya dibaca API (DEF-R1A-76):
+  - keduanya kosong → tanpa verifier (mode efektif `OFF`, `09` §6);
+  - hanya salah satu → API gagal start;
+  - site key (publik) dikirim ke storefront lewat `storefront.checkout.options.captchaSiteKey` (`null` bila mode efektif `OFF`).
+- Storefront: widget (mode "Managed", render eksplisit) dimuat hanya bila mode captcha efektif bukan `OFF`, hanya di `/checkout`. Storefront belum memasang CSP; saat CSP dipasang, `challenges.cloudflare.com` hanya diizinkan di `/checkout` (DEF-R1A-77).
+- `ADAPTIVE` (`09` §6) memakai dimensi perangkat dan IP saja, bukan email (DEF-R1A-76).
   - Pengecualian `09` §5.2 ("semua form berfungsi tanpa JavaScript"): checkout yang wajib captcha membutuhkan JavaScript, dan tanpa JS halaman menampilkan "aktifkan JavaScript untuk melanjutkan".
   - Dengan mode `ADAPTIVE`, kebanyakan checkout tidak terkena.
 - Batas paket gratis (20 widget, 10 hostname per widget) cukup untuk subdomain platform. Custom domain (S2c): DEF-R1A-67.
