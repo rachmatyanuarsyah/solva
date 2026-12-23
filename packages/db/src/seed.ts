@@ -79,9 +79,27 @@ export const FIXTURES = {
     { key: 'a2-web', id: id('channel:a2:web'), company: 'a2', code: 'WEBSITE', name: 'Website' },
     { key: 'b1-web', id: id('channel:b1:web'), company: 'b1', code: 'WEBSITE', name: 'Website' },
     // Channel MANUAL + storefront internal "Order manual" (kontrak R1a 10 §7.3, DEC-R1A-34).
-    { key: 'a1-man', id: id('channel:a1:manual'), company: 'a1', code: 'MANUAL', name: 'Order manual' },
-    { key: 'a2-man', id: id('channel:a2:manual'), company: 'a2', code: 'MANUAL', name: 'Order manual' },
-    { key: 'b1-man', id: id('channel:b1:manual'), company: 'b1', code: 'MANUAL', name: 'Order manual' },
+    {
+      key: 'a1-man',
+      id: id('channel:a1:manual'),
+      company: 'a1',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
+    {
+      key: 'a2-man',
+      id: id('channel:a2:manual'),
+      company: 'a2',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
+    {
+      key: 'b1-man',
+      id: id('channel:b1:manual'),
+      company: 'b1',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
   ],
 
   storefronts: [
