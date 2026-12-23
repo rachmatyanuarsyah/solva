@@ -109,14 +109,15 @@ async function company(tenantId, key) {
       [ch, tenantId, co, code, ACTOR],
     );
   }
-  for (const [s, ch] of [
-    [sf, channel],
-    [sf2, channel2],
+  // Storefront kedua di channel MANUAL = storefront internal order manual (migration 0020).
+  for (const [s, ch, kind] of [
+    [sf, channel, 'PUBLIC'],
+    [sf2, channel2, 'MANUAL_ORDER'],
   ]) {
     await q(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [s, tenantId, co, ch, `Toko ${key}`, ACTOR],
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, kind, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [s, tenantId, co, ch, `Toko ${key}`, kind, ACTOR],
     );
   }
   const c = await admin.connect();
