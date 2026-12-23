@@ -75,9 +75,19 @@ export async function uploadPaymentProof(
       Number.isFinite(retry) && retry >= 0 ? retry : undefined,
     );
   }
+  if (response.status === 404 || response.status === 405) {
+    throw new ApiError({
+      code: 'ENDPOINT_UNAVAILABLE',
+      message: `Unggah bukti belum tersedia di server (HTTP ${String(response.status)}).`,
+      correlationId: 'tidak-ada',
+    });
+  }
   throw new ApiError({
-    code: 'ENDPOINT_UNAVAILABLE',
-    message: `Unggah bukti belum tersedia di server (HTTP ${String(response.status)}).`,
+    code: response.status === 413 ? 'VALIDATION_FAILED' : 'INTERNAL_ERROR',
+    message:
+      response.status === 413
+        ? 'Ukuran file maksimal 5 MB.'
+        : `Server gagal memproses unggahan (HTTP ${String(response.status)}). Coba lagi.`,
     correlationId: 'tidak-ada',
   });
 }

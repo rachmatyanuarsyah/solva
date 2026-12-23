@@ -20,7 +20,7 @@ import type { OrderDetail } from '../lib/contracts-orders.js';
 import type { Sku } from '../lib/contracts-r1a.js';
 import { formatDateTime, formatRupiah, newIdempotencyKey } from '../lib/format.js';
 import { uploadPaymentProof } from '../lib/uploads.js';
-import { isApiError } from '../lib/errors.js';
+import { fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
@@ -96,16 +96,17 @@ interface PlaceResult {
   };
 }
 
+/** [kunci, label, wajib, panjang maks.] — sama dengan `parseContact` server. */
 const ADDRESS_FIELDS = [
-  ['recipientName', 'Nama penerima', true],
-  ['phone', 'Telepon penerima', true],
-  ['line1', 'Alamat', true],
-  ['line2', 'Alamat (lanjutan)', false],
-  ['district', 'Kecamatan', true],
-  ['city', 'Kota/kabupaten', true],
-  ['province', 'Provinsi', true],
-  ['postalCode', 'Kode pos', true],
-  ['note', 'Catatan', false],
+  ['recipientName', 'Nama penerima', true, 120],
+  ['phone', 'Telepon penerima', true, 20],
+  ['line1', 'Alamat', true, 200],
+  ['line2', 'Alamat (lanjutan)', false, 200],
+  ['district', 'Kecamatan', true, 100],
+  ['city', 'Kota/kabupaten', true, 100],
+  ['province', 'Provinsi', true, 100],
+  ['postalCode', 'Kode pos', true, 5],
+  ['note', 'Catatan', false, 500],
 ] as const;
 
 type AddressKey = (typeof ADDRESS_FIELDS)[number][0];
@@ -149,7 +150,14 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
     | { kind: 'discard'; draft: Draft }
   >({ kind: 'list' });
   const [placed, setPlaced] = useState<PlaceResult | null>(null);
+  const [saved, setSaved] = useState<DraftResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const open = (next: typeof mode): void => {
+    setPlaced(null);
+    setSaved(null);
+    setNotice(null);
+    setMode(next);
+  };
   const back = useCallback(() => {
     setMode({ kind: 'list' });
     ctx.reload();
@@ -180,13 +188,14 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
               </Banner>
             )}
             {placed !== null && <PlacedBanner result={placed} timeZone={timeZone} />}
+            {saved !== null && <SavedBanner result={saved} />}
             {mode.kind === 'create' && (
               <DraftForm
                 context={data}
                 initial={null}
-                onCancel={() => setMode({ kind: 'list' })}
+                onCancel={back}
                 onSaved={(r) => {
-                  setNotice(`Draft ${r.orderNumber} disimpan`);
+                  setSaved(r);
                   back();
                 }}
               />
@@ -195,9 +204,9 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
               <EditDraft
                 context={data}
                 draft={mode.draft}
-                onCancel={() => setMode({ kind: 'list' })}
+                onCancel={back}
                 onSaved={(r) => {
-                  setNotice(`Draft ${r.orderNumber} diperbarui`);
+                  setSaved(r);
                   back();
                 }}
               />
@@ -212,7 +221,7 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                   back();
                 }}
                 onStale={() => {
-                  setNotice('Draft berubah sejak ditampilkan; periksa lagi sebelum menempatkan');
+                  setNotice('Draft berubah atau sudah diproses staf lain; periksa lagi');
                   back();
                 }}
               />
@@ -220,7 +229,7 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
             {mode.kind === 'discard' && (
               <DiscardPanel
                 draft={mode.draft}
-                onCancel={() => setMode({ kind: 'list' })}
+                onCancel={back}
                 onDone={() => {
                   setNotice(`Draft ${mode.draft.orderNumber} dibuang`);
                   back();
@@ -235,11 +244,7 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => {
-                        setPlaced(null);
-                        setNotice(null);
-                        setMode({ kind: 'create' });
-                      }}
+                      onClick={() => open({ kind: 'create' })}
                     >
                       Buat order manual
                     </button>
@@ -273,7 +278,7 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                           {data.drafts.map((d) => (
                             <tr key={d.id}>
                               <td className="mono">
-                                {d.orderNumber} <Badge tone="neutral">Draf</Badge>
+                                {d.orderNumber} <Badge tone="neutral">Draft</Badge>
                               </td>
                               <td>{d.customerName}</td>
                               <td className="num">{formatRupiah(d.totalAmount)}</td>
@@ -284,21 +289,21 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                                   <button
                                     type="button"
                                     className="btn btn-sm btn-primary"
-                                    onClick={() => setMode({ kind: 'place', draft: d })}
+                                    onClick={() => open({ kind: 'place', draft: d })}
                                   >
                                     Tempatkan
                                   </button>
                                   <button
                                     type="button"
                                     className="btn btn-sm"
-                                    onClick={() => setMode({ kind: 'edit', draft: d })}
+                                    onClick={() => open({ kind: 'edit', draft: d })}
                                   >
                                     Ubah
                                   </button>
                                   <button
                                     type="button"
                                     className="btn btn-sm btn-ghost"
-                                    onClick={() => setMode({ kind: 'discard', draft: d })}
+                                    onClick={() => open({ kind: 'discard', draft: d })}
                                   >
                                     Buang
                                   </button>
@@ -317,6 +322,20 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
         )}
       </AsyncBoundary>
     </div>
+  );
+}
+
+function SavedBanner({ result }: { readonly result: DraftResult }): JSX.Element {
+  const t = result.totals;
+  return (
+    <Banner tone="info" title={`Draft ${result.orderNumber} disimpan`}>
+      <p className="small">
+        Harga dihitung server: subtotal {formatRupiah(t.subtotal)} · ongkir{' '}
+        {formatRupiah(t.shipping)} · pajak{t.pricesIncludeTax ? ' (termasuk dalam harga)' : ''}{' '}
+        {formatRupiah(t.tax)} · <strong>total {formatRupiah(t.total)}</strong>.
+      </p>
+      <p className="small">Periksa total ini sebelum menempatkan order.</p>
+    </Banner>
   );
 }
 
@@ -374,7 +393,18 @@ function EditDraft({
       emptyText=""
       onRetry={detail.reload}
     >
-      {o !== null && (
+      {o !== null && (o.hiddenLineCount > 0 || o.totals === null) && (
+        <Banner tone="warning" title="Draft memuat baris di luar scope gudang Anda">
+          <p>
+            Menyimpan dari sini akan menghapus baris yang tidak terlihat. Minta staf dengan scope
+            company untuk mengubah draft ini.
+          </p>
+          <button type="button" className="btn btn-sm" onClick={onCancel}>
+            Kembali
+          </button>
+        </Banner>
+      )}
+      {o !== null && o.hiddenLineCount === 0 && o.totals !== null && (
         <DraftForm
           context={context}
           initial={initialFromDetail(o, draft)}
@@ -500,10 +530,21 @@ function DraftForm({
     if (r !== null) onSaved(r);
   };
 
-  const stale =
-    isApiError(mutation.error) &&
-    mutation.error.code === 'CONFLICT' &&
-    mutation.error.details?.['reason'] === 'STALE_DRAFT';
+  const conflict = isApiError(mutation.error) && mutation.error.code === 'CONFLICT';
+  const fieldErrors = mutation.error === null ? {} : fieldErrorsOf(mutation.error);
+  const unsellable =
+    isApiError(mutation.error) && Array.isArray(mutation.error.details?.['unsellableSkuIds'])
+      ? (mutation.error.details['unsellableSkuIds'] as unknown[])
+      : [];
+  /** Error per baris dari server: `lines.N.*` atau SKU tidak dapat dijual. */
+  function lineError(i: number, skuId: string): string | null {
+    const msgs = [
+      ...(fieldErrors[`lines.${String(i)}.qty`] ?? []),
+      ...(fieldErrors[`lines.${String(i)}.skuId`] ?? []),
+    ];
+    if (unsellable.includes(skuId)) msgs.push('SKU ini tidak dapat dijual di channel Manual');
+    return msgs.length === 0 ? null : msgs.join('; ');
+  }
 
   return (
     <section className="card" aria-label={editing ? 'Ubah draft' : 'Buat order manual'}>
@@ -515,8 +556,11 @@ function DraftForm({
       </div>
       <form className="card-body stack" onSubmit={(e) => void submit(e)} noValidate>
         {initial?.customerMasked === true && (
-          <Banner tone="warning" title="Data kontak customer disamarkan">
-            <p>Tanpa izin customer.read, isi ulang email, nama, dan telepon customer.</p>
+          <Banner tone="warning" title="Data customer disamarkan">
+            <p>
+              Tanpa izin customer.read, isi ulang email, nama, telepon, dan alamat lengkap customer
+              (hanya kota dan provinsi yang terbawa).
+            </p>
           </Banner>
         )}
         <fieldset className="stack-sm">
@@ -580,6 +624,14 @@ function DraftForm({
               </select>
             </Field>
           </div>
+          {initial !== null &&
+            initial.shippingMethodId !== '' &&
+            methodId === initial.shippingMethodId &&
+            method === null && (
+              <p className="small field-error">
+                Metode kirim draft ini tidak aktif lagi; pilih metode lain.
+              </p>
+            )}
           {context.shippingMethods.length === 0 && (
             <p className="small field-error">
               Storefront "Order manual" belum punya metode kirim aktif. Tambahkan di tab Metode
@@ -591,7 +643,7 @@ function DraftForm({
           <fieldset className="stack-sm">
             <legend className="label">Alamat pengiriman</legend>
             <div className="grid-2">
-              {ADDRESS_FIELDS.map(([k, label, required]) => (
+              {ADDRESS_FIELDS.map(([k, label, required, max]) => (
                 <Field
                   key={k}
                   id={`mo-addr-${k}`}
@@ -603,6 +655,10 @@ function DraftForm({
                     id={`mo-addr-${k}`}
                     className="input"
                     autoComplete="off"
+                    maxLength={max}
+                    {...(k === 'postalCode' || k === 'phone'
+                      ? { inputMode: 'numeric' as const }
+                      : {})}
                     value={address[k]}
                     onChange={(e) => {
                       touch();
@@ -633,13 +689,23 @@ function DraftForm({
                 <tbody>
                   {lines.map((l, i) => (
                     <tr key={l.skuId}>
-                      <td>{l.label}</td>
+                      <td>
+                        {l.label}
+                        {lineError(i, l.skuId) !== null && (
+                          <p className="field-error" id={`mo-line-${String(i)}-error`}>
+                            {lineError(i, l.skuId)}
+                          </p>
+                        )}
+                      </td>
                       <td className="num">
                         <input
                           className="input"
                           inputMode="numeric"
                           aria-label={`Qty ${l.label}`}
-                          aria-invalid={!qtyOk(l.qty)}
+                          aria-invalid={!qtyOk(l.qty) || lineError(i, l.skuId) !== null}
+                          {...(lineError(i, l.skuId) === null
+                            ? {}
+                            : { 'aria-describedby': `mo-line-${String(i)}-error` })}
                           value={l.qty}
                           onChange={(e) => {
                             touch();
@@ -687,9 +753,9 @@ function DraftForm({
             </div>
           )}
         </fieldset>
-        {stale && (
-          <Banner tone="warning" title="Draft sudah diubah staf lain">
-            <p>Tutup form ini dan buka draft lagi untuk melihat versi terbaru.</p>
+        {conflict && (
+          <Banner tone="warning" title="Draft sudah diubah atau diproses staf lain">
+            <p>Tutup form ini; daftar draft dimuat ulang dengan versi terbaru.</p>
           </Banner>
         )}
         <FormError
@@ -700,6 +766,7 @@ function DraftForm({
             'customer.phone',
             'shippingMethodId',
             ...ADDRESS_FIELDS.map(([k]) => `address.${k}`),
+            ...lines.flatMap((_, i) => [`lines.${String(i)}.qty`, `lines.${String(i)}.skuId`]),
           ]}
         />
         <div className="row">
@@ -732,7 +799,7 @@ function PlacePanel({
   const mutation = useMutationProcedure<Record<string, unknown>, PlaceResult>(PROC.place, {
     idempotent: true,
   });
-  const reason = isApiError(mutation.error) ? mutation.error.details?.['reason'] : undefined;
+  const conflict = isApiError(mutation.error) && mutation.error.code === 'CONFLICT';
   const priceChanged = isApiError(mutation.error) && mutation.error.code === 'PRICE_CHANGED';
   return (
     <section className="card" aria-label="Tempatkan order manual">
@@ -753,6 +820,7 @@ function PlacePanel({
           confirmLabel="Tempatkan order"
           pendingLabel="Menempatkan…"
           pending={mutation.pending}
+          confirmDisabled={priceChanged || conflict}
           error={priceChanged ? null : mutation.error}
           onConfirm={() => {
             void mutation
@@ -765,7 +833,7 @@ function PlacePanel({
                 if (r !== null) onPlaced(r);
               });
           }}
-          onCancel={reason === 'STALE_DRAFT' ? onStale : onCancel}
+          onCancel={conflict || priceChanged ? onStale : onCancel}
         />
       </div>
     </section>
@@ -784,6 +852,7 @@ function DiscardPanel({
   const mutation = useMutationProcedure<{ orderId: string }, unknown>(PROC.discard, {
     idempotent: true,
   });
+  const conflict = isApiError(mutation.error) && mutation.error.code === 'CONFLICT';
   return (
     <section className="card" aria-label="Buang draft">
       <div className="card-body">
@@ -798,6 +867,7 @@ function DiscardPanel({
           confirmLabel="Buang draft"
           pendingLabel="Membuang…"
           pending={mutation.pending}
+          confirmDisabled={conflict}
           error={mutation.error}
           onConfirm={() => {
             void mutation.run({ orderId: draft.id }).then((r) => {
@@ -824,14 +894,20 @@ export function StaffProofUpload({
   onUploaded,
 }: {
   readonly orderId: string;
+  /** Dipanggil setelah sukses; panel ini lalu hilang (payment `UNDER_REVIEW`). */
   readonly onUploaded: () => void;
 }): JSX.Element {
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState(() => newIdempotencyKey());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [done, setDone] = useState(false);
-  const typeOk = file !== null && PROOF_TYPES.includes(file.type);
+  // Sebagian browser melaporkan tipe kosong atau `image/pjpeg`; server memeriksa magic bytes,
+  // jadi ekstensi yang dikenal cukup sebagai pemeriksaan awal.
+  const typeOk =
+    file !== null &&
+    (PROOF_TYPES.includes(file.type) ||
+      file.type === 'image/pjpeg' ||
+      (file.type === '' && /\.(jpe?g|png|pdf)$/i.test(file.name)));
   const sizeOk = file !== null && file.size > 0 && file.size <= PROOF_MAX_BYTES;
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -840,7 +916,6 @@ export function StaffProofUpload({
     setError(null);
     try {
       await uploadPaymentProof(orderId, file, key);
-      setDone(true);
       setFile(null);
       setKey(newIdempotencyKey());
       onUploaded();
@@ -853,11 +928,6 @@ export function StaffProofUpload({
   return (
     <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
       <h3 className="card-title">Unggah bukti transfer</h3>
-      {done && (
-        <p className="small" role="status">
-          Bukti terunggah dan masuk antrean review.
-        </p>
-      )}
       <Field
         id="staff-proof-file"
         label="File bukti (JPG, PNG, atau PDF, maks. 5 MB)"
@@ -867,9 +937,8 @@ export function StaffProofUpload({
           id="staff-proof-file"
           className="input"
           type="file"
-          accept={PROOF_TYPES.join(',')}
+          accept={[...PROOF_TYPES, '.jpg', '.jpeg', '.png', '.pdf'].join(',')}
           onChange={(e) => {
-            setDone(false);
             setError(null);
             // File baru = niat baru: kunci idempotency baru.
             setKey(newIdempotencyKey());

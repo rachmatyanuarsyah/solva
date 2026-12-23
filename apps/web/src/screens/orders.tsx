@@ -298,6 +298,7 @@ function OrderDetailCard({
   const o = detail.data;
   // Hasil batal disimpan di sini: setelah reload, status CANCELLED melepas panel batal.
   const [cancelled, setCancelled] = useState<CancelOrderResult | null>(null);
+  const [uploaded, setUploaded] = useState(false);
   const showCost = o?.lines.some((l) => 'estimatedUnitCost' in l) ?? false;
   return (
     <section className="card" aria-label="Detail pesanan">
@@ -506,8 +507,22 @@ function OrderDetailCard({
                   </p>
                 </Banner>
               )}
-              {canStaffUpload(o, hasPermission('payment.proof.review')) && (
-                <StaffProofUpload orderId={o.id} onUploaded={detail.reload} />
+              {uploaded && (
+                <Banner tone="info" title="Bukti terunggah">
+                  <p>Bukti masuk antrean review di tab Pembayaran.</p>
+                </Banner>
+              )}
+              {canStaffUpload(
+                o,
+                hasPermission('payment.proof.review') && hasPermission('payment.read'),
+              ) && (
+                <StaffProofUpload
+                  orderId={o.id}
+                  onUploaded={() => {
+                    setUploaded(true);
+                    detail.reload();
+                  }}
+                />
               )}
               {(o.status === 'PLACED' || o.status === 'CONFIRMED') && (
                 <CancelOrderPanel
@@ -610,13 +625,19 @@ function CancelOrderPanel({
 }
 
 /**
- * Tampilkan unggah bukti staf bila payment masih menunggu bukti dan tidak ada bukti yang
- * sedang direview. Late payment (EXPIRED) dan aturan lain tetap diputuskan server.
+ * Tampilkan unggah bukti staf bila payment menerima bukti dan tidak ada bukti yang sedang
+ * direview: `PENDING` (order `PLACED`), atau `EXPIRED` (order `EXPIRED`, late payment — jendela
+ * dan penutupan diputuskan server, `10` §4.1 butir 3). Butuh `payment.proof.review` (gerbang
+ * server) dan `payment.read` (status payment hanya terlihat dengan izin itu).
  */
-function canStaffUpload(order: OrderDetail, canReview: boolean): boolean {
-  if (!canReview || order.payment === null) return false;
+function canStaffUpload(order: OrderDetail, allowed: boolean): boolean {
+  if (!allowed || order.payment === null) return false;
   const pending = order.paymentProofs?.proofs.some((p) => p.status === 'SUBMITTED') ?? false;
-  return order.status === 'PLACED' && order.payment.status === 'PENDING' && !pending;
+  if (pending) return false;
+  return (
+    (order.status === 'PLACED' && order.payment.status === 'PENDING') ||
+    (order.status === 'EXPIRED' && order.payment.status === 'EXPIRED')
+  );
 }
 
 /** `null` bila penerimaan tidak terlihat (tanpa `payment.read`). */

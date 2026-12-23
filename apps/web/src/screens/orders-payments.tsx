@@ -322,6 +322,9 @@ function ProofList({
               <Badge tone="warning">Sama dengan {x.duplicateOrderNumbers.join(', ')}</Badge>
             )}
             {x.rejectReason !== null && <span className="small">Alasan: {x.rejectReason}</span>}
+            {x.selfVerificationReason !== null && (
+              <span className="small">Alasan verifikasi sendiri: {x.selfVerificationReason}</span>
+            )}
             <button
               type="button"
               className="btn btn-sm"
