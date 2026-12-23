@@ -163,9 +163,12 @@ async function prepare(
       orderLink,
       manualOrder: order.createdActorType === 'STAFF',
     };
-    // Order manual: balasan customer ke pembuat order (`10` §7.3).
+    // Order manual: balasan customer ke pembuat order bila masih aktif (`10` §7.3).
     if (order.createdActorType === 'STAFF' && order.createdBy !== null) {
       replyTo = (await getActiveUserEmail(tx, order.createdBy)) ?? undefined;
+    }
+    if (order.createdActorType === 'STAFF') {
+      data = { ...data, manualCanReply: replyTo !== undefined && d.recipient_type === 'CUSTOMER' };
     }
   }
   const rendered = renderNotification(d.template_key, data);

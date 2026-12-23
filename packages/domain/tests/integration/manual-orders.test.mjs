@@ -25,6 +25,7 @@ import {
   getManualOrderContext,
   handleNotificationEvent,
   placeManualOrder,
+  renderNotification,
   runNotificationSendJob,
   seedRegistry,
   updateManualOrderDraft,
@@ -485,7 +486,9 @@ describe('S5c order manual (AT-PAY-15)', () => {
     const o = await orderRow(d.orderId);
     assert.equal(o.status, 'PLACED');
     assert.ok(o.placed_at);
-    assert.ok(o.payment_deadline_at);
+    // Batas waktu = payments.manual_transfer.deadline_hours (24) — bukan min dengan
+    // checkout.guest.payment_deadline_hours (6), `10` §7.3 / DEF-R1A-83.
+    assert.equal(o.payment_deadline_at.getTime() - o.placed_at.getTime(), 24 * 3600 * 1000);
     assert.equal(o.access_token_hash, null, 'tanpa token akses');
     assert.equal(o.snapshot.source, 'MANUAL');
     assert.equal(o.snapshot.draft, undefined);
@@ -539,7 +542,8 @@ describe('S5c order manual (AT-PAY-15)', () => {
     assert.ok(m.text.includes('balas email ini'));
     assert.ok(!m.text.includes('/pesanan/akses/'));
     assert.equal(m.replyTo, `fin-${fx.userId.slice(0, 8)}@contoh.test`);
-    assert.equal(m.fromName, 'Order manual');
+    assert.equal(m.fromName, 'Co', 'nama company, bukan storefront internal (DEF-R1A-84)');
+    assert.ok(!m.text.includes('Order manual'));
   });
 
   it('stok kurang → INSUFFICIENT_STOCK, draft tetap', async () => {
@@ -559,5 +563,160 @@ describe('S5c order manual (AT-PAY-15)', () => {
     const o = await orderRow(d.orderId);
     assert.equal(o.status, 'DRAFT');
     assert.equal((await q(`SELECT 1 FROM payments WHERE order_id = $1`, [d.orderId])).rowCount, 0);
+    const lines = await q(`SELECT sku_id, qty FROM order_lines WHERE order_id = $1`, [d.orderId]);
+    assert.deepEqual(
+      lines.rows.map((l) => [l.sku_id, Number(l.qty)]),
+      [[s, 5]],
+    );
+    assert.equal(
+      (
+        await q(
+          `SELECT 1 FROM inventory_reservations r JOIN order_lines l ON l.id = r.source_id
+            WHERE l.order_id = $1`,
+          [d.orderId],
+        )
+      ).rowCount,
+      0,
+    );
+  });
+
+  it('tenant, alasan CONFLICT, idempotency, gerbang tempatkan, audit, nama disamarkan', async () => {
+    const fx = await manualCompany();
+    const other = await manualCompany();
+    const s = await sku(fx, { price: '10000' });
+    const d = await createManualOrder(staff(fx, MANUAL), draftInput(fx, [{ skuId: s, qty: 1 }]));
+    // Order company lain → NOT_FOUND.
+    for (const fn of [
+      () =>
+        updateManualOrderDraft(staff(other, MANUAL), {
+          ...draftInput(other, [{ skuId: s, qty: 1 }]),
+          orderId: d.orderId,
+          expectedUpdatedAt: d.updatedAt,
+        }),
+      () =>
+        placeManualOrder(staff(other, MANUAL), {
+          orderId: d.orderId,
+          expectedTotal: '10000',
+          idempotencyKey: randomUUID(),
+        }),
+      () =>
+        discardManualOrderDraft(staff(other, MANUAL), {
+          orderId: d.orderId,
+          idempotencyKey: randomUUID(),
+        }),
+    ]) {
+      await rejectsCode(fn, 'NOT_FOUND', 'company lain');
+    }
+    // Kunci sama, isi berbeda → konflik idempotency.
+    const ukey = randomUUID();
+    const u1 = await updateManualOrderDraft(staff(fx, MANUAL), {
+      ...draftInput(fx, [{ skuId: s, qty: 2 }]),
+      orderId: d.orderId,
+      expectedUpdatedAt: d.updatedAt,
+      idempotencyKey: ukey,
+    });
+    await assert.rejects(
+      () =>
+        updateManualOrderDraft(staff(fx, MANUAL), {
+          ...draftInput(fx, [{ skuId: s, qty: 3 }]),
+          orderId: d.orderId,
+          expectedUpdatedAt: u1.updatedAt,
+          idempotencyKey: ukey,
+        }),
+      (e) => e.code !== undefined && e.code !== 'INTERNAL_ERROR',
+    );
+    // place dengan versi draft lama → CONFLICT STALE_DRAFT.
+    await assert.rejects(
+      () =>
+        placeManualOrder(staff(fx, MANUAL), {
+          orderId: d.orderId,
+          expectedTotal: '20000',
+          expectedUpdatedAt: d.updatedAt,
+          idempotencyKey: randomUUID(),
+        }),
+      (e) => e.code === 'CONFLICT' && e.details?.reason === 'STALE_DRAFT',
+    );
+    // Nama customer draft disamarkan tanpa customer.read company-wide.
+    const masked = await getManualOrderContext(staff(fx, MANUAL));
+    assert.equal(masked.drafts[0].customerName, 'Ani L.');
+    const full = await getManualOrderContext(staff(fx, [...MANUAL, 'customer.read@COMPANY']));
+    assert.equal(full.drafts[0].customerName, 'Ani Lestari');
+    // Tanpa rekening transfer → INTEGRATION_NOT_CONFIGURED; draft tetap.
+    await q(`UPDATE cash_bank_accounts SET show_for_transfer = false WHERE id = $1`, [fx.bank]);
+    await rejectsCode(
+      () =>
+        placeManualOrder(staff(fx, MANUAL), {
+          orderId: d.orderId,
+          expectedTotal: '20000',
+          idempotencyKey: randomUUID(),
+        }),
+      'INTEGRATION_NOT_CONFIGURED',
+      'tanpa rekening',
+    );
+    await q(`UPDATE cash_bank_accounts SET show_for_transfer = true WHERE id = $1`, [fx.bank]);
+    const placed = await placeManualOrder(staff(fx, MANUAL), {
+      orderId: d.orderId,
+      expectedTotal: '20000',
+      expectedUpdatedAt: u1.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(placed.status, 'PLACED');
+    // Bukan DRAFT → CONFLICT ORDER_NOT_DRAFT.
+    await assert.rejects(
+      () =>
+        updateManualOrderDraft(staff(fx, MANUAL), {
+          ...draftInput(fx, [{ skuId: s, qty: 1 }]),
+          orderId: d.orderId,
+          expectedUpdatedAt: u1.updatedAt,
+        }),
+      (e) => e.code === 'CONFLICT' && e.details?.reason === 'ORDER_NOT_DRAFT',
+    );
+    // Audit: tiga aksi, tanpa PII customer.
+    const audit = await q(
+      `SELECT action, before_snapshot, after_snapshot FROM audit_logs WHERE resource_id = $1
+        ORDER BY created_at`,
+      [d.orderId],
+    );
+    assert.deepEqual(
+      audit.rows.map((r) => r.action),
+      ['order.manual.created', 'order.manual.updated', 'order.manual.placed'],
+    );
+    const dump = JSON.stringify(audit.rows);
+    assert.ok(!dump.includes('Ani') && !dump.includes('@contoh.test') && !dump.includes('0812'));
+  });
+
+  it('total 0 → VALIDATION_FAILED; template order manual', async () => {
+    const fx = await manualCompany();
+    const free = await sku(fx, { price: '0' });
+    const d = await createManualOrder(staff(fx, MANUAL), draftInput(fx, [{ skuId: free, qty: 1 }]));
+    await rejectsCode(
+      () =>
+        placeManualOrder(staff(fx, MANUAL), {
+          orderId: d.orderId,
+          expectedTotal: '0',
+          idempotencyKey: randomUUID(),
+        }),
+      'VALIDATION_FAILED',
+      'total 0',
+    );
+    const base = {
+      storefrontName: 'Co',
+      orderNumber: 'SO-2026-000001',
+      customerName: 'Ani',
+      totalAmount: '10000',
+      amountDue: '10000',
+      deadlineAt: new Date('2026-12-24T10:00:00Z'),
+      transferAccounts: [],
+      orderLink: null,
+      manualOrder: true,
+    };
+    for (const key of ['order_placed', 'payment_reminder', 'order_expired']) {
+      const reply = renderNotification(key, { ...base, manualCanReply: true });
+      assert.ok(reply.text.includes('balas email ini'), key);
+      assert.ok(!reply.text.includes('halaman pesanan'), key);
+      const noReply = renderNotification(key, { ...base, manualCanReply: false });
+      assert.ok(!noReply.text.includes('balas email ini'), key);
+      assert.ok(noReply.text.includes('kontak toko'), key);
+    }
   });
 });

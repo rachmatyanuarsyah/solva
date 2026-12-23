@@ -206,8 +206,11 @@ export async function getStorefrontMailInfo(
   tx: PoolClient,
   storefrontId: string,
 ): Promise<{ name: string; host: string | null } | null> {
+  // Order manual dikirim atas nama company, bukan storefront internal (DEF-R1A-84).
   const { rows } = await tx.query<{ name: string; host: string | null }>(
-    `SELECT s.name,
+    `SELECT CASE WHEN s.kind = 'MANUAL_ORDER'
+                 THEN (SELECT c.display_name FROM companies c WHERE c.id = s.company_id)
+                 ELSE s.name END AS name,
             (SELECT d.domain FROM storefront_domains d
               WHERE d.storefront_id = s.id AND d.status = 'ACTIVE'
               ORDER BY d.is_primary DESC, d.domain LIMIT 1) AS host

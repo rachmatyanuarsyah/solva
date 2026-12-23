@@ -41,7 +41,7 @@ const NUMBER_RE = /^[A-Z0-9-]{1,32}$/;
 /** `null` = semua gudang (scope TENANT/COMPANY); `undefined` = tanpa permission. */
 type WarehouseScope = ReadonlySet<string> | null | undefined;
 
-function companyWide(ctx: RequestContext, key: string): boolean {
+export function companyWide(ctx: RequestContext, key: string): boolean {
   return ctx.permissions.has(`${key}@TENANT`) || ctx.permissions.has(`${key}@COMPANY`);
 }
 
@@ -71,7 +71,7 @@ async function requireOrderRead(
   return set;
 }
 
-function maskName(name: string): string {
+export function maskName(name: string): string {
   return name
     .split(/\s+/)
     .filter((p) => p !== '')

@@ -49,6 +49,8 @@ export interface TemplateData {
    * kontak toko, bukan diunggah customer.
    */
   readonly manualOrder?: boolean;
+  /** Order manual dengan reply-to pembuat order (pengguna aktif); `false` → minta hubungi toko. */
+  readonly manualCanReply?: boolean;
 }
 
 export interface RenderedEmail {
@@ -134,6 +136,13 @@ function linkBlock(data: TemplateData): Block[] {
     : [{ link: data.orderLink, label: 'Lihat pesanan' }];
 }
 
+/** Cara customer order manual mengirim bukti (`10` §7.3): balas email bila ada reply-to. */
+function manualProofAction(data: TemplateData, what = 'foto bukti transfer'): string {
+  return data.manualCanReply === true
+    ? `balas email ini dengan ${what}`
+    : `kirim ${what} ke kontak toko`;
+}
+
 export function renderNotification(
   template: NotificationTemplate,
   data: TemplateData,
@@ -159,7 +168,7 @@ export function renderNotification(
           { p: accountsText(data.transferAccounts ?? []) },
           {
             p: data.manualOrder
-              ? 'Setelah transfer, balas email ini dengan foto bukti transfer atau kirim ke kontak toko.'
+              ? `Setelah transfer, ${manualProofAction(data)}.`
               : 'Setelah transfer, unggah bukti transfer di halaman pesanan.',
           },
           ...linkBlock(data),
@@ -175,6 +184,7 @@ export function renderNotification(
             p: `Pembayaran pesanan ${no} sebesar ${due} belum kami terima. Batas waktunya ${deadline}; setelah itu pesanan dibatalkan otomatis.`,
           },
           { p: accountsText(data.transferAccounts ?? []) },
+          ...(data.manualOrder ? [{ p: `Setelah transfer, ${manualProofAction(data)}.` }] : []),
           ...linkBlock(data),
         ],
         customerFooter,
@@ -213,7 +223,7 @@ export function renderNotification(
           },
           {
             p: data.manualOrder
-              ? `Silakan kirim bukti yang benar dengan membalas email ini${deadline ? ` sebelum ${deadline}` : ''}.`
+              ? `Silakan ${manualProofAction(data, 'bukti yang benar')}${deadline ? ` sebelum ${deadline}` : ''}.`
               : deadline
                 ? `Silakan unggah bukti yang benar sebelum ${deadline}.`
                 : 'Silakan unggah bukti yang benar di halaman pesanan.',
@@ -228,7 +238,7 @@ export function renderNotification(
         [
           { p: greet },
           {
-            p: `Pesanan ${no} dibatalkan otomatis karena pembayaran belum kami terima sampai batas waktu. Bila Anda sudah transfer, ${data.manualOrder ? 'balas email ini dengan bukti transfer' : 'unggah bukti di halaman pesanan'}; kami akan memprosesnya.`,
+            p: `Pesanan ${no} dibatalkan otomatis karena pembayaran belum kami terima sampai batas waktu. Bila Anda sudah transfer, ${data.manualOrder ? manualProofAction(data) : 'unggah bukti di halaman pesanan'}; kami akan memprosesnya.`,
           },
           ...linkBlock(data),
         ],

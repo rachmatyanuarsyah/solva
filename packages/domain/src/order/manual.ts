@@ -21,7 +21,7 @@ import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
 import { writeAudit } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
-import { runMutation, runQuery } from '../catalog/mutation.js';
+import { checkInstant, runMutation, runQuery } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall, FieldErrors, PendingEvent } from '../catalog/mutation.js';
 import { getOrCreateGuestCustomer } from '../customer/accounts.js';
 import {
@@ -32,8 +32,9 @@ import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js'
 import { getEstimatedUnitCosts } from '../inventory/estimates.js';
 import { getDefaultSellableWarehouseId, reserve } from '../inventory/reservations.js';
 import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
-import { readCheckoutParameters } from '../registry/parameters.js';
+import { readCheckoutParameters, readPaymentParameters } from '../registry/parameters.js';
 import { getManualOrderStorefront } from '../storefront/sites.js';
+import { companyWide, maskName } from './admin.js';
 import { parseContact, snapshotMethod } from './checkout.js';
 import type { CheckoutAddress } from './checkout.js';
 import { allocateOrderNumber } from './numbers.js';
@@ -141,12 +142,15 @@ async function manualContext(tx: PoolClient, scope: CompanyScope): Promise<Manua
   if (sf === null || sf.status !== 'ACTIVE') {
     throw fail(scope, 'INTEGRATION_NOT_CONFIGURED', 'Storefront order manual belum tersedia');
   }
+  // Pajak seperti storefront lain; batas waktu = parameter company saja (checkout.guest.*
+  // tidak berlaku untuk order staf, `10` §7.3, DEF-R1A-83).
   const params = await readCheckoutParameters(tx, sf.storefrontId);
+  const payment = await readPaymentParameters(tx);
   return {
     storefrontId: sf.storefrontId,
     channelId: sf.channelId,
     pricesIncludeTax: params.pricesIncludeTax,
-    paymentDeadlineHours: params.paymentDeadlineHours,
+    paymentDeadlineHours: payment.manualTransferDeadlineHours,
   };
 }
 
@@ -458,12 +462,7 @@ export function updateManualOrderDraft(
         if (typeof input.orderId !== 'string' || !isUuid(input.orderId)) {
           errors.add('orderId', 'UUID');
         }
-        if (
-          typeof input.expectedUpdatedAt !== 'string' ||
-          Number.isNaN(Date.parse(input.expectedUpdatedAt))
-        ) {
-          errors.add('expectedUpdatedAt', 'Waktu ISO 8601');
-        }
+        checkInstant(errors, 'expectedUpdatedAt', input.expectedUpdatedAt);
         draft = parseDraft(errors, input);
       },
     },
@@ -558,6 +557,8 @@ export function placeManualOrder(
   input: {
     readonly orderId: string;
     readonly expectedTotal: string;
+    /** Opsional: versi draft yang ditinjau staf (`10` §7.3). */
+    readonly expectedUpdatedAt?: string;
     readonly idempotencyKey: string;
   },
 ): Promise<ManualPlaceResult> {
@@ -581,12 +582,23 @@ export function placeManualOrder(
         ) {
           errors.add('expectedTotal', 'String desimal ≥ 0');
         }
+        if (input.expectedUpdatedAt !== undefined) {
+          checkInstant(errors, 'expectedUpdatedAt', input.expectedUpdatedAt);
+        }
       },
     },
     async (tx, scope) => {
       const cid = scope.correlationId;
       // 1. Kunci draft.
       const order = await lockDraft(tx, scope, input.orderId.toLowerCase());
+      if (
+        input.expectedUpdatedAt !== undefined &&
+        order.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt)
+      ) {
+        throw fail(scope, 'CONFLICT', 'Draft sudah diubah orang lain; muat ulang', {
+          reason: 'STALE_DRAFT',
+        });
+      }
       const snap = order.snapshot as {
         customer?: { email: string; fullName: string; phone: string };
         address?: CheckoutAddress | null;
@@ -596,8 +608,11 @@ export function placeManualOrder(
         `SELECT sku_id, qty FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
         [order.id],
       );
+      if (snap.customer === undefined || snap.customer.email === '') {
+        throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', cid);
+      }
       const d: ParsedDraft = {
-        customer: snap.customer ?? { email: '', fullName: '', phone: '' },
+        customer: snap.customer,
         address: snap.address ?? null,
         shippingMethodId: snap.shippingMethod?.id ?? '',
         items: lineRows.map((l) => ({ skuId: l.sku_id, qty: Number(l.qty) })),
@@ -785,6 +800,8 @@ export interface ManualOrderContext {
  * `order.createManual`.
  */
 export function getManualOrderContext(call: DomainCall): Promise<ManualOrderContext> {
+  // Nama customer disamarkan tanpa `customer.read` company-wide (sama dengan order.list).
+  const canCustomer = companyWide(call.ctx, 'customer.read');
   return runQuery(call, 'order.createManual', async (tx) => {
     const sf = await getManualOrderStorefront(tx);
     if (sf === null || sf.status !== 'ACTIVE') {
@@ -814,7 +831,7 @@ export function getManualOrderContext(call: DomainCall): Promise<ManualOrderCont
       drafts: rows.map((r) => ({
         id: r.id,
         orderNumber: r.order_number,
-        customerName: r.full_name ?? '',
+        customerName: canCustomer ? (r.full_name ?? '') : maskName(r.full_name ?? ''),
         totalAmount: r.total_amount,
         createdAt: r.created_at.toISOString(),
         updatedAt: r.updated_at.toISOString(),
