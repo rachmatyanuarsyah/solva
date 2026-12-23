@@ -326,7 +326,7 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 
    Kode dan format galat dicek ke dokumentasi resmi Resend saat implementasi.
 
-**Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront order; email admin tanpa order (`expired_ratio_spiked`, tanpa nama storefront, DEF-R1A-81) memakai nama `Solva`. Reply-to = email kontak storefront bila ada.
+**Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront order; untuk order manual (storefront `MANUAL_ORDER`) = nama tampilan company (DEF-R1A-84); email admin tanpa order (`expired_ratio_spiked`, tanpa nama storefront, DEF-R1A-81) memakai nama `Solva`. Reply-to = email kontak storefront bila ada.
 
 - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
 - Secret provider dipisah per proses: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Kunci checkout dibagi api dan worker: worker membaca `CHECKOUT_IDENTITY_HASH_KEY` (hash penerima) dan `ORDER_ACCESS_TOKEN_KEY` (tautan §7.2) dengan nilai **sama** dengan api, sehingga worker dapat menurunkan token order mana pun (DEF-R1A-81). Di production, proses gagal start bila env miliknya kosong.
@@ -400,10 +400,10 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
   - input: customer (email, nama, telepon, validasi seperti checkout `09` §4.2), `shippingMethodId` storefront Order manual, alamat bila metode mewajibkan, baris `{ skuId, qty }` (1–100 baris, qty ≥ 1, SKU dapat dijual di channel `MANUAL`);
   - customer dicari/dibuat seperti checkout (`09` §2.1);
   - order `DRAFT` dengan nomor order dari sequence tahun berjalan (boleh bercelah bila draft dibuang, dan draft yang ditempatkan pada tahun berikutnya tetap memakai nomor tahun pembuatannya, 3.1.8.5), `created_actor_type = 'STAFF'`, `created_by` = pengguna, tanpa `placed_at`, batas waktu, token akses, hash checkout, reservasi, atau payment.
-- `order.updateDraft` (input `orderId`, `expectedUpdatedAt`, isi seperti create): mengganti customer, metode kirim, alamat, dan seluruh baris; harga dihitung ulang. `updated_at` berbeda → `CONFLICT` (dua staf mengedit bersamaan).
+- `order.updateDraft` (input `orderId`, `expectedUpdatedAt`, isi seperti create): mengganti customer, metode kirim, alamat, dan seluruh baris; harga dihitung ulang. `updated_at` berbeda → `CONFLICT` (`reason: STALE_DRAFT`, dua staf mengedit bersamaan).
 - `order.discardDraft`: `DRAFT → CANCELLED` dengan riwayat status; tanpa event outbox (tidak ada reservasi atau payment).
-- `order.place` (input `orderId`, `expectedTotal`, idempotency). Urutan dalam satu transaksi:
-  1. kunci order `DRAFT` (`FOR UPDATE`);
+- `order.place` (input `orderId`, `expectedTotal`, opsional `expectedUpdatedAt`, idempotency). Urutan dalam satu transaksi:
+  1. kunci order `DRAFT` (`FOR UPDATE`); `expectedUpdatedAt` diisi dan berbeda → `CONFLICT STALE_DRAFT` (staf lain mengubah draft yang sedang ditinjau);
   2. reprice di channel `MANUAL`; total berbeda dari `expectedTotal` → `PRICE_CHANGED` dengan rincian baru (draft tidak berubah);
   3. total ≤ 0 → `VALIDATION_FAILED`; rekening transfer kosong → `INTEGRATION_NOT_CONFIGURED`; gerbang kebijakan posting seperti checkout (3.1.15.11);
   4. tulis ulang baris dengan harga final;
@@ -413,7 +413,7 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
 - `order.updateDraft`, `order.discardDraft`, dan `order.place` pada order yang bukan `DRAFT` → `CONFLICT` (`reason: ORDER_NOT_DRAFT`). Replay dengan kunci yang sama mengembalikan hasil pertama.
 - Tidak berlaku untuk order staf: `checkout.guest.enabled`, `checkout.guest.max_qty_per_sku`, batas order belum lunas, captcha, batas laju checkout tamu (`09` §5–§6).
 
-**Notifikasi order manual (§7.1).** Order tanpa token memakai varian teks: `order_placed` dan `payment_reminder` meminta customer membalas email atau menghubungi toko untuk mengirim bukti, tanpa tautan. Reply-to = email pengguna pembuat order. `payment_proof_new` tidak dikirim ke pengguna yang mengunggah bukti itu sendiri.
+**Notifikasi order manual (§7.1).** Order staf memakai varian teks: `order_placed`, `payment_reminder`, `payment_proof_rejected`, dan `order_expired` meminta customer membalas email atau menghubungi toko untuk mengirim bukti, tanpa tautan. Reply-to = email pengguna pembuat order bila masih aktif; bila tidak, tanpa reply-to dan teks meminta customer menghubungi toko. Reply-to dibaca ulang tiap percobaan: bila berubah di antara percobaan, delivery berakhir `FAILED` (`invalid_idempotent_request`, DEF-R1A-81). `payment_proof_new` tidak dikirim ke pengguna yang mengunggah bukti itu sendiri.
 
 **Unggah bukti oleh admin** (3.1.8.5), route `POST /uploads/payment-proof` varian staf:
 
@@ -479,6 +479,7 @@ Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubaha
 | Alert rasio expired | minimal 5 order expired / 24 jam         | Toko kecil tidak terus menerima alert                                                    |
 | Backoff notifikasi  | 1, 5, 30 menit, 2 jam, 12 jam            | Total ±15 jam; cukup untuk gangguan provider sesaat tanpa mengirim email yang sudah basi |
 | Webhook Resend      | timestamp ±5 menit, 600 request/menit/IP | Toleransi replay umum Svix; jauh di atas laju status email R1a, 429 diulang Svix         |
+| Order manual        | 1–100 baris, qty 1–9.999 per baris       | Order penjualan langsung staf; batas mencegah input salah ketik tanpa membatasi grosir  |
 | Signed GET bukti    | 5 menit                                  | security.md 12.4 (≤ 5 menit)                                                             |
 
 ## 12. Acceptance test
