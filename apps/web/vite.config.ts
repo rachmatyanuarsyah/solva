@@ -29,6 +29,13 @@ export default defineConfig({
     // Lewat Caddy, Host adalah localhost:8080 / domain dev, bukan 127.0.0.1:5173.
     allowedHosts: true,
     proxy: {
+      // Unggah bukti staf (kontrak R1a 10 §7.3): server mewajibkan Origin = Host, jadi Host
+      // asli dipertahankan untuk route ini. Kunci lebih spesifik harus di atas '/api'.
+      '/api/uploads': {
+        target: process.env['API_BASE_URL'] ?? 'http://127.0.0.1:3000',
+        changeOrigin: false,
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
       '/api': {
         target: process.env['API_BASE_URL'] ?? 'http://127.0.0.1:3000',
         changeOrigin: true,

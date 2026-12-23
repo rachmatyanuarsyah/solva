@@ -17,7 +17,10 @@ import type { PoolClient } from 'pg';
 import { AppError, isUuid, requestHash, uuidv7 } from '@solva/shared';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
 import { appendEvent } from '../outbox/outbox.js';
-import { findOrderIdByAccessToken } from '../order/payment-ops.js';
+import { findOrderIdByAccessToken, getOrderForPayment, lockOrder } from '../order/payment-ops.js';
+import { requireCompanyScope, requirePermission } from '../catalog/mutation.js';
+import type { DomainCall } from '../catalog/mutation.js';
+import { withResolvedContext } from '../context/resolve.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import { CLOSING_REFUND_SQL, lateWindowOpen } from './lifecycle.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from '../order/secrets.js';
@@ -131,6 +134,26 @@ async function readPayment(
   return rows[0];
 }
 
+/** Rencana unggah: perbedaan varian customer (token) dan staf (session) — 10 §4.1, §7.3. */
+interface UploadPlan {
+  readonly tenantId: string;
+  readonly companyId: string;
+  readonly correlationId: string;
+  readonly store: ObjectStore;
+  readonly at?: Date;
+  readonly orderId: string;
+  readonly idempotencyKey: string;
+  /** Field hash permintaan selain order dan SHA-256 (pembeda varian). */
+  readonly hashScope: Record<string, string>;
+  readonly uploader:
+    { readonly kind: 'CUSTOMER' } | { readonly kind: 'USER'; readonly userId: string };
+  readonly read: <T>(fn: (tx: PoolClient) => Promise<T>) => Promise<T>;
+  readonly write: <T>(fn: (tx: PoolClient) => Promise<T>) => Promise<T>;
+  /** Lock order lewat modul order (10 §1); `false` bila order tidak cocok lagi. */
+  readonly lockOrder: (tx: PoolClient) => Promise<boolean>;
+  readonly readBody: () => Promise<Buffer>;
+}
+
 export async function uploadGuestProof(
   call: GuestProofUploadCall,
   input: GuestProofUploadInput,
@@ -139,14 +162,8 @@ export async function uploadGuestProof(
   const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
   const token = input.orderToken;
   if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
-  if (typeof input.idempotencyKey !== 'string' || !isUuid(input.idempotencyKey)) {
-    throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', cid, {
-      field: 'Idempotency-Key',
-    });
-  }
-  const idempotencyKey = input.idempotencyKey.toLowerCase();
+  const idempotencyKey = parseIdempotencyKey(input.idempotencyKey, cid);
   const tokenHash = hashOrderToken(token);
-  const now = () => call.at ?? new Date();
 
   // 0. Read-only: token → order (sebelum body dibaca).
   const orderId = await withStorefrontContext(call.pool, call.site, cid, (tx) =>
@@ -154,8 +171,94 @@ export async function uploadGuestProof(
   );
   if (orderId === null) throw notFound();
   input.beforeBody?.(orderId);
+  return uploadProof({
+    tenantId: call.site.tenantId,
+    companyId: call.site.companyId,
+    correlationId: cid,
+    store: call.store,
+    ...(call.at === undefined ? {} : { at: call.at }),
+    orderId,
+    idempotencyKey,
+    hashScope: { storefrontId: call.site.storefrontId },
+    uploader: { kind: 'CUSTOMER' },
+    read: (fn) => withStorefrontContext(call.pool, call.site, cid, fn),
+    write: (fn) => withStorefrontWriteContext(call.pool, call.site, cid, fn),
+    lockOrder: async (tx) =>
+      (await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true)) === orderId,
+    readBody: input.readBody,
+  });
+}
+
+export interface StaffProofUploadCall extends DomainCall {
+  readonly store: ObjectStore;
+  readonly at?: Date;
+}
+
+export interface StaffProofUploadInput {
+  readonly orderId: unknown;
+  readonly idempotencyKey: unknown;
+  /** Batas laju per order (ADR-0047), dipanggil setelah order ditemukan, sebelum body dibaca. */
+  readonly beforeBody?: (orderId: string) => void;
+  readonly readBody: () => Promise<Buffer>;
+}
+
+/**
+ * Unggah bukti oleh staf (session admin, `10` §7.3): permission `payment.proof.review`, order
+ * dicari di bawah RLS company konteks (company lain → NOT_FOUND), `uploaded_by = 'USER'`.
+ * Operasi idempotency sama dengan varian customer; aturan isi, ukuran, dan batas sama (§4.1).
+ */
+export async function uploadStaffProof(
+  call: StaffProofUploadCall,
+  input: StaffProofUploadInput,
+): Promise<ProofUploadResult> {
+  const scope = requireCompanyScope(call.ctx);
+  requirePermission(call.ctx, 'payment.proof.review');
+  const cid = scope.correlationId;
+  const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
+  if (typeof input.orderId !== 'string' || !isUuid(input.orderId)) throw notFound();
+  const idempotencyKey = parseIdempotencyKey(input.idempotencyKey, cid);
+  const orderId = input.orderId.toLowerCase();
+  const run = <T>(fn: (tx: PoolClient) => Promise<T>) =>
+    withResolvedContext(call.pool, call.ctx, fn);
+  const found = await run((tx) => getOrderForPayment(tx, orderId));
+  if (found === null) throw notFound();
+  input.beforeBody?.(orderId);
+  return uploadProof({
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    correlationId: cid,
+    store: call.store,
+    ...(call.at === undefined ? {} : { at: call.at }),
+    orderId,
+    idempotencyKey,
+    hashScope: { companyId: scope.companyId, userId: scope.userId },
+    uploader: { kind: 'USER', userId: scope.userId },
+    read: run,
+    write: run,
+    lockOrder: async (tx) => {
+      await lockOrder(tx, orderId, cid);
+      return true;
+    },
+    readBody: input.readBody,
+  });
+}
+
+function parseIdempotencyKey(value: unknown, cid: string): string {
+  if (typeof value !== 'string' || !isUuid(value)) {
+    throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', cid, {
+      field: 'Idempotency-Key',
+    });
+  }
+  return value.toLowerCase();
+}
+
+async function uploadProof(plan: UploadPlan): Promise<ProofUploadResult> {
+  const cid = plan.correlationId;
+  const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
+  const now = () => plan.at ?? new Date();
+  const { orderId, idempotencyKey } = plan;
   const operation = operationFor(orderId);
-  const pre = await withStorefrontContext(call.pool, call.site, cid, async (tx) => {
+  const pre = await plan.read(async (tx) => {
     const { rows: done } = await tx.query<{
       request_hash: string;
       response_body: ProofUploadResult;
@@ -163,7 +266,7 @@ export async function uploadGuestProof(
       `SELECT request_hash, response_body FROM idempotency_records
         WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3
           AND status = 'COMPLETED' AND expires_at > now()`,
-      [call.site.tenantId, operation, idempotencyKey],
+      [plan.tenantId, operation, idempotencyKey],
     );
     const p = await readPayment(tx, orderId, false);
     if (p === undefined) throw notFound();
@@ -182,9 +285,9 @@ export async function uploadGuestProof(
   });
 
   // 1–2. Body, hash permintaan, replay.
-  const bytes = await input.readBody();
+  const bytes = await plan.readBody();
   const sha256 = sha256Hex(bytes);
-  const hash = requestHash({ storefrontId: call.site.storefrontId, orderId, sha256 });
+  const hash = requestHash({ ...plan.hashScope, orderId, sha256 });
   if (pre.done !== null) {
     if (pre.done.request_hash === hash) return pre.done.response_body;
     throw new AppError(
@@ -208,21 +311,22 @@ export async function uploadGuestProof(
   const proofId = uuidv7();
   const paymentId = pre.paymentId;
   const key = proofObjectKey({
-    tenantId: call.site.tenantId,
-    companyId: call.site.companyId,
+    tenantId: plan.tenantId,
+    companyId: plan.companyId,
     paymentId,
     proofId,
   });
-  await call.store.put(key, bytes, contentType);
+  await plan.store.put(key, bytes, contentType);
+  const userId = plan.uploader.kind === 'USER' ? plan.uploader.userId : null;
 
   // 3. Transaksi.
   let stored = false;
   try {
-    const result = await withStorefrontWriteContext(call.pool, call.site, cid, async (tx) => {
+    const result = await plan.write(async (tx) => {
       await tx.query(`SET LOCAL lock_timeout = '3s'`);
       const claim = {
-        tenantId: call.site.tenantId,
-        companyId: call.site.companyId,
+        tenantId: plan.tenantId,
+        companyId: plan.companyId,
         operation,
         idempotencyKey,
         requestHash: hash,
@@ -232,8 +336,7 @@ export async function uploadGuestProof(
         return outcome.record.responseBody as ProofUploadResult;
       }
       // Lock order lewat modul order (10 §1), lalu payment.
-      const locked = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
-      if (locked !== orderId) throw notFound();
+      if (!(await plan.lockOrder(tx))) throw notFound();
       const p = await readPayment(tx, orderId, true);
       if (p === undefined || p.id !== paymentId) throw notFound();
       const windowDays = (await readPaymentParameters(tx)).latePaymentWindowDays;
@@ -248,17 +351,19 @@ export async function uploadGuestProof(
       if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
       await tx.query(
         `INSERT INTO payment_proofs (id, tenant_id, company_id, payment_id, object_key, sha256,
-            content_type, size_bytes, uploaded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CUSTOMER')`,
+            content_type, size_bytes, uploaded_by, uploaded_by_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           proofId,
-          call.site.tenantId,
-          call.site.companyId,
+          plan.tenantId,
+          plan.companyId,
           paymentId,
           key,
           sha256,
           contentType,
           bytes.length,
+          plan.uploader.kind,
+          userId,
         ],
       );
       // Payment EXPIRED (late payment) tetap EXPIRED; PENDING → UNDER_REVIEW (10 §4.1).
@@ -273,15 +378,17 @@ export async function uploadGuestProof(
       }
       await tx.query(
         `INSERT INTO payment_events (id, tenant_id, company_id, payment_id, event_type,
-            from_status, to_status, actor_type, data)
-         VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', $5, $6, 'CUSTOMER', $7)`,
+            from_status, to_status, actor_type, actor_id, data)
+         VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', $5, $6, $7, $8, $9)`,
         [
           uuidv7(),
-          call.site.tenantId,
-          call.site.companyId,
+          plan.tenantId,
+          plan.companyId,
           paymentId,
           p.status,
           nextStatus,
+          userId === null ? 'CUSTOMER' : 'USER',
+          userId,
           JSON.stringify({ proofId }),
         ],
       );
@@ -289,24 +396,31 @@ export async function uploadGuestProof(
         eventId: uuidv7(),
         eventName: 'payment.proof_uploaded',
         occurredAt: new Date(),
-        tenantId: call.site.tenantId,
-        companyId: call.site.companyId,
+        tenantId: plan.tenantId,
+        companyId: plan.companyId,
         aggregateType: 'payment',
         aggregateId: paymentId,
         correlationId: cid,
         idempotencyKey,
-        actor: { type: 'SYSTEM', id: SYSTEM_ACTOR_ID },
-        payload: { paymentId, orderId, proofId },
+        actor:
+          userId === null ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID } : { type: 'USER', id: userId },
+        // Pengunggah staf tidak menerima `payment_proof_new` atas unggahannya sendiri (§7.1).
+        payload: {
+          paymentId,
+          orderId,
+          proofId,
+          ...(userId === null ? {} : { uploadedByUserId: userId }),
+        },
       });
       const out: ProofUploadResult = { proofId, paymentStatus: nextStatus };
       await recordIdempotentResult(tx, claim, 200, out);
       stored = true;
       return out;
     });
-    if (!stored) await deleteQuietly(call.store, key, cid);
+    if (!stored) await deleteQuietly(plan.store, key, cid);
     return result;
   } catch (error) {
-    await deleteQuietly(call.store, key, cid);
+    await deleteQuietly(plan.store, key, cid);
     throw mapProofError(error, cid);
   }
 }

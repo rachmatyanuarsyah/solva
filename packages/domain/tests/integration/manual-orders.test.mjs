@@ -9,7 +9,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0020, role app_rw.
  */
-/* global process */
+/* global process, Buffer */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -24,11 +24,14 @@ import {
   ensureCompanyWarehouses,
   getManualOrderContext,
   handleNotificationEvent,
+  getPayment,
   placeManualOrder,
+  recordReceipt,
   renderNotification,
   runNotificationSendJob,
   seedRegistry,
   updateManualOrderDraft,
+  uploadStaffProof,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -302,6 +305,80 @@ async function rejectsCode(fn, code, label) {
 }
 
 const orderRow = async (id) => (await q(`SELECT * FROM orders WHERE id = $1`, [id])).rows[0];
+
+/** Staf nyata dengan `payment.proof.review` (penerima notifikasi admin). */
+async function reviewer(fx) {
+  const userId = randomUUID();
+  await q(
+    `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'Rev', 'ACTIVE')`,
+    [userId, `rev-${userId.slice(0, 8)}@contoh.test`],
+  );
+  await q(
+    `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+     VALUES ($1, $2, $3, 'ACTIVE', $3)`,
+    [randomUUID(), fx.tenantId, userId],
+  );
+  await q(
+    `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+     VALUES ($1, $2, $3, $4, 'ACTIVE', $4)`,
+    [randomUUID(), fx.tenantId, fx.co, userId],
+  );
+  const roleId = randomUUID();
+  await q(`INSERT INTO roles (id, tenant_id, key, name, created_by) VALUES ($1, $2, $3, $3, $4)`, [
+    roleId,
+    fx.tenantId,
+    `REV_${roleId.slice(0, 8)}`,
+    userId,
+  ]);
+  await q(
+    `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+     VALUES ($1, $2, $3, 'payment.proof.review', 'COMPANY', $4)`,
+    [randomUUID(), fx.tenantId, roleId, userId],
+  );
+  await q(
+    `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+     VALUES ($1, $2, $3, $4, $5, 'COMPANY', $4)`,
+    [randomUUID(), fx.tenantId, fx.co, userId, roleId],
+  );
+  return userId;
+}
+
+const JPEG = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(64)]);
+
+/** Order manual PLACED (total 20.000) + id payment. */
+async function placedManual(fx) {
+  const s = await sku(fx, { price: '10000' });
+  const d = await createManualOrder(staff(fx, MANUAL), draftInput(fx, [{ skuId: s, qty: 2 }]));
+  await placeManualOrder(staff(fx, MANUAL), {
+    orderId: d.orderId,
+    expectedTotal: '20000',
+    idempotencyKey: randomUUID(),
+  });
+  const pay = (await q(`SELECT id FROM payments WHERE order_id = $1`, [d.orderId])).rows[0];
+  return { orderId: d.orderId, paymentId: pay.id };
+}
+
+const staffAs = (fx, userId, permissions = PERMS) => {
+  const c = staff(fx, permissions);
+  return { ...c, ctx: { ...c.ctx, userId } };
+};
+
+const staffUpload = (call, orderId, bytes, key = randomUUID()) =>
+  uploadStaffProof(call, { orderId, idempotencyKey: key, readBody: () => Promise.resolve(bytes) });
+
+function receipt(o, proofId, fx, extra = {}) {
+  return {
+    paymentId: o.paymentId,
+    proofId,
+    amount: '20000',
+    cashBankAccountId: fx.bank,
+    transferDate: new Date().toISOString().slice(0, 10),
+    senderName: 'Ani Lestari',
+    checklist: { amount: true, date: true, account: true, sender: true },
+    idempotencyKey: randomUUID(),
+    ...extra,
+  };
+}
 
 describe('S5c order manual (AT-PAY-15)', () => {
   it('draft: storefront internal, tanpa payment/reservasi/token; permission; idempotency', async () => {
@@ -718,5 +795,147 @@ describe('S5c order manual (AT-PAY-15)', () => {
       assert.ok(!noReply.text.includes('balas email ini'), key);
       assert.ok(noReply.text.includes('kontak toko'), key);
     }
+  });
+
+  it('unggah bukti oleh staf: permission, tenant, isi, idempotency, notifikasi', async () => {
+    const fx = await manualCompany();
+    const other = await manualCompany();
+    const r1 = await reviewer(fx);
+    const r2 = await reviewer(fx);
+    const o = await placedManual(fx);
+    await rejectsCode(
+      () => staffUpload(staffAs(fx, r1, MANUAL), o.orderId, JPEG()),
+      'FORBIDDEN',
+      'tanpa payment.proof.review',
+    );
+    await rejectsCode(
+      () => staffUpload(staffAs(other, r1), o.orderId, JPEG()),
+      'NOT_FOUND',
+      'order company lain',
+    );
+    await rejectsCode(
+      () => staffUpload(staffAs(fx, r1), o.orderId, Buffer.from('bukan gambar')),
+      'VALIDATION_FAILED',
+      'tipe file',
+    );
+    const bytes = JPEG();
+    const key = randomUUID();
+    const up = await staffUpload(staffAs(fx, r1), o.orderId, bytes, key);
+    assert.equal(up.paymentStatus, 'UNDER_REVIEW');
+    assert.deepEqual(await staffUpload(staffAs(fx, r1), o.orderId, bytes, key), up, 'replay');
+    await rejectsCode(
+      () => staffUpload(staffAs(fx, r1), o.orderId, JPEG(), key),
+      'IDEMPOTENCY_CONFLICT',
+      'kunci sama, file beda',
+    );
+    const row = (
+      await q(`SELECT uploaded_by, uploaded_by_user_id FROM payment_proofs WHERE id = $1`, [
+        up.proofId,
+      ])
+    ).rows[0];
+    assert.deepEqual(row, { uploaded_by: 'USER', uploaded_by_user_id: r1 });
+    const pev = await q(
+      `SELECT actor_type, actor_id FROM payment_events
+        WHERE payment_id = $1 AND event_type = 'PROOF_SUBMITTED'`,
+      [o.paymentId],
+    );
+    assert.deepEqual(pev.rows, [{ actor_type: 'USER', actor_id: r1 }]);
+    const ev = await q(
+      `SELECT payload FROM outbox_events WHERE event_type = 'payment.proof_uploaded'
+          AND aggregate_id = $1`,
+      [o.paymentId],
+    );
+    assert.equal(ev.rowCount, 1);
+    assert.equal(ev.rows[0].payload.payload.uploadedByUserId, r1);
+    assert.deepEqual(ev.rows[0].payload.actor, { type: 'USER', id: r1 });
+    await handleNotificationEvent(pool, SECRETS.identityKey, ev.rows[0].payload);
+    const del = await q(
+      `SELECT template_key, recipient_type, recipient_id FROM notification_deliveries
+        WHERE event_id = $1 ORDER BY template_key`,
+      [ev.rows[0].payload.event_id],
+    );
+    const admins = del.rows
+      .filter((d) => d.template_key === 'payment_proof_new')
+      .map((d) => d.recipient_id);
+    assert.ok(admins.includes(r2), 'reviewer lain diberi tahu');
+    assert.ok(!admins.includes(r1), 'pengunggah tidak diberi tahu (§7.3)');
+    assert.ok(
+      del.rows.some(
+        (d) => d.template_key === 'payment_proof_received' && d.recipient_type === 'CUSTOMER',
+      ),
+      'customer tetap menerima payment_proof_received',
+    );
+    // Draft (belum ada payment) → NOT_FOUND.
+    const s = await sku(fx, { price: '10000' });
+    const draft = await createManualOrder(
+      staff(fx, MANUAL),
+      draftInput(fx, [{ skuId: s, qty: 1 }]),
+    );
+    await rejectsCode(
+      () => staffUpload(staffAs(fx, r1), draft.orderId, JPEG()),
+      'NOT_FOUND',
+      'draft tanpa payment',
+    );
+  });
+
+  it('DEC-R1A-36: receipt atas bukti unggahan sendiri wajib alasan + audit', async () => {
+    const fx = await manualCompany();
+    const r1 = await reviewer(fx);
+    const r2 = await reviewer(fx);
+    const o = await placedManual(fx);
+    const up = await staffUpload(staffAs(fx, r1), o.orderId, JPEG());
+    const detail = await getPayment(staffAs(fx, r1), { paymentId: o.paymentId });
+    assert.equal(detail.proofs[0].uploadedByCaller, true);
+    assert.equal(
+      (await getPayment(staffAs(fx, r2), { paymentId: o.paymentId })).proofs[0].uploadedByCaller,
+      false,
+    );
+    await assert.rejects(
+      () => recordReceipt(staffAs(fx, r1), receipt(o, up.proofId, fx)),
+      (e) =>
+        e.code === 'VALIDATION_FAILED' &&
+        e.details?.fieldErrors?.selfVerificationReason !== undefined,
+    );
+    await rejectsCode(
+      () =>
+        recordReceipt(
+          staffAs(fx, r1),
+          receipt(o, up.proofId, fx, { selfVerificationReason: 'pendek' }),
+        ),
+      'VALIDATION_FAILED',
+      'alasan < 10',
+    );
+    const reason = 'Customer kirim bukti via WhatsApp, mutasi BCA sudah dicek';
+    const res = await recordReceipt(
+      staffAs(fx, r1),
+      receipt(o, up.proofId, fx, { selfVerificationReason: reason }),
+    );
+    assert.equal(res.paymentStatus, 'PAID');
+    const proof = (
+      await q(`SELECT status, self_verification_reason FROM payment_proofs WHERE id = $1`, [
+        up.proofId,
+      ])
+    ).rows[0];
+    assert.deepEqual(proof, { status: 'ACCEPTED', self_verification_reason: reason });
+    const audit = (
+      await q(`SELECT after_snapshot FROM audit_logs WHERE action = $1 AND resource_id = $2`, [
+        'payment.receipt.self_verified',
+        up.proofId,
+      ])
+    ).rows;
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].after_snapshot.reasonLength, reason.length);
+    assert.ok(!JSON.stringify(audit[0]).includes('WhatsApp'), 'isi alasan tidak diaudit');
+
+    // Pengguna lain mencatat receipt atas bukti staf: tanpa alasan.
+    const o2 = await placedManual(fx);
+    const up2 = await staffUpload(staffAs(fx, r1), o2.orderId, JPEG());
+    const res2 = await recordReceipt(staffAs(fx, r2), receipt(o2, up2.proofId, fx));
+    assert.equal(res2.paymentStatus, 'PAID');
+    assert.equal(
+      (await q(`SELECT self_verification_reason FROM payment_proofs WHERE id = $1`, [up2.proofId]))
+        .rows[0].self_verification_reason,
+      null,
+    );
   });
 });
