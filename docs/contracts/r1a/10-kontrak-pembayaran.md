@@ -14,6 +14,9 @@
 > - DEC-R1A-31: tautan email memakai token order yang sama lewat `/pesanan/akses/<token>`, yang ditukar menjadi cookie (§7.2).
 > - DEC-R1A-32: aturan late payment yang tidak diatur 3.1.8.3 (§6.2).
 > - DEC-R1A-33: tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh (§2.1).
+> - DEC-R1A-34: order manual memakai storefront internal "Order manual" per company di channel `MANUAL`, tanpa domain (§7.3).
+> - DEC-R1A-35: semua aksi order manual (buat, ubah draft, buang, tempatkan) memakai permission `order.createManual`; unggah bukti oleh admin memakai `payment.proof.review` (§7.3).
+> - DEC-R1A-36: receipt atas bukti yang diunggah pengguna yang sama boleh, dengan alasan wajib dan audit (§7.3).
 >
 > S5c (PR docs #157): alur kirim, webhook Resend, dan penjaga order `DRAFT` dirinci di §7.1 dan §7.3; DEF-R1A-78–79 mohon ditinjau pemilik.
 
@@ -368,18 +371,67 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 
 Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. Penjaga tambahan:
 
-- `orders_draft_ck`: `DRAFT` hanya untuk order staf (`created_actor_type='STAFF'`) tanpa token akses. Token dipasang sekali saat `DRAFT → PLACED`; token yang dicabut setelah itu tidak dapat dipasang lagi.
+- `orders_draft_ck`: `DRAFT` hanya untuk order staf (`created_actor_type='STAFF'`) tanpa token akses. Trigger `0019` masih mengizinkan token dipasang sekali saat `DRAFT → PLACED`, tetapi `order.place` **tidak pernah** memasang token (di bawah); token yang dicabut tidak dapat dipasang lagi.
 - `payments_order_not_draft`: payment dibuat saat `order.place`, tidak untuk `DRAFT`.
 - Baris draft dengan reservasi `ACTIVE` tidak dapat diubah atau dihapus; reservasi dibuat saat `order.place`.
 - Draft staf yang dibuang (`DRAFT → CANCELLED`) memiliki `placed_at` dan `payment_deadline_at` kosong.
 - Grant `app_rw`: UPDATE kolom header `orders` yang dapat berubah saat `DRAFT`, UPDATE kolom non-identitas `order_lines` (bukan `id`, `order_id`, `tenant_id`, `company_id`, `created_at`), dan DELETE `order_lines`; semuanya dijaga trigger.
 - INSERT baris ke order non-`DRAFT` belum dijaga trigger (sama dengan S4a); lapisan aplikasi (`order.updateDraft`) wajib memeriksa status `DRAFT` dengan kunci baris order.
 
-Procedure: `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
+**Storefront internal "Order manual" (DEC-R1A-34, DEF-R1A-83).** FK `orders_storefront_fk` mewajibkan channel order sama dengan channel storefront, sedangkan FR-063 meminta channel `MANUAL`. Karena itu setiap company memiliki satu channel `MANUAL` dan satu storefront internal di channel itu.
+
+- Migration `0020`:
+  - kolom `storefronts.kind` (`PUBLIC` default, `MANUAL_ORDER`);
+  - indeks unik parsial: satu `MANUAL_ORDER` per company;
+  - CHECK/trigger: `kind = 'MANUAL_ORDER'` ⇔ channel ber-kode `MANUAL`; trigger menolak baris `storefront_domains` untuk storefront `MANUAL_ORDER`;
+  - data: channel `MANUAL` (`ON CONFLICT` pada `channels_code_uq`) dan storefront `MANUAL_ORDER` (`ON CONFLICT` pada indeks unik) untuk setiap company yang ada; id `gen_random_uuid()`, `created_by` = aktor sistem `00000000-0000-7000-8000-000000000000`.
+- Provisioning company baru membuat keduanya dengan aturan yang sama (idempotent lewat `ON CONFLICT`); seed development dan verifikasi provisioning ikut diperbarui.
+- Nama storefront = "Order manual"; status `ACTIVE`; **tanpa domain**, sehingga tidak pernah ditemukan resolver host (tanpa cart, checkout, sitemap, atau halaman publik). Tidak dihitung `max_storefronts`, tidak dapat dinonaktifkan atau diganti nama dari layar storefront.
+- Fungsi daftar storefront company mengembalikan `kind`. Yang **memakai** storefront `MANUAL_ORDER`: layar metode kirim dan form order manual. Yang **mengabaikannya**: alert rasio expired (§6.4), redirect SEO, layar storefront dan parameter per storefront (`checkout.guest.*`, captcha), hitungan `max_storefronts`.
+- Metode kirimnya dikelola di layar metode kirim seperti storefront lain; tanpa metode aktif, order manual tidak dapat dibuat.
+- Harga: resolver harga yang sama dengan checkout di channel `MANUAL`: price list channel `MANUAL`, lalu price list default (channel kosong), lalu harga dasar SKU (3.1.4).
+- Batas waktu bayar: parameter company `payments.manual_transfer.deadline_hours` (3.1.8.2 hanya mengatur tamu dan customer terdaftar; DEF-R1A-83). Pajak: `tax.prices_include_tax`.
+
+**Data draft.** `orders.snapshot` (NOT NULL) menyimpan input draft: customer (email, nama, telepon yang diketik staf; record `customer_accounts` yang ada tidak ditimpa, `09` §2.1), alamat, metode kirim, dan ringkasan harga/pajak terakhir. Kolom total memenuhi `orders_total_ck` sejak draft dibuat. `order.place` menulis ulang snapshot lengkap 3.1.8.4.
+
+**Procedure** (semua dengan permission `order.createManual`, DEC-R1A-35; idempotency api.md 10.4 dengan operasi `order.manual.create`, `order.manual.update`, `order.manual.discard`, `order.manual.place` dan hash request atas seluruh input; audit `order.manual.created`, `order.manual.updated`, `order.manual.discarded`, `order.manual.placed`):
+
+- `order.createManual`:
+  - input: customer (email, nama, telepon, validasi seperti checkout `09` §4.2), `shippingMethodId` storefront Order manual, alamat bila metode mewajibkan, baris `{ skuId, qty }` (1–100 baris, qty ≥ 1, SKU dapat dijual di channel `MANUAL`);
+  - customer dicari/dibuat seperti checkout (`09` §2.1);
+  - order `DRAFT` dengan nomor order dari sequence tahun berjalan (boleh bercelah bila draft dibuang, dan draft yang ditempatkan pada tahun berikutnya tetap memakai nomor tahun pembuatannya, 3.1.8.5), `created_actor_type = 'STAFF'`, `created_by` = pengguna, tanpa `placed_at`, batas waktu, token akses, hash checkout, reservasi, atau payment.
+- `order.updateDraft` (input `orderId`, `expectedUpdatedAt`, isi seperti create): mengganti customer, metode kirim, alamat, dan seluruh baris; harga dihitung ulang. `updated_at` berbeda → `CONFLICT` (dua staf mengedit bersamaan).
+- `order.discardDraft`: `DRAFT → CANCELLED` dengan riwayat status; tanpa event outbox (tidak ada reservasi atau payment).
+- `order.place` (input `orderId`, `expectedTotal`, idempotency). Urutan dalam satu transaksi:
+  1. kunci order `DRAFT` (`FOR UPDATE`);
+  2. reprice di channel `MANUAL`; total berbeda dari `expectedTotal` → `PRICE_CHANGED` dengan rincian baru (draft tidak berubah);
+  3. total ≤ 0 → `VALIDATION_FAILED`; rekening transfer kosong → `INTEGRATION_NOT_CONFIGURED`; gerbang kebijakan posting seperti checkout (3.1.15.11);
+  4. tulis ulang baris dengan harga final;
+  5. reservasi baris ber-stok (gudang jual default, kedaluwarsa = batas waktu); stok kurang → `INSUFFICIENT_STOCK`;
+  6. `DRAFT → PLACED`: `placed_at`, `payment_deadline_at`, snapshot lengkap (pricing channel `MANUAL`, pajak, kebijakan posting), payment `PENDING` (`amount_due` = ceil total, DEC-R1A-33), riwayat status, event `order.placed`.
+  - **Tanpa token akses**: storefront Order manual tidak punya domain, jadi email customer dikirim tanpa tautan (`10` §7.2) dan customer tidak punya halaman `/pesanan`.
+- `order.updateDraft`, `order.discardDraft`, dan `order.place` pada order yang bukan `DRAFT` → `CONFLICT` (`reason: ORDER_NOT_DRAFT`). Replay dengan kunci yang sama mengembalikan hasil pertama.
+- Tidak berlaku untuk order staf: `checkout.guest.enabled`, `checkout.guest.max_qty_per_sku`, batas order belum lunas, captcha, batas laju checkout tamu (`09` §5–§6).
+
+**Notifikasi order manual (§7.1).** Order tanpa token memakai varian teks: `order_placed` dan `payment_reminder` meminta customer membalas email atau menghubungi toko untuk mengirim bukti, tanpa tautan. Reply-to = email pengguna pembuat order. `payment_proof_new` tidak dikirim ke pengguna yang mengunggah bukti itu sendiri.
+
+**Unggah bukti oleh admin** (3.1.8.5), route `POST /uploads/payment-proof` varian staf:
+
+- Dipilih bila request membawa header `X-Order-Id`; varian storefront bila membawa `X-Order-Token`; keduanya atau tidak satu pun → 400.
+- Session staf (cookie session), konteks company dari `X-Company-Id` seperti tRPC; Origin wajib sama dengan origin admin (CSRF, body mentah tidak dilindungi pemeriksaan JSON tRPC); header kustom `X-Order-Id` memaksa preflight.
+- Permission `payment.proof.review`; order dicari di bawah RLS company itu (order company lain → `NOT_FOUND`).
+- Batas laju per pengguna: bucket ADR-0047 `storefront.upload.order` per order berlaku juga; bucket IP storefront tidak.
+- Idempotency: operasi `payment.proof.upload:<orderId>` yang sama dengan varian customer; aturan isi, ukuran, dan batas sama dengan §4.1; `uploaded_by = 'USER'` + `uploaded_by_user_id`. Berlaku untuk semua order (manual maupun storefront).
+
+**Verifikasi oleh pengunggah (DEC-R1A-36).** `payment.recordReceipt` atas bukti yang diunggah pengguna yang sama wajib alasan `selfVerificationReason` (10–500 karakter), disimpan di `payment_proofs.self_verification_reason` (migration `0020`, aturan sama dengan `duplicate_override_reason`), dan diaudit `payment.receipt.self_verified` (panjang alasan saja, §8). Tanpa alasan → `VALIDATION_FAILED` field `selfVerificationReason`. Template role tidak berubah: Customer Support membuat/menempatkan order, Finance mengunggah bukti dan mencatat receipt.
+
+Setelah `PLACED`, alur review, receipt, expiry, late payment, dan pembatalan sama dengan order storefront.
+
+**Layar admin:** daftar order dapat difilter "Manual" (channel `MANUAL`); draft (tanpa `placed_at`) diurutkan menurut `created_at` di bagian atas filter itu. Form buat/ubah draft (cari SKU, qty, ringkasan harga server), tombol buang draft dan tempatkan; detail order menampilkan unggah bukti untuk staf.
 
 ## 8. Audit dan layar
 
-Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `payment.proof.rejected`, `payment.proof.viewed`, `payment.proof.duplicate_override`, `order.cancelled` (admin). Kolom R0: aktor, aksi, resource, before/after tanpa PII, correlation ID, `ip_hash` (`ip_hash` kosong di S5a, DEF-R1A-75). Alasan teks bebas (mis. pencabutan token) tidak disimpan di audit, hanya panjangnya.
+Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `payment.receipt.self_verified`, `order.manual.created`, `order.manual.updated`, `order.manual.discarded`, `order.manual.placed`, `payment.proof.rejected`, `payment.proof.viewed`, `payment.proof.duplicate_override`, `order.cancelled` (admin). Kolom R0: aktor, aksi, resource, before/after tanpa PII, correlation ID, `ip_hash` (`ip_hash` kosong di S5a, DEF-R1A-75). Alasan teks bebas (mis. pencabutan token) tidak disimpan di audit, hanya panjangnya.
 
 - **S5a:**
   - Tab "Pembayaran" di `/orders`: antrean review dengan tanda SLA, duplikat, dan late payment; pratinjau bukti (signed URL); form receipt (checklist, jumlah, rekening tujuan, tanggal, pengirim, alasan override duplikat); tolak dengan alasan. Detail order menampilkan bukti dan receipt.
@@ -447,7 +499,7 @@ Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubaha
 | AT-PAY-12 | Batal: `PLACED` dengan/ tanpa penerimaan, `CONFIRMED` (payment tetap `PAID`), kelebihan sudah direfund → refund hanya sisa; `EXPIRED` → `ORDER_NOT_CANCELLABLE`; batas laju ADR-0047                                                                                                                        | S5b   |
 | AT-PAY-13 | Alert rasio expired: ambang, minimum, sekali per 24 jam                                                                                                                                                                                                                                                     | S5b   |
 | AT-PAY-14 | Notifikasi idempotent, backoff, webhook bertanda tangan, tanpa alamat/token plaintext di tabel dan log; tautan `/pesanan/akses` → cookie + 303, `no-store`, `no-referrer`                                                                                                                                   | S5c   |
-| AT-PAY-15 | Order manual `DRAFT → PLACED`, bukti diunggah admin, alur sama                                                                                                                                                                                                                                              | S5c   |
+| AT-PAY-15 | Order manual: storefront `MANUAL_ORDER` tanpa domain (resolver 404, domain ditolak DB, satu per company), matriks permission, `DRAFT → PLACED` dengan `PRICE_CHANGED`, reservasi, payment, tanpa token/tautan; ubah (`CONFLICT` bila bersamaan) dan buang draft; bukti diunggah admin (Origin, order company lain → 404); receipt oleh pengunggah wajib alasan; alur selanjutnya sama | S5c   |
 
 ## 13. Catatan
 
