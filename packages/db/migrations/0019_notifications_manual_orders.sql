@@ -12,8 +12,11 @@
 --      lintas tenant): tidak ada SECURITY DEFINER baru.
 --   4. Order manual (§7.3): orders_immutable dan order_lines_immutable dilonggarkan HANYA untuk
 --      order DRAFT; orders_transition menambah DRAFT → PLACED | CANCELLED; orders_placed_ck
---      menerima draft yang dibuang (CANCELLED tanpa placed_at). Setelah PLACED semua penjaga
---      S4a/S5 berlaku lagi.
+--      menerima draft staf yang dibuang (CANCELLED tanpa placed_at); orders_draft_ck: DRAFT
+--      hanya order staf tanpa token; payment tidak dapat dibuat untuk DRAFT; baris draft yang
+--      punya reservasi aktif tidak dapat diubah. Setelah PLACED, penjaga UPDATE/DELETE S4a/S5
+--      berlaku lagi. Catatan: INSERT baris ke order non-DRAFT belum dijaga trigger (sama dengan
+--      S4a; checkout menyisipkan baris setelah order PLACED dalam transaksi yang sama).
 --   5. RLS FORCE + grant app_rw (UPDATE kolom header DRAFT, UPDATE/DELETE order_lines; trigger
 --      menolak semuanya selain untuk DRAFT).
 --
@@ -45,7 +48,8 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   channel text NOT NULL DEFAULT 'EMAIL',
   recipient_type text NOT NULL,
   recipient_id uuid NOT NULL,
-  -- SHA-256 alamat saat dijadwalkan (bukan alamatnya); alamat dibaca dari pemiliknya saat kirim.
+  -- HMAC-SHA256 alamat dengan kunci server (seperti 09 §2.0; bukan hash polos yang dapat
+  -- dicocokkan kamus email). Alamat dibaca dari pemiliknya saat kirim.
   recipient_hash bytea NOT NULL,
   -- Referensi penerima untuk keunikan: '<type>:<id>:<hash hex>' (tanpa alamat plaintext).
   recipient_ref text NOT NULL,
@@ -77,14 +81,16 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   -- Pesan galat di-redact aplikasi; dibatasi panjang agar tidak menampung isi email.
   CONSTRAINT notification_deliveries_error_ck CHECK (last_error IS NULL OR char_length(last_error) <= 500),
   CONSTRAINT notification_deliveries_sent_ck CHECK (
-    (status IN ('PENDING', 'FAILED')) OR (sent_at IS NOT NULL AND provider_message_id IS NOT NULL)
+    (status = 'PENDING' AND sent_at IS NULL AND provider_message_id IS NULL)
+    OR status = 'FAILED'
+    OR (sent_at IS NOT NULL AND provider_message_id IS NOT NULL)
   )
 );
 
 CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
   ON notification_deliveries (tenant_id, company_id, next_attempt_at)
   WHERE status = 'PENDING';
-CREATE INDEX IF NOT EXISTS notification_deliveries_provider_idx
+CREATE UNIQUE INDEX IF NOT EXISTS notification_deliveries_provider_uq
   ON notification_deliveries (tenant_id, company_id, provider_message_id)
   WHERE provider_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notification_deliveries_order_idx
@@ -110,13 +116,14 @@ BEGIN
     RAISE EXCEPTION 'notification_deliveries: attempts hanya naik'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'notification_deliveries_guard';
   END IF;
-  -- FAILED final; status webhook (DELIVERED/BOUNCED/COMPLAINED) hanya dari SENT atau sesamanya.
-  IF OLD.status = 'FAILED' AND NEW.status <> 'FAILED' THEN
-    RAISE EXCEPTION 'notification_deliveries: FAILED final'
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'notification_deliveries_guard';
-  END IF;
-  IF NEW.status IN ('DELIVERED', 'BOUNCED', 'COMPLAINED') AND OLD.status = 'PENDING' THEN
-    RAISE EXCEPTION 'notification_deliveries: status webhook sebelum terkirim'
+  -- Mesin status eksplisit: PENDING → SENT | FAILED; SENT → DELIVERED | BOUNCED | COMPLAINED;
+  -- DELIVERED → BOUNCED | COMPLAINED. FAILED/BOUNCED/COMPLAINED final.
+  IF NEW.status <> OLD.status AND (OLD.status, NEW.status) NOT IN (
+    ('PENDING', 'SENT'), ('PENDING', 'FAILED'),
+    ('SENT', 'DELIVERED'), ('SENT', 'BOUNCED'), ('SENT', 'COMPLAINED'),
+    ('DELIVERED', 'BOUNCED'), ('DELIVERED', 'COMPLAINED')
+  ) THEN
+    RAISE EXCEPTION 'notification_deliveries: transisi % → % ditolak', OLD.status, NEW.status
       USING ERRCODE = 'check_violation', CONSTRAINT = 'notification_deliveries_guard';
   END IF;
   RETURN NEW;
@@ -141,7 +148,9 @@ CREATE TABLE IF NOT EXISTS notification_webhook_events (
   delivery_id uuid,
   received_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT notification_webhook_events_tenant_company_id_uq UNIQUE (tenant_id, company_id, id),
-  CONSTRAINT notification_webhook_events_provider_uq UNIQUE (tenant_id, provider, provider_event_id),
+  -- Id event Svix unik global (satu akun Resend per deployment): satu event tidak pernah
+  -- tercatat di dua tenant walau tag salah diselesaikan.
+  CONSTRAINT notification_webhook_events_provider_uq UNIQUE (provider, provider_event_id),
   CONSTRAINT notification_webhook_events_delivery_fk FOREIGN KEY (tenant_id, company_id, delivery_id)
     REFERENCES notification_deliveries (tenant_id, company_id, id),
   CONSTRAINT notification_webhook_events_provider_ck CHECK (provider = 'RESEND'),
@@ -211,10 +220,22 @@ DECLARE
 BEGIN
   -- Baris order DRAFT boleh diubah/dihapus (10 §7.3); order dikunci agar status tidak berubah
   -- di tengah pengeditan.
+  -- FOR NO KEY UPDATE (bukan FOR SHARE): dua pengeditan baris draft yang sama lalu
+  -- memperbarui header tidak saling menunggu upgrade kunci (deadlock).
   SELECT status INTO order_status FROM orders
    WHERE tenant_id = OLD.tenant_id AND company_id = OLD.company_id AND id = OLD.order_id
-   FOR SHARE;
+   FOR NO KEY UPDATE;
   IF order_status = 'DRAFT' THEN
+    -- Reservasi dibuat saat ditempatkan (status berubah lebih dulu); baris draft yang sudah
+    -- punya reservasi aktif tidak boleh diubah/dihapus (reservasi yatim / salah ukuran).
+    IF EXISTS (
+      SELECT 1 FROM inventory_reservations r
+       WHERE r.tenant_id = OLD.tenant_id AND r.company_id = OLD.company_id
+         AND r.source_type = 'ORDER_LINE' AND r.source_id = OLD.id AND r.status = 'ACTIVE'
+    ) THEN
+      RAISE EXCEPTION 'order_lines: baris draft punya reservasi aktif'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+    END IF;
     IF TG_OP = 'UPDATE' AND (NEW.order_id, NEW.tenant_id, NEW.company_id, NEW.id)
          IS DISTINCT FROM (OLD.order_id, OLD.tenant_id, OLD.company_id, OLD.id) THEN
       RAISE EXCEPTION 'order_lines: identitas baris tidak dapat diubah'
@@ -238,12 +259,42 @@ END;
 $$;
 
 -- Draft yang dibuang (DRAFT → CANCELLED) tidak pernah ditempatkan: tanpa placed_at/batas waktu.
+-- Hanya order staf (order manual) yang dapat berada di kondisi ini.
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_placed_ck;
 ALTER TABLE orders ADD CONSTRAINT orders_placed_ck CHECK (
   status = 'DRAFT'
   OR (placed_at IS NOT NULL AND payment_deadline_at IS NOT NULL AND payment_deadline_at > placed_at)
-  OR (status = 'CANCELLED' AND placed_at IS NULL AND payment_deadline_at IS NULL)
+  OR (status = 'CANCELLED' AND created_actor_type = 'STAFF'
+      AND placed_at IS NULL AND payment_deadline_at IS NULL)
 );
+-- DRAFT hanya order manual staf, tanpa token akses (token pertama dipasang saat ditempatkan;
+-- token yang dicabut tidak dapat dipasang lagi, 09 §3.3).
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_draft_ck;
+ALTER TABLE orders ADD CONSTRAINT orders_draft_ck CHECK (
+  status <> 'DRAFT' OR (created_actor_type = 'STAFF' AND access_token_hash IS NULL)
+);
+
+-- Payment hanya untuk order yang sudah ditempatkan: payment untuk DRAFT akan berbeda dari total
+-- yang masih dapat diubah (amount_due immutable).
+CREATE OR REPLACE FUNCTION payments_order_not_draft() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM orders o
+     WHERE o.tenant_id = NEW.tenant_id AND o.company_id = NEW.company_id AND o.id = NEW.order_id
+       AND o.status = 'DRAFT'
+  ) THEN
+    RAISE EXCEPTION 'payments: order DRAFT belum dapat dibayar'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'payments_order_not_draft';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payments_order_not_draft ON payments;
+CREATE TRIGGER payments_order_not_draft
+  BEFORE INSERT ON payments
+  FOR EACH ROW EXECUTE FUNCTION payments_order_not_draft();
 
 CREATE OR REPLACE FUNCTION orders_transition() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -293,8 +344,14 @@ BEGIN
                   shipping_method_id, subtotal_amount, discount_amount, tax_amount,
                   prices_include_tax, shipping_amount, unique_code_amount, total_amount, snapshot)
       ON orders TO app_rw;
-    -- Baris DRAFT (trigger order_lines_immutable menolak untuk status lain).
-    GRANT UPDATE, DELETE ON order_lines TO app_rw;
+    -- Baris DRAFT (trigger order_lines_immutable menolak untuk status lain). Kolom identitas
+    -- (id, tenant, company, order_id, created_at) tidak mendapat grant UPDATE.
+    GRANT UPDATE (line_no, sku_id, product_id, sku_code, product_name, sku_name, track_inventory,
+                  qty, unit_price, price_source, price_list_id, price_list_item_id,
+                  line_gross_amount, discount_amount, tax_amount, line_net_amount,
+                  estimated_unit_cost, warehouse_id)
+      ON order_lines TO app_rw;
+    GRANT DELETE ON order_lines TO app_rw;
   END IF;
 END;
 $$;

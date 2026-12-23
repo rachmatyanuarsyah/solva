@@ -353,6 +353,14 @@ test('AT-PAY-14 (lapisan DB): notification_deliveries dan webhook events', async
       `UPDATE notification_deliveries SET status = 'DELIVERED', delivered_at = now() WHERE id = $1`,
       [d],
     );
+    // Mesin status: DELIVERED → SENT/PENDING ditolak (cegah kirim ganda).
+    for (const back of ['SENT', 'PENDING']) {
+      await rejects(
+        () => db.query(`UPDATE notification_deliveries SET status = $2 WHERE id = $1`, [d, back]),
+        { constraint: 'notification_deliveries_guard' },
+        `DELIVERED → ${back}`,
+      );
+    }
     await rejects(
       () => db.query(`UPDATE notification_deliveries SET attempts = 0 WHERE id = $1`, [d]),
       { constraint: 'notification_deliveries_guard' },
@@ -449,6 +457,41 @@ test('AT-PAY-15 (lapisan DB): order DRAFT dapat diedit; setelah PLACED immutable
           '{}'::jsonb, 'STAFF', $8)`,
       [o, f.tenant, f.co, f.storefront2, f.channel2, f.customer, f.pickup2, user],
     );
+    // DRAFT hanya untuk order staf tanpa token.
+    const badDraft = (actor, by, token) =>
+      db.query(
+        `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
+            customer_account_id, shipping_method_id, status, subtotal_amount, tax_amount,
+            prices_include_tax, shipping_amount, total_amount, snapshot, created_actor_type,
+            created_by, access_token_hash, checkout_email_hash, checkout_device_hash,
+            checkout_ip_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', 40000, 0, false, 0, 40000, '{}'::jsonb,
+            $9, $10, $11, $12, $12, $12)`,
+        [
+          randomUUID(),
+          f.tenant,
+          f.co,
+          f.storefront2,
+          f.channel2,
+          `SO-2026-9${String(Math.floor(Math.random() * 99999)).padStart(5, '0')}`,
+          f.customer,
+          f.pickup2,
+          actor,
+          by,
+          token,
+          sha256(),
+        ],
+      );
+    await rejects(
+      () => badDraft('STAFF', user, sha256()),
+      { constraint: 'orders_draft_ck' },
+      'DRAFT bertoken',
+    );
+    await rejects(
+      () => badDraft('CUSTOMER', null, null),
+      { constraint: 'orders_draft_ck' },
+      'DRAFT customer',
+    );
     const line = randomUUID();
     await db.query(
       `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id, product_id,
@@ -474,8 +517,8 @@ test('AT-PAY-15 (lapisan DB): order DRAFT dapat diedit; setelah PLACED immutable
     );
     await rejects(
       () => db.query(`UPDATE order_lines SET order_id = $2 WHERE id = $1`, [line, randomUUID()]),
-      { constraint: 'order_lines_immutable' },
-      'pindah order',
+      { code: '42501' },
+      'pindah order (tanpa grant kolom identitas)',
     );
     await db.query(`DELETE FROM order_lines WHERE id = $1`, [line]);
     // Kepemilikan tetap immutable walau DRAFT (tanpa grant UPDATE kolom).
@@ -520,7 +563,30 @@ test('AT-PAY-15 (lapisan DB): order DRAFT dapat diedit; setelah PLACED immutable
       { constraint: 'order_lines_immutable' },
       'hapus baris PLACED',
     );
+    // Token yang dicabut pada order PLACED tidak dapat dipasang lagi.
+    await db.query(`UPDATE orders SET access_token_hash = NULL WHERE id = $1`, [o]);
+    await rejects(
+      () => db.query(`UPDATE orders SET access_token_hash = $2 WHERE id = $1`, [o, sha256()]),
+      { constraint: 'orders_immutable' },
+      'token dipulihkan',
+    );
     await db.query('ROLLBACK TO SAVEPOINT draft');
+    // Kembali sebagai app_rw (ROLLBACK TO SAVEPOINT membatalkan SET LOCAL ROLE).
+    await db.query('SET LOCAL ROLE app_rw');
+    await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [f.tenant]);
+    await db.query(`SELECT set_config('app.company_id', $1, true)`, [f.co]);
+    // Payment untuk order DRAFT ditolak.
+    await rejects(
+      () =>
+        db.query(
+          `INSERT INTO payments (id, tenant_id, company_id, order_id, method, amount_due,
+              unique_code_mode, deadline_at)
+           VALUES ($1, $2, $3, $4, 'MANUAL_TRANSFER', 40000, 'NONE', now() + interval '1 day')`,
+          [randomUUID(), f.tenant, f.co, o],
+        ),
+      { constraint: 'payments_order_not_draft' },
+      'payment DRAFT',
+    );
     // DRAFT → CANCELLED (draft dibuang, tanpa placed_at).
     await db.query(`UPDATE orders SET status = 'CANCELLED' WHERE id = $1`, [o]);
     // Order lain tanpa placed_at tidak boleh berstatus selain DRAFT/CANCELLED.
