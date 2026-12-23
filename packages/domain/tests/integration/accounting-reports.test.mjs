@@ -427,7 +427,11 @@ describe('S6b laporan dan ekspor', () => {
     assert.ok(lines[1].startsWith('accounting_date,journal_number'));
     assert.equal(lines.length, 2 + 4);
     assert.ok(j.content.includes("'=SUM(A1)"), 'formula di-escape');
-    assert.ok(!j.content.includes('777'), 'company lain tidak ikut');
+    // Cocokkan per kolom nominal, bukan substring: CSV memuat UUID/stempel waktu acak yang
+    // kadang berisi "777" (gagal acak di CI PR #143).
+    const fields = lines.slice(2).flatMap((l) => l.split(','));
+    assert.ok(!fields.includes('777.0000'), 'company lain tidak ikut');
+    assert.ok(fields.includes('15000.0000'), 'jurnal company sendiri ada');
 
     const g = await exportAccounting(call(co), {
       kind: 'GENERAL_LEDGER',
