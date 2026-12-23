@@ -112,7 +112,16 @@ export async function action({ context, request }: Route.ActionArgs) {
     return cancelAction(context, orderToken, form);
   }
   if (form === null) {
-    return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
+    // Hanya unggahan multipart yang wajar sebesar ini; body lain mendapat pesan umum.
+    const multipart = (request.headers.get('content-type') ?? '').startsWith('multipart/');
+    return data(
+      {
+        error: multipart
+          ? (UPLOAD_MESSAGES['FILE_SIZE'] as string)
+          : 'Permintaan terlalu besar. Muat ulang halaman lalu coba lagi.',
+      },
+      { status: 413 },
+    );
   }
   const file = form.get('proof');
   const idempotencyKey = form.get('idempotencyKey');
@@ -203,7 +212,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
           <ul>
             {(pay?.refunds ?? []).map((r, i) => (
               <li key={i}>
-                {formatPrice(r.amount)} — {REFUND_LABEL[r.reason] ?? r.reason}. Toko akan
+                {formatPrice(r.amount)} — {REFUND_LABEL[r.reason] ?? 'pengembalian dana'}. Toko akan
                 menghubungi Anda untuk proses pengembalian.
               </li>
             ))}
@@ -306,14 +315,22 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
         <Form method="post" className="cancel-order">
           <h2>Batalkan pesanan</h2>
           {actionData?.error !== undefined && isCancel && (
-            <p role="alert" className="alert">
+            <p role="alert" className="alert" id="cancel-error">
               {actionData.error}
             </p>
           )}
           <input type="hidden" name="intent" value="cancel" />
           <label>
-            <input type="checkbox" name="confirm" value="yes" required /> Saya ingin membatalkan
-            pesanan ini. Dana yang sudah diterima toko akan dikembalikan.
+            <input
+              type="checkbox"
+              name="confirm"
+              value="yes"
+              required
+              {...(actionData?.error !== undefined && isCancel
+                ? { 'aria-invalid': true, 'aria-describedby': 'cancel-error' }
+                : {})}
+            />{' '}
+            Saya ingin membatalkan pesanan ini. Dana yang sudah diterima toko akan dikembalikan.
           </label>
           <button type="submit" disabled={busy}>
             Batalkan pesanan

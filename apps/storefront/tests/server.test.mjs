@@ -987,6 +987,31 @@ describe('storefront SSR', () => {
     assert.equal(call.input.orderToken, ORDER_TOKEN);
     assert.equal(call.options.forwardedFor, '203.0.113.9, 10.0.0.2');
 
+    // Body multipart tanpa intent (unggahan) tidak memanggil order.cancel.
+    const before = api.calls.filter((c) => c.procedure === 'order.cancel').length;
+    const fd = new FormData();
+    fd.set('confirm', 'yes');
+    const mp = new Request('http://a.test/pesanan', { method: 'POST', body: fd });
+    const noIntent = await h(
+      new Request(mp, {
+        headers: { ...Object.fromEntries(mp.headers), origin: 'https://a.test', cookie },
+      }),
+    );
+    assert.equal(noIntent.status, 422);
+    assert.equal(api.calls.filter((c) => c.procedure === 'order.cancel').length, before);
+
+    cancelReply = { ok: false, status: 429, code: 'RATE_LIMITED', details: {} };
+    const limited = await post(
+      h,
+      'http://a.test/pesanan',
+      { intent: 'cancel', confirm: 'yes' },
+      { cookie },
+    );
+    assert.equal(limited.status, 429);
+    const limitedHtml = await limited.text();
+    assert.match(limitedHtml, /Terlalu banyak percobaan/);
+    assert.match(limitedHtml, /id="cancel-error"/, 'pesan di form batal, bukan form unggah');
+
     cancelReply = {
       ok: false,
       status: 422,
