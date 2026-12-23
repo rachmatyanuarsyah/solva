@@ -265,10 +265,10 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 ### 6.4 Alert rasio order kedaluwarsa (DEF-R1A-61, 3.1.3.4)
 
 - Job **setiap jam** (architecture 7.7.4) per storefront.
-- `rasio(jendela) = (order dengan expired_at di jendela) / (order dengan placed_at di jendela)`.
+- `rasio(jendela) = (order dengan expired_at di jendela) / (order dengan placed_at di jendela)`. Pembilang dibaca dari transisi `→ EXPIRED` di `order_status_history` (modul order, ADR-001); nilainya sama dengan `payments.expired_at` dan termasuk order yang kemudian pulih lewat late payment.
 - Pembanding: rata-rata rasio harian 14 hari sebelum 24 jam terakhir; hari dengan penyebut 0 diabaikan.
 - Alert bila rasio 24 jam terakhir > 3 × pembanding, dan ada ≥ 5 order expired dalam 24 jam itu. Ambang minimum ini keputusan kontrak (§11), bukan dari 3.1.3.4.
-- Event `storefront.expired_ratio_spiked`, paling banyak satu per storefront per 24 jam bergulir: tabel `scheduled_alert_state (tenant, company, storefront_id, alert_kind, last_raised_at)` (migration S5b) dikunci `FOR UPDATE`, dan alert dikirim hanya bila `last_raised_at` kosong atau < `now() − 24 jam`.
+- Event `storefront.expired_ratio_spiked`, paling banyak satu per storefront per 24 jam bergulir: tabel `scheduled_alert_state (id, tenant, company, storefront_id, alert_kind, last_raised_at)` (migration 0018; `id` diwajibkan schema lint, kunci unik `(tenant, company, storefront_id, alert_kind)`) dibuat `ON CONFLICT DO NOTHING` lalu dikunci `FOR UPDATE`, dan alert dikirim hanya bila `last_raised_at` kosong atau < `now() − 24 jam`.
 
 ## 7. S5c — notifikasi, tautan email, order manual
 
