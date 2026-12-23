@@ -1,45 +1,64 @@
 # Kontrak R1a — 11 Fulfillment, handover, dan pengiriman (S7)
 
-> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.10](../../requirements/10-fulfillment-pengiriman.md), [3.1.8.1–3.1.8.2](../../requirements/08-order.md), [3.1.12.4–3.1.12.5](../../requirements/12-inventory.md), [3.1.14.3, 3.1.14.7](../../requirements/14-costing.md), [3.1.15.4 P-02/P-03](../../requirements/15-akuntansi.md), [3.1.7.6](../../requirements/07-pajak.md), [parameters](../../requirements/parameters.md), [ADR-013](../../adr/README.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`09`](09-kontrak-checkout.md), [`10`](10-kontrak-pembayaran.md). FR: FR-059 (sisa), FR-062, FR-074, FR-075, FR-076, FR-077, FR-078 (sisa), FR-079 (sebagian), FR-104–FR-106 (issue), FR-108. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
+> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.10](../../requirements/10-fulfillment-pengiriman.md), [3.1.8.1–3.1.8.2](../../requirements/08-order.md), [3.1.3](../../requirements/03-storefront-customer.md), [3.1.12.4–3.1.12.5](../../requirements/12-inventory.md), [3.1.14.3, 3.1.14.7](../../requirements/14-costing.md), [3.1.15.4 P-02/P-03, 3.1.15.9](../../requirements/15-akuntansi.md), [3.1.7.6](../../requirements/07-pajak.md), [parameters](../../requirements/parameters.md), [architecture 7.4, 7.7.3](../../architecture.md), [ADR-013](../../adr/README.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`08`](08-erd-storefront.md), [`09`](09-kontrak-checkout.md), [`10`](10-kontrak-pembayaran.md). FR: FR-059 (sisa), FR-074, FR-075, FR-078 (sisa), FR-104–FR-106 (issue), FR-108; garis besar S7b: FR-062, FR-076, FR-077, FR-079 (sebagian). Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **draf kontrak S7**. Keputusan pemilik produk 2026-12-24:
+> Status: **draf kontrak S7** (PR docs #171). Keputusan pemilik produk 2026-12-24:
 >
 > - DEC-R1A-38: S7 dipecah S7a (fulfillment sampai handover) dan S7b (shipment, `DELIVERED` otomatis, `COMPLETED` otomatis). Tagihan kurir dan penutupan titipan ongkir (FR-080, P-09, P-15) pindah ke S8 bersama supplier dan bill (§0).
 > - DEC-R1A-39: alokasi gudang berprioritas (FR-075, `fulfillment.warehouse_priority`) dibangun di S7a (§3).
 > - DEC-R1A-40: handover sebagian lewat **pemecahan fulfillment**; setiap fulfillment di-handover utuh (§4.3).
-> - DEC-R1A-41: `PICKING` dan `PACKED` boleh dilewati; handover boleh dari `ALLOCATED`, `PICKING`, atau `PACKED` (§4.1).
+> - DEC-R1A-41: `PICKING` dan `PACKED` boleh dilewati; handover boleh dari `ALLOCATED`, `PICKING`, atau `PACKED` (§2.1).
 > - DEC-R1A-42: fulfillment dibuat otomatis dalam transaksi yang sama saat order `CONFIRMED`, satu per gudang reservasi (§4.2).
+>
+> Review independen PR #171 menambah aturan di §1 (batas modul, DEF-R1A-87), §2.6 (pembagian nilai kumulatif), §3 (ketersediaan storefront), §4–§6 (konkurensi), dan §9; mohon ditinjau pemilik bersama tabel §9.
 
 ## 0. Lingkup
 
 | Bagian | S7a | S7b | S8 |
 |---|---|---|---|
-| Alokasi gudang berprioritas saat reservasi (checkout, order manual, late payment) | ✔ | | |
-| Fulfillment per gudang: buat, alokasikan, pecah, picking/packing, exception, batal | ✔ | | |
+| Alokasi gudang berprioritas saat reservasi (checkout, order manual, late payment) dan ketersediaan storefront sesuai prioritas | ✔ | | |
+| Fulfillment per gudang: buat, alokasikan, pecah, picking/packing, exception | ✔ | | |
 | Handover: issue WAC + konsumsi reservasi, `cost_snapshots` `ACTUAL`, sales invoice, P-02, P-03 | ✔ | | |
 | Pembatalan per line/qty sebelum handover (FR-059, DEF-R1A-68) | ✔ | | |
 | Status order `IN_FULFILLMENT`, `PARTIALLY_FULFILLED`, `FULFILLED` | ✔ | | |
-| Layar fulfillment, invoice di detail pesanan | ✔ | | |
+| Layar fulfillment, prioritas gudang, invoice di detail pesanan | ✔ | | |
 | Shipment, resi manual, state machine, `DELIVERED` `ASSUMED` otomatis | | ✔ | |
-| `COMPLETED` otomatis (FR-062, DEF-R1A-69); pickup langsung setelah handover | | ✔ | |
-| Notifikasi customer pesanan dikirim | | ✔ | |
+| `COMPLETED` otomatis (FR-062, DEF-R1A-69); pickup setelah handover | | ✔ | |
+| Notifikasi customer pesanan dikirim; alamat lengkap untuk scope gudang | | ✔ | |
 | Tagihan kurir, pembayaran, penutupan titipan (S-02, S-05, S-06; P-09, P-15) | | | ✔ |
 
 S7b dirinci di PR docs terpisah sebelum kodenya; §8 hanya memuat garis besarnya supaya bentuk data S7a tidak perlu diubah.
 
 Di luar R1a: retur (3.1.11, R1b), PPN di invoice (`tax.vat`, R1b, DEF-R1A-66), transfer antar gudang (R1b), RajaOngkir (R3).
 
-## 1. Batas modul (ADR-001)
+## 1. Batas modul dan urutan lock
 
-| Modul | Pemilik tabel | Dipanggil lewat |
+### 1.1 Arah panggilan (architecture 7.4, DEF-R1A-87)
+
+7.4 membolehkan Fulfillment memanggil Inventory, Costing, Accounting, dan Order memanggil Pricing, Tax, Inventory, Payment. Fulfillment perlu mengubah status order, dan order perlu membuat/membatalkan fulfillment; panggilan dua arah akan membentuk siklus. Kontrak ini memakai **satu arah: Order → Fulfillment** (perubahan 7.4 di PR ini, DEF-R1A-87):
+
+- **Order mengorkestrasi** setiap use case yang mengubah status order: konfirmasi (membuat fulfillment), `fulfillment.allocate`, `fulfillment.handOver`, `order.cancelLines`, `order.cancel`. Procedure `fulfillment.*` di router memanggil application service di modul Order (`order/fulfillment-flow.ts`), yang mengunci order, memanggil service Fulfillment, lalu mengubah status order sendiri.
+- **Fulfillment tidak memanggil Order.** Data order yang dibutuhkan (line, qty, `line_net_amount`, harga, deskripsi, ongkir, prioritas gudang) diteruskan sebagai input oleh orkestrator.
+- Procedure yang tidak mengubah status order (`startPicking`, `markPacked`, exception, `split`, baca) langsung ke service Fulfillment.
+
+| Modul | Pemilik tabel | Service yang dipanggil di S7a |
 |---|---|---|
-| Fulfillment | `fulfillments`, `fulfillment_lines`, `fulfillment_events` | — |
-| Order | `orders`, `order_lines`, `order_status_history` | `order/fulfillment-ops.ts`: baca order + line untuk fulfillment, transisi status, pembatalan qty |
-| Inventory | reservasi, posting, `cost_snapshots` | `reserve`/`release`, `postInventory` (`ISSUE`), `recordCostSnapshots` |
-| Akuntansi | `sales_invoices`, `sales_invoice_lines`, jurnal | `issueSalesInvoice` (nomor + P-02), port jurnal inventory (P-03) |
-| Pembayaran | `refunds` | `requestRefund` (refund `REQUESTED`, S9 memprosesnya) |
+| Order | `orders`, `order_lines`, `order_status_history` | Orkestrator (di atas) |
+| Fulfillment | `fulfillments`, `fulfillment_lines`, `fulfillment_events` | `createFulfillments`, `allocate`, `prepareHandover`/`completeHandover`, `cancelQty`, `split`, transisi kerja |
+| Inventory | reservasi, posting | `allocateReservations`, `releaseReservationQty`, `postInventory` (`ISSUE`) |
+| Costing (kode di `packages/domain/src/inventory`) | `cost_snapshots` | `recordCostSnapshots` |
+| Accounting | `sales_invoices`, `sales_invoice_lines`, jurnal | `issueSalesInvoice` (nomor + P-02), port jurnal inventory (P-03) |
+| Payment | `payments`, `refunds` | `requestRefund` (`REQUESTED`), `getPaymentStatus` (dipanggil Order) |
 
-Urutan lock satu transaksi (perluasan `10` §1): order → fulfillment (urut `id`) → payment → reservasi/pool inventory (urut `(warehouse_id, sku_id)`) → mapping akun → counter dokumen.
+### 1.2 Urutan lock satu transaksi (perluasan `10` §1, `04` §5.3, `06` §5.3)
+
+1. `orders` (`FOR UPDATE`) — **setiap** mutation fulfillment mengunci order lebih dulu, termasuk yang tidak mengubah status order.
+2. `fulfillments` milik order, urut `id` (`FOR UPDATE`), lalu `fulfillment_lines`.
+3. `payments` (`FOR UPDATE`).
+4. Periode (`FOR SHARE`) dan `assertPolicyApproved`.
+5. Inventory sesuai mesin `04` §5.3: gudang `FOR SHARE` → SKU → `inventory_balances` → `inventory_cost_balances` (urut `(warehouse_id, sku_id)`) → `inventory_reservations` (urut `id`).
+6. Mapping akun **semua** purpose transaksi sekaligus (P-02 `CUSTOMER_DEPOSIT`, `SALES_REVENUE`, `ROUNDING_DIFFERENCE`; P-03 `COGS`, `INVENTORY` per gudang) lewat `lockJournalMappings`, sebelum counter jurnal pertama.
+7. Counter dokumen (`document_sequences`, `journal_number_counters`).
 
 ## 2. Data (migration `0021_fulfillment`)
 
@@ -50,71 +69,95 @@ Urutan lock satu transaksi (perluasan `10` §1): order → fulfillment (urut `id
 | `id`, `tenant_id`, `company_id` | PK + `UNIQUE (tenant_id, company_id, id)` |
 | `order_id` | FK komposit ke `orders` |
 | `warehouse_id` | FK komposit; `PHYSICAL` (trigger) |
-| `fulfillment_number` | `FUL-{YYYY}-{6 digit}` dari `document_sequences` (`doc_type = 'FULFILLMENT'`, tahun tanggal pembuatan, zona waktu company); unik per company; boleh berlubang |
+| `fulfillment_number` | `FUL-{YYYY}-{6 digit}` dari `document_sequences` (`doc_type = 'FULFILLMENT'`, `period_key` = tahun pembuatan, zona waktu company); unik per company; boleh berlubang |
 | `status` | `PENDING`, `ALLOCATED`, `PICKING`, `PACKED`, `HANDED_OVER`, `EXCEPTION`, `CANCELLED` |
 | `split_from_id` | NULL; fulfillment asal bila dibuat lewat pemecahan (§4.3) |
-| `exception_reason` | NULL; wajib saat `EXCEPTION` (3–500 karakter) |
+| `exception_reason` | wajib saat `EXCEPTION` (3–500 karakter), NULL di status lain |
 | `handed_over_at`, `handed_over_by` | Diisi saat `HANDED_OVER` |
-| `inventory_posting_id` | NULL; posting `ISSUE` handover (NULL bila semua baris tidak ber-stok) |
+| `inventory_posting_id` | NULL; posting `ISSUE` handover (NULL bila semua baris tanpa stok) |
 | `sales_invoice_id` | NULL; invoice handover |
-| `created_by`, `created_at`, `updated_at` | L-10 |
+| `created_by`, `created_at`, `updated_at` | L-10; **setiap** perubahan fulfillment atau barisnya menaikkan `updated_at` (dipakai `expectedUpdatedAt`) |
 
-Penjaga transisi (trigger `fulfillments_transition`), sama polanya dengan `orders`/`payments` (`10` §2.6):
+Partial unique `fulfillments_auto_uq (tenant_id, company_id, order_id, warehouse_id) WHERE split_from_id IS NULL` (idempotensi pembuatan otomatis §4.2).
 
-```text
-PENDING → ALLOCATED → PICKING → PACKED → HANDED_OVER
-   │          │  └──────────┴────────┴──→ HANDED_OVER        (DEC-R1A-41)
-   │          └→ EXCEPTION ⇄ (PICKING | PACKED)
-   └──────────┴─────── → CANCELLED  (juga dari PICKING, PACKED, EXCEPTION)
-```
+Penjaga transisi (trigger `fulfillments_transition`), pola sama dengan `orders`/`payments` (`10` §2.6):
 
-`HANDED_OVER` dan `CANCELLED` terminal. `inventory_posting_id`, `sales_invoice_id`, `handed_over_*` hanya boleh diisi bersamaan dengan transisi ke `HANDED_OVER` dan tidak berubah sesudahnya.
+| Dari | Ke |
+|---|---|
+| `PENDING` | `ALLOCATED`, `CANCELLED` |
+| `ALLOCATED` | `PICKING`, `HANDED_OVER` (DEC-R1A-41), `CANCELLED` |
+| `PICKING` | `PACKED`, `HANDED_OVER`, `EXCEPTION`, `CANCELLED` |
+| `PACKED` | `HANDED_OVER`, `EXCEPTION`, `CANCELLED` |
+| `EXCEPTION` | `PICKING`, `PACKED`, `CANCELLED` |
+
+`HANDED_OVER` dan `CANCELLED` terminal. `CANCELLED` dari `ALLOCATED`/`PICKING`/`PACKED` (3.1.10.1 hanya menggambar dari `PENDING` dan `EXCEPTION`) terjadi hanya lewat pembatalan qty order (§6), karena 3.1.8.2 membolehkan pembatalan qty yang belum handover (DEF-R1A-88). `inventory_posting_id`, `sales_invoice_id`, `handed_over_*` hanya boleh diisi bersamaan dengan transisi ke `HANDED_OVER` dan tidak berubah sesudahnya.
 
 ### 2.2 `fulfillment_lines`
 
-`id`, `tenant_id`, `company_id`, `fulfillment_id`, `order_line_id` (FK komposit), `sku_id`, `qty` (`NUMERIC(20,6)`, > 0), `qty_cancelled` (≥ 0, ≤ `qty`, hanya naik), `reservation_id` NULL (reservasi `ORDER_LINE` yang dikonsumsi; NULL untuk SKU tanpa `track_inventory`), `created_at`, `updated_at`. `UNIQUE (fulfillment_id, order_line_id)`.
+`id`, `tenant_id`, `company_id`, `fulfillment_id`, `order_line_id` (FK komposit), `sku_id`, `qty` (`NUMERIC(20,6)`, > 0), `qty_cancelled` (≥ 0, ≤ `qty`, hanya naik), `reservation_id` NULL (reservasi `ORDER_LINE` yang dikonsumsi; NULL untuk SKU tanpa `track_inventory`), `created_at`, `updated_at`. `UNIQUE (fulfillment_id, order_line_id)`. Gudang baris = `fulfillments.warehouse_id`.
 
-- Qty efektif = `qty − qty_cancelled`. Invariant (diperiksa service, diuji [K]): untuk setiap order line, Σ qty efektif fulfillment yang belum `CANCELLED` + qty batal order line = `order_lines.qty`.
-- `qty` hanya berubah lewat pemecahan (§4.3) sebelum `PICKING`; setelah `HANDED_OVER` baris immutable.
+- Qty efektif = `qty − qty_cancelled`. `qty` hanya berubah lewat pemecahan (§4.3); setelah `HANDED_OVER`/`CANCELLED` baris immutable (trigger).
+- **Invariant Q** (diperiksa service setiap mutation, diuji [K]): untuk order yang bukan `CANCELLED`, per order line: Σ qty efektif semua fulfillment non-`CANCELLED` (termasuk `HANDED_OVER`) = `order_lines.qty − order_lines.qty_cancelled`.
+- **Invariant R** (diperiksa saat handover dan pembatalan; gagal → `CONFLICT`, `details.reason = 'RESERVATION_MISMATCH'`): per reservasi `R`, Σ qty efektif baris fulfillment non-terminal yang menunjuk `R` = `R.quantity_remaining`.
 
 ### 2.3 `fulfillment_events` (append-only)
 
-`id`, `tenant_id`, `company_id`, `fulfillment_id`, `from_status`, `to_status`, `actor_type` (`USER`/`SYSTEM`), `actor_id`, `reason`, `data jsonb`, `occurred_at`. Riwayat status yang ditampilkan di layar.
+`id`, `tenant_id`, `company_id`, `fulfillment_id`, `from_status`, `to_status` (NULL untuk peristiwa tanpa transisi, mis. pecah/batal qty), `event_type` (`STATUS`, `SPLIT`, `QTY_CANCELLED`), `actor_type` (`USER`/`SYSTEM`), `actor_id`, `reason`, `data jsonb`, `occurred_at`. Riwayat yang ditampilkan di layar.
 
-### 2.4 `order_lines` (kolom baru)
+### 2.4 `order_lines` dan `orders`
 
-- `qty_cancelled NUMERIC(20,6) NOT NULL DEFAULT 0` (≥ 0, ≤ `qty`, hanya naik) — pembatalan per line/qty (§6).
-- `warehouse_id` tetap gudang reservasi **pertama** (estimasi cost FR-042, filter scope gudang `09` §3.2). Bila line dipecah ke beberapa gudang (§3), sumber kebenaran pembagian adalah reservasi dan `fulfillment_lines`; daftar order scope gudang juga mencocokkan `fulfillment_lines` gudangnya.
+- Kolom baru `order_lines.qty_cancelled NUMERIC(20,6) NOT NULL DEFAULT 0` (≥ 0, ≤ `qty`). `order_lines_immutable` mendapat daftar kolom yang boleh berubah: hanya `qty_cancelled`, dan hanya naik; `GRANT UPDATE (qty_cancelled) ON order_lines TO app_rw`; daftar schema lint diperbarui.
+- `order.cancel` penuh tidak mengisi `qty_cancelled` (Invariant Q dikecualikan untuk order `CANCELLED`).
+- `order_lines.warehouse_id` tetap gudang reservasi **pertama** saat `PLACED` (estimasi cost FR-042 memakai gudang ini walaupun line dipecah ke beberapa gudang). Setelah late payment atau pemecahan, sumber kebenaran gudang adalah reservasi dan fulfillment.
+- `orders_transition` ditambah: `CONFIRMED → IN_FULFILLMENT`, `IN_FULFILLMENT → PARTIALLY_FULFILLED`, `IN_FULFILLMENT → FULFILLED`, `IN_FULFILLMENT → CANCELLED`, `PARTIALLY_FULFILLED → FULFILLED`. `IN_FULFILLMENT → CANCELLED` (3.1.8.1 hanya `PLACED`/`CONFIRMED`) mengikuti 3.1.8.2 untuk pembatalan semua qty sebelum handover (DEF-R1A-88).
 
-### 2.5 `cost_snapshots` (inventory, append-only)
+### 2.5 `cost_snapshots` (Costing, append-only)
 
-`id`, `tenant_id`, `company_id`, `snapshot_type` (`ACTUAL`; `ESTIMATE` tetap di `order_lines.estimated_unit_cost`), `order_line_id`, `fulfillment_line_id`, `warehouse_id`, `sku_id`, `qty`, `unit_cost` (`NUMERIC(24,8)`), `issue_value` (`NUMERIC(19,4)`, = nilai movement), `inventory_movement_id`, `cost_ledger_id`, `created_at`. `UNIQUE (fulfillment_line_id)`. `unit_cost = ROUND(issue_value / qty, 8)` (informasi); COGS memakai `issue_value` apa adanya (3.1.14.4, 3.1.14.7).
+`id`, `tenant_id`, `company_id`, `snapshot_type` (`ACTUAL`; estimasi tetap di `order_lines.estimated_unit_cost`), `order_line_id`, `fulfillment_line_id`, `warehouse_id`, `sku_id`, `qty`, `unit_cost` (`NUMERIC(24,8)`), `issue_value` (`NUMERIC(19,4)`, = nilai absolut movement), `inventory_movement_id`, `cost_ledger_id`, `created_at`. `UNIQUE (fulfillment_line_id)`. `unit_cost = ROUND(issue_value / qty, 8)` (informasi); COGS memakai `issue_value` apa adanya (3.1.14.4, 3.1.14.7).
 
-### 2.6 `sales_invoices` dan `sales_invoice_lines` (akuntansi, append-only)
+### 2.6 `sales_invoices`, `sales_invoice_lines` (Accounting, append-only) dan pembagian nilai
 
-`sales_invoices`: `id`, `tenant_id`, `company_id`, `invoice_number` (`INV-{YYYY}-{6 digit}`, `doc_type = 'SALES_INVOICE'`, tahun tanggal invoice; unik per company), `order_id`, `fulfillment_id` (unik), `invoice_date` (tanggal handover, zona waktu company), `subtotal_net`, `tax_amount` (0 di R1a), `shipping_reimbursement`, `total`, `journal_entry_id` (P-02), `created_by`, `created_at`.
+`sales_invoices`: `id`, `tenant_id`, `company_id`, `invoice_number` (`INV-{YYYY}-{6 digit}`, `doc_type = 'INVOICE'` yang sudah di-seed provisioning; `period_key` invoice memakai tahun `invoice_date`, sama dengan `SO-`), `order_id`, `fulfillment_id` (unik), `invoice_date` (tanggal handover, zona waktu company), `subtotal_net`, `tax_amount` (0 di R1a), `shipping_reimbursement`, `rounding_settlement`, `total`, `journal_entry_id` (P-02, NULL bila tanpa dampak GL), `created_by`, `created_at`.
 
-`sales_invoice_lines`: `id`, `sales_invoice_id`, `order_line_id`, `fulfillment_line_id`, `sku_id`, `description` (snapshot nama), `qty`, `unit_price`, `line_net_amount`, `tax_amount`, `line_kind` (`GOODS`, `SHIPPING_REIMBURSEMENT`).
+`sales_invoice_lines`: `id`, `tenant_id`, `company_id`, `sales_invoice_id`, `order_line_id`, `fulfillment_line_id` NULL, `sku_id` NULL, `description` (snapshot nama), `qty`, `unit_price`, `line_net_amount`, `tax_amount`, `line_kind` (`GOODS`, `SHIPPING_REIMBURSEMENT`). FK komposit dan RLS seperti tabel lain.
 
-- **Nilai baris barang** = porsi `order_lines.line_net_amount` untuk qty yang di-handover: `ROUND(line_net × qty / qty_line, 4)`; handover yang menutup sisa qty line memakai `line_net − Σ porsi invoice sebelumnya` supaya total tepat sama dengan line.
-- **Baris "Penggantian ongkos kirim"** (`SHIPPING_REIMBURSEMENT`, 3.1.10.5) hanya di invoice pertama order, sebesar `orders.shipping_amount`; di luar pendapatan dan tanpa jurnal (sudah di `SHIPPING_PASS_THROUGH` sejak P-01).
-- Invoice tidak pernah diedit atau dihapus; koreksi lewat retur/credit note (R1b).
+**Pembagian nilai kumulatif per order line** (dipakai invoice §5 dan refund §6, supaya total tepat dan tidak ada pecahan yang dihitung dua kali):
 
-### 2.7 Parameter dan grant
+- `porsi(n) = ROUND(line_net_amount × n / qty_line, 4)` untuk qty kumulatif `n`.
+- Setiap peristiwa qty pada line — handover baris atau pembatalan qty — diberi qty kumulatif berurutan (urutan commit; dikunci lewat order `FOR UPDATE`). Nilai peristiwa = `porsi(sesudah) − porsi(sebelum)`. Qty kumulatif = Σ qty handover sebelumnya + Σ qty batal sebelumnya pada line itu.
+- Jumlah semua peristiwa line = `line_net_amount` tepat.
 
-- `fulfillment.warehouse_priority` (Storefront, `JSON` array UUID, default `[]` = gudang default company): validasi saat disimpan — gudang milik company, `PHYSICAL`, `is_sellable`, `ACTIVE`, tanpa duplikat, ≤ 20. Saat dipakai, gudang yang tidak lagi memenuhi syarat dilewati.
-- RLS company + FK komposit untuk semua tabel baru; `app_rw`: `SELECT, INSERT` (append-only) atau `SELECT, INSERT, UPDATE` (`fulfillments`, `fulfillment_lines`, `order_lines.qty_cancelled`) sesuai penjaga di atas. Tanpa `BYPASSRLS` atau `SECURITY DEFINER` baru.
+**Baris "Penggantian ongkos kirim"** (`SHIPPING_REIMBURSEMENT`, 3.1.10.5) hanya di invoice pertama order, sebesar `orders.shipping_amount`; di luar pendapatan dan tanpa jurnal (sudah di `SHIPPING_PASS_THROUGH` sejak P-01). Bila ongkir sudah direfund (§6, seluruh sisa batal), tidak ada invoice lagi.
 
-## 3. Alokasi gudang (FR-075, 3.1.10.2, DEC-R1A-39)
+**Selisih pembulatan tagihan (DEF-R1A-74):** `amount_due` dibulatkan ke atas (DEC-R1A-33) dan refund batal qty memakai `ceil` (§6), jadi deposit barang order bisa bersisa positif atau negatif < Rp1 setelah semua qty di-invoice atau dibatalkan. Sisa = Σ porsi barang (`CUSTOMER_DEPOSIT`) P-01 order − Σ P-02 order − Σ refund `REQUESTED`/disetujui untuk barang (bukan ongkir, bukan `OVERPAYMENT`). Penyelesaiannya:
 
-`allocateReservations(tx, { storefrontId, lines })` di modul inventory, dipakai `order.checkout`, `order.place` (manual), dan late payment (`10` §6.2):
+- order ditutup oleh **handover** (invoice terakhir membuat order `FULFILLED`): jurnal P-02 invoice itu memuat penyeimbang `ROUNDING_DIFFERENCE` sebesar sisa (`rounding_settlement`, bertanda), sehingga deposit barang order = 0 setelah semua refund diposting;
+- order ditutup oleh **pembatalan** (order `CANCELLED`, atau `FULFILLED` karena sisa qty terakhir dibatalkan): tidak ada invoice baru; sisa diselesaikan S9 di jurnal P-04 refund terakhir order (aturan dirinci di kontrak S9).
 
-1. Daftar gudang = parameter storefront (difilter syarat §2.7); kosong → gudang default company.
-2. Per line ber-stok, urut `line_no`: gudang pertama yang `quantity_available` ≥ qty line → satu reservasi. Tidak ada → qty dipecah mengikuti urutan prioritas (ambil `min(sisa, available)` per gudang). Total tidak cukup → `INSUFFICIENT_STOCK` untuk seluruh panggilan (atomik, FR-090).
-3. Baca `inventory_balances` dengan `FOR UPDATE` urut `(warehouse_id, sku_id)` untuk semua kandidat sekaligus, supaya urutan lock tetap.
-4. `order_lines.warehouse_id` = gudang pertama yang dipakai line itu (§2.4); SKU tanpa `track_inventory` tidak direservasi dan `warehouse_id` tetap NULL.
+|sisa| ≥ Rp1 → `INTERNAL_ERROR` `ROUNDING_EXCEEDED` (`06` §5 butir 6).
 
-Cache storefront (`08` §6) tidak berubah: ketersediaan publik tetap Σ gudang sellable.
+Invoice tidak pernah diedit atau dihapus; koreksi lewat retur/credit note (R1b).
+
+### 2.7 Prioritas gudang (`fulfillment.warehouse_priority`)
+
+- Disimpan di `config_parameters` per storefront (`storefront_id` terisi), tipe `JSON` array UUID; tanpa baris = default (gudang default company). Ini penyimpanan nilai parameter pertama di level storefront; aturan umum penyimpanan parameter company tetap DEF-R1A-48.
+- Procedure `fulfillment.warehousePriority.get` (`config.read`) dan `fulfillment.warehousePriority.set` (`config.manage`, `expectedVersion`, idempotency): validasi saat disimpan — gudang milik company, `PHYSICAL`, `is_sellable`, `ACTIVE`, tanpa duplikat, 1–20 entri (§9); daftar kosong = kembali ke default (baris dihapus). Audit `config.parameter.updated` (before/after daftar id). Event `config.parameter_changed` (katalog 7.7.3) → worker menginvalidasi cache HTML storefront itu (`08` §5).
+- Saat dipakai (§3), gudang yang tidak lagi memenuhi syarat dilewati. Bila **semua** terlewati, dipakai gudang default company; bila gudang default juga tidak sellable → `INSUFFICIENT_STOCK` (checkout) dan ketersediaan `OutOfStock`.
+
+### 2.8 Grant dan keamanan
+
+RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` untuk tabel append-only (`fulfillment_events`, `cost_snapshots`, `sales_invoices`, `sales_invoice_lines`); `SELECT, INSERT, UPDATE` untuk `fulfillments`, `fulfillment_lines`; `UPDATE (qty_cancelled)` untuk `order_lines`. Penjaga di atas lewat trigger. Tanpa `BYPASSRLS` atau `SECURITY DEFINER` baru. `refunds_reason_ck` ditambah `LINE_CANCELLED`; `refunds_source_ck` dan `refunds_closing_uq` tidak berubah (`LINE_CANCELLED` bukan refund penutup). `document_sequences` `FULFILLMENT` di-seed provisioning dan backfill company yang ada.
+
+## 3. Alokasi gudang dan ketersediaan (FR-075, 3.1.10.2, 3.1.3, DEC-R1A-39)
+
+`allocateReservations(tx, { storefrontId, lines: [{ orderLineId, skuId, qty }] })` di modul Inventory, dipakai `order.checkout`, `order.place` (manual), dan late payment (`10` §6.2):
+
+1. Daftar gudang efektif = parameter storefront difilter syarat §2.7 (fallback §2.7).
+2. Lock sesuai `04` §5.3 untuk **semua** kandidat `(gudang, SKU)` sekaligus: gudang `FOR SHARE` → SKU → `inventory_balances` `FOR UPDATE` urut `(warehouse_id, sku_id)`. Lalu rencana dihitung di memori, lalu reservasi di-insert lewat jalur insert `reserve` (tanpa lock ulang).
+3. Per line ber-stok, urut `line_no`: gudang pertama dengan `quantity_available` ≥ qty line → satu reservasi. Tidak ada → qty dipecah mengikuti urutan prioritas (`min(sisa, available)` per gudang, available dikurangi rencana line sebelumnya). Total tidak cukup → `INSUFFICIENT_STOCK` untuk seluruh panggilan (atomik, FR-090), dengan `details.unsellableSkuIds` seperti sekarang.
+4. Checkout dan order manual memanggil alokasi **sebelum** insert `order_lines` (id line dibuat lebih dulu), supaya `warehouse_id` (gudang pertama line) dan `estimated_unit_cost` ditulis sekali saat insert (`order_lines` immutable). Late payment tidak mengubah `order_lines`.
+
+**Ketersediaan storefront** (menutup DEF-R1A-51): `08` §4.3 berubah dari "gudang default" menjadi Σ `quantity_available` SKU di daftar gudang efektif storefront (langkah 1), sehingga yang tampil tersedia sama dengan yang dapat dialokasikan. `getAvailability` menerima daftar gudang; cache HTML diinvalidasi saat parameter berubah (§2.7).
 
 ## 4. Fulfillment
 
@@ -123,114 +166,123 @@ Cache storefront (`08` §6) tidak berubah: ketersediaan publik tetap Σ gudang s
 | Procedure | Permission | Aturan |
 |---|---|---|
 | `fulfillment.list` | `fulfillment.read` | Filter status, gudang, nomor order; kursor. Scope gudang (`W`) hanya gudangnya |
-| `fulfillment.get` | `fulfillment.read` | Header, baris (SKU, qty, qty batal, reservasi), riwayat, invoice |
+| `fulfillment.get` | `fulfillment.read` | Header, baris (SKU, qty, qty batal), riwayat, nomor invoice. Nilai invoice dan COGS hanya untuk scope company (`T`/`C`) dan `inventory.cost.read`, sama dengan aturan total `09` §3.2 |
 | `fulfillment.allocate` | `fulfillment.allocate` | `PENDING → ALLOCATED`; order `CONFIRMED → IN_FULFILLMENT` pada fulfillment pertama |
 | `fulfillment.split` | `fulfillment.allocate` | §4.3 |
 | `fulfillment.startPicking` | `fulfillment.pack` | `ALLOCATED → PICKING` |
 | `fulfillment.markPacked` | `fulfillment.pack` | `PICKING → PACKED` |
-| `fulfillment.markException` | `fulfillment.pack` | `PICKING`/`PACKED → EXCEPTION`, alasan wajib |
+| `fulfillment.markException` | `fulfillment.pack` | `PICKING`/`PACKED → EXCEPTION`, alasan 3–500 |
 | `fulfillment.resolveException` | `fulfillment.pack` | `EXCEPTION → PICKING`/`PACKED` |
 | `fulfillment.handOver` | `fulfillment.handOver` | §5 |
+| `fulfillment.warehousePriority.get/set` | `config.read` / `config.manage` | §2.7 |
 | `order.cancelLines` | `order.cancel` | §6 |
 
-- Semua mutation: `idempotencyKey`, `expectedUpdatedAt` (`CONFLICT STALE_FULFILLMENT`), permission sebelum validasi, scope gudang dari gudang fulfillment (P-05; di luar himpunan → `NOT_FOUND`, sama dengan `05`).
-- Status lain → `INVALID_STATE_TRANSITION` dengan `details.reason` `FULFILLMENT_STATE`. Order yang sudah `CANCELLED` → `ORDER_NOT_FULFILLABLE`.
-- Event outbox: `fulfillment.allocated`, `fulfillment.handed_over` (`{fulfillmentId, orderId, invoiceId}`), `order.fulfilled` (architecture 7.7.3, tanpa PII).
+- Semua mutation: `idempotencyKey`; mutation fulfillment membawa `expectedUpdatedAt` fulfillment (`CONFLICT`, `details.reason = 'STALE_FULFILLMENT'`); permission sebelum validasi; scope gudang dari gudang fulfillment (P-05; di luar himpunan → `NOT_FOUND`).
+- Status lain → `INVALID_STATE_TRANSITION` `details.reason = 'FULFILLMENT_STATE'`. Order `CANCELLED` → `INVALID_STATE_TRANSITION` `details.reason = 'ORDER_NOT_FULFILLABLE'` (kode api.md 10.3 yang ada).
+- Event outbox (semua sudah ada di katalog 7.7.3, tanpa PII): `fulfillment.handed_over` (`{fulfillmentId, orderId, invoiceId}`), `order.fulfilled`, `order.lines_cancelled`. Alokasi dan pemecahan tidak menerbitkan event.
+- **Scope gudang untuk order** (`09` §3.2): `order.list`/`order.get` untuk `W` mencocokkan `order_lines.warehouse_id` **atau** `fulfillments.warehouse_id` di gudangnya, dan `hiddenLineCount` dihitung dari baris fulfillment gudang lain. Order yang seluruhnya tanpa stok terlihat lewat fulfillment-nya.
 
 ### 4.2 Pembuatan otomatis (DEC-R1A-42)
 
-`createFulfillmentsForOrder(tx, order)` dipanggil `confirmOrderInTx` (receipt lunas `10` §5, late payment `10` §6.2) dalam transaksi yang sama:
+Orkestrator konfirmasi Order (`confirmOrderInTx`: receipt lunas `10` §5 dan late payment `10` §6.2) memanggil `createFulfillments(tx, { orderId, reservations, untrackedLines, defaultWarehouseId })` dalam transaksi yang sama:
 
-- satu fulfillment `PENDING` per gudang reservasi aktif order, baris = reservasi `ORDER_LINE` gudang itu (`qty` = `quantity_remaining`, `reservation_id` terisi);
-- baris SKU tanpa `track_inventory` masuk fulfillment gudang pertama prioritas storefront (tanpa reservasi); order yang seluruhnya tanpa stok → satu fulfillment di gudang default company;
-- idempotent: order yang sudah punya fulfillment tidak dibuatkan lagi (penjaga `UNIQUE` sebagian + pemeriksaan service);
-- tidak ada notifikasi; antrean fulfillment menampilkan `PENDING`.
+- satu fulfillment `PENDING` per gudang reservasi aktif order; baris = reservasi `ORDER_LINE` gudang itu (`qty` = `quantity_remaining`, `reservation_id` terisi);
+- baris SKU tanpa `track_inventory` masuk fulfillment pertama yang sudah dibuat (urut prioritas gudang); bila order seluruhnya tanpa stok → satu fulfillment di gudang pertama daftar efektif storefront (§2.7);
+- idempotent lewat `fulfillments_auto_uq`: order yang sudah punya fulfillment tidak dibuatkan lagi;
+- tanpa notifikasi; antrean menampilkan `PENDING`.
 
 ### 4.3 Pemecahan (DEC-R1A-40)
 
-`fulfillment.split({ fulfillmentId, lines: [{ fulfillmentLineId, qty }] })`, hanya `PENDING` atau `ALLOCATED`:
+`fulfillment.split({ fulfillmentId, expectedUpdatedAt, lines: [{ fulfillmentLineId, qty }], idempotencyKey })`, status `PENDING`, `ALLOCATED`, atau `EXCEPTION` (kekurangan barang ditemukan saat picking: pecah, serahkan yang ada, batalkan atau tunggu sisanya):
 
-- qty pindah 0 < qty < qty efektif baris (minimal satu baris; tidak boleh memindahkan seluruh fulfillment);
-- fulfillment baru `PENDING`, gudang sama, `split_from_id` = asal; reservasi tidak dipecah — baris baru menunjuk reservasi yang sama, dan konsumsi saat handover per baris (`quantity_consumed` naik sebesar qty baris);
-- satu `fulfillment_events` di keduanya.
-
-### 4.4 Batal fulfillment
-
-Tidak ada procedure batal fulfillment tersendiri: fulfillment menjadi `CANCELLED` ketika semua qty efektifnya dibatalkan lewat `order.cancelLines` (§6) atau `order.cancel` penuh.
+- qty pindah desimal ≤ 6 digit, 0 < qty < qty efektif baris; minimal satu baris; tidak boleh memindahkan seluruh fulfillment;
+- fulfillment baru `PENDING`, gudang sama, `split_from_id` = asal; fulfillment asal yang `EXCEPTION` tetap `EXCEPTION`;
+- reservasi tidak dipecah: baris baru menunjuk reservasi yang sama, dan konsumsi saat handover per baris (Invariant R tetap terjaga);
+- `fulfillment_events` `SPLIT` di keduanya; `updated_at` keduanya naik.
 
 ## 5. Handover (`fulfillment.handOver`, ADR-013)
 
-Input: `fulfillmentId`, `expectedUpdatedAt`, `idempotencyKey`. Satu transaksi posting (3.1.12.4), urutan lock §1:
+Input: `fulfillmentId`, `expectedUpdatedAt`, `idempotencyKey`. Satu transaksi posting (3.1.12.4), urutan lock §1.2:
 
-1. Kunci order dan fulfillment; status harus `ALLOCATED`/`PICKING`/`PACKED`; order `IN_FULFILLMENT` atau `PARTIALLY_FULFILLED`; payment order `PAID`.
-2. Gerbang `assertPolicyApproved` (3.1.15.11) sebelum lock pool.
-3. Posting inventory `ISSUE` (`sourceType = 'FULFILLMENT'`, `idempotencyKey = 'FUL_HO:' || id`), satu baris `ISSUE_OUT` per baris ber-stok dengan qty efektif dan `consumeReservationId`; nilai dari rumus issue 3.1.14.3. Stok kurang (mis. adjustment keluar setelah reservasi) → `INSUFFICIENT_STOCK`, seluruh transaksi batal.
-4. Port jurnal inventory (`04` §5.2) menerima `ISSUE`: jurnal **P-03** satu per gudang (`COGS` debit, `INVENTORY` gudang kredit), nilai = Σ `value_delta`; `inventory_posting_gl_links` seperti P-12/P-13.
-5. `cost_snapshots` `ACTUAL` per baris ber-stok dari movement + cost ledger hasil posting.
-6. Sales invoice (§2.6) dan jurnal **P-02**: `CUSTOMER_DEPOSIT` debit, `SALES_REVENUE` kredit, sebesar Σ nilai baris barang. Mode kode unik R1a hanya `NONE`, jadi baris `UNIQUE_CODE_CLEARING`/`PAYMENT_UNIQUE_CODE_INCOME` tidak pernah muncul. Total nol (mis. semua baris harga 0) → invoice tetap dibuat, jurnal dilewati (`NO_GL_IMPACT`).
-7. Fulfillment `HANDED_OVER`; order → `PARTIALLY_FULFILLED` bila masih ada qty efektif belum handover, selain itu `FULFILLED` (+ event `order.fulfilled`).
-8. Audit `fulfillment.handed_over`; event outbox §4.1.
+1. Orkestrator Order mengunci order lalu fulfillment-fulfillment order; fulfillment harus `ALLOCATED`/`PICKING`/`PACKED`; order `IN_FULFILLMENT` atau `PARTIALLY_FULFILLED` (cukup status order: tidak memeriksa status payment, karena payment bisa `PARTIALLY_REFUNDED` setelah refund batal qty diproses S9).
+2. Invariant R untuk reservasi baris fulfillment ini; gagal → `CONFLICT RESERVATION_MISMATCH`.
+3. Periode `CURRENT` (ADR-017) dan `assertPolicyApproved` (3.1.15.11) sebelum lock pool.
+4. Posting inventory `ISSUE` (`sourceType = 'FULFILLMENT'`, `sourceId` = fulfillment, `idempotencyKey = 'FUL_HO:' || id`), satu baris `ISSUE_OUT` per baris ber-stok dengan qty efektif dan `consumeReservationId`; nilai rumus issue 3.1.14.3. Mesin wajib menolak bila qty baris > `quantity_remaining` reservasi (`RESERVATION_MISMATCH`), bukan mengambil sisanya dari stok bebas. Stok fisik kurang → `INSUFFICIENT_STOCK`, seluruh transaksi batal.
+5. Port jurnal inventory (`04` §5.2) menerima `ISSUE`: **satu jurnal P-03 per handover** (sumber `(INVENTORY_POSTING, postingId, P-03)`), baris `COGS` debit dan `INVENTORY` kredit per gudang (dimensi override gudang), nilai = Σ `value_delta`; `inventory_posting_gl_links` seperti P-12/P-13.
+6. `cost_snapshots` `ACTUAL` per baris ber-stok dari movement + cost ledger hasil posting.
+7. Sales invoice §2.6 dan **P-02** (`sourceType = 'SALES_INVOICE'`, `sourceId` = invoice): `CUSTOMER_DEPOSIT` debit, `SALES_REVENUE` kredit sebesar Σ nilai baris barang (pembagian kumulatif); ditambah `rounding_settlement` bila invoice ini menutup order (§2.6). Mode kode unik R1a hanya `NONE`, jadi baris `UNIQUE_CODE_CLEARING`/`PAYMENT_UNIQUE_CODE_INCOME` tidak muncul. Total nol → invoice tetap dibuat, jurnal dilewati (`NO_GL_IMPACT`).
+8. Fulfillment `HANDED_OVER`; order → `PARTIALLY_FULFILLED` bila masih ada qty efektif belum handover, selain itu `FULFILLED` (+ `order.fulfilled`).
+9. Audit `fulfillment.handed_over`; event outbox §4.1.
 
-Periode: `CURRENT` dari waktu posting (ADR-017), sama untuk P-02, P-03, dan posting inventory. Replay kunci yang sama → hasil asal.
+Replay kunci yang sama → hasil asal. Output: `{ fulfillmentId, status, invoiceId, invoiceNumber, orderStatus, cogs }` (`cogs` hanya untuk scope company dengan `inventory.cost.read`, selain itu `null`).
 
-Output: `{ fulfillmentId, status, invoiceId, invoiceNumber, orderStatus, cogs: string }` (`cogs` hanya bila `inventory.cost.read`).
+Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok ditolak mesin inventory (gudang tidak `ACTIVE`); fulfillment yang hanya berisi SKU tanpa stok tetap dapat di-handover (tidak ada movement).
 
 ## 6. Pembatalan per line/qty (FR-059, 3.1.8.2, DEF-R1A-68)
 
-`order.cancelLines({ orderId, lines: [{ orderLineId, qty }], reason, idempotencyKey })`, permission `order.cancel`, order `CONFIRMED`/`IN_FULFILLMENT`/`PARTIALLY_FULFILLED`:
+`order.cancelLines({ orderId, expectedUpdatedAt, lines: [{ orderLineId, qty }], reason, idempotencyKey })`, permission `order.cancel`, order `CONFIRMED`/`IN_FULFILLMENT`/`PARTIALLY_FULFILLED` (`PARTIALLY_FULFILLED` tidak tertulis di tabel 3.1.8.2, tetapi aturannya "qty yang belum handover" berlaku sama). `expectedUpdatedAt` = `orders.updated_at`; setiap perubahan fulfillment order menaikkan `orders.updated_at`.
 
-- qty batal ≤ qty efektif line di fulfillment yang belum `HANDED_OVER`; qty sudah handover tidak dapat dibatalkan (retur, R1b) → `VALIDATION_FAILED` `QTY_ALREADY_HANDED_OVER`;
-- qty dikurangkan dari fulfillment belum-handover milik line itu, urut gudang dengan prioritas terakhir lebih dulu; fulfillment yang qty efektifnya habis → `CANCELLED`;
-- reservasi terkait dilepas sebesar qty batal (`release`, `quantity_released`);
+- qty batal desimal ≤ 6 digit, > 0, ≤ qty efektif line di fulfillment yang belum `HANDED_OVER`; selebihnya → `VALIDATION_FAILED` `details.reason = 'QTY_ALREADY_HANDED_OVER'` (retur, R1b);
+- qty dikurangkan dari fulfillment belum-handover milik line itu, urut gudang prioritas **terakhir** lebih dulu (§9), lalu `fulfillment_number` terbaru; fulfillment yang qty efektifnya habis → `CANCELLED`; setiap fulfillment yang tersentuh naik `updated_at` (handover yang menyiapkan versi lama mendapat `STALE_FULFILLMENT`);
+- reservasi terkait dilepas sebagian lewat `releaseReservationQty(id, qty)` (`UPDATE … SET quantity_released = quantity_released + :qty WHERE status = 'ACTIVE' AND quantity_remaining >= :qty`, status `RELEASED` saat sisa 0; 3.1.12.5 butir 5); Invariant R diperiksa sesudahnya;
 - `order_lines.qty_cancelled` naik;
-- refund `REQUESTED` alasan baru `LINE_CANCELLED` sebesar Σ porsi `line_net_amount` qty batal, dihitung sama dengan §2.6 (termasuk PPN bila nanti aktif); dibulatkan ke atas ke rupiah penuh, dibatasi `amount_received − refund aktif`;
-- **ongkir** ikut direfund hanya bila pembatalan ini membatalkan seluruh sisa order sebelum shipment pertama `BOOKED` (3.1.8.2); di S7a belum ada shipment, jadi syaratnya: tidak ada fulfillment `HANDED_OVER`;
-- semua qty order batal → order `CANCELLED` (alasan `ALL_LINES_CANCELLED`); semua sisa sudah handover → `FULFILLED`;
+- **refund** `REQUESTED` alasan `LINE_CANCELLED`: nilai barang = pembagian kumulatif §2.6 untuk qty batal (termasuk PPN bila nanti aktif). Refund = `ceil(Σ nilai barang batal kumulatif order) − Σ refund LINE_CANCELLED sebelumnya`, dibatasi `amount_received − refund aktif`; hasil 0 → tidak ada refund. Idempotensi refund hanya lewat kunci procedure (tanpa indeks unik);
+- **ongkir** ikut direfund hanya bila pembatalan ini membatalkan seluruh sisa order sebelum shipment pertama `BOOKED` (3.1.8.2); di S7a belum ada shipment, jadi syaratnya tidak ada fulfillment `HANDED_OVER`;
+- semua qty order batal → order `CANCELLED` (alasan `ALL_LINES_CANCELLED`); sisa semuanya sudah handover → `FULFILLED`;
+- sisa pembulatan deposit pada pembatalan penutup: §2.6 (diselesaikan S9);
 - audit `order.lines_cancelled`, event `order.lines_cancelled`.
 
-`order.cancel` penuh (`10` §6.3) tetap ada untuk order `CONFIRMED`/`IN_FULFILLMENT` tanpa fulfillment `HANDED_OVER`: semua fulfillment → `CANCELLED`, refund termasuk ongkir. Ada handover → `ORDER_NOT_CANCELLABLE`; gunakan `order.cancelLines`.
+`order.cancel` penuh (`10` §6.3) untuk order `CONFIRMED`/`IN_FULFILLMENT` tanpa fulfillment `HANDED_OVER`: semua fulfillment → `CANCELLED` (`event_type = 'STATUS'`), reservasi dilepas, refund `ORDER_CANCELLED` termasuk ongkir (aturan `10` §6.3). Ada handover → `ORDER_NOT_CANCELLABLE`; gunakan `order.cancelLines`.
 
 ## 7. Layar dan audit
 
-- **Tab "Fulfillment"** di Pesanan (SCR terkait 3.1.10): antrean per status dan gudang; aksi alokasikan, pecah, mulai picking, dikemas, exception, serahkan (konfirmasi dampak: stok berkurang, invoice dibuat, tidak dapat dibatalkan).
-- **Detail pesanan**: daftar fulfillment + status, invoice (nomor, nilai, baris ongkir), tombol batal qty (`order.cancelLines`) dengan pratinjau refund.
-- **Daftar invoice**: di detail pesanan saja pada S7a; laporan invoice/ekspor di S10.
-- Audit: `fulfillment.allocated`, `fulfillment.split`, `fulfillment.exception`, `fulfillment.handed_over`, `order.lines_cancelled` (before/after tanpa PII).
+- **Tab "Fulfillment"** di Pesanan: antrean per status dan gudang; aksi alokasikan, pecah, mulai picking, dikemas, exception, serahkan (konfirmasi dampak: stok berkurang, invoice dibuat, tidak dapat dibatalkan).
+- **Pengaturan storefront → Prioritas gudang** (`config.manage`): daftar urut gudang sellable.
+- **Detail pesanan**: fulfillment + status, invoice (nomor, nilai, baris ongkir), tombol batal qty (`order.cancelLines`) dengan pratinjau refund.
+- Daftar/ekspor invoice: S10.
+- Audit: `fulfillment.allocated`, `fulfillment.split`, `fulfillment.exception`, `fulfillment.handed_over`, `order.lines_cancelled`, `config.parameter.updated` (before/after tanpa PII).
 
 ## 8. S7b (garis besar, dirinci di PR docs berikutnya)
 
 - `shipments`, `shipment_lines` (fulfillment `HANDED_OVER` metode `FLAT_RATE`), state machine 3.1.10.3, `shipment.book` (kurir + resi → `BOOKED`), `shipment.markDelivered` (`ACTUAL`), job `DELIVERED` `ASSUMED` setelah `shipping.auto_deliver_days_after_booked`.
 - `COMPLETED` otomatis: job harian, `order.completion_days_after_delivery` setelah semua shipment `DELIVERED`; pickup: setelah semua fulfillment `HANDED_OVER`.
-- `shipping_pass_through_entries` `COLLECTED` dicatat mulai S7b dari P-01 yang sudah ada (backfill); entri `COURIER_BILLED`/`SURPLUS_CLOSED` di S8.
+- `shipping_pass_through_entries`: S7b mem-backfill `COLLECTED` dari porsi ongkir P-01 dan `REFUNDED` dari refund ongkir S5/S7a; entri `COURIER_BILLED`/`SURPLUS_CLOSED` di S8.
+- Alamat lengkap untuk scope gudang (`09` §3.2, PII): keputusan pemilik di kontrak S7b.
 
 ## 9. Keputusan kontrak (tanpa sumber, mohon ditinjau pemilik)
 
 | Konstanta / aturan | Nilai | Alasan |
 |---|---|---|
-| Panjang daftar prioritas gudang | ≤ 20 | Jauh di atas jumlah gudang UMKM; membatasi lock per checkout |
+| Panjang daftar prioritas gudang | 1–20 | Jauh di atas jumlah gudang UMKM; membatasi lock per checkout |
 | Urutan pengurangan qty saat batal | gudang prioritas terakhir lebih dulu | Gudang utama tetap terisi untuk fulfillment yang berjalan |
-| Refund batal qty | dibulatkan ke atas ke rupiah penuh, maks. dana diterima | Sama dengan `amount_due` (DEC-R1A-33); customer tidak dirugikan pecahan |
+| Refund batal qty | `ceil` kumulatif per order, maks. dana diterima | Sama dengan `amount_due` (DEC-R1A-33); customer tidak dirugikan pecahan, deposit tidak pernah negatif |
+| Sisa pembulatan deposit | ke `ROUNDING_DIFFERENCE` di P-02 invoice penutup, atau P-04 refund terakhir (S9) bila ditutup pembatalan (DEF-R1A-74) | Deposit barang order kembali nol |
 | Baris ongkir invoice | invoice pertama order | Satu kali per order, sesuai titipan per order |
-| Penomoran | `FUL-`, `INV-` per company per tahun | Pola `ADJ-`/`SO-` |
+| Pemecahan dari `EXCEPTION` | boleh | Kekurangan barang saat picking ditangani tanpa membatalkan seluruh fulfillment |
+| Penomoran | `FUL-` (tahunan), `INV-` (tahunan, seed `INVOICE`) | Pola `ADJ-`/`SO-` |
 
 ## 10. Acceptance test
 
 | ID | Isi | Slice |
 |---|---|---|
-| AT-FUL-01 | Alokasi: satu gudang cukup → satu reservasi; tidak ada yang cukup → dipecah sesuai prioritas; total kurang → `INSUFFICIENT_STOCK` tanpa reservasi tertinggal; gudang non-sellable/nonaktif di parameter dilewati | S7a |
-| AT-FUL-02 | Receipt lunas → fulfillment `PENDING` per gudang dalam transaksi yang sama; SKU tanpa stok di gudang pertama; idempotent (late payment, replay) | S7a |
-| AT-FUL-03 | Transisi: alokasi → order `IN_FULFILLMENT`; picking/packed boleh dilewati; exception butuh alasan; penjaga DB menolak edge lain dan perubahan setelah `HANDED_OVER` [K] | S7a |
-| AT-FUL-04 | Pecah: qty pindah, reservasi bersama, invariant qty order line [K]; status selain `PENDING`/`ALLOCATED` ditolak | S7a |
-| AT-FUL-05 | Handover: `ISSUE_OUT` nilai WAC (termasuk stok habis = sisa nilai), reservasi dikonsumsi, `cost_snapshots` = nilai movement, P-03 per gudang, invoice + P-02 seimbang, baris ongkir hanya invoice pertama, order `PARTIALLY_FULFILLED`/`FULFILLED`; replay tanpa posting kedua | S7a |
-| AT-FUL-06 | Dua handover berurutan untuk line yang dipecah: total invoice = `line_net_amount` tepat (sisa pembulatan di invoice terakhir) | S7a |
-| AT-FUL-07 | Stok kurang saat handover (adjustment keluar setelah reservasi) → `INSUFFICIENT_STOCK`, tidak ada invoice/jurnal/snapshot tertinggal; kebijakan posting belum disahkan → ditolak sebelum lock | S7a |
-| AT-FUL-08 | Batal qty: reservasi dilepas, refund `LINE_CANCELLED` (bulat ke atas, ≤ diterima), ongkir hanya bila seluruh sisa batal tanpa handover; qty sudah handover ditolak; semua batal → `CANCELLED` | S7a |
-| AT-FUL-09 | Permission dan scope gudang (`W` hanya gudangnya; gudang lain → `NOT_FOUND`); RLS company lain [K] | S7a |
-| AT-FUL-10 | Handover bersamaan untuk fulfillment yang sama / dua fulfillment order sama tanpa deadlock dan tanpa issue ganda | S7a |
+| AT-FUL-01 | Alokasi: satu gudang cukup → satu reservasi; tidak ada yang cukup → dipecah sesuai prioritas; total kurang → `INSUFFICIENT_STOCK` tanpa reservasi tertinggal; gudang tidak memenuhi syarat dilewati; semua terlewati → default; ketersediaan storefront = daftar efektif | S7a |
+| AT-FUL-02 | Receipt lunas → fulfillment `PENDING` per gudang dalam transaksi yang sama; SKU tanpa stok masuk fulfillment pertama; idempotent (late payment, replay) | S7a |
+| AT-FUL-03 | Transisi: alokasi → order `IN_FULFILLMENT`; picking/packed boleh dilewati; exception butuh alasan; penjaga DB menolak edge lain, perubahan setelah `HANDED_OVER`, dan perubahan `order_lines` selain `qty_cancelled` naik [K] | S7a |
+| AT-FUL-04 | Pecah dari `PENDING`/`ALLOCATED`/`EXCEPTION`: qty pindah, reservasi bersama, Invariant Q dan R [K]; status lain ditolak | S7a |
+| AT-FUL-05 | Handover: `ISSUE_OUT` nilai WAC (termasuk stok habis = sisa nilai), reservasi dikonsumsi, `cost_snapshots` = nilai movement, satu P-03, invoice + P-02 seimbang, baris ongkir hanya invoice pertama, order `PARTIALLY_FULFILLED`/`FULFILLED`; replay tanpa posting kedua | S7a |
+| AT-FUL-06 | Campuran batal dan handover pada line yang dipecah (mis. 3 unit: batal 1, serahkan 1, serahkan 1): Σ nilai invoice + Σ nilai batal = `line_net_amount` tepat; refund `ceil` kumulatif; sisa deposit < Rp1 (bertanda) ke `ROUNDING_DIFFERENCE` di P-02 penutup | S7a |
+| AT-FUL-07 | Stok kurang saat handover → `INSUFFICIENT_STOCK`; qty baris > sisa reservasi → `RESERVATION_MISMATCH`; tanpa invoice/jurnal/snapshot tertinggal; kebijakan posting belum disahkan → ditolak sebelum lock | S7a |
+| AT-FUL-08 | Batal qty: reservasi dilepas sebagian, refund `LINE_CANCELLED` (≤ diterima, 0 → tanpa refund), ongkir hanya bila seluruh sisa batal tanpa handover; qty sudah handover ditolak; semua batal → `CANCELLED`; handover sesudah refund S9 (`PARTIALLY_REFUNDED`) tetap bisa | S7a |
+| AT-FUL-09 | Permission dan scope gudang (`W` hanya gudangnya; gudang lain → `NOT_FOUND`; nilai invoice/COGS tersembunyi); order tanpa stok terlihat lewat fulfillment; RLS company lain [K] | S7a |
+| AT-FUL-10 | Konkurensi tanpa deadlock dan tanpa issue ganda: handover bersamaan fulfillment sama; dua fulfillment order sama; `cancelLines` vs `handOver` (versi basi → `STALE_FULFILLMENT`) | S7a |
 
 ## 11. Catatan
 
 - DEF-R1A-85: 3.1.10.1 menyebut status fulfillment `ALLOCATED` tetapi alokasi gudang (3.1.10.2) sudah terjadi saat `PLACED`. Di kontrak ini `ALLOCATED` berarti "diterima gudang untuk diproses" (antrean kerja), bukan pemilihan gudang.
 - DEF-R1A-86: 3.1.13.3 menempatkan tagihan kurir di R1a, tetapi supplier bill di R1b; DEC-R1A-38 memindahkan tagihan kurir R1a ke S8 dengan bill minimal bertipe `COURIER`.
-- Notifikasi "pesanan dikirim" ikut S7b (shipment), karena handover pickup dan kirim punya teks berbeda.
+- DEF-R1A-87: architecture 7.4 tidak membolehkan Order memanggil Fulfillment, padahal konfirmasi, handover, dan pembatalan qty mengubah keduanya. 7.4 diperbarui di PR ini: Order boleh memanggil Fulfillment (§1.1).
+- DEF-R1A-88: diagram 3.1.10.1 dan 3.1.8.1 tidak menggambar `CANCELLED` dari `ALLOCATED`/`PICKING`/`PACKED` dan dari `IN_FULFILLMENT`, padahal 3.1.8.2 membolehkan pembatalan qty yang belum handover (§2.1, §2.4).
+- DEF-R1A-51 ditutup oleh §3 (ketersediaan sesuai prioritas gudang).
+- `08` §4.3 diperbarui di PR ini.
+- Notifikasi "pesanan dikirim" ikut S7b.
 - api.md 10.5 belum mencantumkan procedure §4.1 dan §6 (lanjutan DEF-R1A-62).

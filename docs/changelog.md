@@ -262,6 +262,6 @@ Keputusan pemilik produk:
 | Review kode order manual (#164): nama pengirim email order manual = nama tampilan company (DEF-R1A-84); `order.place` opsional `expectedUpdatedAt`; `STALE_DRAFT`; batas 100 baris dan qty 9.999 (§11); varian teks keempat template dan fallback reply-to | `10` §7.1, §7.3, §11; `03` |
 | Rincian unggah bukti staf dan DEC-R1A-36: pemeriksaan Origin = Host, hash idempotency varian staf, `uploadedByUserId` di event (pengunggah tidak menerima `payment_proof_new`), `payment.get` `uploadedByCaller` + `selfVerificationReason` | `10` §7.3 |
 | ADR-0048 (DEC-R1A-37): unggah bukti oleh staf dibatasi `admin.upload.user` 30 / 10 menit per pengguna; bucket per order ADR-0047 tidak lagi dipakai varian staf (bucket IP memang tidak berlaku) | `adr/0048`, `10` §7.3 |
-| Kontrak S7 (`11`): alokasi gudang, fulfillment, handover + invoice + P-02/P-03, pembatalan per line/qty; S7b garis besar; status slice S4a–S5c diperbarui; DEF-R1A-85–86 | `11`, `00`, `03`, `10` §6.3 |
+| Kontrak S7 (`11`): alokasi gudang + ketersediaan storefront sesuai prioritas (menutup DEF-R1A-51), fulfillment, handover + invoice + P-02/P-03, pembagian nilai kumulatif dan sisa pembulatan (DEF-R1A-74), pembatalan per line/qty; S7b garis besar; architecture 7.4: Order boleh memanggil Fulfillment (DEF-R1A-87); status slice S4a–S5c diperbarui; DEF-R1A-85–88 | `11`, `00`, `03`, `08` §4.3, `09` §3.2, `10` §6.3, architecture 7.4 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
