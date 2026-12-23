@@ -1,6 +1,6 @@
 # Kontrak R1a — 10 Pembayaran transfer manual, expiry, notifikasi (S5)
 
-> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.8](../../requirements/08-order.md), [3.1.9](../../requirements/09-pembayaran.md), [3.1.7.4–3.1.7.5](../../requirements/07-pajak.md), [3.1.15.4 P-01](../../requirements/15-akuntansi.md), [3.1.17](../../requirements/17-notifikasi.md), [3.1.3.4](../../requirements/03-storefront-customer.md), [parameters](../../requirements/parameters.md), [architecture 7.6–7.7](../../architecture.md), [security.md 12.1, 12.4](../../security.md), [api.md 10.3, 10.5, 10.7](../../api.md), [integrations/email.md](../../integrations/email.md), [ADR-0046](../../adr/0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md), [ADR-0047](../../adr/0047-batas-laju-unggah-bukti-dan-batal-pesanan.md), kontrak [`09`](09-kontrak-checkout.md). FR: FR-027 (sisa), FR-030 (unggah bukti), FR-059–FR-061, FR-063, FR-065, FR-066, FR-068–FR-070, FR-125–FR-127. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
+> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.8](../../requirements/08-order.md), [3.1.9](../../requirements/09-pembayaran.md), [3.1.7.4–3.1.7.5](../../requirements/07-pajak.md), [3.1.15.4 P-01](../../requirements/15-akuntansi.md), [3.1.17](../../requirements/17-notifikasi.md), [3.1.3.4](../../requirements/03-storefront-customer.md), [parameters](../../requirements/parameters.md), [architecture 7.6–7.7](../../architecture.md), [security.md 12.1, 12.4](../../security.md), [api.md 10.3, 10.5, 10.7](../../api.md), [integrations/email.md](../../integrations/email.md), [ADR-0046](../../adr/0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md), [ADR-0047](../../adr/0047-batas-laju-unggah-bukti-dan-batal-pesanan.md), [ADR-0048](../../adr/0048-batas-laju-unggah-bukti-oleh-staf.md), kontrak [`09`](09-kontrak-checkout.md). FR: FR-027 (sisa), FR-030 (unggah bukti), FR-059–FR-061, FR-063, FR-065, FR-066, FR-068–FR-070, FR-125–FR-127. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
 > Status: **draf kontrak S5** (PR docs #145). Keputusan pemilik produk 2026-12-23:
 >
@@ -17,6 +17,7 @@
 > - DEC-R1A-34: order manual memakai storefront internal "Order manual" per company di channel `MANUAL`, tanpa domain (§7.3).
 > - DEC-R1A-35: semua aksi order manual (buat, ubah draft, buang, tempatkan) memakai permission `order.createManual`; unggah bukti oleh admin memakai `payment.proof.review` (§7.3).
 > - DEC-R1A-36: receipt atas bukti yang diunggah pengguna yang sama boleh, dengan alasan wajib dan audit (§7.3).
+> - DEC-R1A-37: ADR-0048, unggah bukti oleh staf dibatasi per pengguna (`admin.upload.user`), bukan bucket per order customer (§7.3).
 >
 > S5c (PR docs #157): alur kirim, webhook Resend, dan penjaga order `DRAFT` dirinci di §7.1 dan §7.3; DEF-R1A-78–79 mohon ditinjau pemilik.
 
@@ -420,7 +421,7 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
 - Dipilih bila request membawa header `X-Order-Id`; varian storefront bila membawa `X-Order-Token`; keduanya atau tidak satu pun → 400.
 - Session staf (cookie session), konteks company dari `X-Company-Id` seperti tRPC; Origin wajib sama dengan origin admin (CSRF, body mentah tidak dilindungi pemeriksaan JSON tRPC); header kustom `X-Order-Id` memaksa preflight. Admin dan API satu origin (deploy/Caddyfile `/api/*`), jadi pemeriksaannya: header `Origin` ada, skema http/https, dan host-nya sama dengan `Host` request; selain itu → `FORBIDDEN` sebelum session dibaca. Proxy dev Vite mempertahankan `Host` asli untuk `/api/uploads`.
 - Permission `payment.proof.review`; order dicari di bawah RLS company itu (order company lain → `NOT_FOUND`).
-- Batas laju per pengguna: bucket ADR-0047 `storefront.upload.order` per order berlaku juga; bucket IP storefront tidak.
+- Batas laju per pengguna: bucket ADR-0048 `admin.upload.user` (30 / 10 menit per user id), dihitung setelah session, company, dan permission `payment.proof.review` terverifikasi, sebelum order dicari dan body dibaca. Bucket ADR-0047 (`storefront.upload.ip`, `storefront.upload.order`) tidak berlaku untuk varian staf.
 - Idempotency: operasi `payment.proof.upload:<orderId>` yang sama dengan varian customer; aturan isi, ukuran, dan batas sama dengan §4.1; `uploaded_by = 'USER'` + `uploaded_by_user_id`. Berlaku untuk semua order (manual maupun storefront). Hash permintaan = company + pengguna + order + SHA-256 isi, jadi kunci yang sama dari varian lain → `IDEMPOTENCY_CONFLICT`.
 - `payment_events` `PROOF_SUBMITTED` aktor `USER`; event `payment.proof_uploaded` membawa `uploadedByUserId`, dan `payment_proof_new` tidak dibuat untuk pengguna itu (penerima admin lain tetap). `payment_proof_received` ke customer tetap dikirim.
 

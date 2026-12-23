@@ -51,3 +51,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-045 | [Throttle login per IP dan password ulang untuk enrolment MFA pertama](0045-throttle-login-per-ip-dan-reauth-enrolment-mfa-pertama.md) | Diterima (2026-12-18) |
 | ADR-046 | [Alamat klien lewat storefront dan batas laju cart/checkout](0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md) | Diterima (2026-12-22) |
 | ADR-047 | [Batas laju unggah bukti transfer dan batal pesanan](0047-batas-laju-unggah-bukti-dan-batal-pesanan.md) | Diterima (2026-12-23) |
+| ADR-048 | [Batas laju unggah bukti transfer oleh staf](0048-batas-laju-unggah-bukti-oleh-staf.md) | Diterima (2026-12-24) |
