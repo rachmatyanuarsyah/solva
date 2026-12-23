@@ -24,6 +24,7 @@ import {
   readPolicyGateConfig,
 } from '@solva/domain';
 import type { ServerContext, ServerDeps } from './context.js';
+import type { CaptchaVerifier } from '@solva/domain';
 import { correlationIdFrom, router } from './trpc.js';
 import { authRouter, contextRouter } from './routers/auth.js';
 import { parseTrustedProxies } from './client-ip.js';
@@ -35,6 +36,7 @@ import { shippingRouter } from './routers/shipping.js';
 import { orderRouter } from './routers/order.js';
 import { paymentRouter } from './routers/payment.js';
 import { loadObjectStore } from '../storage/s3.js';
+import { loadCaptchaVerifier } from '../captcha/turnstile.js';
 
 export const appRouter = router({
   auth: authRouter,
@@ -89,10 +91,15 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
     trustedProxies,
     objectStore: loadObjectStore(env),
+    ...captchaDep(loadCaptchaVerifier(env)),
     checkoutSecrets: readCheckoutSecrets(env, (name) => {
       process.stderr.write(`${name} kosong: kunci acak per proses dipakai (bukan production)\n`);
     }),
   };
+}
+
+function captchaDep(v: CaptchaVerifier | undefined): { captcha?: CaptchaVerifier } {
+  return v === undefined ? {} : { captcha: v };
 }
 
 export const TRPC_MAX_BODY_BYTES = 64 * 1024;

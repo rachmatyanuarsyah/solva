@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { validateSessionScope } from '../src/auth/session.js';
 import { createInMemoryRateLimiter, enforceRateLimit } from '../src/auth/rate-limit.js';
+import { captchaIdempotencyKey } from '../src/order/checkout.js';
 import { TotpSecret, buildOtpauthUri, totpCodeAt, verifyTotp } from '../src/auth/totp.js';
 import { PARAMETER_DEFINITIONS, validateParameterValue } from '../src/registry/parameters.js';
 import { MODULE_DEFINITIONS } from '../src/registry/modules.js';
@@ -86,6 +87,24 @@ describe('ADR-0033 — rate limit', () => {
         return true;
       },
     );
+  });
+
+  it('usage(): porsi bucket tanpa menghitung panggilan, nol setelah jendela habis', () => {
+    const limiter = createInMemoryRateLimiter();
+    const now = 2_000_000;
+    assert.equal(limiter.usage('storefront.checkout.ip', '203.0.113.7', now), 0);
+    for (let i = 0; i < 10; i += 1) {
+      enforceRateLimit(limiter, 'storefront.checkout.ip', '203.0.113.7', 'cid', now);
+    }
+    // 10 dari 20 per 600 detik.
+    assert.equal(limiter.usage('storefront.checkout.ip', '203.0.113.7', now), 0.5);
+    assert.equal(
+      limiter.usage('storefront.checkout.ip', '203.0.113.7', now),
+      0.5,
+      'tidak menghitung',
+    );
+    assert.equal(limiter.usage('storefront.checkout.ip', '198.51.100.1', now), 0);
+    assert.equal(limiter.usage('storefront.checkout.ip', '203.0.113.7', now + 600_000), 0);
   });
 
   it('jendela habis → boleh lagi', () => {
@@ -196,5 +215,16 @@ describe('R0-15 — UUID deterministik (DEF-08)', () => {
       uuidv5('tenant:acme'),
       /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
+  });
+});
+
+describe('captcha Turnstile (kontrak R1a 10 §10)', () => {
+  it('kunci idempotency siteverify berbeda per token, sama untuk token yang sama', () => {
+    const k = '0192f0a0-0000-7000-8000-0000000000aa';
+    const a = captchaIdempotencyKey(k, 'token-1');
+    assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(captchaIdempotencyKey(k, 'token-1'), a);
+    assert.notEqual(captchaIdempotencyKey(k, 'token-2'), a);
+    assert.notEqual(captchaIdempotencyKey('0192f0a0-0000-7000-8000-0000000000bb', 'token-1'), a);
   });
 });

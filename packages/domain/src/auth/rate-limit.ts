@@ -82,6 +82,8 @@ export interface RateLimitDecision {
 export interface RateLimiter {
   check(operation: RateLimitedOperation, identity: string, nowMs?: number): RateLimitDecision;
   reset(operation: RateLimitedOperation, identity: string): void;
+  /** Bagian bucket yang sudah terpakai (0–1) tanpa menghitung panggilan baru. */
+  usage(operation: RateLimitedOperation, identity: string, nowMs?: number): number;
 }
 
 /** Hash identitas supaya penghitung tidak menyimpan email mentah. */
@@ -127,6 +129,12 @@ export function createInMemoryRateLimiter(
 
     reset(operation, identity): void {
       buckets.delete(`${operation}:${rateLimitKey(identity)}`);
+    },
+
+    usage(operation, identity, nowMs = Date.now()): number {
+      const b = buckets.get(`${operation}:${rateLimitKey(identity)}`);
+      if (b === undefined || nowMs - b.windowStartMs >= b.windowMs) return 0;
+      return Math.min(1, b.count / policies[operation].maxAttempts);
     },
   };
 }
