@@ -242,7 +242,9 @@ export function createShippingMethod(
     async (tx, scope) => {
       const storefrontId = input.storefrontId.toLowerCase();
       // Storefront milik company konteks (lewat fungsi modul storefront, ADR-001).
-      if (!(await listCompanyStorefrontIds(tx)).includes(storefrontId)) {
+      if (
+        !(await listCompanyStorefrontIds(tx, { includeManualOrder: true })).includes(storefrontId)
+      ) {
         throw new AppError('NOT_FOUND', 'Storefront tidak ditemukan', scope.correlationId);
       }
       const dup = await tx.query(

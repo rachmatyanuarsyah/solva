@@ -115,6 +115,8 @@ export const storefronts = pgTable(
     channelId: uuid('channel_id').notNull(),
     name: text('name').notNull(),
     status: text('status').notNull().default('ACTIVE'),
+    /** PUBLIC | MANUAL_ORDER (migration 0020, kontrak R1a 10 §7.3). */
+    kind: text('kind').notNull().default('PUBLIC'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

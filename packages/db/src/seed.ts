@@ -78,6 +78,28 @@ export const FIXTURES = {
     { key: 'a1-web', id: id('channel:a1:web'), company: 'a1', code: 'WEBSITE', name: 'Website' },
     { key: 'a2-web', id: id('channel:a2:web'), company: 'a2', code: 'WEBSITE', name: 'Website' },
     { key: 'b1-web', id: id('channel:b1:web'), company: 'b1', code: 'WEBSITE', name: 'Website' },
+    // Channel MANUAL + storefront internal "Order manual" (kontrak R1a 10 §7.3, DEC-R1A-34).
+    {
+      key: 'a1-man',
+      id: id('channel:a1:manual'),
+      company: 'a1',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
+    {
+      key: 'a2-man',
+      id: id('channel:a2:manual'),
+      company: 'a2',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
+    {
+      key: 'b1-man',
+      id: id('channel:b1:manual'),
+      company: 'b1',
+      code: 'MANUAL',
+      name: 'Order manual',
+    },
   ],
 
   storefronts: [
@@ -102,6 +124,14 @@ export const FIXTURES = {
       channel: 'b1-web',
       name: 'Beta Satu Store',
     },
+    ...(['a1', 'a2', 'b1'] as const).map((c) => ({
+      key: `${c}-manual`,
+      id: id(`storefront:${c}:manual`),
+      company: c,
+      channel: `${c}-man`,
+      name: 'Order manual',
+      kind: 'MANUAL_ORDER' as const,
+    })),
   ],
 
   domains: [
@@ -236,7 +266,7 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
     await tx.query(
       `INSERT INTO channels (id, tenant_id, company_id, code, name, status, created_by)
        VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6)
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (tenant_id, company_id, code) DO NOTHING`,
       [ch.id, tenantId(co.tenant), co.id, ch.code, ch.name, user('owner-a').id],
     );
   }
@@ -245,11 +275,29 @@ export async function seedFixtures(tx: PoolClient): Promise<SeedSummary> {
   for (const s of FIXTURES.storefronts) {
     const co = company(s.company);
     await setTenant(tx, tenantId(co.tenant));
+    const manual = 'kind' in s && s.kind === 'MANUAL_ORDER';
+    // Channel dicari menurut kode: migration 0020 mungkin sudah membuat channel MANUAL dan
+    // storefront internalnya dengan id acak (seed ulang tetap idempotent).
     const r = await tx.query(
-      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, created_by)
-       VALUES ($1,$2,$3,$4,$5,'ACTIVE',$6)
-       ON CONFLICT (id) DO NOTHING`,
-      [s.id, tenantId(co.tenant), co.id, channel(s.channel).id, s.name, user('owner-a').id],
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, kind,
+          created_by)
+       SELECT $1, $2, $3, ch.id, $5, 'ACTIVE', $6, $7
+         FROM channels ch
+        WHERE ch.tenant_id = $2 AND ch.company_id = $3 AND ch.code = $4
+       ${
+         manual
+           ? `ON CONFLICT (tenant_id, company_id) WHERE kind = 'MANUAL_ORDER' DO NOTHING`
+           : 'ON CONFLICT (id) DO NOTHING'
+       }`,
+      [
+        s.id,
+        tenantId(co.tenant),
+        co.id,
+        channel(s.channel).code,
+        s.name,
+        manual ? 'MANUAL_ORDER' : 'PUBLIC',
+        user('owner-a').id,
+      ],
     );
     summary.storefronts += r.rowCount ?? 0;
   }

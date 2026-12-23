@@ -313,6 +313,24 @@ export async function provisionTenant(
       [storefrontId, tenantId, companyId, channelId, input.storefront.name, input.owner.userId],
     );
 
+    // 7a. Channel MANUAL + storefront internal "Order manual" tanpa domain (kontrak R1a
+    //     `10` §7.3, DEC-R1A-34). Idempotent lewat kunci unik code dan indeks unik kind.
+    await client.query(
+      `INSERT INTO channels (id, tenant_id, company_id, code, name, status, created_by)
+       VALUES ($1, $2, $3, 'MANUAL', 'Order manual', 'ACTIVE', $4)
+       ON CONFLICT (tenant_id, company_id, code) DO NOTHING`,
+      [uuidv5(`channel:${input.slug}:manual`), tenantId, companyId, input.owner.userId],
+    );
+    await client.query(
+      `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, kind,
+          created_by)
+       SELECT $1, $2, $3, ch.id, 'Order manual', 'ACTIVE', 'MANUAL_ORDER', $4
+         FROM channels ch
+        WHERE ch.tenant_id = $2 AND ch.company_id = $3 AND ch.code = 'MANUAL'
+       ON CONFLICT (tenant_id, company_id) WHERE kind = 'MANUAL_ORDER' DO NOTHING`,
+      [uuidv5(`storefront:${input.slug}:manual`), tenantId, companyId, input.owner.userId],
+    );
+
     const domain = `${input.storefront.subdomain}.solva.id`;
     // `storefront_domains_active_ck` menuntut `activated_at` terisi bila status
     // ACTIVE. Subdomain platform dianggap sudah terverifikasi saat provisioning.
@@ -430,6 +448,14 @@ export async function verifyProvisionedTenant(
     { label: 'roles', sql: 'SELECT 1 FROM roles WHERE tenant_id = $1' },
     { label: 'role_assignment', sql: 'SELECT 1 FROM role_assignments WHERE tenant_id = $1' },
     { label: 'storefront', sql: 'SELECT 1 FROM storefronts WHERE tenant_id = $1' },
+    {
+      label: 'storefront_manual_order',
+      sql: `SELECT 1 WHERE NOT EXISTS (
+              SELECT 1 FROM companies c WHERE c.tenant_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM storefronts s
+                 WHERE s.tenant_id = c.tenant_id AND s.company_id = c.id
+                   AND s.kind = 'MANUAL_ORDER'))`,
+    },
     { label: 'storefront_domain', sql: 'SELECT 1 FROM storefront_domains WHERE tenant_id = $1' },
     { label: 'document_sequence', sql: 'SELECT 1 FROM document_sequences WHERE tenant_id = $1' },
     { label: 'module_settings', sql: 'SELECT 1 FROM module_settings WHERE tenant_id = $1' },

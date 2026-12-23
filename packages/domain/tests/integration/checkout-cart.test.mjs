@@ -101,7 +101,9 @@ async function company(tenantId, key) {
   );
   for (const [ch, code] of [
     [channel, 'WEBSITE'],
-    [channel2, 'MANUAL'],
+    // Storefront publik kedua: channel MARKETPLACE (channel MANUAL milik storefront internal
+    // order manual, migration 0020).
+    [channel2, 'MARKETPLACE'],
   ]) {
     await q(
       `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by)
