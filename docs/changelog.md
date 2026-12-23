@@ -235,6 +235,7 @@ Keputusan pemilik produk:
 | DEC-R1A-30 | ADR-0047: bucket batas laju unggah bukti dan batal pesanan |
 | DEC-R1A-31 | Tautan email `/pesanan/akses/<token>` memakai token order yang sama, ditukar menjadi cookie |
 | DEC-R1A-32 | Late payment parsial: order tetap `EXPIRED`, refund otomatis saat jendela tutup; order `EXPIRED` tidak dapat dibatalkan; kelebihan saat pemulihan direfund; `EXPIRED → REFUNDED` di S9 |
+| DEC-R1A-33 | Tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh; selisih pecahan diselesaikan saat invoice S7 (ditetapkan 2026-12-23, temuan review PR #147) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -242,5 +243,6 @@ Keputusan pemilik produk:
 | FR-067 → R1b | 3.1.9 |
 | Rencana `00`: baris S5a/S5b/S5c; FR-059 (sisa) dan FR-062 ke S7 | `00` |
 | DEF-R1A-66–73; DEF-R1A-57 diputuskan; DEF-R1A-61 dirinci | `03` |
+| DEC-R1A-33, DEF-R1A-74–75; replay unggah bukti per order + hash isi; audit tanpa teks bebas | `10` §2.1, §4.1, §8; `03` |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
