@@ -29,7 +29,11 @@ import type { TemplateData } from './templates.js';
 export const NOTIFICATION_BACKOFF_SECONDS = [60, 300, 1800, 7200, 43_200] as const;
 /** 1 percobaan + 5 ulang (`10` §7.1). */
 export const NOTIFICATION_MAX_ATTEMPTS = 6;
-const CLAIM_BATCH = 50;
+/**
+ * Baris per transaksi klaim: 5 × timeout adapter 10 detik < lease pertama 60 detik, jadi
+ * worker lain tidak mengklaim ulang baris yang masih antre di memori (review #158).
+ */
+const CLAIM_BATCH = 5;
 
 /** Lease/backoff untuk percobaan ke-`attempt` (1-based) yang baru diklaim. */
 export function notificationLeaseSeconds(attempt: number): number {
@@ -207,22 +211,27 @@ export function runNotificationSendJob(pool: Pool, deps: NotificationSendDeps): 
     pool,
     async (c) => {
       const ctx = { tenantId: c.tenantId, companyId: c.companyId };
-      const claimed = await withTenantContext(pool, ctx, (tx) => claim(tx, c.companyId));
       let processed = 0;
-      for (const d of claimed) {
-        const prepared = await withTenantContext(pool, ctx, (tx) => prepare(tx, c, d, deps));
-        let outcome: SendResult;
-        if (prepared.kind === 'FAIL') {
-          outcome = { kind: 'FAILED', code: prepared.code };
-        } else {
-          try {
-            outcome = await deps.sender.send(prepared.message);
-          } catch {
-            outcome = { kind: 'RETRY', code: 'SENDER_ERROR' };
+      for (;;) {
+        const claimed = await withTenantContext(pool, ctx, (tx) => claim(tx, c.companyId));
+        if (claimed.length === 0) break;
+        for (const d of claimed) {
+          const prepared = await withTenantContext(pool, ctx, (tx) => prepare(tx, c, d, deps));
+          let outcome: SendResult;
+          if (prepared.kind === 'FAIL') {
+            outcome = { kind: 'FAILED', code: prepared.code };
+          } else {
+            try {
+              outcome = await deps.sender.send(prepared.message);
+            } catch {
+              outcome = { kind: 'RETRY', code: 'SENDER_ERROR' };
+            }
           }
+          await withTenantContext(pool, ctx, (tx) => record(tx, d, outcome));
+          processed += 1;
         }
-        await withTenantContext(pool, ctx, (tx) => record(tx, d, outcome));
-        processed += 1;
+        // Batas per putaran agar satu company tidak memonopoli job.
+        if (processed >= 200) break;
       }
       return processed;
     },

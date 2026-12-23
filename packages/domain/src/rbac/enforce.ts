@@ -400,6 +400,8 @@ export async function listActivePermissionHolders(
     `SELECT current_setting('app.company_id', true) AS v`,
   );
   await tx.query(`SELECT set_config('app.company_id', '', true)`);
+  // Bila query gagal, transaksi ter-abort dan di-rollback seluruhnya (set_config lokal ikut
+  // batal), sama dengan `countActivePermissionHolders`.
   const { rows } = await tx.query<{ user_id: string; email: string }>(
     `SELECT DISTINCT u.id AS user_id, u.email_normalized AS email
        FROM role_assignments ra

@@ -267,10 +267,11 @@ export function renderNotification(
       );
     case 'expired_ratio_spiked':
       return build(
-        `Rasio pesanan kedaluwarsa ${store} melonjak`,
+        'Rasio pesanan kedaluwarsa melonjak',
         [
           {
-            p: `Jumlah pesanan yang kedaluwarsa di ${store} dalam 24 jam terakhir melewati ambang. Periksa daftar pesanan di admin; mungkin ada masalah di instruksi pembayaran atau checkout.`,
+            // Tanpa nama storefront: delivery tidak menyimpan referensinya (DEF-R1A-81).
+            p: 'Jumlah pesanan yang kedaluwarsa di salah satu toko Anda dalam 24 jam terakhir melewati ambang. Periksa daftar pesanan di admin; mungkin ada masalah di instruksi pembayaran atau checkout.',
           },
         ],
         adminFooter,

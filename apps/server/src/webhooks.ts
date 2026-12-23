@@ -10,7 +10,7 @@ import { WEBHOOK_MAX_BYTES, handleResendWebhook } from '@solva/domain';
 import { AppError } from '@solva/shared';
 import { clientAddress } from './trpc/client-ip.js';
 import type { ServerDeps } from './trpc/context.js';
-import { readLimitedBody } from './uploads.js';
+import { closeAfterResponse, readLimitedBody } from './uploads.js';
 
 export const RESEND_WEBHOOK_PATH = '/webhooks/resend';
 
@@ -70,10 +70,9 @@ export async function handleResendWebhookRoute(
     reply(res, result.status);
   } catch (error) {
     if (error instanceof AppError) {
-      // Body melebihi batas.
-      res.shouldKeepAlive = false;
-      reply(res, 413, { connection: 'close' });
-      req.destroy();
+      // Body melebihi batas: socket ditutup setelah respons terkirim.
+      closeAfterResponse(req, res);
+      reply(res, 413);
       return;
     }
     process.stderr.write(

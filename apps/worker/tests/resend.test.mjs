@@ -42,7 +42,7 @@ test('kirim: header Idempotency-Key, From aman, tag, hasil SENT', async () => {
   assert.equal(init.headers['idempotency-key'], MESSAGE.idempotencyKey);
   assert.equal(init.headers.authorization, 'Bearer re_test_sintetis');
   const body = JSON.parse(init.body);
-  assert.equal(body.from, 'Toko Kopi Gayo Bcc: x <pesanan@toko.test>');
+  assert.equal(body.from, '"Toko Kopi Gayo Bcc: x" <pesanan@toko.test>');
   assert.deepEqual(body.to, ['budi@contoh.test']);
   assert.deepEqual(body.tags, MESSAGE.tags);
 });
@@ -77,6 +77,7 @@ test('pemetaan galat Resend (10 §7.1 langkah 5)', async () => {
     { kind: 'RETRY', code: 'NETWORK' },
   );
   assert.equal(displayName('  '), 'Solva');
+  assert.equal(displayName('Kopi, Teh: Gayo'), 'Kopi, Teh: Gayo');
 });
 
 test('konfigurasi: production wajib kunci, setengah = gagal, dev tanpa kunci = log', () => {

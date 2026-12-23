@@ -81,6 +81,7 @@ export type WebhookOutcome =
   | 'NO_TAGS'
   | 'NOT_FOUND'
   | 'NOT_SENT_YET'
+  | 'NOT_SENT'
   | 'MISMATCH'
   | 'DUPLICATE'
   | 'NO_TRANSITION'
@@ -168,9 +169,10 @@ export async function handleResendWebhook(
     const d = rows[0];
     if (d === undefined) return { status: 200, outcome: 'NOT_FOUND' } as const;
     // Webhook lebih cepat dari pencatatan SENT: 503 tanpa dedup, sehingga Svix mengulang.
-    if (d.status === 'PENDING' || d.provider_message_id === null) {
-      return { status: 503, outcome: 'NOT_SENT_YET' } as const;
-    }
+    if (d.status === 'PENDING') return { status: 503, outcome: 'NOT_SENT_YET' } as const;
+    // FAILED final (DEF-R1A-81): provider mungkin tetap menerima email; jawab 200 tanpa
+    // perubahan agar Svix tidak mengulang tanpa akhir.
+    if (d.provider_message_id === null) return { status: 200, outcome: 'NOT_SENT' } as const;
     if (d.provider_message_id !== emailId) return { status: 200, outcome: 'MISMATCH' } as const;
     const ins = await tx.query(
       `INSERT INTO notification_webhook_events (id, tenant_id, company_id, provider,

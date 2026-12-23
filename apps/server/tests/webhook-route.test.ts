@@ -82,10 +82,8 @@ describe('POST /webhooks/resend', () => {
     });
     assert.equal(res.status, 401);
     assert.equal(res.headers.get('cache-control'), 'no-store');
-    const big = await fetch(withKey, { method: 'POST', body: 'x'.repeat(70 * 1024) }).catch(
-      () => null,
-    );
-    assert.ok(big === null || big.status === 413);
+    const big = await fetch(withKey, { method: 'POST', body: 'x'.repeat(70 * 1024) });
+    assert.equal(big.status, 413);
   });
 });
 

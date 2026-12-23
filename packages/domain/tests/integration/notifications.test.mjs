@@ -28,10 +28,13 @@ import {
   rejectProof,
   reminderEventId,
   runNotificationSendJob,
+  parseWebhookSecret,
+  renderNotification,
   runPaymentReminderJob,
   seedRegistry,
   setCartLine,
   svixSignature,
+  verifySvix,
   uploadGuestProof,
 } from '../../dist/index.js';
 
@@ -400,6 +403,19 @@ async function deliveries(orderId) {
   return rows;
 }
 
+/** Ubah baris dengan trigger dilewati (khusus uji: simulasi data yang berubah di luar alur). */
+async function raw(sql, params) {
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SET LOCAL session_replication_role = replica`);
+    await c.query(sql, params);
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+}
+
 /** Pengirim palsu: mencatat pesan; hasil per id delivery dapat diatur. */
 function fakeSender(results = new Map()) {
   const sent = [];
@@ -742,5 +758,148 @@ describe('S5c notifikasi email (AT-PAY-14)', () => {
     [r] = await deliveries(s.o.orderId);
     assert.equal(r.status, 'BOUNCED');
     assert.equal(r.last_error, 'SUPPRESSED');
+  });
+});
+
+describe('S5c notifikasi — tambahan review #158', () => {
+  it('Svix: vektor uji resmi + secret whsec_', () => {
+    const key = parseWebhookSecret('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw');
+    const body = Buffer.from('{"test": 2432232314}');
+    assert.equal(
+      svixSignature(key, 'msg_p5jXN8AQM9LWM0D4loKWxJek', '1614265330', body),
+      'g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=',
+    );
+    assert.ok(
+      verifySvix(
+        key,
+        {
+          id: 'msg_p5jXN8AQM9LWM0D4loKWxJek',
+          timestamp: '1614265330',
+          signature: 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=',
+        },
+        body,
+        new Date(1614265330 * 1000),
+      ),
+    );
+    assert.throws(() => parseWebhookSecret('whsec_x'), /tidak sah/);
+  });
+
+  it('klaim: attempts 6 → FAILED tanpa kirim; lease belum habis tidak diklaim', async () => {
+    const fx = await payCompany();
+    const a = await placedWithDelivery(fx);
+    await q(`UPDATE notification_deliveries SET attempts = 6 WHERE id = $1`, [a.d.id]);
+    const f = fakeSender();
+    const errors = [];
+    await runNotificationSendJob(pool, sendDeps(f.sender, { onError: (_c, e) => errors.push(e) }));
+    assert.equal(f.sent.filter((x) => x.idempotencyKey === a.d.id).length, 0);
+    let [r] = await deliveries(a.o.orderId);
+    assert.equal(r.status, 'FAILED');
+    assert.equal(r.last_error, 'MAX_ATTEMPTS');
+
+    const b = await placedWithDelivery(fx);
+    await q(
+      `UPDATE notification_deliveries SET attempts = 1, next_attempt_at = now() + interval '1 minute'
+        WHERE id = $1`,
+      [b.d.id],
+    );
+    await runNotificationSendJob(pool, sendDeps(f.sender));
+    assert.equal(f.sent.filter((x) => x.idempotencyKey === b.d.id).length, 0, 'lease aktif');
+    await q(
+      `UPDATE notification_deliveries SET next_attempt_at = now() - interval '1 second' WHERE id = $1`,
+      [b.d.id],
+    );
+    await runNotificationSendJob(pool, sendDeps(f.sender));
+    assert.equal(f.sent.filter((x) => x.idempotencyKey === b.d.id).length, 1, 'lease habis');
+    [r] = await deliveries(b.o.orderId);
+    assert.equal(r.attempts, 2);
+    assert.ok(!JSON.stringify(errors.map(String)).includes('@'), 'galat tanpa alamat');
+  });
+
+  it('consumer: late payment tidak menggandakan konfirmasi; template rasio tanpa nama toko', async () => {
+    const fx = await payCompany();
+    const { env } = await placedWithDelivery(fx);
+    const late = {
+      ...env,
+      event_id: randomUUID(),
+      event_name: 'payment.paid',
+      payload: { ...env.payload, latePayment: true },
+    };
+    assert.deepEqual(await handleNotificationEvent(pool, SECRETS.identityKey, late), {
+      created: 0,
+    });
+    const normal = { ...late, event_id: randomUUID(), payload: { ...env.payload } };
+    assert.deepEqual(await handleNotificationEvent(pool, SECRETS.identityKey, normal), {
+      created: 1,
+    });
+    const r = renderNotification('expired_ratio_spiked', { storefrontName: 'Solva' });
+    assert.ok(!r.subject.includes('Solva') && !r.text.includes('di Solva'));
+  });
+
+  it('pengingat basi (payment tidak PENDING lagi) → FAILED OBSOLETE tanpa kirim', async () => {
+    const fx = await payCompany();
+    await q(
+      `INSERT INTO config_parameters (id, tenant_id, company_id, parameter_key, value, version,
+          created_by)
+       VALUES ($1, $2, $3, 'notifications.payment_reminder_hours_before', '24'::jsonb, 1, $4)`,
+      [randomUUID(), fx.tenantId, fx.co, ACTOR],
+    );
+    const o = await order(fx);
+    await runPaymentReminderJob(pool, { identityKey: SECRETS.identityKey });
+    await raw(`UPDATE payments SET status = 'EXPIRED', expired_at = now() WHERE id = $1`, [
+      o.paymentId,
+    ]);
+    const f = fakeSender();
+    await runNotificationSendJob(pool, sendDeps(f.sender));
+    const [r] = (await deliveries(o.orderId)).filter((x) => x.template_key === 'payment_reminder');
+    assert.equal(r.status, 'FAILED');
+    assert.equal(r.last_error, 'OBSOLETE');
+    assert.equal(f.sent.filter((x) => x.idempotencyKey === r.id).length, 0);
+  });
+
+  it('webhook: delivery FAILED → 200 tanpa perubahan; dedup svix-id global lintas tenant', async () => {
+    const key = randomBytes(24);
+    const sign = (id, tags, emailId, type = 'email.delivered') => {
+      const body = Buffer.from(JSON.stringify({ type, data: { email_id: emailId, tags } }));
+      const ts = String(Math.floor(Date.now() / 1000));
+      return {
+        svixId: id,
+        svixTimestamp: ts,
+        svixSignature: `v1,${svixSignature(key, id, ts, body)}`,
+        body,
+      };
+    };
+    const fx = await payCompany();
+    const a = await placedWithDelivery(fx);
+    await q(`UPDATE notification_deliveries SET status = 'FAILED' WHERE id = $1`, [a.d.id]);
+    const tagsA = { tenant_id: fx.tenantId, company_id: fx.co, delivery_id: a.d.id };
+    assert.deepEqual(
+      await handleResendWebhook(pool, key, sign(`msg_${randomUUID()}`, tagsA, 're_x')),
+      {
+        status: 200,
+        outcome: 'NOT_SENT',
+      },
+    );
+    assert.equal((await deliveries(a.o.orderId))[0].status, 'FAILED');
+
+    // Dua tenant, satu id event Svix: hanya yang pertama tercatat.
+    const svixId = `msg_${randomUUID()}`;
+    const send = async (f) => {
+      const { o, d } = await placedWithDelivery(f);
+      const s = fakeSender(new Map([[d.id, { kind: 'SENT', messageId: `re_${d.id}` }]]));
+      await runNotificationSendJob(pool, sendDeps(s.sender));
+      return { o, d, tags: { tenant_id: f.tenantId, company_id: f.co, delivery_id: d.id } };
+    };
+    const x = await send(fx);
+    const other = await payCompany();
+    const y = await send(other);
+    assert.equal(
+      (await handleResendWebhook(pool, key, sign(svixId, x.tags, `re_${x.d.id}`))).outcome,
+      'UPDATED',
+    );
+    assert.equal(
+      (await handleResendWebhook(pool, key, sign(svixId, y.tags, `re_${y.d.id}`))).outcome,
+      'DUPLICATE',
+    );
+    assert.equal((await deliveries(y.o.orderId))[0].status, 'SENT');
   });
 });

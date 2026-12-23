@@ -159,14 +159,16 @@ export function runWorkerTick(deps: WorkerDeps, signal?: AbortSignal): Promise<T
   const log = deps.log ?? defaultLog;
   const cache = perTickInvalidator(deps.cache);
   const notifications = deps.notifications;
+  // Notifikasi lebih dulu: Redis yang mati (consumer cache gagal → event diulang) tidak
+  // menunda email; consumer notifikasi idempotent saat event diulang (review #158).
   const transport = consumersTransport([
-    (envelope) => handleHtmlCacheEvent(deps.pool, cache, envelope),
     ...(notifications === undefined
       ? []
       : [
           (envelope: Parameters<typeof handleNotificationEvent>[2]) =>
             handleNotificationEvent(deps.pool, notifications.identityKey, envelope),
         ]),
+    (envelope) => handleHtmlCacheEvent(deps.pool, cache, envelope),
   ]);
   return runRelayForPendingTenants(deps.pool, transport, {
     ...(signal === undefined ? {} : { signal }),

@@ -49,7 +49,8 @@ export function resendEmailSender(config: ResendConfig): EmailSender {
   return {
     async send(message: EmailMessage): Promise<SendResult> {
       const body = {
-        from: `${displayName(message.fromName)} <${config.fromAddress}>`,
+        // Nama dikutip (RFC 5322): koma, titik dua, dsb. di nama toko tidak memecah header.
+        from: `"${displayName(message.fromName)}" <${config.fromAddress}>`,
         to: [message.to],
         subject: message.subject,
         html: message.html,

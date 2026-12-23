@@ -125,22 +125,16 @@ export async function handleNotificationEvent(
   const rawOrderId = payload['orderId'];
   const orderId = typeof rawOrderId === 'string' && UUID_RE.test(rawOrderId) ? rawOrderId : null;
   // Pembayaran yang memulihkan order kedaluwarsa sudah diberitahukan lewat
-  // `late_payment_restored`; konfirmasi biasa tidak dikirim dua kali.
+  // `late_payment_restored`; konfirmasi biasa tidak dikirim dua kali (DEF-R1A-81).
   const lateRestore = envelope.event_name === 'payment.paid' && payload['latePayment'] === true;
 
   const created = await withTenantContext(
     pool,
     { tenantId: envelope.tenant_id, companyId },
     async (tx) => {
-      const { rows: owner } = await tx.query(
-        `SELECT 1 FROM companies WHERE id = $1 AND tenant_id = $2`,
-        [companyId, envelope.tenant_id],
-      );
-      if (owner.length === 0) {
-        throw new PoisonEventError(
-          `company ${companyId} bukan milik tenant ${envelope.tenant_id} (${envelope.event_id})`,
-        );
-      }
+      // Pasangan tenant/company yang tidak cocok tidak menghasilkan baris: order dan
+      // pemegang permission dibaca di bawah RLS tenant envelope (ADR-001: tanpa membaca
+      // tabel `companies` di sini).
       let n = 0;
       for (const t of targets) {
         if (t.to === 'CUSTOMER') {
