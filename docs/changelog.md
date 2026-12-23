@@ -254,5 +254,6 @@ Keputusan pemilik produk:
 | Review tautan email (PR kode #160, PR docs #161): token di-redact juga dari `Location`; hanya bentuk kanonik `/pesanan/akses`; risiko cookie order ditimpa situs lain diterima (DEF-R1A-82, mohon tinjau pemilik); filter log Caddy production | `10` §7.2; `03`; deployment 13.2 |
 | S5c order manual: storefront internal channel `MANUAL` (`storefronts.kind`, migration `0020`), procedure `order.createManual`/`updateDraft`/`discardDraft`/`place`, unggah bukti oleh admin, verifikasi oleh pengunggah dengan alasan (DEC-R1A-34–36, DEF-R1A-83) | `10` §7.3, §8, §12; 3.1.3; 3.1.1; data-model 9.4; api.md 10.5; `03` |
 | Review kode order manual (#164): nama pengirim email order manual = nama tampilan company (DEF-R1A-84); `order.place` opsional `expectedUpdatedAt`; `STALE_DRAFT`; batas 100 baris dan qty 9.999 (§11); varian teks keempat template dan fallback reply-to | `10` §7.1, §7.3, §11; `03` |
+| Rincian unggah bukti staf dan DEC-R1A-36: pemeriksaan Origin = Host, hash idempotency varian staf, `uploadedByUserId` di event (pengunggah tidak menerima `payment_proof_new`), `payment.get` `uploadedByCaller` + `selfVerificationReason` | `10` §7.3 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
