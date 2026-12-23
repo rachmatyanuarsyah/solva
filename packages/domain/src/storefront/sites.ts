@@ -216,3 +216,27 @@ export async function getStorefrontMailInfo(
   );
   return rows[0] ?? null;
 }
+
+/**
+ * Storefront internal order manual company konteks (`kind = 'MANUAL_ORDER'`, channel
+ * `MANUAL`; kontrak R1a `10` §7.3, DEC-R1A-34). `null` bila belum dibuat (migration 0020 /
+ * provisioning).
+ */
+export async function getManualOrderStorefront(
+  tx: PoolClient,
+): Promise<{ storefrontId: string; channelId: string; name: string; status: string } | null> {
+  const { rows } = await tx.query<{
+    id: string;
+    channel_id: string;
+    name: string;
+    status: string;
+  }>(
+    `SELECT id, channel_id, name, status FROM storefronts
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND kind = 'MANUAL_ORDER'`,
+  );
+  const r = rows[0];
+  return r === undefined
+    ? null
+    : { storefrontId: r.id, channelId: r.channel_id, name: r.name, status: r.status };
+}

@@ -1,10 +1,20 @@
 /**
- * `order.*` admin — kontrak R1a `09` §3.2 (AT-CHK-10).
+ * `order.*` admin — kontrak R1a `09` §3.2 (AT-CHK-10), order manual `10` §7.3 (AT-PAY-15).
  *
  * Router tipis: permission `order.read` (termasuk scope gudang), penyamaran PII, payment, dan
  * estimasi cost ditegakkan handler domain (`@solva/domain`, `order/admin.ts`).
  */
-import { cancelOrder, getOrder, listOrders, revokeOrderAccessToken } from '@solva/domain';
+import {
+  cancelOrder,
+  createManualOrder,
+  discardManualOrderDraft,
+  getManualOrderContext,
+  getOrder,
+  listOrders,
+  placeManualOrder,
+  revokeOrderAccessToken,
+  updateManualOrderDraft,
+} from '@solva/domain';
 import type { DomainCall, RequestContext } from '@solva/domain';
 import { companyProcedure, objectInput, router } from '../trpc.js';
 import type { ServerContext } from '../context.js';
@@ -27,4 +37,18 @@ export const orderRouter = router({
     .mutation(({ ctx, input: i }) => revokeOrderAccessToken(call(ctx), i)),
   // Kontrak R1a 10 §6.3: batal order penuh (permission order.cancel, audit).
   cancel: companyProcedure.input(input).mutation(({ ctx, input: i }) => cancelOrder(call(ctx), i)),
+  // Kontrak R1a 10 §7.3: order manual (permission order.createManual, idempotency, audit).
+  manualContext: companyProcedure.query(({ ctx }) => getManualOrderContext(call(ctx))),
+  createManual: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => createManualOrder(call(ctx), i)),
+  updateDraft: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => updateManualOrderDraft(call(ctx), i)),
+  discardDraft: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => discardManualOrderDraft(call(ctx), i)),
+  place: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => placeManualOrder(call(ctx), i)),
 });

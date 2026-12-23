@@ -14,7 +14,11 @@ export type AuditAction =
   | 'payment.proof.viewed'
   | 'payment.proof.duplicate_override'
   | 'order.cancelled'
-  | 'order.access_token_revoked';
+  | 'order.access_token_revoked'
+  | 'order.manual.created'
+  | 'order.manual.updated'
+  | 'order.manual.discarded'
+  | 'order.manual.placed';
 
 export interface AuditEntry {
   readonly tenantId: string;

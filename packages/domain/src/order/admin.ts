@@ -284,6 +284,8 @@ export interface OrderDetail {
   readonly placedAt: string | null;
   readonly paymentDeadlineAt: string | null;
   readonly createdActorType: string;
+  /** Versi baris untuk `order.updateDraft` (`expectedUpdatedAt`, `10` §7.3). */
+  readonly updatedAt: string;
   readonly customer: {
     readonly fullName: string;
     readonly email: string;
@@ -342,6 +344,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       shipping_amount: string;
       total_amount: string;
       prices_include_tax: boolean;
+      updated_at: Date;
       snapshot: {
         customer?: { fullName?: string; email?: string; phone?: string };
         address?: Record<string, unknown> | null;
@@ -350,7 +353,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
     }>(
       `SELECT id, order_number, status, storefront_id, channel_id, placed_at, payment_deadline_at,
               created_actor_type, subtotal_amount, discount_amount, tax_amount, shipping_amount,
-              total_amount, prices_include_tax, snapshot
+              total_amount, prices_include_tax, snapshot, updated_at
          FROM orders WHERE company_id = $1 AND id = $2`,
       [scope.companyId, id],
     );
@@ -411,6 +414,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       placedAt: iso(o.placed_at),
       paymentDeadlineAt: iso(o.payment_deadline_at),
       createdActorType: o.created_actor_type,
+      updatedAt: o.updated_at.toISOString(),
       customer: canCustomer
         ? { fullName: c.fullName ?? '', email: c.email ?? '', phone: c.phone ?? '', unmasked: true }
         : {

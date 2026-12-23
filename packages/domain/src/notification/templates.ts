@@ -44,6 +44,11 @@ export interface TemplateData {
   readonly refundAmount?: string | null;
   /** Tautan `/pesanan/akses/<token>` (`10` §7.2); `null` bila token dicabut/tanpa host. */
   readonly orderLink?: string | null;
+  /**
+   * Order manual tanpa halaman pesanan (`10` §7.3): bukti dikirim lewat balasan email atau
+   * kontak toko, bukan diunggah customer.
+   */
+  readonly manualOrder?: boolean;
 }
 
 export interface RenderedEmail {
@@ -152,7 +157,11 @@ export function renderNotification(
           { p: `Terima kasih, pesanan ${no} di ${store} sudah kami terima.` },
           { p: `Total yang perlu dibayar: ${due}. Batas waktu pembayaran: ${deadline}.` },
           { p: accountsText(data.transferAccounts ?? []) },
-          { p: 'Setelah transfer, unggah bukti transfer di halaman pesanan.' },
+          {
+            p: data.manualOrder
+              ? 'Setelah transfer, balas email ini dengan foto bukti transfer atau kirim ke kontak toko.'
+              : 'Setelah transfer, unggah bukti transfer di halaman pesanan.',
+          },
           ...linkBlock(data),
         ],
         customerFooter,
@@ -203,9 +212,11 @@ export function renderNotification(
             }`,
           },
           {
-            p: deadline
-              ? `Silakan unggah bukti yang benar sebelum ${deadline}.`
-              : 'Silakan unggah bukti yang benar di halaman pesanan.',
+            p: data.manualOrder
+              ? `Silakan kirim bukti yang benar dengan membalas email ini${deadline ? ` sebelum ${deadline}` : ''}.`
+              : deadline
+                ? `Silakan unggah bukti yang benar sebelum ${deadline}.`
+                : 'Silakan unggah bukti yang benar di halaman pesanan.',
           },
           ...linkBlock(data),
         ],
@@ -217,7 +228,7 @@ export function renderNotification(
         [
           { p: greet },
           {
-            p: `Pesanan ${no} dibatalkan otomatis karena pembayaran belum kami terima sampai batas waktu. Bila Anda sudah transfer, unggah bukti di halaman pesanan; kami akan memprosesnya.`,
+            p: `Pesanan ${no} dibatalkan otomatis karena pembayaran belum kami terima sampai batas waktu. Bila Anda sudah transfer, ${data.manualOrder ? 'balas email ini dengan bukti transfer' : 'unggah bukti di halaman pesanan'}; kami akan memprosesnya.`,
           },
           ...linkBlock(data),
         ],

@@ -44,6 +44,8 @@
  *   RTR-27  storefront.order.cancel: token tidak dikenal → 404, 30 / 10 menit per alamat → 429
  *           (ADR-0047); order.cancel admin lewat router (404, 422).
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
+ *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
+ *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -910,6 +912,27 @@ describe('Router tRPC', () => {
     assert.equal(missing.status, 404);
     const bad = await ownA.call('order.cancel', { idempotencyKey: randomUUID() });
     assert.equal(bad.status, 422);
+  });
+
+  it('RTR-28: order manual — storefront internal, validasi, draft tidak dikenal', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const ctx = await ownA.call('order.manualContext');
+    assert.equal(ctx.status, 200, JSON.stringify(ctx.error));
+    assert.match(ctx.data.storefrontId, /^[0-9a-f-]{36}$/, 'storefront internal hasil provisioning');
+    assert.deepEqual(ctx.data.drafts, []);
+    const created = await ownA.call('order.createManual', {
+      customer: { email: 'budi@contoh.test', fullName: 'Budi', phone: '081234567890' },
+      shippingMethodId: randomUUID(),
+      lines: [{ skuId: randomUUID(), qty: 1 }],
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(created.status, 422, JSON.stringify(created.error));
+    const discard = await ownA.call('order.discardDraft', {
+      orderId: randomUUID(),
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(discard.status, 404);
   });
 
   it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {
