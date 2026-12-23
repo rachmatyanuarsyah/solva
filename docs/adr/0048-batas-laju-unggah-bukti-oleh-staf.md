@@ -22,13 +22,13 @@ Penyimpanan dan perilaku sama dengan ADR-0045/0046/0047: in-memory per proses di
 |---|---|---|---|
 | `admin.upload.user` | 30 / 10 menit | user id | `POST /uploads/payment-proof` varian staf (`X-Order-Id`) |
 
-- Dihitung setelah session dan company terverifikasi, sebelum order dicari dan sebelum body dibaca.
+- Dihitung setelah session, company, dan permission `payment.proof.review` terverifikasi, sebelum order dicari dan sebelum body dibaca. Panggilan yang ditolak sebelum titik itu (Origin, session, permission, header `X-Order-Id`/`Idempotency-Key` tidak sah) tidak dihitung.
 - Varian staf **tidak** memakai `storefront.upload.ip` maupun `storefront.upload.order`; varian customer tetap memakai keduanya (ADR-0047).
 - Batas 10 bukti per payment (kontrak `10` §11) dan satu bukti `SUBMITTED` per payment tetap berlaku untuk kedua varian.
 
 ## Alternatif yang ditolak
 
-- **Tetap memakai `storefront.upload.order` bersama customer:** staf bisa tertahan sampai 1 jam di order storefront yang diunggahi berulang oleh customer.
+- **Tetap memakai `storefront.upload.order` bersama customer:** staf bisa tertahan sampai 1 jam di order storefront yang berulang kali diunggah bukti oleh customer.
 - **Bucket per order terpisah untuk staf:** tidak membatasi satu session yang menyapu banyak order; kunci pengguna menutup risiko itu dan juga membatasi per order secara tidak langsung.
 
 ## Konsekuensi
