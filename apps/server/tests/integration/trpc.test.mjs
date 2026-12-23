@@ -47,7 +47,8 @@
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
  *   RTR-29  Unggah bukti oleh staf (kontrak R1a 10 §7.3): header ganda → 400, Origin lain →
- *           403, tanpa session → 401, order tidak dikenal → 404.
+ *           403, tanpa session → 401, order tidak dikenal → 404, 30 / 10 menit per pengguna
+ *           lalu 429 (ADR-0048).
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -941,7 +942,7 @@ describe('Router tRPC', () => {
     assert.equal(discard.status, 404);
   });
 
-  it('RTR-29: unggah bukti oleh staf — varian, Origin, session, order', async () => {
+  it('RTR-29: unggah bukti oleh staf — varian, Origin, session, order, batas laju', async () => {
     const target = new URL(`${base}/uploads/payment-proof`);
     const host = target.host;
     const post = (headers, body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])) =>
@@ -957,7 +958,9 @@ describe('Router tRPC', () => {
           (res) => {
             let raw = '';
             res.on('data', (c) => (raw += c));
-            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+            res.on('end', () =>
+              resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(raw) }),
+            );
           },
         );
         req.on('error', reject);
@@ -990,6 +993,19 @@ describe('Router tRPC', () => {
     const missing = await post({ ...base_, origin });
     assert.equal(missing.status, 404, JSON.stringify(missing.body));
     assert.equal(missing.body.error.code, 'NOT_FOUND');
+    // ADR-0048: 30 / 10 menit per pengguna (1 dipakai di atas), dihitung sebelum order dicari.
+    for (let i = 0; i < 29; i += 1) {
+      const r = await post({ ...base_, origin, 'x-order-id': randomUUID() });
+      assert.equal(r.status, 404, `panggilan ${String(i + 2)}`);
+    }
+    const blocked = await post({ ...base_, origin, 'x-order-id': randomUUID() });
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.body.error.code, 'RATE_LIMITED');
+    assert.ok(Number(blocked.headers['retry-after']) > 0);
+    assert.equal(
+      Number(blocked.headers['retry-after']),
+      blocked.body.error.details.retryAfterSeconds,
+    );
   });
 
   it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {

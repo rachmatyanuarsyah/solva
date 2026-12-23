@@ -197,8 +197,11 @@ export interface StaffProofUploadCall extends DomainCall {
 export interface StaffProofUploadInput {
   readonly orderId: unknown;
   readonly idempotencyKey: unknown;
-  /** Batas laju per order (ADR-0047), dipanggil setelah order ditemukan, sebelum body dibaca. */
-  readonly beforeBody?: (orderId: string) => void;
+  /**
+   * Batas laju per pengguna (ADR-0048), dipanggil setelah konteks dan permission sah, sebelum
+   * order dicari dan body dibaca.
+   */
+  readonly beforeLookup?: (userId: string) => void;
   readonly readBody: () => Promise<Buffer>;
 }
 
@@ -218,11 +221,11 @@ export async function uploadStaffProof(
   if (typeof input.orderId !== 'string' || !isUuid(input.orderId)) throw notFound();
   const idempotencyKey = parseIdempotencyKey(input.idempotencyKey, cid);
   const orderId = input.orderId.toLowerCase();
+  input.beforeLookup?.(scope.userId);
   const run = <T>(fn: (tx: PoolClient) => Promise<T>) =>
     withResolvedContext(call.pool, call.ctx, fn);
   const found = await run((tx) => getOrderForPayment(tx, orderId));
   if (found === null) throw notFound();
-  input.beforeBody?.(orderId);
   return uploadProof({
     tenantId: scope.tenantId,
     companyId: scope.companyId,

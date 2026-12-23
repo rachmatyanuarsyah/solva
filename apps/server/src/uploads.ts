@@ -7,7 +7,8 @@
  *
  * Varian staf (S5c, `10` §7.3): header `X-Order-Id` + session admin + `X-Company-Id`. Origin
  * wajib sama dengan host request (admin dan API satu origin, deploy/Caddyfile): body mentah tidak
- * dilindungi pemeriksaan `application/json` tRPC. Bucket IP storefront tidak berlaku.
+ * dilindungi pemeriksaan `application/json` tRPC. Batas laju `admin.upload.user` per pengguna
+ * (ADR-0048); bucket storefront ADR-0047 tidak berlaku.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -143,8 +144,8 @@ async function handleStaffUpload(
     {
       orderId: req.headers['x-order-id'],
       idempotencyKey: req.headers['idempotency-key'],
-      beforeBody: (orderId) =>
-        enforceRateLimit(limiter, 'storefront.upload.order', orderId, correlationId),
+      beforeLookup: (userId) =>
+        enforceRateLimit(limiter, 'admin.upload.user', userId, correlationId),
       readBody: () => readLimitedBody(req, PROOF_MAX_BYTES, correlationId),
     },
   );
