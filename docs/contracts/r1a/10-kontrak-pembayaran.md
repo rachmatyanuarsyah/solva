@@ -1,0 +1,374 @@
+# Kontrak R1a — 10 Pembayaran transfer manual, expiry, notifikasi (S5)
+
+> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.8](../../requirements/08-order.md), [3.1.9](../../requirements/09-pembayaran.md), [3.1.7.4–3.1.7.5](../../requirements/07-pajak.md), [3.1.15.4 P-01](../../requirements/15-akuntansi.md), [3.1.17](../../requirements/17-notifikasi.md), [3.1.3.4](../../requirements/03-storefront-customer.md), [parameters](../../requirements/parameters.md), [architecture 7.6–7.7](../../architecture.md), [security.md 12.1, 12.4](../../security.md), [api.md 10.3, 10.5, 10.7](../../api.md), [integrations/email.md](../../integrations/email.md), [ADR-0046](../../adr/0046-alamat-klien-lewat-storefront-dan-batas-laju-checkout.md), [ADR-0047](../../adr/0047-batas-laju-unggah-bukti-dan-batal-pesanan.md), kontrak [`09`](09-kontrak-checkout.md). FR: FR-027 (sisa), FR-030 (unggah bukti), FR-059–FR-061, FR-063, FR-065, FR-066, FR-068–FR-070, FR-125–FR-127. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
+>
+> Status: **draf kontrak S5** (PR docs #145). Keputusan pemilik produk 2026-12-23:
+>
+> - DEC-R1A-24: S5 dipecah S5a/S5b/S5c (§0).
+> - DEC-R1A-25: mode kode unik `ADD_1_999` (FR-067) ditunda ke R1b bersama impor mutasi (FR-071); R1a hanya `NONE`.
+> - DEC-R1A-26: S5 hanya membuat refund `REQUESTED`; persetujuan, jurnal P-04, dan pembayaran refund tetap S9.
+> - DEC-R1A-27: file bukti di object storage privat (Spaces, S3-compatible).
+> - DEC-R1A-28: penyedia captcha Cloudflare Turnstile (menutup DEF-R1A-57).
+> - DEC-R1A-29: fungsi `SECURITY DEFINER` sempit `scheduled_job_companies()` untuk job terjadwal lintas tenant (§2.7). Disetujui pemilik sesuai AGENTS §6.
+> - DEC-R1A-30: ADR-0047, bucket batas laju untuk unggah bukti dan batal pesanan (§4.1).
+> - DEC-R1A-31: tautan email memakai token order yang sama lewat `/pesanan/akses/<token>`, yang ditukar menjadi cookie (§7.2).
+> - DEC-R1A-32: aturan late payment yang tidak diatur 3.1.8.3 (§6.2).
+
+## 0. Lingkup
+
+| Bagian                                                                                                                                                               | S5a                             | S5b | S5c | Slice lain                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | --- | --- | ------------------------------------------------------ |
+| Migration `0017`: `payment_proofs`, `payment_receipts`, `payment_events`, `refunds` (`REQUESTED`), kolom payment baru, penjaga transisi, `scheduled_job_companies()` | ✔                               |     |     |                                                        |
+| Port object storage + adapter S3; unggah lewat route API, signed GET admin                                                                                           | ✔                               |     |     |                                                        |
+| Penulis `audit_logs` minimal (aksi pembayaran di §8)                                                                                                                 | ✔                               |     |     | Audit log tenant lengkap: S10 (DEF-R1A-46, DEF-R1A-64) |
+| Unggah bukti (storefront, token order)                                                                                                                               | ✔                               |     |     | Admin mengunggah: S5c                                  |
+| Antrean review, checklist, receipt, tolak bukti, hash duplikat                                                                                                       | ✔                               |     |     |                                                        |
+| Jurnal P-01, alokasi barang/ongkir                                                                                                                                   | ✔                               |     |     | `tax_point_entries` + PPN: R1b (DEF-R1A-66)            |
+| `PAID` → order `CONFIRMED`, reservasi tidak kedaluwarsa, kelebihan bayar → refund `REQUESTED`                                                                        | ✔                               |     |     | Persetujuan/pembayaran refund: S9                      |
+| Penjadwal job di worker + job SLA review                                                                                                                             | ✔                               |     |     |                                                        |
+| Job expiry, late payment, pembatalan order penuh, sapuan refund late payment                                                                                         |                                 | ✔   |     | Batal per line/qty: S7 (DEF-R1A-68)                    |
+| Alert rasio order kedaluwarsa (DEF-R1A-61)                                                                                                                           |                                 | ✔   |     |                                                        |
+| Modul notifikasi + email Resend + webhook status + notifikasi admin + pengingat bayar + tautan `/pesanan/akses`                                                      |                                 |     | ✔   | Email akun customer: S2b memakai modul ini             |
+| Order manual admin (FR-063), unggah bukti oleh admin                                                                                                                 |                                 |     | ✔   |                                                        |
+| Captcha Turnstile di storefront + verifier server                                                                                                                    | PR tersendiri setelah S5a (§10) |     |     |                                                        |
+| `ADD_1_999`, impor mutasi, toleransi kurang bayar                                                                                                                    |                                 |     |     | R1b (DEC-R1A-25, FR-071, FR-072)                       |
+| Penyelesaian otomatis `COMPLETED` (FR-062)                                                                                                                           |                                 |     |     | S7 (DEF-R1A-69)                                        |
+
+## 1. Batas modul
+
+| Modul pemilik                     | Tabel                                                                         | Fungsi publik yang dipakai modul lain                                                                                                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pembayaran (`payment/`)           | `payments`, `payment_proofs`, `payment_receipts`, `payment_events`, `refunds` | `getPaymentsForOrders` (S4a), `expirePaymentInTx`, `cancelPaymentInTx` (baru)                                                                                                               |
+| Order (`order/`)                  | `orders`, `order_status_history`                                              | `lockOrder`, `confirmOrderInTx`, `expireOrderInTx`, `cancelOrderInTx`, `getOrderForPayment`, `revokeAccessToken` (baru)                                                                     |
+| Inventory                         | —                                                                             | `releaseReservations`, `clearReservationExpiry`, `reserve` (S3a, sudah ada); `listActiveReservationIdsForSource(sourceType, sourceId)` (baru, tanpa permission, untuk modul pemilik sumber) |
+| Akuntansi                         | —                                                                             | `postSystemJournal` (S6a; mapping purpose di-resolve di dalamnya), `listTransferAccounts` (S4a), `getCashBankAccount` (baru)                                                                |
+| Storage (`storage/`, baru)        | —                                                                             | port `ObjectStore`                                                                                                                                                                          |
+| Audit (`audit/`, baru)            | `audit_logs` (R0)                                                             | `writeAudit`                                                                                                                                                                                |
+| Notifikasi (`notification/`, S5c) | `notification_deliveries`                                                     | consumer outbox                                                                                                                                                                             |
+
+`payment/` tidak mengquery `orders`; order dibaca lewat `getOrderForPayment`, dan transisi status order lewat fungsi `order/` di transaksi yang sama (ADR-001).
+
+**Urutan lock (semua alur):** order `FOR UPDATE` → payment `FOR UPDATE` → reservasi/stok. `payment/` membaca `order_id` payment tanpa lock, mengunci order lewat `order/lockOrder`, lalu mengunci payment dan memeriksa ulang status. Job expiry memakai `FOR UPDATE OF orders SKIP LOCKED`, lalu payment.
+
+## 2. Data (migration `0017_payments`, S5a)
+
+Semua tabel memakai `tenant_id`, `company_id`, RLS `FORCE`, dan FK komposit `(tenant_id, company_id, …)`, sama dengan `0016`. `app_rw` hanya mendapat `SELECT`/`INSERT`, kecuali kolom yang disebut "dapat diubah".
+
+### 2.1 `payments` (kolom baru)
+
+| Kolom                                   | Tipe                               | Aturan                                                                |
+| --------------------------------------- | ---------------------------------- | --------------------------------------------------------------------- |
+| `amount_received`                       | `numeric(19,4)` NOT NULL default 0 | Jumlah receipt; hanya naik                                            |
+| `under_review_since`                    | `timestamptz` NULL                 | Disetel saat masuk `UNDER_REVIEW`, dikosongkan saat keluar; dasar SLA |
+| `paid_at`, `expired_at`, `cancelled_at` | `timestamptz` NULL                 | Disetel sekali saat transisi                                          |
+
+Penjaga transisi (trigger `payments_transition`, [K]). Edge sesuai 3.1.9.4:
+
+```text
+PENDING → UNDER_REVIEW | EXPIRED | CANCELLED
+UNDER_REVIEW → PENDING | PAID
+EXPIRED → PAID (late payment berhasil, S5b)
+PAID → PARTIALLY_REFUNDED | REFUNDED (S9)
+```
+
+Transisi lain ditolak. Pembatalan dari `UNDER_REVIEW` berjalan `UNDER_REVIEW → PENDING` (bukti ditolak sistem) lalu `PENDING → CANCELLED` di transaksi yang sama (§6.3). Payment `EXPIRED` yang penerimaannya direfund tetap `EXPIRED` di S5; S9 menambah `EXPIRED → REFUNDED` (DEC-R1A-32). `partially_received` hanya `false → true`. `payments_immutable` (S4a) diperluas: kolom di atas dan `status` dapat diubah, kolom lain tetap immutable.
+
+### 2.2 `payment_proofs`
+
+| Kolom                                        | Aturan                                                                                                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `payment_id` (FK), `object_key` (unik) | `object_key` = `proofs/<tenant>/<company>/<payment>/<proof id>`; dibuat server setelah validasi, tidak pernah diterima dari klien |
+| `sha256`                                     | hex 64, dihitung server dari byte yang diterima                                                                                   |
+| `content_type`                               | `image/jpeg`, `image/png`, `application/pdf`; ditentukan dari magic bytes                                                         |
+| `size_bytes`                                 | 1–5.242.880 (5 MiB, §11)                                                                                                          |
+| `uploaded_by`                                | `CUSTOMER` (token order) atau `USER` (+ `uploaded_by_user_id`, S5c)                                                               |
+| `status`                                     | `SUBMITTED` → `ACCEPTED` \| `REJECTED` (sekali; dapat diubah)                                                                     |
+| `reject_reason`                              | wajib 3–500 karakter bila `REJECTED`                                                                                              |
+| `reviewed_by_user_id`, `reviewed_at`         | disetel bersama status akhir; NULL untuk penolakan sistem (`reject_reason` `ORDER_CANCELLED` atau `PAYMENT_CLOSED`)               |
+| `duplicate_override_reason`                  | wajib 10–500 karakter bila bukti duplikat (§5 butir 2) `ACCEPTED`                                                                 |
+
+Index `(tenant_id, company_id, sha256)` untuk deteksi duplikat. Satu payment paling banyak 10 bukti, dan paling banyak satu bukti `SUBMITTED` sekaligus (unik parsial `(payment_id) WHERE status = 'SUBMITTED'`).
+
+### 2.3 `payment_receipts` (append-only)
+
+| Kolom                                              | Aturan                                                                                     |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `id`, `payment_id`, `proof_id` (FK NOT NULL; unik) | mode `NONE`: setiap receipt bersumber dari satu bukti ([K] DB)                             |
+| `amount`                                           | rupiah bulat (skala 0), > 0, ≤ 1.000.000.000 (§11)                                         |
+| `cash_bank_account_id`                             | rekening tujuan: `cash_bank_accounts` company, `kind='BANK'`, `ACTIVE`                     |
+| `transfer_date`                                    | tanggal mutasi menurut bukti; ≤ hari ini (zona company) dan ≥ tanggal order − 1 hari (§11) |
+| `sender_name`                                      | 1–120 karakter                                                                             |
+| `checklist`                                        | `jsonb` `{amount, date, account, sender}`, semuanya `true` (3.1.9.2)                       |
+| `late_payment`                                     | `true` bila dicatat untuk payment `EXPIRED` (S5b)                                          |
+| `journal_entry_id`                                 | jurnal P-01                                                                                |
+| `recorded_by_user_id`, `recorded_at`               |                                                                                            |
+
+### 2.4 `payment_events` (append-only)
+
+Kolom: `payment_id`, `event_type` (`PROOF_SUBMITTED`, `PROOF_REJECTED`, `RECEIPT_RECORDED`, `PAID`, `PARTIALLY_RECEIVED`, `REVIEW_SLA_BREACHED`, `EXPIRED`, `LATE_PAYMENT_RECOVERED`, `LATE_PAYMENT_REFUND`, `CANCELLED`), `from_status`, `to_status`, `review_period_start` (untuk `REVIEW_SLA_BREACHED`: `under_review_since`, atau waktu unggah bukti `SUBMITTED` untuk payment `EXPIRED`), `actor_type`/`actor_id`, `data` jsonb (tanpa PII), `occurred_at`. Unik parsial `(payment_id, review_period_start) WHERE event_type = 'REVIEW_SLA_BREACHED'`: satu alert per periode review.
+
+### 2.5 `refunds` (minimal, DEC-R1A-26)
+
+Kolom: `id`, `order_id`, `payment_id`, `amount` > 0, `reason` (`OVERPAYMENT`, `LATE_PAYMENT_UNRESERVABLE`, `LATE_PAYMENT_OUT_OF_WINDOW`, `ORDER_CANCELLED`), `status` (`REQUESTED` saja di S5; CHECK diperluas S9), `source_receipt_id` NULL, `created_at`.
+
+- **Jumlah refund baru** selalu `amount_received − SUM(refund aktif payment ini)` (untuk `OVERPAYMENT`: kelebihan receipt itu). Bila hasilnya ≤ 0, refund tidak dibuat. Dihitung dengan payment `FOR UPDATE`.
+- Invarian `SUM(refund aktif) ≤ amount_received` dijaga trigger `refunds_within_received` ([K]). Trigger mengunci baris payment (`FOR UPDATE`) sebelum menjumlah, sehingga dua insert bersamaan tidak bisa melewati batas.
+- **Payment tertutup:** payment yang punya refund penutup (di bawah) tidak lagi menerima bukti maupun receipt (§4.1, §5).
+- Unik parsial `(payment_id) WHERE reason IN ('LATE_PAYMENT_UNRESERVABLE', 'LATE_PAYMENT_OUT_OF_WINDOW', 'ORDER_CANCELLED')`: refund penutup paling banyak satu per payment.
+- S5 tidak memposting P-04; jurnal refund dibuat saat disetujui (S9).
+
+### 2.6 `orders`
+
+Penjaga transisi `orders_transition` ([K]): `PLACED → CONFIRMED | EXPIRED | CANCELLED`, `EXPIRED → CONFIRMED` (late payment), `CONFIRMED → CANCELLED`. `CONFIRMED → IN_FULFILLMENT` ditambahkan migration S7. `DRAFT → PLACED | CANCELLED` ditambahkan migration S5c (§7.3). Order `EXPIRED` tidak dapat dibatalkan (DEC-R1A-32). Setiap transisi wajib punya baris `order_status_history` dengan alasan (`PAYMENT_CONFIRMED`, `PAYMENT_EXPIRED`, `LATE_PAYMENT`, `CANCELLED_BY_CUSTOMER`, `CANCELLED_BY_ADMIN`).
+
+### 2.7 `scheduled_job_companies()` (DEC-R1A-29)
+
+```sql
+scheduled_job_companies(p_after_tenant uuid, p_after_company uuid, p_limit integer)
+RETURNS TABLE (tenant_id uuid, company_id uuid)
+```
+
+- `SECURITY DEFINER`, `STABLE`, `search_path` tetap. Pemilik: role baru `solva_scheduler` (`NOLOGIN`, tanpa `BYPASSRLS`) dengan `SELECT` hanya pada kolom `tenants (id, status)` dan `companies (id, tenant_id, status)`; kebijakan RLS khusus role ini pada kedua tabel itu. Pola sama dengan `outbox_pending_tenants` (0015), dengan pemilik yang lebih sempit.
+- Hanya mengembalikan pasangan ID company `ACTIVE` dari tenant yang tidak `SUSPENDED`, urut `(tenant_id, company_id)`, paging dengan kursor, `p_limit` ≤ 500. Tidak mengembalikan kolom lain.
+- `EXECUTE` untuk `app_rw` (role yang dipakai worker dan API), dicabut dari `PUBLIC`. Tes negatif: role tanpa grant → ditolak; `solva_scheduler` tidak dapat membaca tabel lain.
+- Persetujuan pemilik (DEC-R1A-29) dicatat di sini, tetapi PR migration `0017` tetap wajib mendapat approval pemilik di PR (AGENTS §6).
+- Pekerjaan per company berjalan di transaksi dengan konteks tenant/company (RLS) biasa.
+
+## 3. Object storage (S5a, DEC-R1A-27)
+
+- Port `ObjectStore { put(key, bytes, contentType), presignGet(key, ttl, { contentType, contentDisposition }), delete(key) }` di `storage/`. Adapter `S3ObjectStore` (`@aws-sdk/client-s3`), dan adapter memori untuk tes.
+- **Tidak ada signed PUT untuk bukti.** Byte diterima route API (§4.1), divalidasi, di-hash, lalu di-`put` server ke kunci final. Kunci itu tidak pernah terbuka untuk penulisan dari luar, jadi isi object tidak dapat diganti setelah diperiksa.
+- Bila transaksi DB gagal setelah `put`, object dihapus (best effort). Bila penghapusan gagal, kuncinya dicatat di log `storage.orphan` untuk dibersihkan manual. Rekonsiliasi object yatim: S10.
+- Env: `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET_PRIVATE`, `OBJECT_STORAGE_ACCESS_KEY_ID`, `OBJECT_STORAGE_SECRET_ACCESS_KEY`. Production gagal start tanpanya. Di selain production tanpa env dipakai adapter memori, dengan peringatan di log. Compose dev: MinIO (profil `app`).
+- Bucket privat tanpa ACL publik. Signed GET berlaku 5 menit (security.md 12.4) dengan `ResponseContentType` = `content_type` tersimpan dan `ResponseContentDisposition: attachment` untuk PDF (`inline` untuk gambar). Pemindaian malware ("bila tersedia", 12.1) belum ada di R1a: DEF-R1A-70.
+- Panggilan storage tidak pernah dilakukan di dalam transaksi DB (AGENTS §4).
+
+## 4. Procedure dan route
+
+Error hanya memakai kode api.md 10.3; alasan spesifik di `details.reason`. Semua mutation membawa `idempotencyKey` (UUID, `claimIdempotencyKey` di transaksi tulis). Permission dari matriks R0 `05`.
+
+| `details.reason`                                                                                                                                  | Kode                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `PAYMENT_NOT_ACCEPTING_PROOF` (status/batas waktu/jendela/payment tertutup), `PAYMENT_EXPIRED` (S5a), `PAYMENT_CLOSED`, `ORDER_NOT_CANCELLABLE`   | `INVALID_STATE_TRANSITION` |
+| `PROOF_LIMIT`, `PROOF_PENDING_REVIEW`, `FILE_TYPE`, `FILE_SIZE`, `DUPLICATE_PROOF` (alasan override belum diisi; details memuat nomor order lain) | `VALIDATION_FAILED`        |
+
+### 4.1 Storefront (token order, S5a)
+
+**Route `POST /uploads/payment-proof`** (api.md 10.7). Dipanggil server `apps/storefront` dengan header `X-Order-Token` dan `Idempotency-Key`; S5c menambah varian session admin. Body: byte file mentah, `Content-Type` dari klien hanya petunjuk. Tabel 10.7 mencantumkan `POST /uploads/sign` untuk bukti; kontrak ini memakai unggah langsung (DEF-R1A-71).
+
+0. **Sebelum body dibaca:**
+   - bucket `storefront.upload.ip` (ADR-0047);
+   - storefront dari `Host` (`resolveStorefrontHost`, sama dengan tRPC storefront);
+   - token → order/payment, read-only (404 seragam untuk token tidak ada/salah/dicabut/milik storefront lain);
+   - bucket `storefront.upload.order`;
+   - pemeriksaan murah `canUploadProof` (aturan di butir 3);
+   - replay: bila `Idempotency-Key` sudah punya hasil selesai, hasil itu dikembalikan tanpa membaca body.
+1. Body dibaca streaming dan ditolak begitu melewati 5 MiB (`FILE_SIZE`).
+2. Di luar transaksi: magic bytes menentukan `content_type` (`FILE_TYPE` bila bukan JPEG/PNG/PDF), SHA-256 dihitung dari byte yang diterima, id bukti dibuat, lalu `put` ke kunci final.
+3. Di transaksi (urutan lock §1): `claimIdempotencyKey`, lalu aturan diulang di bawah lock. Payment harus menerima bukti:
+   - `PENDING` dan sebelum `deadline_at`; atau
+   - `EXPIRED`, masih dalam jendela late payment, dan belum tertutup (§2.5) (S5b; di S5a → `PAYMENT_NOT_ACCEPTING_PROOF`).
+
+   Belum ada bukti `SUBMITTED` (`PROOF_PENDING_REVIEW`) dan total bukti < 10 (`PROOF_LIMIT`). Bukti di-insert, payment `PENDING → UNDER_REVIEW` (`under_review_since = now()`; payment `EXPIRED` tetap `EXPIRED`), event `payment.proof_uploaded` (outbox, tanpa PII).
+
+4. Transaksi gagal, atau idempotency mendapati hasil selesai dari permintaan bersamaan → object baru dihapus (§3).
+
+Output: `{ proofId, paymentStatus }`.
+
+`storefront.order.view` (S4a) ditambah `payment.proofs[]` `{ status, uploadedAt, rejectReason }` dan `payment.canUploadProof` (aturan butir 3). Isi bukti tidak pernah ditampilkan ke storefront.
+
+`apps/storefront` `/pesanan`: form multipart (`enctype="multipart/form-data"`, tanpa JavaScript). Server SSR membatasi body 5 MiB + 64 KiB, lalu meneruskan byte file ke route di atas dengan token dari cookie dan `X-Forwarded-For` (ADR-0046).
+
+**`storefront.order.cancel`** (S5b): §6.3.
+
+### 4.2 Admin (S5a)
+
+| Procedure                 | Permission              | Aturan                                                                                                                                                                                                                                                     |
+| ------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `payment.reviewQueue`     | `payment.proof.review`  | Payment yang punya bukti `SUBMITTED` (`UNDER_REVIEW`, dan `EXPIRED` di S5b), urut waktu unggah bukti tertua. Per item: nomor order, storefront, total, diterima, umur review, `slaBreached`, `hasDuplicate`, `isLatePayment`. Filter storefront, kursor.   |
+| `payment.get`             | `payment.read`          | Payment + bukti + receipt + event + refund. PII customer mengikuti masking `order.get` (S4a).                                                                                                                                                              |
+| `payment.proof.viewUrl`   | `payment.proof.review`  | Signed GET 5 menit (§3); audit `payment.proof.viewed`.                                                                                                                                                                                                     |
+| `payment.recordReceipt`   | `payment.recordReceipt` | §5                                                                                                                                                                                                                                                         |
+| `order.revokeAccessToken` | `order.manage`          | Mengosongkan `access_token_hash` (`09` §3.3), misalnya saat token bocor; alasan 3–500 karakter; audit `order.access_token_revoked`. Setelah dicabut, cookie dan tautan email lama → 404, dan email berikutnya dikirim tanpa tautan (§7.2).                 |
+| `payment.rejectProof`     | `payment.rejectProof`   | Bukti `SUBMITTED` → `REJECTED` + alasan; payment `UNDER_REVIEW → PENDING` (`under_review_since = NULL`; `EXPIRED` tetap); event `payment.proof_rejected`; audit. Bila `deadline_at` sudah lewat, job expiry berikutnya meng-expire payment (3.1.8.3, S5b). |
+
+`order.get` (S4a) ditambah ringkasan bukti dan receipt untuk pemegang `payment.read`.
+
+## 5. `payment.recordReceipt` (S5a)
+
+Input: `paymentId`, `proofId`, `amount` (string rupiah bulat), `cashBankAccountId`, `transferDate`, `senderName`, `checklist`, `duplicateOverrideReason?`, `idempotencyKey`.
+
+Dalam satu transaksi tulis:
+
+1. `claimIdempotencyKey`, lalu lock (§1): order, lalu payment. Status payment harus `UNDER_REVIEW`. Untuk `EXPIRED` dengan bukti `SUBMITTED`: S5a → `PAYMENT_EXPIRED`; S5b → late payment §6.2, kecuali payment sudah tertutup (§2.5) → `PAYMENT_CLOSED`.
+2. Bukti milik payment ini dan `SUBMITTED`. **Deteksi duplikat dua arah:** bila ada bukti lain di company dengan `sha256` sama milik order lain (status apa pun), receipt butuh `duplicateOverrideReason`. Tanpanya → `DUPLICATE_PROOF`, dengan details nomor order lain. Alasan disimpan, dan audit `payment.proof.duplicate_override` ditulis.
+3. Checklist semua `true`; rekening tujuan sah (§2.3).
+4. Gerbang `assertPolicyApproved` (S6a). Tanggal posting = hari ini zona company (tax point = verifikasi, 3.1.7.5; ADR-017).
+5. Alokasi (3.1.7.5, R1a tanpa PPN; skala 0 rupiah, §11):
+   - `sisa = amount_due − amount_received` (sebelum receipt ini);
+   - `teralokasi = MIN(amount, sisa)`, `kelebihan = amount − teralokasi`;
+   - porsi ongkir: bila receipt ini melunasi, sisa ongkir yang belum dialokasikan receipt sebelumnya; selain itu, `floor(teralokasi × shipping_amount / amount_due)`;
+   - porsi barang = `teralokasi − porsi ongkir`.
+
+   Total porsi ongkir semua receipt = `shipping_amount` tepat.
+
+6. Jurnal P-01 (`postSystemJournal`, `source_type='payment_receipt'`, `source_id` = id receipt): Debit `BANK` (rekening tujuan) `amount`; Kredit `CUSTOMER_DEPOSIT` porsi barang + `kelebihan`; Kredit `SHIPPING_PASS_THROUGH` porsi ongkir (baris dihilangkan bila 0).
+7. Receipt di-insert, bukti → `ACCEPTED`, `amount_received += amount`.
+8. Hasil:
+   - **Lunas** (`amount_received ≥ amount_due`): payment `PAID` (`paid_at`), order `CONFIRMED` (`confirmOrderInTx`, alasan `PAYMENT_CONFIRMED`), `clearReservationExpiry` untuk reservasi `ACTIVE` order (`listActiveReservationIdsForSource`; dilewati bila kosong), event `payment.paid` dan `order.confirmed`. Bila `kelebihan` > 0, refund `REQUESTED` (`OVERPAYMENT`, `source_receipt_id`).
+   - **Kurang:** payment `PENDING`, `partially_received = true`, `under_review_since = NULL`, event `PARTIALLY_RECEIVED`. Customer melunasi dengan bukti baru sebelum `deadline_at`.
+9. Audit `payment.receipt.recorded`; event outbox `payment.receipt_recorded` (+ `payment.paid`); `recordIdempotentResult`.
+
+Galat lock/timeout (`55P03`, `57014`, `40P01`) → `CONFLICT`, sama dengan checkout.
+
+## 6. S5b — expiry, late payment, pembatalan
+
+### 6.1 Job expiry (setiap menit, architecture 7.7.4)
+
+- Per company dari `scheduled_job_companies()`: order `PLACED` dengan payment `PENDING` dan `deadline_at < now()`, batch ≤ 200, `FOR UPDATE OF orders SKIP LOCKED`.
+- Per order (transaksi sendiri): status diperiksa ulang di bawah lock, lalu payment `EXPIRED` (`expired_at`) dan order `EXPIRED` (alasan `PAYMENT_EXPIRED`). Tepat sekali dijamin oleh transisi status di bawah lock baris, bukan oleh `idempotency_records`. `releaseReservations` dipanggil dengan id dari `listActiveReservationIdsForSource`, dan dilewati bila kosong. Event `order.expired` / `payment.expired`, dengan `event_id` UUIDv5 dari `order-expire:<order_id>`, sehingga consumer melihat id yang sama bila terulang.
+- Payment `UNDER_REVIEW` tidak pernah di-expire.
+- **Penutupan jendela late payment:** dalam job yang sama, untuk payment `EXPIRED` yang jendelanya sudah tutup dan belum tertutup: bukti `SUBMITTED` → `REJECTED` (sistem, `PAYMENT_CLOSED`); bila `amount_received > 0`, refund `REQUESTED` `LATE_PAYMENT_OUT_OF_WINDOW` sebesar sisa yang belum direfund (§2.5). Setelah itu payment tertutup. Payment tanpa penerimaan cukup ditolak buktinya.
+
+### 6.2 Late payment (DEC-R1A-32)
+
+Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`late_payment = true`), lalu:
+
+- **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba `reserve` ulang semua line tracked di gudang snapshot line (`order_lines.warehouse_id`, immutable), dalam transaksi yang sama.
+  - Berhasil → payment `PAID`, order `CONFIRMED` (alasan `LATE_PAYMENT`), event `LATE_PAYMENT_RECOVERED`. Kelebihan bayar → refund `OVERPAYMENT` seperti §5.
+  - Gagal untuk satu line → savepoint dibatalkan, order tetap `EXPIRED`, refund `REQUESTED` `LATE_PAYMENT_UNRESERVABLE` sebesar seluruh penerimaan yang belum direfund; payment tertutup.
+  - Order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
+  - Berhasil juga memancarkan `order.late_payment_restored`.
+- **Di luar jendela, lunas maupun parsial** (payment yang belum disapu job penutupan) → receipt + P-01, lalu refund `LATE_PAYMENT_OUT_OF_WINDOW` sebesar seluruh penerimaan yang belum direfund (3.1.8.3: "di luar jendela → selalu refund"); payment tertutup.
+- **Parsial** (dalam jendela) → payment tetap `EXPIRED`. Customer boleh mengunggah bukti berikutnya. Bila jendela tutup sebelum lunas, sapuan §6.1 membuat refund.
+- Order `EXPIRED` tidak dapat dibatalkan; penerimaannya selalu diselesaikan lewat refund di atas.
+
+### 6.3 Pembatalan order penuh (FR-059 sebagian)
+
+| Procedure                 | Siapa                                 | Aturan                                                                                            |
+| ------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `storefront.order.cancel` | Customer (token; batas laju ADR-0047) | Order `PLACED` (payment `PENDING`/`UNDER_REVIEW`, termasuk yang sudah menerima sebagian, 3.1.8.2) |
+| `order.cancel`            | `order.cancel`                        | Order `PLACED` atau `CONFIRMED` (belum ada fulfillment, S7), alasan 3–500 karakter; audit         |
+
+Status lain → `ORDER_NOT_CANCELLABLE`. Efek dalam satu transaksi (urutan lock §1):
+
+- `releaseReservations` untuk id dari `listActiveReservationIdsForSource` (dilewati bila kosong);
+- bukti `SUBMITTED` → `REJECTED` (alasan `ORDER_CANCELLED`);
+- payment `UNDER_REVIEW` → `PENDING` (karena buktinya ditolak) → `CANCELLED`; payment `PENDING` → `CANCELLED`; payment `PAID` (order `CONFIRMED`) tetap `PAID`, dan S9 memindahkannya ke `(PARTIALLY_)REFUNDED`;
+- refund `REQUESTED` `ORDER_CANCELLED` sebesar `amount_received − SUM(refund aktif)` bila > 0;
+- order `CANCELLED`, event `order.cancelled`.
+
+Pembatalan per line/qty: S7 (DEF-R1A-68).
+
+### 6.4 Alert rasio order kedaluwarsa (DEF-R1A-61, 3.1.3.4)
+
+- Job **setiap jam** (architecture 7.7.4) per storefront.
+- `rasio(jendela) = (order dengan expired_at di jendela) / (order dengan placed_at di jendela)`.
+- Pembanding: rata-rata rasio harian 14 hari sebelum 24 jam terakhir; hari dengan penyebut 0 diabaikan.
+- Alert bila rasio 24 jam terakhir > 3 × pembanding, dan ada ≥ 5 order expired dalam 24 jam itu. Ambang minimum ini keputusan kontrak (§11), bukan dari 3.1.3.4.
+- Event `storefront.expired_ratio_spiked`, paling banyak satu per storefront per 24 jam bergulir: tabel `scheduled_alert_state (tenant, company, storefront_id, alert_kind, last_raised_at)` (migration S5b) dikunci `FOR UPDATE`, dan alert dikirim hanya bila `last_raised_at` kosong atau < `now() − 24 jam`.
+
+## 7. S5c — notifikasi, tautan email, order manual
+
+### 7.1 Modul notifikasi (FR-125–FR-127, email.md)
+
+- Consumer outbox di worker. Template di kode (Bahasa Indonesia) per `template_key`. Variabel diambil dari snapshot order, tidak dari input klien. Template yang dapat diedit per storefront (`notifications.template.*`, api.md 10.5) ditunda: DEF-R1A-72.
+- `notification_deliveries`:
+  - unik `(event_id, template_key, recipient_ref)`;
+  - `recipient_ref` = referensi `customer_accounts`/`users` + hash alamat; **tidak ada alamat plaintext** di tabel ini atau di log; alamat dibaca saat kirim dari pemiliknya;
+  - `status` (`PENDING`, `SENT`, `DELIVERED`, `BOUNCED`, `COMPLAINED`, `FAILED`), `attempts`, `provider_message_id`, `last_error` (di-redact), `next_attempt_at`;
+  - backoff 1, 5, 30 menit, 2 jam, 12 jam (§11), lalu `FAILED`.
+- Adapter `EmailSender` → Resend (env `RESEND_API_KEY`, `EMAIL_FROM`, `RESEND_WEBHOOK_SECRET`). Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
+  - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
+  - Tanpa kunci di selain production → adapter log. Panggilan provider selalu di luar transaksi.
+- Route `POST /webhooks/resend` (api.md 10.7): tanda tangan diverifikasi, idempotent per id event provider; memperbarui `DELIVERED`/`BOUNCED`/`COMPLAINED`.
+- **Customer:** order ditempatkan + instruksi bayar, pengingat (`notifications.payment_reminder_hours_before`, job 15 menit), bukti diterima, pembayaran dikonfirmasi, bukti ditolak (dengan alasan), order kedaluwarsa, late payment dipulihkan/direfund. Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
+- **Admin/Finance** (pengguna company dengan `payment.proof.review`): bukti baru, SLA review terlampaui, rasio expired melonjak.
+
+### 7.2 Tautan email ke pesanan (DEC-R1A-31)
+
+- Email customer memuat `https://<host storefront>/pesanan/akses/<token order>`, kecuali tokennya sudah dicabut (`access_token_hash` NULL): email dikirim tanpa tautan. Token sama dengan `09` §2.0, dan dihitung ulang consumer dari `ORDER_ACCESS_TOKEN_KEY` + `{tenant}:{order}` saat merender. Token tidak masuk payload outbox, `notification_deliveries`, atau log.
+- `apps/storefront` `/pesanan/akses/:token`:
+  - token dicek lewat procedure terpisah `storefront.order.redeemLink` (bucket `storefront.order_action.ip`, ADR-0047), yang hanya mengembalikan sah/tidak;
+  - sah → cookie `solva_order` (Path=/) disetel, lalu redirect 303 ke `/pesanan`;
+  - tidak sah → 404 yang sama.
+- Respons route ini `Cache-Control: no-store` dan `Referrer-Policy: no-referrer`. Path di-redact di log akses storefront (`/pesanan/akses/[redacted]`).
+- Route ini menggantikan `/order/{token}` di `09` §3.3 (token sama, path disesuaikan rute `/pesanan`).
+
+### 7.3 Order manual (FR-063, 3.1.8.5)
+
+Migration S5c melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
+
+## 8. Audit dan layar
+
+Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `payment.proof.rejected`, `payment.proof.viewed`, `payment.proof.duplicate_override`, `order.cancelled` (admin). Kolom R0: aktor, aksi, resource, before/after tanpa PII, correlation ID, `ip_hash`.
+
+- **S5a:**
+  - Tab "Pembayaran" di `/orders`: antrean review dengan tanda SLA, duplikat, dan late payment; pratinjau bukti (signed URL); form receipt (checklist, jumlah, rekening tujuan, tanggal, pengirim, alasan override duplikat); tolak dengan alasan. Detail order menampilkan bukti dan receipt.
+  - Storefront `/pesanan`: form unggah bukti, status bukti, alasan penolakan.
+- **S5b:** batal pesanan di `/pesanan` dan admin; status expired/late payment/refund di detail.
+- **S5c:** log notifikasi per order; form order manual.
+
+## 9. Penjadwal job (S5a)
+
+- Worker menjalankan job terjadwal di loop yang sama dengan relay outbox: SLA review setiap 15 menit (S5a), expiry setiap menit (S5b), alert rasio setiap jam (S5b), dan pengingat bayar setiap 15 menit (S5c).
+- Setiap job iterasi `scheduled_job_companies()` dengan kursor. Satu company gagal dicatat di log, lalu job lanjut ke company berikutnya.
+- Lebih dari satu proses worker boleh berjalan: setiap butir pekerjaan memakai lock baris (`SKIP LOCKED`) dan idempotency key, sehingga hasilnya tepat sekali.
+- BullMQ belum dipakai di R1a; penggantian ke BullMQ tidak mengubah kontrak job.
+- **Job SLA review:** payment `UNDER_REVIEW` dengan `under_review_since < now() − payments.manual_transfer.review_sla_hours`, dan payment `EXPIRED` dengan bukti `SUBMITTED` yang diunggah lebih lama dari batas itu → event `REVIEW_SLA_BREACHED` + outbox `payment.review_sla_breached`, sekali per periode review (§2.4).
+
+## 10. Captcha Turnstile (DEC-R1A-28, PR tersendiri)
+
+- Port `CaptchaVerifier` (`09` §6) diperluas: `verify(token, remoteIp, idempotencyKey)` → `{ ok, hostname }`.
+- `TurnstileVerifier`:
+  - POST siteverify Cloudflare dengan `secret`, `response`, `remoteip`, `idempotency_key`; timeout 5 detik;
+  - `success=false`, atau `hostname` bukan host storefront request → token ditolak (`VALIDATION_FAILED` field `captchaToken`);
+  - galat jaringan/timeout → `PROVIDER_UNAVAILABLE`;
+  - endpoint dan format dicek ke dokumentasi resmi saat implementasi.
+- Env: `TURNSTILE_SITE_KEY` (storefront), `TURNSTILE_SECRET_KEY` (api). Tanpa keduanya → tanpa verifier (mode efektif `OFF`, `09` §6).
+- Storefront: widget (mode "Managed") dimuat hanya bila mode captcha efektif bukan `OFF`, dengan CSP `challenges.cloudflare.com` hanya di `/checkout`.
+  - Pengecualian `09` §5.2 ("semua form berfungsi tanpa JavaScript"): checkout yang wajib captcha membutuhkan JavaScript, dan tanpa JS halaman menampilkan "aktifkan JavaScript untuk melanjutkan".
+  - Dengan mode `ADAPTIVE`, kebanyakan checkout tidak terkena.
+- Batas paket gratis (20 widget, 10 hostname per widget) cukup untuk subdomain platform. Custom domain (S2c): DEF-R1A-67.
+
+## 11. Keputusan kontrak (tanpa sumber, mohon ditinjau pemilik)
+
+Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubahan lewat PR docs.
+
+| Konstanta           | Nilai                                    | Alasan                                                                                   |
+| ------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Ukuran bukti        | ≤ 5 MiB                                  | Foto ponsel/PDF mutasi; 12.1 meminta batas ukuran tanpa angka                            |
+| Bukti per payment   | ≤ 10, satu `SUBMITTED` sekaligus         | Membatasi penyimpanan dan antrean; cukup untuk beberapa cicilan + penolakan              |
+| Jumlah receipt      | rupiah bulat, ≤ 1.000.000.000            | Transfer IDR tanpa sen (3.1.7.4); batas atas mencegah salah ketik                        |
+| `transfer_date`     | ≥ tanggal order − 1 hari, ≤ hari ini     | Toleransi zona waktu bank                                                                |
+| Alokasi ongkir      | `floor` skala 0, sisa di receipt pelunas | Tidak ada pecahan rupiah di `SHIPPING_PASS_THROUGH`                                      |
+| Alert rasio expired | minimal 5 order expired / 24 jam         | Toko kecil tidak terus menerima alert                                                    |
+| Backoff notifikasi  | 1, 5, 30 menit, 2 jam, 12 jam            | Total ±15 jam; cukup untuk gangguan provider sesaat tanpa mengirim email yang sudah basi |
+| Signed GET bukti    | 5 menit                                  | security.md 12.4 (≤ 5 menit)                                                             |
+
+## 12. Acceptance test
+
+| ID        | Isi                                                                                                                                                                                                                                                                                                         | Slice |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| AT-PAY-01 | Unggah bukti: ukuran dibatasi saat streaming, tipe dari magic bytes, hash dari byte yang diterima, kunci dari server; `PENDING → UNDER_REVIEW`; batas 10 bukti dan satu `SUBMITTED`; token lain → 404 seragam; object dihapus bila transaksi gagal                                                          | S5a   |
+| AT-PAY-02 | Receipt lunas: P-01 seimbang (bank = deposit + ongkir), payment `PAID`, order `CONFIRMED`, `expires_at` reservasi kosong, outbox, audit                                                                                                                                                                     | S5a   |
+| AT-PAY-03 | Receipt parsial → `PENDING` + `partially_received`; receipt kedua melunasi; total porsi ongkir = `shipping_amount`                                                                                                                                                                                          | S5a   |
+| AT-PAY-04 | Kelebihan bayar → refund `REQUESTED` sebesar kelebihan, masuk `CUSTOMER_DEPOSIT`; trigger menolak total refund > diterima [K]                                                                                                                                                                               | S5a   |
+| AT-PAY-05 | Duplikat dua arah: bukti A lalu B dengan hash sama → menerima A maupun B tanpa alasan → `DUPLICATE_PROOF`; dengan alasan → audit                                                                                                                                                                            | S5a   |
+| AT-PAY-06 | Tolak bukti → `PENDING` + alasan di `order.view`; idempotensi; receipt kedua untuk bukti sama ditolak DB [K]                                                                                                                                                                                                | S5a   |
+| AT-PAY-07 | Penjaga transisi `payments`/`orders` menolak edge di luar §2.1/§2.6 (termasuk `PENDING → PAID`, `PAID → CANCELLED`, `EXPIRED → CANCELLED`); tabel append-only menolak UPDATE/DELETE [K]                                                                                                                     | S5a   |
+| AT-PAY-08 | SLA: satu event per periode review; tanda di antrean; `scheduled_job_companies()` hanya mengembalikan ID, tanpa grant → ditolak [K]                                                                                                                                                                         | S5a   |
+| AT-PAY-09 | Signed GET 5 menit + audit; tanpa permission → `FORBIDDEN`; RLS company lain [K]                                                                                                                                                                                                                            | S5a   |
+| AT-PAY-10 | Expiry tepat sekali (dua worker paralel), reservasi dilepas sekali, order tanpa line tracked, `UNDER_REVIEW` tidak di-expire, tolak setelah batas waktu → expire job berikutnya; receipt vs expiry bersamaan tanpa deadlock                                                                                 | S5b   |
+| AT-PAY-11 | Late payment: dalam jendela + stok ada → `CONFIRMED` `LATE_PAYMENT` + `order.late_payment_restored`; stok kurang → refund penuh dan payment tertutup (unggah/receipt berikutnya ditolak); luar jendela lunas/parsial → refund; jendela tutup dengan bukti `SUBMITTED` → bukti ditolak sistem, refund sekali | S5b   |
+| AT-PAY-12 | Batal: `PLACED` dengan/ tanpa penerimaan, `CONFIRMED` (payment tetap `PAID`), kelebihan sudah direfund → refund hanya sisa; `EXPIRED` → `ORDER_NOT_CANCELLABLE`; batas laju ADR-0047                                                                                                                        | S5b   |
+| AT-PAY-13 | Alert rasio expired: ambang, minimum, sekali per 24 jam                                                                                                                                                                                                                                                     | S5b   |
+| AT-PAY-14 | Notifikasi idempotent, backoff, webhook bertanda tangan, tanpa alamat/token plaintext di tabel dan log; tautan `/pesanan/akses` → cookie + 303, `no-store`, `no-referrer`                                                                                                                                   | S5c   |
+| AT-PAY-15 | Order manual `DRAFT → PLACED`, bukti diunggah admin, alur sama                                                                                                                                                                                                                                              | S5c   |
+
+## 13. Catatan
+
+- DEF-R1A-66: `tax_point_entries` dan komponen PPN P-01 dibangun bersama `tax.vat` di R1b; di R1a porsi PPN selalu 0.
+- DEF-R1A-73: katalog event architecture 7.7.3 belum memuat `refund.requested` dan `storefront.expired_ratio_spiked`. Event order yang sudah ada di katalog (`order.confirmed`, `order.expired`, `order.cancelled`, `order.late_payment_restored`) dipancarkan sesuai §5–§6.
+- Email transaksional akun customer (S2b) memakai modul notifikasi §7.1. Bila S2b dikerjakan lebih dulu, modul dibangun di S2b dengan kontrak ini.
+- api.md 10.5 belum mencantumkan procedure baru di §4 (lanjutan DEF-R1A-62).
