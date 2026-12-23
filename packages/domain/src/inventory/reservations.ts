@@ -329,6 +329,24 @@ export async function releaseReservations(
   }
 }
 
+/**
+ * Id reservasi `ACTIVE` untuk sumber tertentu (mis. line order). Untuk modul pemilik sumber
+ * (order/payment) — tanpa permission, konteks company (RLS). Kontrak R1a `10` §1.
+ */
+export async function listActiveReservationIdsForSource(
+  tx: PoolClient,
+  input: { readonly sourceType: ReservationSourceType; readonly sourceIds: readonly string[] },
+): Promise<string[]> {
+  if (input.sourceIds.length === 0) return [];
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM inventory_reservations
+      WHERE source_type = $1 AND source_id = ANY($2::uuid[]) AND status = 'ACTIVE'
+      ORDER BY id`,
+    [input.sourceType, input.sourceIds.map((id) => id.toLowerCase())],
+  );
+  return rows.map((r) => r.id);
+}
+
 /** Order `CONFIRMED`: kosongkan `expires_at` reservasi aktif (3.1.12.5 butir 6). */
 export async function clearReservationExpiry(
   tx: PoolClient,

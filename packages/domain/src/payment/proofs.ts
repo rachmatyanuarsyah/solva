@@ -1,0 +1,314 @@
+/**
+ * Unggah bukti transfer oleh customer (token order) — kontrak R1a `10` §4.1 (S5a).
+ *
+ * Urutan (10 §4.1):
+ *   0. Sebelum body dibaca: token → order read-only (404 seragam), hook batas laju per order
+ *      (ADR-0047), lalu pemeriksaan murah (kecuali kunci sudah selesai: kandidat replay).
+ *   1. Body dibaca pemanggil (streaming, ≤ 5 MiB).
+ *   2. Hash permintaan (storefront, order, SHA-256 isi). Kunci selesai dengan hash sama →
+ *      hasil asal; hash beda → IDEMPOTENCY_CONFLICT (api.md 10.4). Operasi idempotency
+ *      di-scope per order, jadi kunci order lain tidak pernah menjadi replay.
+ *   3. Di luar transaksi: tipe dari magic bytes, `put` ke kunci final.
+ *   3. Transaksi: klaim idempotency, lock order → payment, aturan diulang, insert bukti,
+ *      payment `PENDING → UNDER_REVIEW`, event.
+ *   4. Gagal / replay bersamaan → object baru dihapus.
+ */
+import type { PoolClient } from 'pg';
+import { AppError, isUuid, requestHash, uuidv7 } from '@solva/shared';
+import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
+import { appendEvent } from '../outbox/outbox.js';
+import { findOrderIdByAccessToken } from '../order/payment-ops.js';
+import { ORDER_TOKEN_RE, hashOrderToken } from '../order/secrets.js';
+import {
+  PROOF_MAX_BYTES,
+  detectProofContentType,
+  proofObjectKey,
+  sha256Hex,
+} from '../storage/object-store.js';
+import type { ObjectStore } from '../storage/object-store.js';
+import { withStorefrontContext, withStorefrontWriteContext } from '../storefront/sites.js';
+import type { StorefrontCall } from '../storefront/storefront.js';
+
+export const PROOF_LIMIT = 10;
+/** Operasi idempotency per order: `payment.proof.upload:<orderId>`. */
+const operationFor = (orderId: string): string => `payment.proof.upload:${orderId}`;
+const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
+
+export interface ProofUploadResult {
+  readonly proofId: string;
+  readonly paymentStatus: string;
+}
+
+export interface GuestProofUploadCall extends StorefrontCall {
+  readonly store: ObjectStore;
+}
+
+export interface GuestProofUploadInput {
+  readonly orderToken: unknown;
+  readonly idempotencyKey: unknown;
+  /** Batas laju per order (ADR-0047), dipanggil setelah token sah dan sebelum body dibaca. */
+  readonly beforeBody?: (orderId: string) => void;
+  /** Membaca body (pemanggil menolak > 5 MiB saat streaming). */
+  readonly readBody: () => Promise<Buffer>;
+}
+
+interface PaymentRow {
+  id: string;
+  status: string;
+  deadline_at: Date;
+  submitted: number;
+  total: number;
+}
+
+export interface ProofAcceptance {
+  readonly accepting: boolean;
+  readonly reason: 'PAYMENT_NOT_ACCEPTING_PROOF' | 'PROOF_PENDING_REVIEW' | 'PROOF_LIMIT' | null;
+}
+
+/**
+ * Apakah payment menerima bukti baru (10 §4.1 butir 3). S5a: hanya `PENDING` sebelum batas
+ * waktu; `EXPIRED` dalam jendela late payment menyusul di S5b.
+ */
+export function proofAcceptance(p: {
+  status: string;
+  deadlineAt: Date;
+  submitted: number;
+  total: number;
+  now: Date;
+}): ProofAcceptance {
+  // Bukti yang masih diperiksa diberi pesan sendiri (payment-nya UNDER_REVIEW).
+  if (p.submitted > 0) return { accepting: false, reason: 'PROOF_PENDING_REVIEW' };
+  if (p.status !== 'PENDING' || p.deadlineAt.getTime() <= p.now.getTime()) {
+    return { accepting: false, reason: 'PAYMENT_NOT_ACCEPTING_PROOF' };
+  }
+  if (p.total >= PROOF_LIMIT) return { accepting: false, reason: 'PROOF_LIMIT' };
+  return { accepting: true, reason: null };
+}
+
+function rejectAcceptance(cid: string, reason: NonNullable<ProofAcceptance['reason']>): never {
+  if (reason === 'PAYMENT_NOT_ACCEPTING_PROOF') {
+    throw new AppError(
+      'INVALID_STATE_TRANSITION',
+      'Pesanan ini tidak menerima bukti transfer saat ini',
+      cid,
+      { reason },
+    );
+  }
+  throw new AppError(
+    'VALIDATION_FAILED',
+    reason === 'PROOF_LIMIT'
+      ? 'Batas jumlah bukti untuk pesanan ini sudah tercapai'
+      : 'Bukti sebelumnya masih diperiksa',
+    cid,
+    { reason },
+  );
+}
+
+async function readPayment(
+  tx: PoolClient,
+  orderId: string,
+  lock: boolean,
+): Promise<PaymentRow | undefined> {
+  const { rows } = await tx.query<PaymentRow>(
+    `SELECT p.id, p.status, p.deadline_at,
+            (SELECT count(*)::int FROM payment_proofs x
+              WHERE x.payment_id = p.id AND x.status = 'SUBMITTED') AS submitted,
+            (SELECT count(*)::int FROM payment_proofs x WHERE x.payment_id = p.id) AS total
+       FROM payments p WHERE p.order_id = $1${lock ? ' FOR UPDATE OF p' : ''}`,
+    [orderId],
+  );
+  return rows[0];
+}
+
+export async function uploadGuestProof(
+  call: GuestProofUploadCall,
+  input: GuestProofUploadInput,
+): Promise<ProofUploadResult> {
+  const cid = call.correlationId;
+  const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
+  const token = input.orderToken;
+  if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
+  if (typeof input.idempotencyKey !== 'string' || !isUuid(input.idempotencyKey)) {
+    throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', cid, {
+      field: 'Idempotency-Key',
+    });
+  }
+  const idempotencyKey = input.idempotencyKey.toLowerCase();
+  const tokenHash = hashOrderToken(token);
+  const now = () => call.at ?? new Date();
+
+  // 0. Read-only: token → order (sebelum body dibaca).
+  const orderId = await withStorefrontContext(call.pool, call.site, cid, (tx) =>
+    findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId),
+  );
+  if (orderId === null) throw notFound();
+  input.beforeBody?.(orderId);
+  const operation = operationFor(orderId);
+  const pre = await withStorefrontContext(call.pool, call.site, cid, async (tx) => {
+    const { rows: done } = await tx.query<{
+      request_hash: string;
+      response_body: ProofUploadResult;
+    }>(
+      `SELECT request_hash, response_body FROM idempotency_records
+        WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3
+          AND status = 'COMPLETED' AND expires_at > now()`,
+      [call.site.tenantId, operation, idempotencyKey],
+    );
+    const p = await readPayment(tx, orderId, false);
+    if (p === undefined) throw notFound();
+    if (done[0] !== undefined) return { paymentId: p.id, done: done[0] };
+    const acc = proofAcceptance({
+      status: p.status,
+      deadlineAt: p.deadline_at,
+      submitted: p.submitted,
+      total: p.total,
+      now: now(),
+    });
+    if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
+    return { paymentId: p.id, done: null };
+  });
+
+  // 1–2. Body, hash permintaan, replay.
+  const bytes = await input.readBody();
+  const sha256 = sha256Hex(bytes);
+  const hash = requestHash({ storefrontId: call.site.storefrontId, orderId, sha256 });
+  if (pre.done !== null) {
+    if (pre.done.request_hash === hash) return pre.done.response_body;
+    throw new AppError(
+      'IDEMPOTENCY_CONFLICT',
+      'Kunci idempotency dipakai ulang dengan file berbeda',
+      cid,
+      { operation: 'payment.proof.upload' },
+    );
+  }
+  if (bytes.length === 0 || bytes.length > PROOF_MAX_BYTES) {
+    throw new AppError('VALIDATION_FAILED', 'Ukuran file 1 byte – 5 MiB', cid, {
+      reason: 'FILE_SIZE',
+    });
+  }
+  const contentType = detectProofContentType(bytes);
+  if (contentType === null) {
+    throw new AppError('VALIDATION_FAILED', 'File harus JPG, PNG, atau PDF', cid, {
+      reason: 'FILE_TYPE',
+    });
+  }
+  const proofId = uuidv7();
+  const paymentId = pre.paymentId;
+  const key = proofObjectKey({
+    tenantId: call.site.tenantId,
+    companyId: call.site.companyId,
+    paymentId,
+    proofId,
+  });
+  await call.store.put(key, bytes, contentType);
+
+  // 3. Transaksi.
+  let stored = false;
+  try {
+    const result = await withStorefrontWriteContext(call.pool, call.site, cid, async (tx) => {
+      await tx.query(`SET LOCAL lock_timeout = '3s'`);
+      const claim = {
+        tenantId: call.site.tenantId,
+        companyId: call.site.companyId,
+        operation,
+        idempotencyKey,
+        requestHash: hash,
+      };
+      const outcome = await claimIdempotencyKey(tx, claim, cid);
+      if (outcome.kind === 'REPLAY') {
+        return outcome.record.responseBody as ProofUploadResult;
+      }
+      // Lock order lewat modul order (10 §1), lalu payment.
+      const locked = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
+      if (locked !== orderId) throw notFound();
+      const p = await readPayment(tx, orderId, true);
+      if (p === undefined || p.id !== paymentId) throw notFound();
+      const acc = proofAcceptance({
+        status: p.status,
+        deadlineAt: p.deadline_at,
+        submitted: p.submitted,
+        total: p.total,
+        now: now(),
+      });
+      if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
+      await tx.query(
+        `INSERT INTO payment_proofs (id, tenant_id, company_id, payment_id, object_key, sha256,
+            content_type, size_bytes, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CUSTOMER')`,
+        [
+          proofId,
+          call.site.tenantId,
+          call.site.companyId,
+          paymentId,
+          key,
+          sha256,
+          contentType,
+          bytes.length,
+        ],
+      );
+      await tx.query(
+        `UPDATE payments SET status = 'UNDER_REVIEW', under_review_since = now(), updated_at = now()
+          WHERE id = $1`,
+        [paymentId],
+      );
+      await tx.query(
+        `INSERT INTO payment_events (id, tenant_id, company_id, payment_id, event_type,
+            from_status, to_status, actor_type, data)
+         VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', 'PENDING', 'UNDER_REVIEW', 'CUSTOMER', $5)`,
+        [uuidv7(), call.site.tenantId, call.site.companyId, paymentId, JSON.stringify({ proofId })],
+      );
+      await appendEvent(tx, {
+        eventId: uuidv7(),
+        eventName: 'payment.proof_uploaded',
+        occurredAt: new Date(),
+        tenantId: call.site.tenantId,
+        companyId: call.site.companyId,
+        aggregateType: 'payment',
+        aggregateId: paymentId,
+        correlationId: cid,
+        idempotencyKey,
+        actor: { type: 'SYSTEM', id: SYSTEM_ACTOR_ID },
+        payload: { paymentId, orderId, proofId },
+      });
+      const out: ProofUploadResult = { proofId, paymentStatus: 'UNDER_REVIEW' };
+      await recordIdempotentResult(tx, claim, 200, out);
+      stored = true;
+      return out;
+    });
+    if (!stored) await deleteQuietly(call.store, key, cid);
+    return result;
+  } catch (error) {
+    await deleteQuietly(call.store, key, cid);
+    throw mapProofError(error, cid);
+  }
+}
+
+async function deleteQuietly(store: ObjectStore, key: string, cid: string): Promise<void> {
+  try {
+    await store.delete(key);
+  } catch {
+    // 10 §3: dicatat untuk dibersihkan manual (rekonsiliasi object yatim S10).
+    process.stderr.write(
+      `${JSON.stringify({ level: 'warn', msg: 'storage.orphan', key, correlationId: cid })}\n`,
+    );
+  }
+}
+
+export function mapProofError(error: unknown, cid: string): unknown {
+  if (error instanceof AppError) return error;
+  const e = error as { code?: string; constraint?: string };
+  if (e.constraint === 'payment_proofs_one_submitted_uq') {
+    return new AppError('VALIDATION_FAILED', 'Bukti sebelumnya masih diperiksa', cid, {
+      reason: 'PROOF_PENDING_REVIEW',
+    });
+  }
+  if (e.constraint === 'payment_proofs_limit') {
+    return new AppError('VALIDATION_FAILED', 'Batas jumlah bukti tercapai', cid, {
+      reason: 'PROOF_LIMIT',
+    });
+  }
+  if (e.code === '55P03' || e.code === '57014' || e.code === '40P01') {
+    return new AppError('CONFLICT', 'Pesanan sedang diproses; coba lagi', cid);
+  }
+  return error;
+}

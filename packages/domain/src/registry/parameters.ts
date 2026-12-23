@@ -583,3 +583,39 @@ export async function readCheckoutParameters(
     pricesIncludeTax: value('tax.prices_include_tax') as boolean,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Pembaca parameter pembayaran (kontrak R1a `10` §5, §6, §9)
+// ---------------------------------------------------------------------------
+
+export interface PaymentParameters {
+  readonly reviewSlaHours: number;
+  readonly latePaymentWindowDays: number;
+}
+
+const PAYMENT_KEYS = [
+  'payments.manual_transfer.review_sla_hours',
+  'payments.manual_transfer.late_payment_window_days',
+] as const;
+
+/** Nilai efektif parameter pembayaran company konteks (RLS); nilai tidak sah → default. */
+export async function readPaymentParameters(tx: PoolClient): Promise<PaymentParameters> {
+  const { rows } = await tx.query<{ parameter_key: string; value: unknown }>(
+    `SELECT parameter_key, value FROM config_parameters
+      WHERE parameter_key = ANY($1::text[])
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND storefront_id IS NULL`,
+    [PAYMENT_KEYS],
+  );
+  const value = (key: (typeof PAYMENT_KEYS)[number]): unknown => {
+    const def = PARAMETER_DEFINITIONS.find((d) => d.parameterKey === key);
+    if (def === undefined) throw new Error(`Parameter ${key} tidak terdaftar`);
+    const pick = rows.find((r) => r.parameter_key === key);
+    if (pick === undefined) return def.defaultValue;
+    return validateParameterValue(def, pick.value).length === 0 ? pick.value : def.defaultValue;
+  };
+  return {
+    reviewSlaHours: value('payments.manual_transfer.review_sla_hours') as number,
+    latePaymentWindowDays: value('payments.manual_transfer.late_payment_window_days') as number,
+  };
+}

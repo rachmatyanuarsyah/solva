@@ -1869,3 +1869,16 @@ export async function listTransferAccounts(tx: PoolClient): Promise<TransferAcco
     accountHolder: r.account_holder,
   }));
 }
+
+/** Rekening kas/bank company konteks (untuk receipt pembayaran, kontrak R1a `10` §2.3). */
+export async function getCashBankAccount(
+  tx: PoolClient,
+  id: string,
+): Promise<{ id: string; kind: string; status: string } | null> {
+  const { rows } = await tx.query<{ id: string; kind: string; status: string }>(
+    `SELECT id, kind, status FROM cash_bank_accounts
+      WHERE id = $1 AND company_id = nullif(current_setting('app.company_id', true), '')::uuid`,
+    [id],
+  );
+  return rows[0] ?? null;
+}

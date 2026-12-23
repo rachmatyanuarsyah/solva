@@ -8,7 +8,8 @@
 import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
-import { getPaymentsForOrders } from '../payment/payments.js';
+import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
+import { proofAcceptance } from '../payment/proofs.js';
 import { withStorefrontContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from './secrets.js';
@@ -51,6 +52,15 @@ export interface GuestOrderView {
     readonly reference: string;
     /** Hanya saat payment masih `PENDING`. */
     readonly accounts: readonly TransferAccount[];
+    /** Kontrak R1a `10` §4.1: isi bukti tidak pernah ditampilkan ke storefront. */
+    readonly proofs: readonly {
+      readonly status: string;
+      readonly uploadedAt: string;
+      readonly rejectReason: string | null;
+    }[];
+    readonly canUploadProof: boolean;
+    readonly partiallyReceived: boolean;
+    readonly amountReceived: string;
   } | null;
 }
 
@@ -135,6 +145,19 @@ export function viewGuestOrder(
     );
     const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
     const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
+    // Bukti & receipt lewat modul payment (ADR-001).
+    const summary =
+      payment === undefined ? undefined : await getPaymentProofSummary(tx, payment.id);
+    const proofs = summary?.proofs ?? [];
+    const canUploadProof =
+      payment !== undefined &&
+      proofAcceptance({
+        status: payment.status,
+        deadlineAt: new Date(payment.deadlineAt),
+        submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
+        total: proofs.length,
+        now: call.at ?? new Date(),
+      }).accepting;
     const snap = o.snapshot;
     return {
       orderNumber: o.order_number,
@@ -177,6 +200,18 @@ export function viewGuestOrder(
               deadlineAt: payment.deadlineAt,
               reference: o.order_number,
               accounts,
+              proofs: proofs.map((x) => ({
+                status: x.status,
+                uploadedAt: x.uploadedAt,
+                // Alasan sistem tidak ditampilkan mentah.
+                rejectReason:
+                  x.rejectReason === 'ORDER_CANCELLED' || x.rejectReason === 'PAYMENT_CLOSED'
+                    ? null
+                    : x.rejectReason,
+              })),
+              canUploadProof,
+              partiallyReceived: summary?.partiallyReceived ?? false,
+              amountReceived: summary?.amountReceived ?? '0.0000',
             },
     };
   });

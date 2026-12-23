@@ -17,6 +17,85 @@ export interface PaymentSummary {
   readonly deadlineAt: string;
 }
 
+/**
+ * Tagihan transfer = total order dibulatkan ke atas ke rupiah penuh (DEC-R1A-33): mutasi bank
+ * dan receipt selalu rupiah bulat. Selisih pecahan masuk deposit customer dan diselesaikan
+ * saat invoice (S7, DEF-R1A-74).
+ */
+export function ceilRupiah(total: string): string {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(total);
+  if (m === null) throw new Error(`Nominal tidak sah: ${total}`);
+  const whole = BigInt(m[1] as string);
+  const frac = (m[2] ?? '').replace(/0+$/, '');
+  return `${String(frac === '' ? whole : whole + 1n)}.0000`;
+}
+
+export interface PaymentProofSummary {
+  readonly paymentId: string;
+  readonly amountReceived: string;
+  readonly partiallyReceived: boolean;
+  readonly proofs: readonly {
+    readonly id: string;
+    readonly status: string;
+    readonly uploadedAt: string;
+    readonly rejectReason: string | null;
+  }[];
+  readonly receipts: readonly {
+    readonly id: string;
+    readonly amount: string;
+    readonly transferDate: string;
+    readonly recordedAt: string;
+  }[];
+}
+
+/** Ringkasan bukti + receipt payment (konteks company, RLS) — untuk order.view/order.get. */
+export async function getPaymentProofSummary(
+  tx: PoolClient,
+  paymentId: string,
+): Promise<PaymentProofSummary> {
+  const { rows: pay } = await tx.query<{ amount_received: string; partially_received: boolean }>(
+    `SELECT amount_received::text, partially_received FROM payments WHERE id = $1`,
+    [paymentId],
+  );
+  const { rows: proofs } = await tx.query<{
+    id: string;
+    status: string;
+    created_at: Date;
+    reject_reason: string | null;
+  }>(
+    `SELECT id, status, created_at, reject_reason FROM payment_proofs
+      WHERE payment_id = $1 ORDER BY created_at, id`,
+    [paymentId],
+  );
+  const { rows: receipts } = await tx.query<{
+    id: string;
+    amount: string;
+    transfer_date: string;
+    recorded_at: Date;
+  }>(
+    `SELECT id, amount::text, to_char(transfer_date, 'YYYY-MM-DD') AS transfer_date, recorded_at
+       FROM payment_receipts WHERE payment_id = $1 ORDER BY recorded_at, id`,
+    [paymentId],
+  );
+  return {
+    paymentId,
+    amountReceived: pay[0]?.amount_received ?? '0.0000',
+    partiallyReceived: pay[0]?.partially_received ?? false,
+    proofs: proofs.map((p) => ({
+      id: p.id,
+      status: p.status,
+      uploadedAt: p.created_at.toISOString(),
+      rejectReason: p.reject_reason,
+    })),
+    receipts: receipts.map((r) => ({
+      id: r.id,
+      amount: r.amount,
+      transferDate: r.transfer_date,
+      recordedAt: r.recorded_at.toISOString(),
+    })),
+  };
+}
+
 export async function createPendingManualTransfer(
   tx: PoolClient,
   input: { orderId: string; amountDue: string; deadlineAt: Date },

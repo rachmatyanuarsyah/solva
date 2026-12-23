@@ -139,7 +139,7 @@ RETURNS TABLE (tenant_id uuid, company_id uuid)
 - Port `ObjectStore { put(key, bytes, contentType), presignGet(key, ttl, { contentType, contentDisposition }), delete(key) }` di `storage/`. Adapter `S3ObjectStore` (`@aws-sdk/client-s3`), dan adapter memori untuk tes.
 - **Tidak ada signed PUT untuk bukti.** Byte diterima route API (§4.1), divalidasi, di-hash, lalu di-`put` server ke kunci final. Kunci itu tidak pernah terbuka untuk penulisan dari luar, jadi isi object tidak dapat diganti setelah diperiksa.
 - Bila transaksi DB gagal setelah `put`, object dihapus (best effort). Bila penghapusan gagal, kuncinya dicatat di log `storage.orphan` untuk dibersihkan manual. Rekonsiliasi object yatim: S10.
-- Env: `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET_PRIVATE`, `OBJECT_STORAGE_ACCESS_KEY_ID`, `OBJECT_STORAGE_SECRET_ACCESS_KEY`. Production gagal start tanpanya. Di selain production tanpa env dipakai adapter memori, dengan peringatan di log. Compose dev: MinIO (profil `app`).
+- Env: `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET_PRIVATE`, `OBJECT_STORAGE_ACCESS_KEY_ID`, `OBJECT_STORAGE_SECRET_ACCESS_KEY`. Production gagal start tanpanya. Di selain production tanpa env dipakai adapter memori, dengan peringatan di log. Compose dev tanpa env memakai adapter memori; MinIO lokal opsional (`OBJECT_STORAGE_FORCE_PATH_STYLE=true`).
 - Bucket privat tanpa ACL publik. Signed GET berlaku 5 menit (security.md 12.4) dengan `ResponseContentType` = `content_type` tersimpan dan `ResponseContentDisposition: attachment` untuk PDF (`inline` untuk gambar). Pemindaian malware ("bila tersedia", 12.1) belum ada di R1a: DEF-R1A-70.
 - Panggilan storage tidak pernah dilakukan di dalam transaksi DB (AGENTS §4).
 

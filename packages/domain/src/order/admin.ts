@@ -16,8 +16,8 @@ import { withResolvedContext } from '../context/resolve.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import type { RequestContext } from '../context/resolve.js';
 import { loadActorWarehouseScopes } from '../rbac/enforce.js';
-import { getPaymentsForOrders } from '../payment/payments.js';
-import type { PaymentSummary } from '../payment/payments.js';
+import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
+import type { PaymentProofSummary, PaymentSummary } from '../payment/payments.js';
 import { maskEmail, maskPhone } from './view.js';
 
 const ORDER_READ = 'order.read';
@@ -317,6 +317,8 @@ export interface OrderDetail {
   readonly paymentVisible: boolean;
   /** `null` tanpa `payment.read` atau bila order belum punya payment. */
   readonly payment: PaymentSummary | null;
+  /** Ringkasan bukti + receipt (10 §4.2); `null` tanpa `payment.read` atau tanpa payment. */
+  readonly paymentProofs: PaymentProofSummary | null;
 }
 
 export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promise<OrderDetail> {
@@ -399,6 +401,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
     const canCustomer = companyWide(call.ctx, CUSTOMER_READ);
     const c = o.snapshot.customer ?? {};
     const address = o.snapshot.address ?? null;
+    const payment = canPay ? ((await getPaymentsForOrders(tx, [id])).get(id) ?? null) : null;
     return {
       id: o.id,
       orderNumber: o.order_number,
@@ -460,7 +463,8 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
         occurredAt: iso(h.occurred_at) as string,
       })),
       paymentVisible: canPay,
-      payment: canPay ? ((await getPaymentsForOrders(tx, [id])).get(id) ?? null) : null,
+      payment,
+      paymentProofs: payment === null ? null : await getPaymentProofSummary(tx, payment.id),
     };
   });
 }

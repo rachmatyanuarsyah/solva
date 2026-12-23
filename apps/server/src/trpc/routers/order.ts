@@ -4,7 +4,7 @@
  * Router tipis: permission `order.read` (termasuk scope gudang), penyamaran PII, payment, dan
  * estimasi cost ditegakkan handler domain (`@solva/domain`, `order/admin.ts`).
  */
-import { getOrder, listOrders } from '@solva/domain';
+import { getOrder, listOrders, revokeOrderAccessToken } from '@solva/domain';
 import type { DomainCall, RequestContext } from '@solva/domain';
 import { companyProcedure, objectInput, router } from '../trpc.js';
 import type { ServerContext } from '../context.js';
@@ -21,4 +21,8 @@ const input = objectInput<any>();
 export const orderRouter = router({
   list: companyProcedure.input(input).query(({ ctx, input: i }) => listOrders(call(ctx), i)),
   get: companyProcedure.input(input).query(({ ctx, input: i }) => getOrder(call(ctx), i)),
+  // Kontrak R1a 10 §4.2: cabut token akses guest (audit).
+  revokeAccessToken: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => revokeOrderAccessToken(call(ctx), i)),
 });

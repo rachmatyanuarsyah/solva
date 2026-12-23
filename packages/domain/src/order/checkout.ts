@@ -32,7 +32,7 @@ import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/reco
 import { getEstimatedUnitCosts } from '../inventory/estimates.js';
 import { getDefaultSellableWarehouseId, reserve } from '../inventory/reservations.js';
 import { appendEvent } from '../outbox/outbox.js';
-import { createPendingManualTransfer } from '../payment/payments.js';
+import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
 import { resolvePricesInTx } from '../pricing/pricing.js';
 import { allocateDocumentNumbers, ensureDocumentSequence } from '../provisioning/sequence.js';
 import { resolveActiveTaxModulesInTx } from '../registry/modules.js';
@@ -814,7 +814,7 @@ async function placeInTx(
   );
   await createPendingManualTransfer(tx, {
     orderId,
-    amountDue: totals.total,
+    amountDue: ceilRupiah(totals.total),
     deadlineAt: deadline,
   });
   await convertCart(tx, cart.id);
@@ -846,7 +846,7 @@ async function placeInTx(
     paymentDeadlineAt: deadline.toISOString(),
     instructions: {
       method: 'MANUAL_TRANSFER',
-      amount: totals.total,
+      amount: ceilRupiah(totals.total),
       reference: orderNumber,
       deadlineAt: deadline.toISOString(),
       accounts,

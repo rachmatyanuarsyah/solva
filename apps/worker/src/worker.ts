@@ -6,6 +6,7 @@
  */
 import type { Pool } from 'pg';
 import {
+  runReviewSlaJob,
   consumersTransport,
   handleHtmlCacheEvent,
   perTickInvalidator,
@@ -18,6 +19,61 @@ export interface WorkerDeps {
   readonly pool: Pool;
   readonly cache: HtmlCacheInvalidator;
   readonly log?: (entry: Record<string, unknown>) => void;
+  /** Job terjadwal (kontrak R1a 10 §9); default `DEFAULT_SCHEDULED_JOBS`. */
+  readonly jobs?: readonly ScheduledJob[];
+}
+
+/**
+ * Job terjadwal di loop worker (kontrak R1a `10` §9, architecture 7.7.4). BullMQ belum
+ * dipakai di R1a; tepat sekali dijamin lock baris + idempotency di dalam job, sehingga
+ * beberapa proses worker boleh berjalan bersamaan.
+ */
+export interface ScheduledJob {
+  readonly name: string;
+  readonly everyMs: number;
+  readonly run: (pool: Pool, log: (entry: Record<string, unknown>) => void) => Promise<unknown>;
+}
+
+export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
+  {
+    name: 'payment.review_sla',
+    everyMs: 15 * 60_000,
+    run: (pool, log) =>
+      runReviewSlaJob(pool, {
+        onError: (company, error) =>
+          log({
+            level: 'error',
+            msg: 'job.payment.review_sla.company_error',
+            tenantId: company.tenantId,
+            companyId: company.companyId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      }),
+  },
+];
+
+/** Jalankan job yang jatuh tempo; `nextRun` disimpan pemanggil. Galat job dicatat, tidak dilempar. */
+export async function runDueJobs(
+  deps: WorkerDeps,
+  nextRun: Map<string, number>,
+  now: number = Date.now(),
+): Promise<void> {
+  const log = deps.log ?? defaultLog;
+  for (const job of deps.jobs ?? DEFAULT_SCHEDULED_JOBS) {
+    const due = nextRun.get(job.name) ?? 0;
+    if (now < due) continue;
+    nextRun.set(job.name, now + job.everyMs);
+    try {
+      const report = await job.run(deps.pool, log);
+      log({ msg: `job.${job.name}`, report });
+    } catch (error) {
+      log({
+        level: 'error',
+        msg: `job.${job.name}.error`,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 }
 
 /**
@@ -58,7 +114,9 @@ export async function runWorkerLoop(
   idleMs = 1000,
 ): Promise<void> {
   const log = deps.log ?? defaultLog;
+  const nextRun = new Map<string, number>();
   while (!signal.aborted) {
+    await runDueJobs(deps, nextRun);
     let busy = false;
     try {
       const r = await runWorkerTick(deps, signal);

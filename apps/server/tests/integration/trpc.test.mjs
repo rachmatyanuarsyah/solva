@@ -39,6 +39,9 @@
  *           kode ganda → 409, ubah gudang tenant lain → 404.
  *   RTR-19  Akuntansi S6a lewat router: owner membaca COA dan status kebijakan, mengusulkan
  *           mapping; usulan ke akun tenant lain → 404.
+ *   RTR-25  payment.* + POST /uploads/payment-proof (kontrak R1a 10 §4): token salah → 404
+ *           JSON no-store; host tak dikenal → 404; batas laju per IP (ADR-0047) + Retry-After.
+ *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -57,6 +60,7 @@ import {
 } from '@solva/domain';
 import { createApiServer } from '../../dist/index.js';
 import { loadServerDeps } from '../../dist/trpc/app.js';
+import { loadObjectStore } from '../../dist/storage/s3.js';
 import { clientAddress, parseTrustedProxies } from '../../dist/trpc/client-ip.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -765,6 +769,122 @@ describe('Router tRPC', () => {
       [a.userId],
     );
     assert.deepEqual(sfs.data.map((x) => x.id).sort(), rows.map((r) => r.id).sort());
+  });
+
+  it('RTR-25: payment admin dan route unggah bukti (kontrak R1a 10 §4)', async () => {
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const queue = await ownA.call('payment.reviewQueue', {});
+    assert.equal(queue.status, 200, JSON.stringify(queue.error));
+    assert.deepEqual(queue.data.items, []);
+    const missing = await ownA.call('payment.get', { paymentId: randomUUID() });
+    assert.equal(missing.status, 404);
+    const badReceipt = await ownA.call('payment.recordReceipt', { idempotencyKey: randomUUID() });
+    assert.equal(badReceipt.status, 422);
+    const revoke = await ownA.call('order.revokeAccessToken', {
+      orderId: randomUUID(),
+      reason: 'uji',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(revoke.status, 404);
+
+    const { rows } = await admin.query(
+      `SELECT d.domain FROM storefront_domains d WHERE d.tenant_id = $1 AND d.is_primary`,
+      [a.tenantId],
+    );
+    const upload = (
+      headers,
+      body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]),
+      method = 'POST',
+    ) =>
+      new Promise((resolve, reject) => {
+        const target = new URL(`${base}/uploads/payment-proof`);
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method,
+            headers: {
+              host: rows[0].domain,
+              'content-type': 'image/jpeg',
+              'content-length': body.length,
+              ...headers,
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (c) => (raw += c));
+            res.on('end', () =>
+              resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(raw) }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const ip = { 'x-forwarded-for': '203.0.113.120' };
+    const notFound = await upload({
+      ...ip,
+      'x-order-token': 'x'.repeat(43),
+      'idempotency-key': randomUUID(),
+    });
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.body.error.code, 'NOT_FOUND');
+    assert.equal(notFound.headers['cache-control'], 'no-store');
+    const wrongMethod = await upload(ip, Buffer.alloc(0), 'PUT');
+    assert.equal(wrongMethod.status, 400);
+    const unknownHost = await new Promise((resolve, reject) => {
+      const target = new URL(`${base}/uploads/payment-proof`);
+      const req = request(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname,
+          method: 'POST',
+          headers: { host: 'tidak-ada.test', ...ip },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(unknownHost, 404);
+    // ADR-0047: 20 / 10 menit per alamat klien (3 dipakai di atas).
+    const limited = { 'x-forwarded-for': '203.0.113.121' };
+    for (let i = 0; i < 20; i += 1) {
+      const r = await upload({
+        ...limited,
+        'x-order-token': 'x'.repeat(43),
+        'idempotency-key': randomUUID(),
+      });
+      assert.equal(r.status, 404, `panggilan ${String(i + 1)}`);
+    }
+    const blocked = await upload({
+      ...limited,
+      'x-order-token': 'x'.repeat(43),
+      'idempotency-key': randomUUID(),
+    });
+    assert.equal(blocked.status, 429);
+    assert.ok(blocked.headers['retry-after']);
+  });
+
+  it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {
+    assert.throws(
+      () => loadObjectStore({ NODE_ENV: 'production' }),
+      /Object storage wajib di production/,
+    );
+    assert.throws(
+      () => loadObjectStore({ NODE_ENV: 'development', OBJECT_STORAGE_ENDPOINT: 'http://x' }),
+      /tidak lengkap/,
+    );
+    const warnings = [];
+    const mem = loadObjectStore({ NODE_ENV: 'development' }, (m) => warnings.push(m));
+    assert.equal(typeof mem.put, 'function');
+    assert.equal(warnings.length, 1);
   });
 
   it('RTR-18: kelola gudang dan lokasi lewat router', async () => {

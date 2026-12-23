@@ -30,7 +30,13 @@ export type RateLimitedOperation =
   /** `cart.setLine` per cart token (ADR-0046). */
   | 'storefront.cart.token'
   /** `order.checkout` per alamat klien (ADR-0046). */
-  | 'storefront.checkout.ip';
+  | 'storefront.checkout.ip'
+  /** Unggah bukti per alamat klien (ADR-0047). */
+  | 'storefront.upload.ip'
+  /** Unggah bukti per order (ADR-0047). */
+  | 'storefront.upload.order'
+  /** Batal pesanan / tukar tautan email per alamat klien (ADR-0047). */
+  | 'storefront.order_action.ip';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -59,6 +65,10 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'storefront.cart.ip': { maxAttempts: 300, windowSeconds: 300 },
   'storefront.cart.token': { maxAttempts: 120, windowSeconds: 300 },
   'storefront.checkout.ip': { maxAttempts: 20, windowSeconds: 600 },
+  // ADR-0047: angka tetap. Dihitung sebelum body dibaca.
+  'storefront.upload.ip': { maxAttempts: 20, windowSeconds: 600 },
+  'storefront.upload.order': { maxAttempts: 5, windowSeconds: 3600 },
+  'storefront.order_action.ip': { maxAttempts: 30, windowSeconds: 600 },
 };
 
 /** Sapu bucket kedaluwarsa setiap N panggilan supaya peta tidak tumbuh tanpa batas. */

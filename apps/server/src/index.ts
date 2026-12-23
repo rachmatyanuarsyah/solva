@@ -14,6 +14,8 @@ import { pathToFileURL } from 'node:url';
 import { SOLVA_RELEASE, SOLVA_VERSION } from '@solva/shared';
 import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
+import { correlationIdFrom } from './trpc/trpc.js';
+import { PROOF_UPLOAD_PATH, handleProofUpload } from './uploads.js';
 
 export interface ApiConfig {
   readonly host: string;
@@ -62,7 +64,20 @@ function createRequestHandler(
   deps: ServerDeps | null,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   const trpc = deps === null ? null : createTrpcHandler(deps);
-  return (request, response) => handleRequest(request, response, trpc);
+  return (request, response) => {
+    const path = (request.url ?? '/').split('?')[0] ?? '/';
+    if (deps !== null && path === PROOF_UPLOAD_PATH) {
+      // Kontrak R1a 10 §4.1: unggah bukti (byte mentah, bukan tRPC).
+      void handleProofUpload(
+        request,
+        response,
+        deps,
+        correlationIdFrom(request.headers['x-correlation-id']),
+      );
+      return;
+    }
+    handleRequest(request, response, trpc);
+  };
 }
 
 function handleRequest(
@@ -101,7 +116,11 @@ export function createApiServer(
   config: ApiConfig = loadApiConfig(),
   deps: ServerDeps | null = null,
 ): Server {
-  const server = createServer(createRequestHandler(deps));
+  // Batas waktu tegas (ADR-0047): unggahan lambat/macet tidak menahan socket lama.
+  const server = createServer(
+    { requestTimeout: 60_000, headersTimeout: 15_000 },
+    createRequestHandler(deps),
+  );
 
   // Tanpa handler ini, `EADDRINUSE` (dan kegagalan listen lain) muncul sebagai
   // stack mentah yang tidak bisa dibaca operator.
