@@ -252,6 +252,10 @@ export interface OrderNotificationContext {
   readonly paymentDeadlineAt: Date | null;
   /** SHA-256 token akses (`null` bila dicabut atau belum dipasang); token tidak disimpan. */
   readonly accessTokenHash: Buffer | null;
+  /** `STAFF` untuk order manual (`10` §7.3). */
+  readonly createdActorType: string;
+  /** Pengguna pembuat order manual; `null` untuk checkout customer. */
+  readonly createdBy: string | null;
 }
 
 export async function getOrderNotificationContext(
@@ -268,10 +272,12 @@ export async function getOrderNotificationContext(
     total_amount: string;
     payment_deadline_at: Date | null;
     access_token_hash: Buffer | null;
+    created_actor_type: string;
+    created_by: string | null;
   }>(
     `SELECT id, order_number, status, storefront_id, customer_account_id,
             snapshot #>> '{customer,fullName}' AS full_name, total_amount, payment_deadline_at,
-            access_token_hash
+            access_token_hash, created_actor_type, created_by
        FROM orders WHERE id = $1`,
     [orderId],
   );
@@ -287,5 +293,7 @@ export async function getOrderNotificationContext(
     totalAmount: r.total_amount,
     paymentDeadlineAt: r.payment_deadline_at,
     accessTokenHash: r.access_token_hash,
+    createdActorType: r.created_actor_type,
+    createdBy: r.created_by,
   };
 }

@@ -593,12 +593,15 @@ export interface PaymentParameters {
   readonly latePaymentWindowDays: number;
   /** Jam sebelum batas waktu untuk pengingat bayar; 0 = mati (3.1.17, `10` §7.1). */
   readonly paymentReminderHoursBefore: number;
+  /** Batas waktu bayar order staf (order manual, `10` §7.3; DEF-R1A-83). */
+  readonly manualTransferDeadlineHours: number;
 }
 
 const PAYMENT_KEYS = [
   'payments.manual_transfer.review_sla_hours',
   'payments.manual_transfer.late_payment_window_days',
   'notifications.payment_reminder_hours_before',
+  'payments.manual_transfer.deadline_hours',
 ] as const;
 
 /** Nilai efektif parameter pembayaran company konteks (RLS); nilai tidak sah → default. */
@@ -621,5 +624,6 @@ export async function readPaymentParameters(tx: PoolClient): Promise<PaymentPara
     reviewSlaHours: value('payments.manual_transfer.review_sla_hours') as number,
     latePaymentWindowDays: value('payments.manual_transfer.late_payment_window_days') as number,
     paymentReminderHoursBefore: value('notifications.payment_reminder_hours_before') as number,
+    manualTransferDeadlineHours: value('payments.manual_transfer.deadline_hours') as number,
   };
 }

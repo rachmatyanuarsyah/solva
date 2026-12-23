@@ -118,6 +118,7 @@ async function prepare(
   }
 
   let data: TemplateData = { storefrontName: 'Solva' };
+  let replyTo: string | undefined;
   if (d.order_id !== null) {
     const order = await getOrderNotificationContext(tx, d.order_id);
     if (order === null) return { kind: 'FAIL', code: 'ORDER_MISSING' };
@@ -160,7 +161,15 @@ async function prepare(
       rejectReason: rejected?.rejectReason ?? null,
       refundAmount: refund?.amount ?? null,
       orderLink,
+      manualOrder: order.createdActorType === 'STAFF',
     };
+    // Order manual: balasan customer ke pembuat order bila masih aktif (`10` §7.3).
+    if (order.createdActorType === 'STAFF' && order.createdBy !== null) {
+      replyTo = (await getActiveUserEmail(tx, order.createdBy)) ?? undefined;
+    }
+    if (order.createdActorType === 'STAFF') {
+      data = { ...data, manualCanReply: replyTo !== undefined && d.recipient_type === 'CUSTOMER' };
+    }
   }
   const rendered = renderNotification(d.template_key, data);
   return {
@@ -169,6 +178,7 @@ async function prepare(
       idempotencyKey: d.id,
       fromName: data.storefrontName,
       to: email,
+      ...(replyTo === undefined || d.recipient_type !== 'CUSTOMER' ? {} : { replyTo }),
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,

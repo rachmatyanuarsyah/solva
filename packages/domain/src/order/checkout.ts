@@ -14,7 +14,6 @@ import type { PoolClient } from 'pg';
 import type { ErrorCode } from '@solva/shared';
 import {
   AppError,
-  fromScaledInteger,
   isMoneyAmount,
   isUuid,
   requestHash,
@@ -22,9 +21,9 @@ import {
   uuidv7,
 } from '@solva/shared';
 import { assertPolicyApproved } from '../accounting/policy.js';
+import { FieldErrors } from '../catalog/mutation.js';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
-import { describeCartSkus } from '../catalog/public.js';
 import { getOrCreateGuestCustomer, normalizeEmail } from '../customer/accounts.js';
 import { convertCart, findActiveCart, isCartTokenShape } from '../customer/carts.js';
 import { getCheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
@@ -34,16 +33,10 @@ import { getEstimatedUnitCosts } from '../inventory/estimates.js';
 import { getDefaultSellableWarehouseId, reserve } from '../inventory/reservations.js';
 import { appendEvent } from '../outbox/outbox.js';
 import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
-import { resolvePricesInTx } from '../pricing/pricing.js';
-import { allocateDocumentNumbers, ensureDocumentSequence } from '../provisioning/sequence.js';
-import { resolveActiveTaxModulesInTx } from '../registry/modules.js';
+import { allocateOrderNumber } from './numbers.js';
+import { insertOrderLines, priceOrderItems } from './pricing-lines.js';
 import { readCheckoutParameters } from '../registry/parameters.js';
 import type { CheckoutParameters } from '../registry/parameters.js';
-import {
-  createTaxCalculator,
-  createVatRuleEngine,
-  TaxCalculationError,
-} from '../tax/calculator.js';
 import type { CaptchaVerdict, CaptchaVerifier } from '../storefront/captcha.js';
 import { ADAPTIVE_BUCKET_SHARE, effectiveCaptchaMode } from '../storefront/captcha.js';
 import { normalizeHost } from '../storefront/sites.js';
@@ -52,7 +45,6 @@ import type { StorefrontCall } from '../storefront/storefront.js';
 import { hashOrderToken, identityHash, orderAccessToken } from './secrets.js';
 import type { CheckoutSecrets, IdentityDimension } from './secrets.js';
 
-const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
 const OPERATION = 'order.checkout';
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const POSTAL_RE = /^\d{5}$/;
@@ -140,22 +132,8 @@ interface ParsedInput {
 // Validasi input
 // ---------------------------------------------------------------------------
 
-class Errors {
-  readonly fields: Record<string, string[]> = {};
-  add(field: string, message: string): void {
-    (this.fields[field] ??= []).push(message);
-  }
-  throwIfAny(cid: string): void {
-    if (Object.keys(this.fields).length > 0) {
-      throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', cid, {
-        fieldErrors: this.fields,
-      });
-    }
-  }
-}
-
 function text(
-  errors: Errors,
+  errors: FieldErrors,
   field: string,
   value: unknown,
   max: number,
@@ -184,7 +162,7 @@ export function normalizePhone(raw: unknown): string | null {
   return national === null ? null : `+62${national}`;
 }
 
-function money(errors: Errors, field: string, value: unknown): bigint {
+function money(errors: FieldErrors, field: string, value: unknown): bigint {
   if (typeof value !== 'string' || !isMoneyAmount(value) || value.startsWith('-')) {
     errors.add(field, 'String desimal ≥ 0, mis. "125000"');
     return -1n;
@@ -192,15 +170,22 @@ function money(errors: Errors, field: string, value: unknown): bigint {
   return toScaledInteger(value);
 }
 
-function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
-  const errors = new Errors();
-  if (!isCartTokenShape(input.cartToken)) errors.add('cartToken', 'Keranjang tidak ditemukan');
-  if (typeof input.idempotencyKey !== 'string' || !isUuid(input.idempotencyKey)) {
-    errors.add('idempotencyKey', 'UUID');
-  }
-  const c = (
-    typeof input.customer === 'object' && input.customer !== null ? input.customer : {}
-  ) as Record<string, unknown>;
+/**
+ * Validasi customer + alamat (`09` §4.2), dipakai checkout dan order manual (`10` §7.3).
+ * Galat ditambahkan ke `errors` dengan nama field `customer.*` / `address.*`.
+ */
+export function parseContact(
+  errors: FieldErrors,
+  rawCustomer: unknown,
+  rawAddress: unknown,
+): {
+  customer: { email: string; fullName: string; phone: string };
+  address: CheckoutAddress | null;
+} {
+  const c = (typeof rawCustomer === 'object' && rawCustomer !== null ? rawCustomer : {}) as Record<
+    string,
+    unknown
+  >;
   let email = '';
   if (
     typeof c['email'] !== 'string' ||
@@ -215,15 +200,12 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
   const fullName = text(errors, 'customer.fullName', c['fullName'], 120) ?? '';
   const phone = normalizePhone(c['phone']);
   if (phone === null) errors.add('customer.phone', 'Nomor telepon Indonesia, mis. 0812…');
-  if (typeof input.shippingMethodId !== 'string' || !isUuid(input.shippingMethodId)) {
-    errors.add('shippingMethodId', 'UUID');
-  }
   let address: CheckoutAddress | null = null;
-  if (input.address !== undefined && input.address !== null) {
-    if (typeof input.address !== 'object') {
+  if (rawAddress !== undefined && rawAddress !== null) {
+    if (typeof rawAddress !== 'object') {
       errors.add('address', 'Objek');
     } else {
-      const a = input.address as Record<string, unknown>;
+      const a = rawAddress as Record<string, unknown>;
       const recipientPhone = normalizePhone(a['phone']);
       if (recipientPhone === null) errors.add('address.phone', 'Nomor telepon Indonesia');
       const postal = a['postalCode'];
@@ -242,6 +224,19 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
         note: text(errors, 'address.note', a['note'], 500, true),
       };
     }
+  }
+  return { customer: { email, fullName, phone: phone ?? '' }, address };
+}
+
+function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
+  const errors = new FieldErrors();
+  if (!isCartTokenShape(input.cartToken)) errors.add('cartToken', 'Keranjang tidak ditemukan');
+  if (typeof input.idempotencyKey !== 'string' || !isUuid(input.idempotencyKey)) {
+    errors.add('idempotencyKey', 'UUID');
+  }
+  const { customer, address } = parseContact(errors, input.customer, input.address);
+  if (typeof input.shippingMethodId !== 'string' || !isUuid(input.shippingMethodId)) {
+    errors.add('shippingMethodId', 'UUID');
   }
   const e = (
     typeof input.expected === 'object' && input.expected !== null ? input.expected : {}
@@ -280,7 +275,7 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
   return {
     cartToken: input.cartToken as string,
     idempotencyKey: (input.idempotencyKey as string).toLowerCase(),
-    customer: { email, fullName, phone: phone as string },
+    customer,
     shippingMethodId: (input.shippingMethodId as string).toLowerCase(),
     address,
     expected: { lines, shippingAmount, total },
@@ -471,15 +466,6 @@ async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<v
 // Bagian transaksi
 // ---------------------------------------------------------------------------
 
-function jakartaDate(at: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(at);
-}
-
 async function enforceUnpaidLimits(
   tx: PoolClient,
   call: CheckoutCall,
@@ -519,24 +505,6 @@ async function enforceUnpaidLimits(
       );
     }
   }
-}
-
-interface PricedLine {
-  readonly id: string;
-  readonly lineNo: number;
-  readonly skuId: string;
-  readonly productId: string;
-  readonly skuCode: string;
-  readonly productName: string;
-  readonly skuName: string;
-  readonly trackInventory: boolean;
-  readonly qty: number;
-  readonly unitPrice: string;
-  readonly priceSource: 'CHANNEL' | 'DEFAULT' | 'SKU_BASE';
-  readonly priceListId: string | null;
-  readonly priceListItemId: string | null;
-  readonly gross: bigint;
-  readonly taxCategory: 'STANDARD' | 'EXEMPT';
 }
 
 async function placeInTx(
@@ -604,35 +572,26 @@ async function placeInTx(
   }
 
   // 8. Repricing (3.1.3.5).
-  const skus = await describeCartSkus(tx, {
-    channelId,
-    at: now,
-    skuIds: cart.lines.map((l) => l.skuId),
-  });
-  const skuById = new Map(skus.map((s) => [s.id, s]));
-  const prices = await resolvePricesInTx(tx, {
-    skuIds: cart.lines.map((l) => l.skuId),
-    channelId,
-    at: now,
-  });
-  const priceById = new Map(prices.map((p) => [p.skuId, p]));
-  const unsellable = cart.lines
-    .filter((l) => {
-      const s = skuById.get(l.skuId);
-      const p = priceById.get(l.skuId);
-      return s === undefined || !s.sellable || p === undefined || !p.sellable;
-    })
-    .map((l) => l.skuId);
-  if (unsellable.length > 0) {
-    throw fail('VALIDATION_FAILED', 'Ada produk yang tidak lagi dapat dibeli', {
-      fieldErrors: { cartToken: ['Hapus produk yang tidak tersedia dari keranjang'] },
-      unsellableSkuIds: unsellable,
-    });
-  }
   const method = await getCheckoutShippingMethod(tx, {
     storefrontId,
     shippingMethodId: parsed.shippingMethodId,
   });
+  const priced = await priceOrderItems(tx, {
+    companyId,
+    channelId,
+    at: now,
+    pricesIncludeTax: params.pricesIncludeTax,
+    items: cart.lines.map((l) => ({ skuId: l.skuId, qty: l.qty })),
+    shippingFee: method?.fee ?? '0',
+    correlationId: cid,
+    logLabel: 'order.checkout',
+  });
+  if (priced.kind === 'UNSELLABLE') {
+    throw fail('VALIDATION_FAILED', 'Ada produk yang tidak lagi dapat dibeli', {
+      fieldErrors: { cartToken: ['Hapus produk yang tidak tersedia dari keranjang'] },
+      unsellableSkuIds: priced.skuIds,
+    });
+  }
   if (method === null) {
     throw fail('VALIDATION_FAILED', 'Metode pengiriman tidak tersedia', {
       fieldErrors: { shippingMethodId: ['Metode pengiriman tidak tersedia'] },
@@ -643,64 +602,7 @@ async function placeInTx(
       fieldErrors: { address: ['Wajib untuk metode kirim ini'] },
     });
   }
-  const lines: PricedLine[] = cart.lines.map((l, i) => {
-    const s = skuById.get(l.skuId) as (typeof skus)[number];
-    const p = priceById.get(l.skuId) as Extract<(typeof prices)[number], { sellable: true }>;
-    return {
-      id: uuidv7(),
-      lineNo: i + 1,
-      skuId: s.id,
-      productId: s.productId,
-      skuCode: s.code,
-      productName: s.productName,
-      skuName: s.name,
-      trackInventory: s.trackInventory,
-      qty: l.qty,
-      unitPrice: p.price,
-      priceSource: p.source,
-      priceListId: p.priceListId,
-      priceListItemId: p.priceListItemId,
-      gross: toScaledInteger(p.price) * BigInt(l.qty),
-      taxCategory: s.taxCategory,
-    };
-  });
-  const taxPointDate = jakartaDate(now);
-  let tax;
-  try {
-    tax = await createTaxCalculator({
-      modules: { resolveActiveModules: (i) => resolveActiveTaxModulesInTx(tx, i) },
-      engine: createVatRuleEngine(),
-    }).calculate({
-      companyId,
-      taxPointDate,
-      pricesIncludeTax: params.pricesIncludeTax,
-      // Ongkir di luar dasar pajak (3.1.7.3, ADR-018): hanya baris barang.
-      lines: lines.map((l) => ({
-        lineId: l.id,
-        grossAmount: fromScaledInteger(l.gross),
-        quantity: String(l.qty),
-        taxCategory: l.taxCategory,
-      })),
-    });
-  } catch (error) {
-    if (error instanceof TaxCalculationError) {
-      process.stderr.write(`[${cid}] order.checkout: ${error.message}\n`);
-      throw fail('INTERNAL_ERROR', 'Terjadi kesalahan');
-    }
-    throw error;
-  }
-  const taxByLine = new Map(tax.lines.map((t) => [t.lineId, t]));
-  const subtotal = lines.reduce((acc, l) => acc + l.gross, 0n);
-  const shipping = toScaledInteger(method.fee);
-  const taxTotal = toScaledInteger(tax.totalTax);
-  const total = subtotal + shipping + (params.pricesIncludeTax ? 0n : taxTotal);
-  const totals: CheckoutTotals = {
-    subtotal: fromScaledInteger(subtotal),
-    shipping: fromScaledInteger(shipping),
-    tax: fromScaledInteger(taxTotal),
-    total: fromScaledInteger(total),
-    pricesIncludeTax: params.pricesIncludeTax,
-  };
+  const { lines, taxByLine, totals, shipping, total, taxPointDate } = priced;
   const linesMatch =
     parsed.expected.lines.size === lines.length &&
     lines.every((l) => parsed.expected.lines.get(l.skuId) === toScaledInteger(l.unitPrice));
@@ -789,24 +691,11 @@ async function placeInTx(
   );
 
   // 13. Nomor order + insert.
-  const year = taxPointDate.slice(0, 4);
-  const prefix = `SO-${year}-`;
-  await ensureDocumentSequence(tx, {
+  const orderNumber = await allocateOrderNumber(tx, {
     tenantId,
     companyId,
-    docType: 'SO',
-    periodKey: year,
-    prefix,
-    createdBy: SYSTEM_ACTOR_ID,
+    year: taxPointDate.slice(0, 4),
   });
-  const [numbered] = await allocateDocumentNumbers(tx, {
-    tenantId,
-    companyId,
-    docType: 'SO',
-    periodKey: year,
-    prefix,
-  });
-  const orderNumber = (numbered as { formatted: string }).formatted;
   const orderId = uuidv7();
   const orderToken = orderAccessToken(call.secrets, { tenantId, orderId });
   const snapshot = {
@@ -824,9 +713,9 @@ async function placeInTx(
     },
     tax: {
       pricesIncludeTax: params.pricesIncludeTax,
-      isZeroTax: tax.isZeroTax,
+      isZeroTax: priced.isZeroTax,
       taxPointDate,
-      modules: [...new Set(tax.lines.flatMap((t) => t.appliedModules))].sort(),
+      modules: priced.taxModules,
     },
     storefrontId,
   };
@@ -861,40 +750,15 @@ async function placeInTx(
       JSON.stringify(snapshot),
     ],
   );
-  for (const l of lines) {
-    const t = taxByLine.get(l.id);
-    await tx.query(
-      `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id, product_id,
-          sku_code, product_name, sku_name, track_inventory, qty, unit_price, price_source,
-          price_list_id, price_list_item_id, line_gross_amount, discount_amount, tax_amount,
-          line_net_amount, estimated_unit_cost, warehouse_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 0, $18,
-          $19, $20, $21)`,
-      [
-        l.id,
-        tenantId,
-        companyId,
-        orderId,
-        l.lineNo,
-        l.skuId,
-        l.productId,
-        l.skuCode,
-        l.productName,
-        l.skuName,
-        l.trackInventory,
-        l.qty,
-        l.unitPrice,
-        l.priceSource,
-        l.priceListId,
-        l.priceListItemId,
-        fromScaledInteger(l.gross),
-        t?.taxAmount ?? '0.0000',
-        t?.netAmount ?? fromScaledInteger(l.gross),
-        l.trackInventory ? (costs.get(`${warehouseId as string}|${l.skuId}`) ?? null) : null,
-        l.trackInventory ? warehouseId : null,
-      ],
-    );
-  }
+  await insertOrderLines(tx, {
+    tenantId,
+    companyId,
+    orderId,
+    lines,
+    taxByLine,
+    warehouseId,
+    costs,
+  });
   await tx.query(
     `INSERT INTO order_status_history (id, tenant_id, company_id, order_id, from_status,
         to_status, actor_type, actor_id, occurred_at)
@@ -945,7 +809,7 @@ async function placeInTx(
   return { ...stored, orderToken };
 }
 
-function snapshotMethod(m: CheckoutShippingMethod): Record<string, unknown> {
+export function snapshotMethod(m: CheckoutShippingMethod): Record<string, unknown> {
   return {
     id: m.id,
     code: m.code,
