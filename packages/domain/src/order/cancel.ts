@@ -64,8 +64,9 @@ async function cancelLocked(
   },
 ): Promise<{ result: CancelOrderResult; events: PendingEvent[] }> {
   const { order } = input;
-  // Urutan lock 11 §1.2: order → fulfillment → payment.
-  await cancelOrderFulfillments(
+  // Urutan lock 11 §1.2: order → fulfillment → payment. Ada handover → tidak dapat dibatalkan
+  // penuh (11 §6; gunakan order.cancelLines).
+  const fulfilled = await cancelOrderFulfillments(
     tx,
     { tenantId: ctx.tenantId, companyId: ctx.companyId, correlationId: ctx.correlationId },
     {
@@ -73,6 +74,7 @@ async function cancelLocked(
       actor: ctx.userId === null ? { type: 'SYSTEM' } : { type: 'USER', id: ctx.userId },
     },
   );
+  if (fulfilled === 'HANDED_OVER') throw notCancellable(ctx.correlationId);
   const payment = await lockPaymentForOrder(tx, order.id);
   const pay =
     payment === null
@@ -213,7 +215,8 @@ export function cancelOrder(
     },
     async (tx, scope) => {
       const order = await lockOrder(tx, input.orderId.toLowerCase(), scope.correlationId);
-      if (order.status !== 'PLACED' && order.status !== 'CONFIRMED') {
+      // IN_FULFILLMENT: hanya bila belum ada fulfillment HANDED_OVER (dicek di cancelLocked).
+      if (!['PLACED', 'CONFIRMED', 'IN_FULFILLMENT'].includes(order.status)) {
         throw notCancellable(scope.correlationId);
       }
       const { result, events } = await cancelLocked(tx, scope, {

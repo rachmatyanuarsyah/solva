@@ -13,6 +13,7 @@ import type { PoolClient } from 'pg';
 import { AppError, forbidden, isUuid, uuidv7 } from '@solva/shared';
 import {
   FieldErrors,
+  checkInstant,
   checkUuid,
   iso,
   mapDatabaseError,
@@ -45,7 +46,12 @@ import type {
   SplitLine,
 } from '../fulfillment/fulfillments.js';
 import { formatScaled, parseScaled, QTY_SCALE } from '../inventory/decimal.js';
-import { resolveSellableWarehouses } from '../inventory/reservations.js';
+import {
+  listActivePhysicalWarehouseIds,
+  resolveSellableWarehouses,
+} from '../inventory/reservations.js';
+import { writeAudit } from '../audit/audit.js';
+import type { AuditAction } from '../audit/audit.js';
 import { loadActorWarehouseScopes } from '../rbac/enforce.js';
 import { readWarehousePriority } from '../registry/parameters.js';
 import { transitionOrder } from './payment-ops.js';
@@ -122,6 +128,10 @@ export async function createOrderFulfillmentsInTx(
   };
   const priority = await readWarehousePriority(tx, o.storefront_id);
   const warehouseOrder = await resolveSellableWarehouses(tx, priority.warehouseIds);
+  // Uang sudah diterima: order tanpa line ber-stok tetap mendapat fulfillment walau gudang
+  // sellable tidak tersisa (gudang fisik aktif mana pun, default dulu).
+  const fallbackWarehouseIds =
+    warehouseOrder.length > 0 ? [] : await listActivePhysicalWarehouseIds(tx);
   const lines = await orderLines(tx, input.orderId);
   const ids = await createFulfillmentsForOrder(tx, scope, {
     orderId: input.orderId,
@@ -132,9 +142,12 @@ export async function createOrderFulfillmentsInTx(
       qty: l.effective,
     })),
     warehouseOrder,
+    fallbackWarehouseIds,
     actor: input.actor,
   });
-  if (ids.length > 0) await assertInvariantQ(tx, input.orderId, scope.correlationId);
+  if (ids === null) return [];
+  // Selalu diperiksa saat dibuat: line ber-stok tanpa reservasi aktif = data tidak konsisten.
+  await assertInvariantQ(tx, input.orderId, scope.correlationId);
   return ids;
 }
 
@@ -237,6 +250,29 @@ const fscope = (s: CompanyScope): FulfillmentScope => ({
   correlationId: s.correlationId,
 });
 
+/** Audit tanpa PII (`11` §7): status, id, qty; alasan exception hanya panjangnya. */
+async function audit(
+  tx: PoolClient,
+  scope: CompanyScope,
+  action: AuditAction,
+  fulfillmentId: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): Promise<void> {
+  await writeAudit(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    actorType: 'USER',
+    actorId: scope.userId,
+    action,
+    resourceType: 'fulfillment',
+    resourceId: fulfillmentId,
+    before,
+    after,
+    correlationId: scope.correlationId,
+  });
+}
+
 const userActor = (s: CompanyScope): FulfillmentActor => ({ type: 'USER', id: s.userId });
 
 function checkBase(
@@ -244,10 +280,7 @@ function checkBase(
   input: { fulfillmentId?: unknown; expectedUpdatedAt?: unknown },
 ): void {
   checkUuid(errors, 'fulfillmentId', input.fulfillmentId);
-  const v = input.expectedUpdatedAt;
-  if (typeof v !== 'string' || Number.isNaN(Date.parse(v))) {
-    errors.add('expectedUpdatedAt', 'Waktu ISO 8601');
-  }
+  checkInstant(errors, 'expectedUpdatedAt', input.expectedUpdatedAt);
 }
 
 export interface FulfillmentMutationInput {
@@ -283,6 +316,14 @@ function mutate(
     async (tx, scope) => {
       const locked = await lockForMutation(tx, scope, input.fulfillmentId, input.expectedUpdatedAt);
       await act(tx, scope, locked);
+      // Setiap perubahan fulfillment menaikkan versi order (`expectedUpdatedAt` order.cancelLines,
+      // `11` §6), lalu Invariant Q diperiksa (`11` §2.2).
+      await tx.query(
+        `UPDATE orders SET updated_at = greatest(clock_timestamp(), updated_at + interval '1 millisecond')
+          WHERE id = $1`,
+        [locked.order.id],
+      );
+      await assertInvariantQ(tx, locked.order.id, scope.correlationId);
       return { result: await detail(tx, locked.fulfillment.id) };
     },
   );
@@ -319,6 +360,17 @@ export function allocateFulfillment(
           actor: { type: 'STAFF', id: scope.userId },
         });
       }
+      await audit(
+        tx,
+        scope,
+        'fulfillment.allocated',
+        l.fulfillment.id,
+        { status: 'PENDING', orderStatus: l.order.status },
+        {
+          status: 'ALLOCATED',
+          orderStatus: l.order.status === 'CONFIRMED' ? 'IN_FULFILLMENT' : l.order.status,
+        },
+      );
     },
   );
 }
@@ -386,6 +438,14 @@ export function markException(
         exceptionReason: reason,
         actor: userActor(scope),
       });
+      await audit(
+        tx,
+        scope,
+        'fulfillment.exception',
+        l.fulfillment.id,
+        { status: l.fulfillment.status },
+        { status: 'EXCEPTION', reasonLength: [...reason].length },
+      );
     },
   );
 }
@@ -465,13 +525,27 @@ export function splitFulfillmentFlow(
         }
       }
       errors.throwIfAny(cid);
-      await splitFulfillment(tx, fscope(scope), {
+      const childId = await splitFulfillment(tx, fscope(scope), {
         fulfillment: l.fulfillment,
         lines: own,
         moves,
         actor: userActor(scope),
       });
-      await assertInvariantQ(tx, l.order.id, cid);
+      await audit(
+        tx,
+        scope,
+        'fulfillment.split',
+        l.fulfillment.id,
+        { status: l.fulfillment.status },
+        {
+          status: l.fulfillment.status,
+          toFulfillmentId: childId,
+          lines: moves.map((m) => ({
+            fulfillmentLineId: m.fulfillmentLineId,
+            qty: formatScaled(m.qty, QTY_SCALE),
+          })),
+        },
+      );
     },
   );
 }
@@ -685,8 +759,13 @@ export function listFulfillments(
     if (input.orderNumber !== undefined) {
       const { rows } = await tx.query<{ id: string }>(
         `SELECT id FROM orders WHERE order_number LIKE $1 || '%' ORDER BY id LIMIT $2`,
-        [input.orderNumber, MAX_ORDER_MATCHES],
+        [input.orderNumber, MAX_ORDER_MATCHES + 1],
       );
+      if (rows.length > MAX_ORDER_MATCHES) {
+        throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', scope.correlationId, {
+          fieldErrors: { orderNumber: ['Awalan terlalu umum; ketik nomor order lebih lengkap'] },
+        });
+      }
       orderIds = rows.map((r) => r.id);
     }
     if (warehouseIds?.length === 0 || orderIds?.length === 0)

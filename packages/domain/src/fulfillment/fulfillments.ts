@@ -116,6 +116,12 @@ const toLine = (r: DbLine): FulfillmentLineRow => ({
   reservationId: r.reservation_id,
 });
 
+/**
+ * Versi baru `updated_at`: jam dinding saat pernyataan (bukan awal transaksi), dan selalu naik
+ * minimal 1 ms, karena `expectedUpdatedAt` dibandingkan pada presisi milidetik.
+ */
+export const NEXT_VERSION = `greatest(clock_timestamp(), updated_at + interval '1 millisecond')`;
+
 const q6 = (v: string): bigint => parseScaled(v, QTY_SCALE) ?? 0n;
 
 /** Qty efektif baris = `qty − qty_cancelled` (`11` §2.2), skala 6. */
@@ -430,7 +436,8 @@ export interface OrderLineForFulfillment {
  * Pembuatan otomatis saat order dikonfirmasi (`11` §4.2, DEC-R1A-42): satu fulfillment
  * `PENDING` per gudang reservasi aktif; baris tanpa stok ke fulfillment pertama (urut
  * `warehouseOrder`); order tanpa line ber-stok → satu fulfillment di `warehouseOrder[0]`.
- * Idempotent: order yang sudah punya fulfillment tidak dibuatkan lagi (hasil `[]`).
+ * Idempotent: order yang sudah punya fulfillment tidak dibuatkan lagi (hasil `null`).
+ * Tanpa gudang efektif dipakai `fallbackWarehouseIds` (gudang fisik aktif, bukan sellable).
  */
 export async function createFulfillmentsForOrder(
   tx: PoolClient,
@@ -440,13 +447,15 @@ export async function createFulfillmentsForOrder(
     readonly lines: readonly OrderLineForFulfillment[];
     /** Gudang efektif storefront (prioritas tersaring, `11` §2.7). */
     readonly warehouseOrder: readonly string[];
+    /** Cadangan bila `warehouseOrder` kosong dan order tanpa line ber-stok. */
+    readonly fallbackWarehouseIds: readonly string[];
     readonly actor: FulfillmentActor;
   },
-): Promise<string[]> {
+): Promise<string[] | null> {
   const existing = await tx.query(`SELECT 1 FROM fulfillments WHERE order_id = $1 LIMIT 1`, [
     input.orderId,
   ]);
-  if ((existing.rowCount ?? 0) > 0) return [];
+  if ((existing.rowCount ?? 0) > 0) return null;
   const tracked = input.lines.filter((l) => l.trackInventory);
   const untracked = input.lines.filter((l) => !l.trackInventory && q6(l.qty) > 0n);
   const reservations = await listActiveReservationsForSource(tx, {
@@ -464,7 +473,7 @@ export async function createFulfillmentsForOrder(
   );
   if (warehouses.length === 0) {
     if (untracked.length === 0) return [];
-    const first = input.warehouseOrder[0];
+    const first = input.warehouseOrder[0] ?? input.fallbackWarehouseIds[0];
     if (first === undefined) {
       throw new AppError(
         'INTEGRATION_NOT_CONFIGURED',
@@ -474,6 +483,12 @@ export async function createFulfillmentsForOrder(
     }
     warehouses.push(first);
   }
+  // SKU tanpa stok ke fulfillment pertama yang gudangnya masih di daftar efektif; bila tidak
+  // ada (semua gudang reservasi sudah tidak sellable), ke fulfillment pertama.
+  const untrackedAt = Math.max(
+    0,
+    warehouses.findIndex((w) => input.warehouseOrder.includes(w)),
+  );
   const numbers = await allocateNumbers(tx, scope, warehouses.length);
   const ids: string[] = [];
   for (const [i, warehouseId] of warehouses.entries()) {
@@ -489,7 +504,8 @@ export async function createFulfillmentsForOrder(
     });
     const seen = new Set<string>();
     for (const r of reservations.filter((x) => x.warehouseId === warehouseId)) {
-      // Satu reservasi per (line, gudang) dari alokasi; lebih dari satu = data tidak konsisten.
+      // Satu reservasi per (line, gudang) dari alokasi (`allocateReservations`); lebih dari satu
+      // = data tidak konsisten, dan konfirmasi ditolak. Perubahan alokator wajib menjaga ini.
       if (seen.has(r.sourceId) || skuOf.get(r.sourceId) !== r.skuId) {
         throw new AppError('CONFLICT', 'Reservasi order tidak konsisten', scope.correlationId, {
           reason: 'RESERVATION_MISMATCH',
@@ -505,7 +521,7 @@ export async function createFulfillmentsForOrder(
         reservationId: r.reservationId,
       });
     }
-    if (i === 0) {
+    if (i === untrackedAt) {
       for (const l of untracked) {
         await insertLine(tx, scope, {
           fulfillmentId: id,
@@ -544,7 +560,7 @@ export async function changeFulfillmentStatus(
 ): Promise<void> {
   const reason = input.to === 'EXCEPTION' ? (input.exceptionReason ?? null) : null;
   await tx.query(
-    `UPDATE fulfillments SET status = $2, exception_reason = $3, updated_at = now()
+    `UPDATE fulfillments SET status = $2, exception_reason = $3, updated_at = ${NEXT_VERSION}
       WHERE id = $1`,
     [input.fulfillment.id, input.to, reason],
   );
@@ -596,7 +612,7 @@ export async function splitFulfillment(
     const line = byId.get(m.fulfillmentLineId) as FulfillmentLineRow;
     const qty = formatScaled(m.qty, QTY_SCALE);
     await tx.query(
-      `UPDATE fulfillment_lines SET qty = qty - $2, updated_at = now() WHERE id = $1`,
+      `UPDATE fulfillment_lines SET qty = qty - $2, updated_at = clock_timestamp() WHERE id = $1`,
       [line.id, qty],
     );
     await insertLine(tx, scope, {
@@ -609,7 +625,7 @@ export async function splitFulfillment(
     });
     moved.push({ orderLineId: line.orderLineId, qty });
   }
-  await tx.query(`UPDATE fulfillments SET updated_at = now() WHERE id = $1`, [f.id]);
+  await tx.query(`UPDATE fulfillments SET updated_at = ${NEXT_VERSION} WHERE id = $1`, [f.id]);
   await appendFulfillmentEvent(tx, scope, {
     fulfillmentId: f.id,
     eventType: 'SPLIT',
@@ -644,8 +660,10 @@ export async function cancelOrderFulfillments(
   tx: PoolClient,
   scope: FulfillmentScope,
   input: { readonly orderId: string; readonly actor: FulfillmentActor },
-): Promise<number> {
+): Promise<number | 'HANDED_OVER'> {
   const { fulfillments } = await lockOrderFulfillments(tx, input.orderId);
+  // Ada yang sudah diserahkan: pembatalan penuh tidak boleh (`11` §6), tanpa perubahan.
+  if (fulfillments.some((f) => f.status === 'HANDED_OVER')) return 'HANDED_OVER';
   let n = 0;
   for (const f of fulfillments) {
     if (f.status === 'HANDED_OVER' || f.status === 'CANCELLED') continue;

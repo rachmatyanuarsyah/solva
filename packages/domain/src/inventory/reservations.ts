@@ -347,6 +347,21 @@ export async function listActiveReservationIdsForSource(
   return rows.map((r) => r.id);
 }
 
+/**
+ * Gudang `PHYSICAL` + `ACTIVE` company konteks (default dulu, lalu kode), tanpa syarat sellable.
+ * Cadangan untuk fulfillment order tanpa line ber-stok bila tidak ada gudang sellable lagi
+ * setelah order ditempatkan (`11` §4.2): uang sudah diterima, fulfillment tetap dibuat.
+ */
+export async function listActivePhysicalWarehouseIds(tx: PoolClient): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM warehouses
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND warehouse_type = 'PHYSICAL' AND status = 'ACTIVE'
+      ORDER BY is_default DESC, code, id`,
+  );
+  return rows.map((r) => r.id);
+}
+
 /** Reservasi aktif beserta sisa qty (`quantity_remaining`), untuk pembuatan fulfillment (`11` §4.2). */
 export interface ActiveReservation {
   readonly reservationId: string;

@@ -119,7 +119,8 @@ export async function cancelOrderInTx(
  * `order_lines` tidak diubah (reservasi menjadi sumber kebenaran gudang). Atomik: satu line gagal →
  * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
  * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
- * Order tanpa line tracked → `true` tanpa reservasi; tanpa gudang jual → `false`.
+ * Tanpa gudang sellable → `false` (juga order tanpa line tracked); selain itu order tanpa line
+ * tracked → `true` tanpa reservasi.
  */
 export async function reReserveOrderInTx(
   tx: PoolClient,
@@ -138,13 +139,17 @@ export async function reReserveOrderInTx(
       ORDER BY l.line_no`,
     [orderId],
   );
-  if (rows.length === 0) return true;
-  const priority = await readWarehousePriority(
-    tx,
-    (rows[0] as { storefront_id: string }).storefront_id,
+  const { rows: o } = await tx.query<{ storefront_id: string }>(
+    `SELECT storefront_id FROM orders WHERE id = $1`,
+    [orderId],
   );
+  const storefrontId = (o[0] as { storefront_id: string }).storefront_id;
+  const priority = await readWarehousePriority(tx, storefrontId);
   const warehouses = await resolveSellableWarehouses(tx, priority.warehouseIds);
+  // Tanpa gudang sellable, termasuk order tanpa line tracked: tidak dapat dipulihkan (fulfillment
+  // tidak dapat dibuat) → refund (`11` §2.7, `10` §6.2).
   if (warehouses.length === 0) return false;
+  if (rows.length === 0) return true;
   await tx.query('SAVEPOINT late_payment_reserve');
   try {
     await allocateReservations(tx, scope, {

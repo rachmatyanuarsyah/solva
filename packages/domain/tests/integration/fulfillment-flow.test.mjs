@@ -8,8 +8,10 @@
  *              gudang pertama; idempotent; Invariant Q.
  *   AT-FUL-03  allocate PENDING → ALLOCATED, order CONFIRMED → IN_FULFILLMENT; transisi kerja
  *              (PICKING, PACKED, EXCEPTION, kembali); status salah; versi basi; replay.
- *   AT-FUL-04  split: fulfillment PENDING baru, reservasi sama, qty berpindah; validasi.
- *   AT-FUL-05  Permission dan scope gudang (di luar → NOT_FOUND); list/get.
+ *   AT-FUL-04  split dari PENDING/ALLOCATED/EXCEPTION: fulfillment PENDING baru, reservasi
+ *              sama, qty berpindah, Invariant Q dan R; validasi; status lain ditolak.
+ *   AT-FUL-09  Permission dan scope gudang (di luar → NOT_FOUND); list/get (bagian handover,
+ *              invoice/COGS di PR handover).
  *
  * Data sintetis. Prasyarat: migration 0001…0021, role app_rw.
  */
@@ -21,6 +23,7 @@ import { Pool } from 'pg';
 import {
   MemoryObjectStore,
   allocateFulfillment,
+  createOrderFulfillmentsInTx,
   getFulfillment,
   listFulfillments,
   markException,
@@ -497,6 +500,51 @@ async function fulfillmentsOf(orderId) {
   ).rows;
 }
 
+/** Invariant R: per reservasi, Σ qty efektif baris non-terminal = sisa reservasi. */
+async function assertInvariantR(orderId) {
+  const { rows } = await q(
+    `SELECT r.id, r.quantity_remaining::float8 AS remaining,
+            coalesce(sum(l.qty - l.qty_cancelled) FILTER (
+              WHERE f.status NOT IN ('HANDED_OVER', 'CANCELLED')), 0)::float8 AS lines
+       FROM fulfillment_lines l
+       JOIN fulfillments f ON f.id = l.fulfillment_id
+       JOIN inventory_reservations r ON r.id = l.reservation_id
+      WHERE l.order_id = $1 GROUP BY r.id, r.quantity_remaining`,
+    [orderId],
+  );
+  assert.ok(rows.length > 0);
+  for (const r of rows) assert.equal(r.lines, r.remaining, `Invariant R reservasi ${r.id}`);
+}
+
+/** Transaksi app_rw berkonteks company, selalu ROLLBACK. */
+async function inCompany(fx, fn) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SELECT set_config('app.tenant_id', $1, true)`, [fx.tenantId]);
+    await c.query(`SELECT set_config('app.company_id', $1, true)`, [fx.co]);
+    return await fn(c);
+  } finally {
+    await c.query('ROLLBACK').catch(() => {});
+    c.release();
+  }
+}
+
+async function rejectsSql(sql, params, constraint) {
+  await assert.rejects(q(sql, params), (err) => {
+    assert.equal(err.constraint, constraint, `${sql}: ${err.message}`);
+    return true;
+  });
+}
+
+const auditCount = async (resourceId, action) =>
+  (
+    await q(`SELECT count(*)::int AS n FROM audit_logs WHERE resource_id = $1 AND action = $2`, [
+      resourceId,
+      action,
+    ])
+  ).rows[0].n;
+
 const mut = (f, over = {}) => ({
   fulfillmentId: f.id,
   expectedUpdatedAt: f.updatedAt,
@@ -553,6 +601,67 @@ describe('S7a fulfillment', () => {
     assert.equal(fs2.length, 1);
     assert.equal(fs2[0].warehouse_id, fy.warehouse);
     assert.equal(fs2[0].lines[0].qty, 2);
+
+    // Idempotent: dipanggil lagi untuk order yang sudah punya fulfillment → tanpa yang baru.
+    await inCompany(fx, async (tx) => {
+      assert.deepEqual(
+        await createOrderFulfillmentsInTx(tx, { orderId: o.orderId, actor: { type: 'SYSTEM' } }),
+        [],
+      );
+      const n = await tx.query(`SELECT count(*)::int AS n FROM fulfillments WHERE order_id = $1`, [
+        o.orderId,
+      ]);
+      assert.equal(n.rows[0].n, 2);
+    });
+  });
+
+  it('AT-FUL-02: order tanpa stok saat gudang sellable habis — receipt tetap, late payment refund', async () => {
+    // Receipt normal: gudang fisik aktif (bukan sellable) dipakai, uang tetap dapat dicatat.
+    const fx = await payCompany();
+    const placed = await order(fx, { price: '7000', track: false });
+    await q(`UPDATE warehouses SET is_default = false, is_sellable = false WHERE company_id = $1`, [
+      fx.co,
+    ]);
+    const up = await upload(fx, placed.orderToken, jpeg());
+    const r = await recordReceipt(
+      staff(fx),
+      receiptInput(placed, up.proofId, fx, { amount: '7000' }),
+    );
+    assert.equal(r.orderStatus, 'CONFIRMED');
+    const fs = await fulfillmentsOf(placed.orderId);
+    assert.equal(fs.length, 1);
+    assert.equal(fs[0].warehouse_id, fx.warehouse);
+
+    // Late payment: tanpa gudang sellable → tidak dipulihkan, refund.
+    const fy = await payCompany();
+    const late = await order(fy, { price: '7000', track: false });
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      await c.query(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
+        late.paymentId,
+      ]);
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await runPaymentExpiryJob(pool);
+    const upL = await upload(fy, late.orderToken, jpeg());
+    await q(`UPDATE warehouses SET is_default = false, is_sellable = false WHERE company_id = $1`, [
+      fy.co,
+    ]);
+    const rl = await recordReceipt(
+      staff(fy),
+      receiptInput(late, upL.proofId, fy, { amount: '7000' }),
+    );
+    assert.equal(rl.orderStatus, 'EXPIRED');
+    const ref = await q(`SELECT reason FROM refunds WHERE payment_id = $1`, [late.paymentId]);
+    assert.deepEqual(
+      ref.rows.map((x) => x.reason),
+      ['LATE_PAYMENT_UNRESERVABLE'],
+    );
+    assert.equal((await fulfillmentsOf(late.orderId)).length, 0);
   });
 
   it('AT-FUL-02: late payment yang dipulihkan juga membuat fulfillment', async () => {
@@ -625,8 +734,94 @@ describe('S7a fulfillment', () => {
       f.history.filter((h) => h.eventType === 'STATUS').map((h) => h.toStatus),
       ['PENDING', 'ALLOCATED', 'PICKING', 'EXCEPTION', 'PACKED'],
     );
-    const os = await q(`SELECT status FROM orders WHERE id = $1`, [o.orderId]);
+    const os = await q(`SELECT status, updated_at FROM orders WHERE id = $1`, [o.orderId]);
     assert.equal(os.rows[0].status, 'IN_FULFILLMENT');
+    assert.equal(await auditCount(f.id, 'fulfillment.allocated'), 1);
+    assert.equal(await auditCount(f.id, 'fulfillment.exception'), 1);
+    // Setiap perubahan fulfillment menaikkan versi order (11 §6).
+    const before = os.rows[0].updated_at.getTime();
+    await rejectsCode(
+      startPicking(call, mut(f, { expectedUpdatedAt: '2026-01-01T00:00:00' })),
+      'VALIDATION_FAILED',
+      'waktu tanpa zona',
+    );
+    const ex = await markException(call, mut(f, { reason: 'Kemasan sobek' }));
+    const after = (await q(`SELECT updated_at FROM orders WHERE id = $1`, [o.orderId])).rows[0]
+      .updated_at;
+    assert.ok(after.getTime() > before, 'orders.updated_at naik');
+    assert.equal(ex.status, 'EXCEPTION');
+  });
+
+  it('AT-FUL-03 [K]: penjaga DB — edge lain, terminal, order_lines', async () => {
+    const fx = await payCompany();
+    const a = await sku(fx, { price: '10000', stock: 10 });
+    const o = await paidOrder(fx, [{ skuId: a, qty: 2, price: '10000' }]);
+    const [row] = await fulfillmentsOf(o.orderId);
+    await rejectsSql(
+      `UPDATE fulfillments SET status = 'PICKING' WHERE id = $1`,
+      [row.id],
+      'fulfillments_transition',
+    );
+    await rejectsSql(
+      `UPDATE fulfillments SET status = 'PACKED' WHERE id = $1`,
+      [row.id],
+      'fulfillments_transition',
+    );
+    await rejectsSql(
+      `UPDATE order_lines SET qty = qty + 1 WHERE order_id = $1`,
+      [o.orderId],
+      'order_lines_immutable',
+    );
+    await rejectsSql(
+      `DELETE FROM fulfillment_lines WHERE order_id = $1`,
+      [o.orderId],
+      'fulfillment_lines_guard',
+    );
+    await q(`UPDATE fulfillments SET status = 'CANCELLED' WHERE id = $1`, [row.id]);
+    await rejectsSql(
+      `UPDATE fulfillments SET status = 'ALLOCATED' WHERE id = $1`,
+      [row.id],
+      'fulfillments_transition',
+    );
+    await rejectsSql(
+      `UPDATE fulfillment_lines SET qty_cancelled = 1 WHERE fulfillment_id = $1`,
+      [row.id],
+      'fulfillment_lines_guard',
+    );
+  });
+
+  it('AT-FUL-03: alokasi fulfillment kedua tidak mengubah order lagi; batal IN_FULFILLMENT', async () => {
+    const fx = await payCompany();
+    const w2 = await extraWarehouse(fx);
+    const a = await sku(fx, { price: '10000', stock: 1 });
+    await setStock(fx, w2, a, 2);
+    await setPriority(fx, [fx.warehouse, w2]);
+    const o = await paidOrder(fx, [{ skuId: a, qty: 3, price: '10000' }]);
+    const call = staff(fx, FUL);
+    const fs = await fulfillmentsOf(o.orderId);
+    for (const row of fs) {
+      const f = await getFulfillment(call, { fulfillmentId: row.id });
+      await allocateFulfillment(call, mut(f));
+    }
+    const hist = await q(
+      `SELECT count(*)::int AS n FROM order_status_history WHERE order_id = $1 AND to_status = 'IN_FULFILLMENT'`,
+      [o.orderId],
+    );
+    assert.equal(hist.rows[0].n, 1);
+    const res = await cancelOrder(staff(fx, [...PERMS, 'order.cancel@COMPANY']), {
+      orderId: o.orderId,
+      reason: 'Batal oleh admin',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(res.orderStatus, 'CANCELLED');
+    const after = await fulfillmentsOf(o.orderId);
+    assert.ok(after.every((f) => f.status === 'CANCELLED'));
+    const rsv = await q(
+      `SELECT count(*)::int AS n FROM inventory_reservations r JOIN order_lines l ON l.id = r.source_id
+        WHERE l.order_id = $1 AND r.status = 'ACTIVE'`,
+      [o.orderId],
+    );
+    assert.equal(rsv.rows[0].n, 0, 'reservasi dilepas');
   });
 
   it('AT-FUL-03: order CONFIRMED dibatalkan → fulfillment CANCELLED, tidak dapat dialokasi', async () => {
@@ -685,15 +880,25 @@ describe('S7a fulfillment', () => {
       'VALIDATION_FAILED',
       'baris bukan milik',
     );
-    f = await allocateFulfillment(call, mut(f));
+    // Dari PENDING.
+    const fromPending = await splitFulfillmentFlow(
+      call,
+      mut(f, { lines: [{ fulfillmentLineId: la.id, qty: '0.5' }] }),
+    );
+    assert.equal(fromPending.status, 'PENDING');
+    assert.equal(fromPending.lines.find((l) => l.skuId === a).qty, '4.500000');
+    assert.equal(await auditCount(f.id, 'fulfillment.split'), 1);
+    await assertInvariantR(o.orderId);
+    f = await allocateFulfillment(call, mut(fromPending));
     const res = await splitFulfillmentFlow(
       call,
       mut(f, { lines: [{ fulfillmentLineId: la.id, qty: '2' }] }),
     );
     assert.equal(res.status, 'ALLOCATED', 'asal tetap ALLOCATED');
-    assert.equal(res.splitInto.length, 1);
-    assert.equal(res.lines.find((l) => l.skuId === a).qty, '3.000000');
-    const child = await getFulfillment(call, { fulfillmentId: res.splitInto[0] });
+    assert.equal(res.splitInto.length, 2);
+    assert.equal(res.lines.find((l) => l.skuId === a).qty, '2.500000');
+    await assertInvariantR(o.orderId);
+    const child = await getFulfillment(call, { fulfillmentId: res.splitInto[1] });
     assert.equal(child.status, 'PENDING');
     assert.equal(child.splitFromId, f.id);
     assert.equal(child.warehouseId, f.warehouseId);
@@ -710,8 +915,17 @@ describe('S7a fulfillment', () => {
     assert.ok(
       res.history.some((h) => h.eventType === 'SPLIT' && h.data.toFulfillmentId === child.id),
     );
+    // Dari EXCEPTION: asal tetap EXCEPTION.
+    const picking0 = await startPicking(call, mut(res));
+    const exc = await markException(call, mut(picking0, { reason: 'Stok rak kurang' }));
+    const fromEx = await splitFulfillmentFlow(
+      call,
+      mut(exc, { lines: [{ fulfillmentLineId: la.id, qty: '1' }] }),
+    );
+    assert.equal(fromEx.status, 'EXCEPTION');
+    await assertInvariantR(o.orderId);
     // Fulfillment PICKING tidak dapat dipecah.
-    const picking = await startPicking(call, mut(res));
+    const picking = await resolveException(call, mut(fromEx, { to: 'PICKING' }));
     await rejectsCode(
       splitFulfillmentFlow(call, mut(picking, { lines: [{ fulfillmentLineId: la.id, qty: '1' }] })),
       'INVALID_STATE_TRANSITION',
@@ -724,9 +938,10 @@ describe('S7a fulfillment', () => {
       [o.orderId, a],
     );
     assert.equal(sum.rows[0].s, 5);
+    await assertInvariantR(o.orderId);
   });
 
-  it('AT-FUL-05: permission, scope gudang, list', async () => {
+  it('AT-FUL-09: permission, scope gudang, list', async () => {
     const fx = await payCompany();
     const w2 = await extraWarehouse(fx);
     const a = await sku(fx, { price: '10000', stock: 1 });
@@ -771,6 +986,11 @@ describe('S7a fulfillment', () => {
     );
     const other = await getFulfillment(staff(fx, FUL), { fulfillmentId: inDefault.id });
     await rejectsCode(allocateFulfillment(opCall, mut(other)), 'NOT_FOUND', 'alokasi gudang lain');
+    await rejectsCode(
+      allocateFulfillment(opCall, mut(other, { expectedUpdatedAt: 'bukan-waktu' })),
+      'NOT_FOUND',
+      'di luar scope + payload salah → NOT_FOUND sebelum validasi',
+    );
     const ok = await allocateFulfillment(opCall, mut(seen));
     assert.equal(ok.status, 'ALLOCATED');
     const listOp = await listFulfillments(opCall, {});

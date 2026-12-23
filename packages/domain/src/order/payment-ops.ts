@@ -154,7 +154,9 @@ export async function confirmOrderInTx(
   if (active.length > 0) {
     await clearReservationExpiry(tx, { sourceType: 'ORDER_LINE', sourceIds: lines });
   }
-  // Fulfillment dibuat dalam transaksi konfirmasi yang sama (`11` §4.2, DEC-R1A-42).
+  // Fulfillment dibuat dalam transaksi konfirmasi yang sama (`11` §4.2, DEC-R1A-42). Payment
+  // sudah dikunci lebih dulu; aman terhadap urutan §1.2 karena baris fulfillment baru (insert)
+  // dan diserialisasi oleh kunci order.
   await createOrderFulfillmentsInTx(tx, {
     orderId: input.order.id,
     actor: input.actor.type === 'STAFF' ? { type: 'USER', id: input.actor.id } : { type: 'SYSTEM' },

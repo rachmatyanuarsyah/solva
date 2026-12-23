@@ -20,7 +20,10 @@ export type AuditAction =
   | 'order.manual.updated'
   | 'order.manual.discarded'
   | 'order.manual.placed'
-  | 'config.parameter.updated';
+  | 'config.parameter.updated'
+  | 'fulfillment.allocated'
+  | 'fulfillment.split'
+  | 'fulfillment.exception';
 
 export interface AuditEntry {
   readonly tenantId: string;
