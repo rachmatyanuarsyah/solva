@@ -14,6 +14,8 @@
 > - DEC-R1A-31: tautan email memakai token order yang sama lewat `/pesanan/akses/<token>`, yang ditukar menjadi cookie (§7.2).
 > - DEC-R1A-32: aturan late payment yang tidak diatur 3.1.8.3 (§6.2).
 > - DEC-R1A-33: tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh (§2.1).
+>
+> S5c (PR docs berikutnya): alur kirim, webhook Resend, dan penjaga order `DRAFT` dirinci di §7.1 dan §7.3; DEF-R1A-78–79 mohon ditinjau pemilik.
 
 ## 0. Lingkup
 
@@ -275,15 +277,28 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 ### 7.1 Modul notifikasi (FR-125–FR-127, email.md)
 
 - Consumer outbox di worker. Template di kode (Bahasa Indonesia) per `template_key`. Variabel diambil dari snapshot order, tidak dari input klien. Template yang dapat diedit per storefront (`notifications.template.*`, api.md 10.5) ditunda: DEF-R1A-72.
-- `notification_deliveries`:
+- `notification_deliveries` (migration `0019`):
   - unik `(event_id, template_key, recipient_ref)`;
-  - `recipient_ref` = referensi `customer_accounts`/`users` + hash alamat; **tidak ada alamat plaintext** di tabel ini atau di log; alamat dibaca saat kirim dari pemiliknya;
+  - `recipient_ref` = `customer:<id>:<hash>` atau `user:<id>:<hash>`; **tidak ada alamat plaintext** di tabel ini atau di log; alamat dibaca saat kirim dari pemiliknya, lewat fungsi modul pemilik (ADR-001);
+  - hash alamat = HMAC-SHA256 dengan `CHECKOUT_IDENTITY_HASH_KEY` (`09` §2.0), pesan `notification:{tenant_id}:{alamat ternormalisasi}`. Prefiks `notification:` memisahkan domain hash dari hash batas checkout. SHA-256 polos tidak dipakai karena alamat email mudah ditebak (DEF-R1A-79);
+  - event yang diproses ulang setelah customer mengganti email menghasilkan `recipient_ref` baru, jadi email dapat terkirim lagi ke alamat baru. Ini diterima: idempotensi 3.1.17 per penerima;
   - `status` (`PENDING`, `SENT`, `DELIVERED`, `BOUNCED`, `COMPLAINED`, `FAILED`), `attempts`, `provider_message_id`, `last_error` (di-redact), `next_attempt_at`;
+  - transisi status: `PENDING → SENT | FAILED`, `SENT → DELIVERED | BOUNCED | COMPLAINED`, `DELIVERED → BOUNCED | COMPLAINED`; selain itu ditolak trigger, sehingga email yang sudah terkirim tidak dikirim ulang;
   - backoff 1, 5, 30 menit, 2 jam, 12 jam (§11), lalu `FAILED`.
+- Pengiriman:
+  - consumer outbox membuat baris `PENDING` dalam transaksi event (tanpa panggilan provider);
+  - job kirim mengambil baris jatuh tempo dengan `FOR UPDATE SKIP LOCKED`, menaikkan `attempts`, lalu commit;
+  - provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery, sehingga retry setelah worker mati tidak mengirim dua kali (jendela idempotensi provider dicek ke dokumentasi resmi);
+  - hasilnya dicatat di transaksi baru: `SENT` + `provider_message_id`, atau `next_attempt_at` berikutnya. Galat permanen dari provider (mis. alamat ditolak) langsung `FAILED`.
 - Adapter `EmailSender` → Resend (env `RESEND_API_KEY`, `EMAIL_FROM`, `RESEND_WEBHOOK_SECRET`). Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
   - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
-  - Tanpa kunci di selain production → adapter log. Panggilan provider selalu di luar transaksi.
-- Route `POST /webhooks/resend` (api.md 10.7): tanda tangan diverifikasi, idempotent per id event provider; memperbarui `DELIVERED`/`BOUNCED`/`COMPLAINED`.
+  - Tanpa kunci di selain production → adapter log (tanpa alamat dan tanpa isi). Di production ketiga env wajib; bila salah satu kosong, worker dan API gagal start. Panggilan provider selalu di luar transaksi.
+- Route `POST /webhooks/resend` (api.md 10.7, DEF-R1A-78):
+  - tanda tangan Svix (`svix-id`, `svix-timestamp`, `svix-signature`) diverifikasi dengan `RESEND_WEBHOOK_SECRET` atas body mentah; timestamp di luar ±5 menit ditolak; perbandingan constant-time; tanpa secret → route 404;
+  - tenant dan company diambil dari tag email (`tenant_id`, `company_id`, `delivery_id`) yang dipasang saat kirim. Tag dapat dipercaya karena payload bertanda tangan dan hanya pemegang API key yang dapat memasangnya. Dengan begitu webhook berjalan di `withTenantContext` biasa, **tanpa fungsi `SECURITY DEFINER` baru** (DEF-R1A-79);
+  - idempotent lewat `notification_webhook_events` unik `(provider, provider_event_id)` (id Svix, global karena satu akun Resend per deployment);
+  - `email.delivered` → `DELIVERED`, `email.bounced` → `BOUNCED`, `email.complained` → `COMPLAINED`, hanya bila `provider_message_id` cocok dan transisinya sah; event lain atau tanpa tag dicatat lalu dijawab 200 tanpa perubahan;
+  - batas laju per IP 600/menit (§11); payload mentah tidak disimpan, hanya jenis event dan id.
 - **Customer:** order ditempatkan + instruksi bayar, pengingat (`notifications.payment_reminder_hours_before`, job 15 menit), bukti diterima, pembayaran dikonfirmasi, bukti ditolak (dengan alasan), order kedaluwarsa, late payment dipulihkan/direfund. Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 - **Admin/Finance** (pengguna company dengan `payment.proof.review`): bukti baru, SLA review terlampaui, rasio expired melonjak.
 
@@ -299,7 +314,15 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 
 ### 7.3 Order manual (FR-063, 3.1.8.5)
 
-Migration S5c melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
+Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **hanya untuk order `DRAFT`** (line boleh diubah/dihapus, header boleh diubah), dan menambah `DRAFT → PLACED | CANCELLED` ke `orders_transition`. Setelah `PLACED` semua penjaga S4a berlaku lagi. Penjaga tambahan:
+
+- `orders_draft_ck`: `DRAFT` hanya untuk order staf (`created_actor_type='STAFF'`) tanpa token akses. Token dipasang sekali saat `DRAFT → PLACED`; token yang dicabut setelah itu tidak dapat dipasang lagi.
+- `payments_order_not_draft`: payment dibuat saat `order.place`, tidak untuk `DRAFT`.
+- Baris draft dengan reservasi `ACTIVE` tidak dapat diubah atau dihapus; reservasi dibuat saat `order.place`.
+- Draft yang dibuang (`DRAFT → CANCELLED`) boleh tanpa `placed_at`.
+- `app_rw` hanya mendapat UPDATE kolom non-identitas `order_lines` (bukan `order_id`, `tenant_id`, `company_id`).
+
+Procedure: `order.createManual` (`DRAFT`, channel `MANUAL`), `order.updateDraft`, `order.discardDraft` (`DRAFT → CANCELLED`), `order.place` (reprice server, reservasi, payment `PENDING`, batas waktu `payments.manual_transfer.deadline_hours`), serta varian session admin route unggah bukti (`uploaded_by='USER'`). Setelah `PLACED`, alurnya sama dengan order storefront.
 
 ## 8. Audit dan layar
 
@@ -350,6 +373,7 @@ Konstanta di bawah bukan parameter: tidak dapat diubah per company, dan perubaha
 | Alokasi ongkir      | `floor` skala 0, sisa di receipt pelunas | Tidak ada pecahan rupiah di `SHIPPING_PASS_THROUGH`                                      |
 | Alert rasio expired | minimal 5 order expired / 24 jam         | Toko kecil tidak terus menerima alert                                                    |
 | Backoff notifikasi  | 1, 5, 30 menit, 2 jam, 12 jam            | Total ±15 jam; cukup untuk gangguan provider sesaat tanpa mengirim email yang sudah basi |
+| Webhook Resend      | timestamp ±5 menit, 600 request/menit/IP | Toleransi replay umum Svix; batas atas di atas laju status email R1a                     |
 | Signed GET bukti    | 5 menit                                  | security.md 12.4 (≤ 5 menit)                                                             |
 
 ## 12. Acceptance test
