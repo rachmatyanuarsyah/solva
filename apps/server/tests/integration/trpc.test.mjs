@@ -975,8 +975,11 @@ describe('Router tRPC', () => {
     };
     const both = await post({ ...base_, origin, 'x-order-token': 'x'.repeat(43) });
     assert.equal(both.status, 400);
-    const { 'x-order-id': _omit, ...noVariant } = base_;
-    const neither = await post({ ...noVariant, origin });
+    const neither = await post({
+      'idempotency-key': randomUUID(),
+      cookie: ownB.cookie,
+      origin,
+    });
     assert.equal(neither.status, 400);
     const noOrigin = await post(base_);
     assert.equal(noOrigin.status, 403);
