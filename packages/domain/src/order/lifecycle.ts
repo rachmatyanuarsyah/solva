@@ -8,10 +8,12 @@
 import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
 import {
+  allocateReservations,
   listActiveReservationIdsForSource,
   releaseReservations,
-  reserve,
+  resolveSellableWarehouses,
 } from '../inventory/reservations.js';
+import { readWarehousePriority } from '../registry/parameters.js';
 import type { ReservationScope } from '../inventory/reservations.js';
 import type { OrderActor, OrderForPayment } from './payment-ops.js';
 import { transitionOrder } from './payment-ops.js';
@@ -111,11 +113,12 @@ export async function cancelOrderInTx(
 }
 
 /**
- * Late payment lunas dalam jendela (10 §6.2): reservasi ulang semua line tracked di gudang
- * snapshot line (`order_lines.warehouse_id`), tanpa kedaluwarsa. Atomik: satu line gagal →
+ * Late payment lunas dalam jendela (10 §6.2): reservasi ulang semua line tracked dengan aturan
+ * alokasi berprioritas storefront order (3.1.8.3 butir 1, `11` §3), tanpa kedaluwarsa;
+ * `order_lines` tidak diubah (reservasi menjadi sumber kebenaran gudang). Atomik: satu line gagal →
  * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
  * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
- * Order tanpa line tracked → `true` tanpa memanggil `reserve`.
+ * Order tanpa line tracked → `true` tanpa reservasi; tanpa gudang jual → `false`.
  */
 export async function reReserveOrderInTx(
   tx: PoolClient,
@@ -126,25 +129,28 @@ export async function reReserveOrderInTx(
     id: string;
     sku_id: string;
     qty: string;
-    warehouse_id: string;
+    storefront_id: string;
   }>(
-    `SELECT id, sku_id, qty::text, warehouse_id FROM order_lines
-      WHERE order_id = $1 AND track_inventory AND warehouse_id IS NOT NULL
-      ORDER BY line_no`,
+    `SELECT l.id, l.sku_id, l.qty::text, o.storefront_id
+       FROM order_lines l JOIN orders o ON o.id = l.order_id
+      WHERE l.order_id = $1 AND l.track_inventory
+      ORDER BY l.line_no`,
     [orderId],
   );
   if (rows.length === 0) return true;
+  const priority = await readWarehousePriority(
+    tx,
+    (rows[0] as { storefront_id: string }).storefront_id,
+  );
+  const warehouses = await resolveSellableWarehouses(tx, priority.warehouseIds);
+  if (warehouses.length === 0) return false;
   await tx.query('SAVEPOINT late_payment_reserve');
   try {
-    await reserve(tx, scope, {
+    await allocateReservations(tx, scope, {
       sourceType: 'ORDER_LINE',
+      warehouseIds: warehouses,
       expiresAt: null,
-      lines: rows.map((r) => ({
-        sourceId: r.id,
-        skuId: r.sku_id,
-        warehouseId: r.warehouse_id,
-        qty: r.qty,
-      })),
+      lines: rows.map((r) => ({ sourceId: r.id, skuId: r.sku_id, qty: r.qty })),
     });
     await tx.query('RELEASE SAVEPOINT late_payment_reserve');
     return true;

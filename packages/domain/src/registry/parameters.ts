@@ -123,8 +123,9 @@ export const PARAMETER_DEFINITIONS: readonly ParameterDefinition[] = [
   {
     parameterKey: 'fulfillment.warehouse_priority',
     scope: 'STOREFRONT',
-    valueType: 'STRING',
-    defaultValue: null,
+    // Array UUID gudang berurutan; [] = gudang default company (kontrak R1a `11` §2.7).
+    valueType: 'JSON',
+    defaultValue: [],
     validation: {},
     availableFrom: 'R1a',
   },
@@ -625,5 +626,45 @@ export async function readPaymentParameters(tx: PoolClient): Promise<PaymentPara
     latePaymentWindowDays: value('payments.manual_transfer.late_payment_window_days') as number,
     paymentReminderHoursBefore: value('notifications.payment_reminder_hours_before') as number,
     manualTransferDeadlineHours: value('payments.manual_transfer.deadline_hours') as number,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Prioritas gudang storefront (kontrak R1a `11` §2.7)
+// ---------------------------------------------------------------------------
+
+const UUID_LIST_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface WarehousePriority {
+  /** Daftar tersimpan (belum difilter syarat gudang); [] = default. */
+  readonly warehouseIds: readonly string[];
+  /** Versi baris tersimpan; 0 bila belum pernah disimpan. */
+  readonly version: number;
+}
+
+/**
+ * Nilai tersimpan `fulfillment.warehouse_priority` untuk satu storefront (RLS company). Nilai
+ * yang bukan array UUID diabaikan (default), tidak pernah dipercaya mentah.
+ */
+export async function readWarehousePriority(
+  tx: PoolClient,
+  storefrontId: string,
+): Promise<WarehousePriority> {
+  const { rows } = await tx.query<{ value: unknown; version: string }>(
+    `SELECT value, version::text FROM config_parameters
+      WHERE parameter_key = 'fulfillment.warehouse_priority' AND storefront_id = $1
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid`,
+    [storefrontId],
+  );
+  const row = rows[0];
+  if (row === undefined) return { warehouseIds: [], version: 0 };
+  const v = row.value;
+  const ok =
+    Array.isArray(v) &&
+    v.length <= 20 &&
+    v.every((x) => typeof x === 'string' && UUID_LIST_RE.test(x));
+  return {
+    warehouseIds: ok ? (v as string[]).map((x) => x.toLowerCase()) : [],
+    version: Number(row.version),
   };
 }

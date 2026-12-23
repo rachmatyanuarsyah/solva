@@ -47,6 +47,7 @@
     "test:payments": "node --test tests/integration/payments-review.test.mjs",
     "test:notifications": "node --test tests/integration/notifications.test.mjs",
     "test:manual-orders": "node --test tests/integration/manual-orders.test.mjs",
+    "test:fulfillment-allocation": "node --test tests/integration/fulfillment-allocation.test.mjs",
     "test:order:admin": "node --test tests/integration/order-admin.test.mjs"
   },
   "dependencies": {

@@ -178,7 +178,10 @@ export async function priceOrderItems(
   };
 }
 
-/** Sisipkan baris order dari hasil `priceOrderItems` (gudang/cost hanya untuk baris ber-stok). */
+/**
+ * Sisipkan baris order dari hasil `priceOrderItems` (gudang/cost hanya untuk baris ber-stok).
+ * `warehouseByLine`: gudang pertama tiap baris ber-stok (alokasi `11` §3, `11` §2.4).
+ */
 export async function insertOrderLines(
   tx: PoolClient,
   input: {
@@ -187,12 +190,16 @@ export async function insertOrderLines(
     readonly orderId: string;
     readonly lines: readonly PricedLine[];
     readonly taxByLine: ReadonlyMap<string, LineTax>;
-    readonly warehouseId: string | null;
+    readonly warehouseByLine: ReadonlyMap<string, string>;
     readonly costs: ReadonlyMap<string, string | null>;
   },
 ): Promise<void> {
   for (const l of input.lines) {
     const t = input.taxByLine.get(l.id);
+    const warehouseId = l.trackInventory ? (input.warehouseByLine.get(l.id) ?? null) : null;
+    if (l.trackInventory && warehouseId === null) {
+      throw new Error(`insertOrderLines: baris ber-stok ${l.id} tanpa gudang`);
+    }
     await tx.query(
       `INSERT INTO order_lines (id, tenant_id, company_id, order_id, line_no, sku_id, product_id,
           sku_code, product_name, sku_name, track_inventory, qty, unit_price, price_source,
@@ -220,10 +227,8 @@ export async function insertOrderLines(
         fromScaledInteger(l.gross),
         t?.taxAmount ?? '0.0000',
         t?.netAmount ?? fromScaledInteger(l.gross),
-        l.trackInventory
-          ? (input.costs.get(`${input.warehouseId as string}|${l.skuId}`) ?? null)
-          : null,
-        l.trackInventory ? input.warehouseId : null,
+        warehouseId === null ? null : (input.costs.get(`${warehouseId}|${l.skuId}`) ?? null),
+        warehouseId,
       ],
     );
   }

@@ -49,6 +49,8 @@ export const EVENT_CATALOG = [
   'module.enabled',
   'module.disabled',
   'config.changed',
+  // R1a S7a — architecture 7.7.3 (Platform), kontrak R1a 11 §2.7.
+  'config.parameter_changed',
   'session.revoked',
   // R1a slice 1 — docs/contracts/r1a/02-kontrak-trpc-katalog-pricing.md §4.
   'product.created',
