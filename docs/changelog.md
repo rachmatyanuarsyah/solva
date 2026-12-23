@@ -244,6 +244,7 @@ Keputusan pemilik produk:
 | Rencana `00`: baris S5a/S5b/S5c; FR-059 (sisa) dan FR-062 ke S7 | `00` |
 | DEF-R1A-66–73; DEF-R1A-57 diputuskan; DEF-R1A-61 dirinci | `03` |
 | DEC-R1A-33, DEF-R1A-74–75; replay unggah bukti per order + hash isi; audit tanpa teks bebas | `10` §2.1, §4.1, §8; `03` |
+| S5b: `refund.requested` dan `storefront.expired_ratio_spiked` masuk katalog event (DEF-R1A-73); pembilang alert rasio dari riwayat status order; kolom `id` di `scheduled_alert_state` | architecture 7.7.3; `10` §6.4; `03` |
 | Turnstile: kedua key dibaca API, site key lewat `checkout.options`; `ADAPTIVE` tanpa dimensi email; CSP ditunda (DEF-R1A-76–77, mohon tinjau pemilik); catatan deploy `TURNSTILE_*` | `10` §10; `03`; deployment 13.2 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
