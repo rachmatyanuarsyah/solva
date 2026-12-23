@@ -21,6 +21,7 @@ import {
   readCheckoutSecrets,
   createSqlMembershipResolver,
   parseMfaSecretKey,
+  parseWebhookSecret,
   readPolicyGateConfig,
 } from '@solva/domain';
 import type { ServerContext, ServerDeps } from './context.js';
@@ -92,10 +93,30 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     trustedProxies,
     objectStore: loadObjectStore(env),
     ...captchaDep(loadCaptchaVerifier(env)),
+    ...webhookDep(loadResendWebhookKey(env)),
     checkoutSecrets: readCheckoutSecrets(env, (name) => {
       process.stderr.write(`${name} kosong: kunci acak per proses dipakai (bukan production)\n`);
     }),
   };
+}
+
+/**
+ * `RESEND_WEBHOOK_SECRET` (kontrak R1a 10 §7.1, deployment.md 13.2): wajib di production;
+ * di luar production kosong → route webhook 404.
+ */
+export function loadResendWebhookKey(env: NodeJS.ProcessEnv): Buffer | undefined {
+  const raw = env['RESEND_WEBHOOK_SECRET']?.trim() ?? '';
+  if (raw === '') {
+    if (env['NODE_ENV'] === 'production') {
+      throw new Error('RESEND_WEBHOOK_SECRET wajib disetel di production (kontrak R1a 10 §7.1)');
+    }
+    return undefined;
+  }
+  return parseWebhookSecret(raw);
+}
+
+function webhookDep(key: Buffer | undefined): { resendWebhookKey?: Buffer } {
+  return key === undefined ? {} : { resendWebhookKey: key };
 }
 
 function captchaDep(v: CaptchaVerifier | undefined): { captcha?: CaptchaVerifier } {

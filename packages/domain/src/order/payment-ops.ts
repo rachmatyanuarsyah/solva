@@ -239,3 +239,53 @@ export async function orderPlacedDateLocal(
   );
   return rows[0]?.d ?? null;
 }
+
+/** Data order untuk email notifikasi (kontrak R1a `10` §7.1). Konteks company (RLS). */
+export interface OrderNotificationContext {
+  readonly id: string;
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly storefrontId: string;
+  readonly customerAccountId: string | null;
+  readonly customerName: string;
+  readonly totalAmount: string;
+  readonly paymentDeadlineAt: Date | null;
+  /** SHA-256 token akses (`null` bila dicabut atau belum dipasang); token tidak disimpan. */
+  readonly accessTokenHash: Buffer | null;
+}
+
+export async function getOrderNotificationContext(
+  tx: PoolClient,
+  orderId: string,
+): Promise<OrderNotificationContext | null> {
+  const { rows } = await tx.query<{
+    id: string;
+    order_number: string | null;
+    status: string;
+    storefront_id: string;
+    customer_account_id: string | null;
+    full_name: string | null;
+    total_amount: string;
+    payment_deadline_at: Date | null;
+    access_token_hash: Buffer | null;
+  }>(
+    `SELECT id, order_number, status, storefront_id, customer_account_id,
+            snapshot #>> '{customer,fullName}' AS full_name, total_amount, payment_deadline_at,
+            access_token_hash
+       FROM orders WHERE id = $1`,
+    [orderId],
+  );
+  const r = rows[0];
+  if (r === undefined || r.order_number === null) return null;
+  return {
+    id: r.id,
+    orderNumber: r.order_number,
+    status: r.status,
+    storefrontId: r.storefront_id,
+    customerAccountId: r.customer_account_id,
+    customerName: r.full_name ?? '',
+    totalAmount: r.total_amount,
+    paymentDeadlineAt: r.payment_deadline_at,
+    accessTokenHash: r.access_token_hash,
+  };
+}

@@ -384,3 +384,49 @@ export async function countOtherWarehouseHolders(
   await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
   return rows[0]?.n ?? 0;
 }
+
+/**
+ * Pengguna aktif pemegang `permission` (scope efektif ≥ COMPANY) untuk company ini, dengan
+ * alamat email — penerima notifikasi operasional (kontrak R1a `10` §7.1, FR-127). Konteks
+ * company dikosongkan sementara seperti `countActivePermissionHolders`.
+ */
+export async function listActivePermissionHolders(
+  tx: PoolClient,
+  tenantId: string,
+  companyId: string,
+  permission: string,
+): Promise<{ userId: string; email: string }[]> {
+  const { rows: saved } = await tx.query<{ v: string | null }>(
+    `SELECT current_setting('app.company_id', true) AS v`,
+  );
+  await tx.query(`SELECT set_config('app.company_id', '', true)`);
+  // Bila query gagal, transaksi ter-abort dan di-rollback seluruhnya (set_config lokal ikut
+  // batal), sama dengan `countActivePermissionHolders`.
+  const { rows } = await tx.query<{ user_id: string; email: string }>(
+    `SELECT DISTINCT u.id AS user_id, u.email_normalized AS email
+       FROM role_assignments ra
+       JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
+       JOIN users u ON u.id = ra.user_id AND u.status = 'ACTIVE'
+       JOIN tenant_memberships tm
+         ON tm.tenant_id = ra.tenant_id AND tm.user_id = ra.user_id AND tm.status = 'ACTIVE'
+       JOIN company_memberships cm
+         ON cm.tenant_id = ra.tenant_id AND cm.company_id = $2 AND cm.user_id = ra.user_id
+        AND cm.status = 'ACTIVE'
+      WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL
+        AND rp.permission_key = $3 AND rp.scope IN ('TENANT', 'COMPANY')
+        AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))
+      ORDER BY u.id`,
+    [tenantId, companyId, permission],
+  );
+  await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
+  return rows.map((r) => ({ userId: r.user_id, email: r.email }));
+}
+
+/** Alamat email pengguna aktif (notifikasi, kontrak R1a `10` §7.1); `null` bila tidak aktif. */
+export async function getActiveUserEmail(tx: PoolClient, userId: string): Promise<string | null> {
+  const { rows } = await tx.query<{ email: string }>(
+    `SELECT email_normalized AS email FROM users WHERE id = $1 AND status = 'ACTIVE'`,
+    [userId],
+  );
+  return rows[0]?.email ?? null;
+}

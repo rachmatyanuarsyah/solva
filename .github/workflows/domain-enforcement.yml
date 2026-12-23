@@ -343,6 +343,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:payments
 
+      # R1a S5c: notifikasi email — consumer, job kirim, pengingat, webhook (kontrak r1a 10 §7.1).
+      - name: Integrasi notifikasi (S5c) — WAJIB 5/5
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:notifications
+
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
         env:

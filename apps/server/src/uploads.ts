@@ -93,7 +93,7 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
  * Body belum habis dibaca (ditolak lebih awal atau melebihi batas): kirim `connection: close`
  * dan hancurkan socket setelah respons terkirim, alih-alih menguras body penyerang.
  */
-function closeAfterResponse(req: IncomingMessage, res: ServerResponse): void {
+export function closeAfterResponse(req: IncomingMessage, res: ServerResponse): void {
   if (req.complete) return;
   res.shouldKeepAlive = false;
   if (!res.headersSent) res.setHeader('connection', 'close');

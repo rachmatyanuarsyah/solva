@@ -16,6 +16,7 @@ import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
 import { correlationIdFrom } from './trpc/trpc.js';
 import { PROOF_UPLOAD_PATH, handleProofUpload } from './uploads.js';
+import { RESEND_WEBHOOK_PATH, handleResendWebhookRoute } from './webhooks.js';
 
 export interface ApiConfig {
   readonly host: string;
@@ -69,6 +70,16 @@ function createRequestHandler(
     if (deps !== null && path === PROOF_UPLOAD_PATH) {
       // Kontrak R1a 10 §4.1: unggah bukti (byte mentah, bukan tRPC).
       void handleProofUpload(
+        request,
+        response,
+        deps,
+        correlationIdFrom(request.headers['x-correlation-id']),
+      );
+      return;
+    }
+    if (deps !== null && path === RESEND_WEBHOOK_PATH) {
+      // Kontrak R1a 10 §7.1: status email Resend (body mentah untuk verifikasi Svix).
+      void handleResendWebhookRoute(
         request,
         response,
         deps,
