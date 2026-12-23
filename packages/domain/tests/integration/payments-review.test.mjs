@@ -1,0 +1,727 @@
+/**
+ * R1a S5a — bukti transfer, review, receipt + P-01 (kontrak docs/contracts/r1a/10-kontrak-pembayaran.md
+ * §3–§5, §9).
+ *
+ *   AT-PAY-01      Unggah bukti: 404 seragam tanpa membaca body; tipe dari magic bytes; kunci +
+ *                  hash dari server; PENDING → UNDER_REVIEW; satu SUBMITTED; replay tanpa object
+ *                  baru; transaksi gagal → object dihapus.
+ *   AT-PAY-02 [K]  Receipt lunas: P-01 seimbang (bank = deposit + ongkir), PAID, order CONFIRMED,
+ *                  expires_at reservasi kosong, outbox, audit.
+ *   AT-PAY-03      Receipt parsial → PENDING + partially_received; pelunasan; porsi ongkir total =
+ *                  ongkir.
+ *   AT-PAY-04      Kelebihan bayar → refund REQUESTED sebesar kelebihan, masuk CUSTOMER_DEPOSIT.
+ *   AT-PAY-05      Duplikat dua arah → DUPLICATE_PROOF dengan nomor order lain; alasan → audit.
+ *   AT-PAY-06      Tolak bukti → PENDING + alasan di order.view; idempotensi; permission.
+ *   AT-PAY-08      Job SLA: satu event per periode review; antrean menandai SLA.
+ *   AT-PAY-09      Signed GET 5 menit + audit; antrean/detail tanpa permission → FORBIDDEN.
+ *
+ * Data sintetis. Prasyarat: migration 0001…0017, role app_rw.
+ */
+/* global process, Buffer */
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import {
+  MemoryObjectStore,
+  STRICT_POLICY_GATE,
+  configurePolicyGate,
+  ensureCompanyAccounting,
+  ensureCompanyWarehouses,
+  getPayment,
+  placeGuestOrder,
+  proofViewUrl,
+  recordReceipt,
+  rejectProof,
+  reviewQueue,
+  runReviewSlaJob,
+  seedRegistry,
+  setCartLine,
+  uploadGuestProof,
+  viewGuestOrder,
+} from '../../dist/index.js';
+
+const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
+const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
+
+const ACTOR = randomUUID();
+const SECRETS = { identityKey: randomBytes(32), orderTokenKey: randomBytes(32) };
+let admin;
+let pool;
+let ipSeq = 0;
+
+async function q(sql, params) {
+  return admin.query(sql, params);
+}
+
+async function rejectsCode(promise, code, message) {
+  let caught;
+  await assert.rejects(promise, (err) => {
+    caught = err;
+    assert.equal(
+      err.code,
+      code,
+      `${message}: ${code} diharapkan, dapat ${err.code} (${err.message})`,
+    );
+    return true;
+  });
+  return caught;
+}
+
+async function tenant() {
+  const id = randomUUID();
+  const plan = randomUUID();
+  await q(`INSERT INTO plans (id, code, name) VALUES ($1, $2, 'CO')`, [
+    plan,
+    `CO-${plan.slice(0, 8)}`,
+  ]);
+  await q(
+    `INSERT INTO tenants (id, slug, name, plan_id, status) VALUES ($1, $2, $2, $3, 'ACTIVE')`,
+    [id, `co-${id.slice(0, 8)}`, plan],
+  );
+  return id;
+}
+
+/**
+ * Company siap checkout: storefront + channel, gudang default, UOM, rekening transfer,
+ * pengesahan kebijakan, metode PICKUP + FLAT_RATE (15000).
+ */
+async function company({ approve = true, transfer = true } = {}) {
+  const tenantId = await tenant();
+  const co = randomUUID();
+  const channel = randomUUID();
+  const sf = randomUUID();
+  const uom = randomUUID();
+  await q(
+    `INSERT INTO companies (id, tenant_id, legal_name, display_name, status, created_by)
+     VALUES ($1, $2, 'PT Co', 'Co', 'ACTIVE', $3)`,
+    [co, tenantId, ACTOR],
+  );
+  await q(
+    `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by)
+     VALUES ($1, $2, $3, 'WEBSITE', 'Web', $4)`,
+    [channel, tenantId, co, ACTOR],
+  );
+  await q(
+    `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, created_by)
+     VALUES ($1, $2, $3, $4, 'Toko', $5)`,
+    [sf, tenantId, co, channel, ACTOR],
+  );
+  const c = await admin.connect();
+  let warehouse;
+  try {
+    await c.query('BEGIN');
+    ({ defaultWarehouseId: warehouse } = await ensureCompanyWarehouses(c, {
+      tenantId,
+      companyId: co,
+      createdBy: ACTOR,
+    }));
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+  await q(
+    `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by)
+     VALUES ($1, $2, $3, 'PCS', 'PCS', $4)`,
+    [uom, tenantId, co, ACTOR],
+  );
+  if (transfer) {
+    await q(
+      `INSERT INTO cash_bank_accounts (id, tenant_id, company_id, code, kind, name, bank_name,
+          account_number, account_holder, show_for_transfer, created_by)
+       VALUES ($1, $2, $3, 'BANK-1', 'BANK', 'Bank', 'Bank Contoh', '1234567890', 'PT Co', true, $4)`,
+      [randomUUID(), tenantId, co, ACTOR],
+    );
+  }
+  if (approve) await approval(tenantId, co, 'INTERNAL');
+  const pickup = randomUUID();
+  const flat = randomUUID();
+  await q(
+    `INSERT INTO shipping_methods (id, tenant_id, company_id, storefront_id, code, name, method_type,
+        pickup_note, created_by)
+     VALUES ($1, $2, $3, $4, 'AMBIL', 'Ambil', 'PICKUP', 'Jl. Contoh 1', $5)`,
+    [pickup, tenantId, co, sf, ACTOR],
+  );
+  await q(
+    `INSERT INTO shipping_methods (id, tenant_id, company_id, storefront_id, code, name, method_type,
+        flat_fee, created_by)
+     VALUES ($1, $2, $3, $4, 'KURIR', 'Kurir', 'FLAT_RATE', 15000, $5)`,
+    [flat, tenantId, co, sf, ACTOR],
+  );
+  const site = {
+    tenantId,
+    companyId: co,
+    storefrontId: sf,
+    channelId: channel,
+    isPrimaryHost: true,
+  };
+  return { tenantId, co, channel, sf, uom, warehouse, pickup, flat, site };
+}
+
+async function approval(tenantId, co, kind) {
+  await q(
+    `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id,
+        approval_kind, approved_by, signer_title, build_ref, checklist_ref, created_by)
+     SELECT $1, $2, $3, v.id, $4, $5, 'Direktur', 'test', 'C.1 sintetis', $5
+       FROM posting_policy_versions v
+      WHERE v.effective_from <= now() ORDER BY v.version_no DESC LIMIT 1`,
+    [randomUUID(), tenantId, co, kind, ACTOR],
+  );
+}
+
+async function sku(fx, { price = '25000', track = true, stock = 100, cost = null } = {}) {
+  const product = randomUUID();
+  await q(
+    `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+     VALUES ($1, $2, $3, 'Kopi Gayo', $4, 'ACTIVE', $5)`,
+    [product, fx.tenantId, fx.co, `kopi-${product.slice(0, 8)}`, ACTOR],
+  );
+  const id = randomUUID();
+  await q(
+    `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id,
+        base_price, track_inventory, created_by)
+     VALUES ($1, $2, $3, $4, $5, '250 g', $6, $7, $8, $9)`,
+    [id, fx.tenantId, fx.co, product, `S-${id.slice(0, 8)}`, fx.uom, price, track, ACTOR],
+  );
+  if (track) {
+    await q(
+      `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id,
+          quantity_on_hand)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [randomUUID(), fx.tenantId, fx.co, fx.warehouse, id, stock],
+    );
+    if (cost !== null) {
+      await q(
+        `INSERT INTO inventory_cost_balances (id, tenant_id, company_id, warehouse_id, sku_id,
+            inventory_value, average_cost)
+         VALUES ($1, $2, $3, $4, $5, 0, $6)`,
+        [randomUUID(), fx.tenantId, fx.co, fx.warehouse, id, cost],
+      );
+    }
+  }
+  return id;
+}
+
+const sfCall = (site) => ({ pool, site, correlationId: randomUUID() });
+
+function coCall(site, { ip, captcha } = {}) {
+  ipSeq += 1;
+  return {
+    ...sfCall(site),
+    secrets: SECRETS,
+    clientIp: ip ?? `10.9.${String(Math.floor(ipSeq / 250))}.${String((ipSeq % 250) + 1)}`,
+    ...(captcha === undefined ? {} : { captcha }),
+  };
+}
+
+async function cartWith(fx, lines) {
+  let token;
+  for (const [skuId, qty] of lines) {
+    ({ cartToken: token } = await setCartLine(sfCall(fx.site), {
+      ...(token === undefined ? {} : { cartToken: token }),
+      skuId,
+      qty,
+    }));
+  }
+  return token;
+}
+
+/** Input checkout lengkap dengan `expected` dihitung dari harga yang diberikan. */
+function checkoutInput(cartToken, lines, over = {}) {
+  const shippingAmount = over.shippingAmount ?? '0';
+  const total =
+    over.total ??
+    String(lines.reduce((a, l) => a + Number(l.unitPrice) * l.qty, 0) + Number(shippingAmount));
+  return {
+    cartToken,
+    idempotencyKey: randomUUID(),
+    customer: {
+      email: `budi-${randomUUID().slice(0, 6)}@contoh.test`,
+      fullName: 'Budi Santoso',
+      phone: '081234567890',
+    },
+    shippingMethodId: over.shippingMethodId,
+    deviceId: randomUUID(),
+    expected: {
+      lines: lines.map((l) => ({ skuId: l.skuId, unitPrice: l.unitPrice })),
+      shippingAmount,
+      total,
+    },
+    ...over.extra,
+  };
+}
+
+const ADDRESS = {
+  recipientName: 'Budi Santoso',
+  phone: '081234567890',
+  line1: 'Jl. Melati 5',
+  district: 'Coblong',
+  city: 'Bandung',
+  province: 'Jawa Barat',
+  postalCode: '40132',
+};
+
+const store = new MemoryObjectStore();
+const PERMS = [
+  'payment.read@COMPANY',
+  'payment.proof.review@COMPANY',
+  'payment.recordReceipt@COMPANY',
+  'payment.rejectProof@COMPANY',
+];
+
+function staff(fx, permissions = PERMS) {
+  return {
+    pool,
+    store,
+    ctx: {
+      correlationId: randomUUID(),
+      audience: 'STAFF',
+      userId: fx.userId,
+      tenantId: fx.tenantId,
+      companyId: fx.co,
+      storefrontId: null,
+      customerAccountId: null,
+      permissions: new Set(permissions),
+      platformRoles: new Set(),
+      mfaSatisfied: true,
+    },
+  };
+}
+
+/** Company siap checkout + akuntansi (COA, BANK-1) + user staf nyata. */
+async function payCompany() {
+  const fx = await company({ transfer: false });
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await ensureCompanyAccounting(c, { tenantId: fx.tenantId, companyId: fx.co, createdBy: ACTOR });
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+  const { rows } = await q(
+    `UPDATE cash_bank_accounts SET show_for_transfer = true, account_holder = 'PT Co',
+        bank_name = 'Bank Contoh', account_number = '1234567890'
+      WHERE company_id = $1 AND kind = 'BANK' RETURNING id`,
+    [fx.co],
+  );
+  fx.bank = rows[0].id;
+  fx.userId = randomUUID();
+  await q(
+    `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'Fin', 'ACTIVE')`,
+    [fx.userId, `fin-${fx.userId.slice(0, 8)}@contoh.test`],
+  );
+  return fx;
+}
+
+async function order(fx, { flat = false, price = '25000', qty = 1 } = {}) {
+  const s = await sku(fx, { price });
+  const token = await cartWith(fx, [[s, qty]]);
+  const res = await placeGuestOrder(
+    coCall(fx.site),
+    checkoutInput(token, [{ skuId: s, unitPrice: price, qty }], {
+      shippingMethodId: flat ? fx.flat : fx.pickup,
+      ...(flat ? { shippingAmount: '15000', extra: { address: ADDRESS } } : {}),
+    }),
+  );
+  const p = (await q(`SELECT id FROM payments WHERE order_id = $1`, [res.orderId])).rows[0].id;
+  return { ...res, paymentId: p, skuId: s };
+}
+
+const jpeg = (seed = randomBytes(64)) =>
+  Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), seed]);
+
+async function upload(fx, token, bytes, { key = randomUUID(), onBody } = {}) {
+  return uploadGuestProof(
+    { pool, site: fx.site, correlationId: randomUUID(), store },
+    {
+      orderToken: token,
+      idempotencyKey: key,
+      readBody: async () => {
+        onBody?.();
+        return bytes;
+      },
+    },
+  );
+}
+
+function receiptInput(o, proofId, fx, over = {}) {
+  return {
+    paymentId: o.paymentId,
+    proofId,
+    amount: over.amount ?? '25000',
+    cashBankAccountId: fx.bank,
+    transferDate: new Date().toISOString().slice(0, 10),
+    senderName: 'Budi Santoso',
+    checklist: { amount: true, date: true, account: true, sender: true },
+    idempotencyKey: randomUUID(),
+    ...over.extra,
+  };
+}
+
+async function journalLines(journalId) {
+  return (
+    await q(
+      `SELECT posting_purpose_line AS purpose, debit::text, credit::text, cash_bank_account_id
+         FROM journal_lines WHERE journal_entry_id = $1 ORDER BY line_no`,
+      [journalId],
+    )
+  ).rows;
+}
+
+before(async () => {
+  admin = new Pool({ connectionString: ADMIN_URL, max: 3 });
+  pool = new Pool({ connectionString: APP_URL, max: 6 });
+  const c = await admin.connect();
+  try {
+    await seedRegistry(c);
+  } finally {
+    c.release();
+  }
+  configurePolicyGate(STRICT_POLICY_GATE);
+});
+
+after(async () => {
+  await pool?.end();
+  await admin?.end();
+});
+
+describe('S5a bukti transfer dan receipt', () => {
+  it('AT-PAY-01: unggah bukti — 404 tanpa body, magic bytes, kunci server, satu SUBMITTED, replay', async () => {
+    const fx = await payCompany();
+    const o = await order(fx);
+    let bodyRead = false;
+    await rejectsCode(
+      upload(fx, 'x'.repeat(43), jpeg(), { onBody: () => (bodyRead = true) }),
+      'NOT_FOUND',
+      'token salah',
+    );
+    assert.equal(bodyRead, false, 'body tidak dibaca untuk token salah');
+    const before = store.objects.size;
+    const bad = await rejectsCode(
+      upload(fx, o.orderToken, Buffer.from('GIF89a-bukan-bukti')),
+      'VALIDATION_FAILED',
+      'GIF',
+    );
+    assert.equal(bad.details.reason, 'FILE_TYPE');
+    assert.equal(store.objects.size, before, 'tipe salah tidak disimpan');
+
+    const key = randomUUID();
+    const bytes = jpeg();
+    const r = await upload(fx, o.orderToken, bytes, { key });
+    assert.equal(r.paymentStatus, 'UNDER_REVIEW');
+    const row = (
+      await q(
+        `SELECT object_key, sha256, content_type, size_bytes FROM payment_proofs WHERE id = $1`,
+        [r.proofId],
+      )
+    ).rows[0];
+    assert.equal(row.object_key, `proofs/${fx.tenantId}/${fx.co}/${o.paymentId}/${r.proofId}`);
+    assert.equal(row.content_type, 'image/jpeg');
+    assert.equal(row.size_bytes, bytes.length);
+    assert.ok(store.objects.has(row.object_key));
+    const pay = (
+      await q(`SELECT status, under_review_since FROM payments WHERE id = $1`, [o.paymentId])
+    ).rows[0];
+    assert.equal(pay.status, 'UNDER_REVIEW');
+    assert.ok(pay.under_review_since);
+
+    // Replay: hasil sama, tanpa object baru, body tidak dibaca.
+    const count = store.objects.size;
+    let replayRead = false;
+    const again = await upload(fx, o.orderToken, bytes, { key, onBody: () => (replayRead = true) });
+    assert.deepEqual(again, r);
+    assert.equal(replayRead, false);
+    assert.equal(store.objects.size, count);
+
+    // Bukti kedua selama review → ditolak sebelum body dibaca.
+    const second = await rejectsCode(
+      upload(fx, o.orderToken, jpeg()),
+      'INVALID_STATE_TRANSITION',
+      'kedua',
+    );
+    assert.equal(second.details.reason, 'PAYMENT_NOT_ACCEPTING_PROOF');
+
+    // Token company lain (storefront lain) → 404.
+    const other = await payCompany();
+    await rejectsCode(upload(other, o.orderToken, jpeg()), 'NOT_FOUND', 'storefront lain');
+
+    const view = await viewGuestOrder(
+      { pool, site: fx.site, correlationId: randomUUID() },
+      {
+        orderToken: o.orderToken,
+      },
+    );
+    assert.equal(view.payment.status, 'UNDER_REVIEW');
+    assert.equal(view.payment.canUploadProof, false);
+    assert.equal(view.payment.proofs.length, 1);
+  });
+
+  it('AT-PAY-02 [K]: receipt lunas — P-01, PAID, CONFIRMED, reservasi, outbox, audit', async () => {
+    const fx = await payCompany();
+    const o = await order(fx, { flat: true });
+    const up = await upload(fx, o.orderToken, jpeg());
+    const res = await recordReceipt(
+      staff(fx),
+      receiptInput(o, up.proofId, fx, { amount: '40000' }),
+    );
+    assert.equal(res.paymentStatus, 'PAID');
+    assert.equal(res.orderStatus, 'CONFIRMED');
+    assert.equal(res.amountReceived, '40000.0000');
+    assert.equal(res.refundId, null);
+    const lines = await journalLines(res.journalEntryId);
+    const by = Object.fromEntries(lines.map((l) => [l.purpose, l]));
+    assert.equal(by.BANK.debit, '40000.0000');
+    assert.equal(by.BANK.cash_bank_account_id, fx.bank);
+    assert.equal(by.CUSTOMER_DEPOSIT.credit, '25000.0000');
+    assert.equal(by.SHIPPING_PASS_THROUGH.credit, '15000.0000');
+    const je = (
+      await q(`SELECT source_type, source_id, posting_purpose FROM journal_entries WHERE id = $1`, [
+        res.journalEntryId,
+      ])
+    ).rows[0];
+    assert.deepEqual(je, {
+      source_type: 'PAYMENT_RECEIPT',
+      source_id: res.receiptId,
+      posting_purpose: 'P-01',
+    });
+    const ord = (await q(`SELECT status FROM orders WHERE id = $1`, [o.orderId])).rows[0];
+    assert.equal(ord.status, 'CONFIRMED');
+    const hist = (
+      await q(
+        `SELECT from_status, to_status, reason, actor_type FROM order_status_history
+          WHERE order_id = $1 ORDER BY occurred_at DESC LIMIT 1`,
+        [o.orderId],
+      )
+    ).rows[0];
+    assert.deepEqual(hist, {
+      from_status: 'PLACED',
+      to_status: 'CONFIRMED',
+      reason: 'PAYMENT_CONFIRMED',
+      actor_type: 'STAFF',
+    });
+    const resv = (
+      await q(
+        `SELECT r.expires_at FROM inventory_reservations r JOIN order_lines l ON l.id = r.source_id
+          WHERE l.order_id = $1`,
+        [o.orderId],
+      )
+    ).rows;
+    assert.ok(resv.length > 0 && resv.every((r) => r.expires_at === null), 'expires_at kosong');
+    const events = (
+      await q(
+        `SELECT event_type AS event_name FROM outbox_events WHERE company_id = $1 AND aggregate_id = ANY($2::uuid[])`,
+        [fx.co, [o.paymentId, o.orderId]],
+      )
+    ).rows.map((r) => r.event_name);
+    for (const e of [
+      'payment.proof_uploaded',
+      'payment.receipt_recorded',
+      'payment.paid',
+      'order.confirmed',
+    ]) {
+      assert.ok(events.includes(e), e);
+    }
+    const audit = (
+      await q(`SELECT action, actor_id FROM audit_logs WHERE resource_id = $1`, [o.paymentId])
+    ).rows;
+    assert.deepEqual(audit, [{ action: 'payment.receipt.recorded', actor_id: fx.userId }]);
+    const proof = (
+      await q(`SELECT status, reviewed_by_user_id FROM payment_proofs WHERE id = $1`, [up.proofId])
+    ).rows[0];
+    assert.deepEqual(proof, { status: 'ACCEPTED', reviewed_by_user_id: fx.userId });
+
+    // Receipt kedua untuk bukti yang sama → sudah direview.
+    await rejectsCode(
+      recordReceipt(staff(fx), receiptInput(o, up.proofId, fx, { amount: '40000' })),
+      'INVALID_STATE_TRANSITION',
+      'receipt kedua',
+    );
+  });
+
+  it('AT-PAY-03/04: parsial, pelunasan, alokasi ongkir, kelebihan bayar', async () => {
+    const fx = await payCompany();
+    const o = await order(fx, { flat: true });
+    const p1 = await upload(fx, o.orderToken, jpeg());
+    const r1 = await recordReceipt(staff(fx), receiptInput(o, p1.proofId, fx, { amount: '10000' }));
+    assert.equal(r1.paymentStatus, 'PENDING');
+    assert.equal(r1.orderStatus, 'PLACED');
+    const pay = (
+      await q(`SELECT partially_received, amount_received::text FROM payments WHERE id = $1`, [
+        o.paymentId,
+      ])
+    ).rows[0];
+    assert.deepEqual(pay, { partially_received: true, amount_received: '10000.0000' });
+    const l1 = Object.fromEntries(
+      (await journalLines(r1.journalEntryId)).map((l) => [l.purpose, l]),
+    );
+    assert.equal(l1.SHIPPING_PASS_THROUGH.credit, '3750.0000'); // floor(10000 × 15000 / 40000)
+    assert.equal(l1.CUSTOMER_DEPOSIT.credit, '6250.0000');
+
+    const view = await viewGuestOrder(
+      { pool, site: fx.site, correlationId: randomUUID() },
+      {
+        orderToken: o.orderToken,
+      },
+    );
+    assert.equal(view.payment.canUploadProof, true);
+    assert.equal(view.payment.partiallyReceived, true);
+
+    // Pelunasan + kelebihan 5000.
+    const p2 = await upload(fx, o.orderToken, jpeg());
+    const r2 = await recordReceipt(staff(fx), receiptInput(o, p2.proofId, fx, { amount: '35000' }));
+    assert.equal(r2.paymentStatus, 'PAID');
+    assert.ok(r2.refundId);
+    const l2 = Object.fromEntries(
+      (await journalLines(r2.journalEntryId)).map((l) => [l.purpose, l]),
+    );
+    assert.equal(l2.SHIPPING_PASS_THROUGH.credit, '11250.0000'); // sisa ongkir
+    assert.equal(l2.CUSTOMER_DEPOSIT.credit, '23750.0000'); // 18750 barang + 5000 kelebihan
+    assert.equal(l2.BANK.debit, '35000.0000');
+    const refund = (
+      await q(`SELECT amount::text, reason, status, source_receipt_id FROM refunds WHERE id = $1`, [
+        r2.refundId,
+      ])
+    ).rows[0];
+    assert.deepEqual(refund, {
+      amount: '5000.0000',
+      reason: 'OVERPAYMENT',
+      status: 'REQUESTED',
+      source_receipt_id: r2.receiptId,
+    });
+  });
+
+  it('AT-PAY-05: duplikat dua arah dan alasan override', async () => {
+    const fx = await payCompany();
+    const a = await order(fx);
+    const b = await order(fx);
+    const same = jpeg(Buffer.from('bukti-sama'));
+    const pa = await upload(fx, a.orderToken, same);
+    await upload(fx, b.orderToken, same);
+    // A diunggah lebih dulu tetap terdeteksi saat receipt.
+    const err = await rejectsCode(
+      recordReceipt(staff(fx), receiptInput(a, pa.proofId, fx)),
+      'VALIDATION_FAILED',
+      'duplikat tanpa alasan',
+    );
+    assert.equal(err.details.reason, 'DUPLICATE_PROOF');
+    assert.deepEqual(err.details.orderNumbers, [b.orderNumber]);
+    const ok = await recordReceipt(
+      staff(fx),
+      receiptInput(a, pa.proofId, fx, {
+        extra: { duplicateOverrideReason: 'Mutasi rekening dicek manual: dua transfer' },
+      }),
+    );
+    assert.equal(ok.paymentStatus, 'PAID');
+    const audit = (
+      await q(`SELECT action, flags FROM audit_logs WHERE resource_id = $1`, [pa.proofId])
+    ).rows;
+    assert.deepEqual(audit, [
+      { action: 'payment.proof.duplicate_override', flags: ['DUPLICATE_PROOF'] },
+    ]);
+  });
+
+  it('AT-PAY-06/09: tolak, idempotensi, permission, signed GET + audit', async () => {
+    const fx = await payCompany();
+    const o = await order(fx);
+    const up = await upload(fx, o.orderToken, jpeg());
+    await rejectsCode(reviewQueue(staff(fx, []), {}), 'FORBIDDEN', 'antrean tanpa hak');
+    await rejectsCode(
+      recordReceipt(staff(fx, ['payment.read@COMPANY']), receiptInput(o, up.proofId, fx)),
+      'FORBIDDEN',
+      'receipt tanpa hak',
+    );
+    const queue = await reviewQueue(staff(fx), { storefrontId: fx.sf });
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.items[0].orderNumber, o.orderNumber);
+    assert.equal(queue.items[0].slaBreached, false);
+
+    const view = await proofViewUrl(staff(fx), { proofId: up.proofId });
+    assert.match(view.url, /ttl=300/);
+    assert.equal(view.contentType, 'image/jpeg');
+    const viewed = (
+      await q(
+        `SELECT count(*)::int AS n FROM audit_logs WHERE action = 'payment.proof.viewed' AND resource_id = $1`,
+        [up.proofId],
+      )
+    ).rows[0].n;
+    assert.equal(viewed, 1);
+
+    const key = randomUUID();
+    const rej = await rejectProof(staff(fx), {
+      proofId: up.proofId,
+      reason: 'Foto buram',
+      idempotencyKey: key,
+    });
+    assert.deepEqual(rej, { proofId: up.proofId, paymentStatus: 'PENDING' });
+    const replay = await rejectProof(staff(fx), {
+      proofId: up.proofId,
+      reason: 'Foto buram',
+      idempotencyKey: key,
+    });
+    assert.deepEqual(replay, rej);
+    const v = await viewGuestOrder(
+      { pool, site: fx.site, correlationId: randomUUID() },
+      {
+        orderToken: o.orderToken,
+      },
+    );
+    assert.equal(v.payment.status, 'PENDING');
+    assert.equal(v.payment.canUploadProof, true);
+    assert.deepEqual(
+      v.payment.proofs.map((x) => [x.status, x.rejectReason]),
+      [['REJECTED', 'Foto buram']],
+    );
+    const detail = await getPayment(staff(fx), { paymentId: o.paymentId });
+    assert.deepEqual(
+      detail.events.map((e) => e.eventType),
+      ['PROOF_SUBMITTED', 'PROOF_REJECTED'],
+    );
+    await rejectsCode(
+      getPayment(staff(fx, ['payment.proof.review@COMPANY']), { paymentId: o.paymentId }),
+      'FORBIDDEN',
+      'detail tanpa payment.read',
+    );
+  });
+
+  it('AT-PAY-08: job SLA sekali per periode review', async () => {
+    const fx = await payCompany();
+    const o = await order(fx);
+    await upload(fx, o.orderToken, jpeg());
+    // Mundurkan waktu review (trigger dimatikan hanya di sesi ini).
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      await c.query(
+        `UPDATE payments SET under_review_since = now() - interval '13 hours' WHERE id = $1`,
+        [o.paymentId],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    const r1 = await runReviewSlaJob(pool);
+    assert.equal(r1.failures, 0);
+    const r2 = await runReviewSlaJob(pool);
+    assert.equal(r2.failures, 0);
+    const n = (
+      await q(
+        `SELECT count(*)::int AS n FROM payment_events
+          WHERE payment_id = $1 AND event_type = 'REVIEW_SLA_BREACHED'`,
+        [o.paymentId],
+      )
+    ).rows[0].n;
+    assert.equal(n, 1, 'tepat sekali');
+    const out = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'payment.review_sla_breached'`,
+        [o.paymentId],
+      )
+    ).rows[0].n;
+    assert.equal(out, 1);
+    const queue = await reviewQueue(staff(fx), {});
+    assert.equal(queue.items.find((i) => i.paymentId === o.paymentId)?.slaBreached, true);
+  });
+});

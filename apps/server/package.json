@@ -16,6 +16,8 @@
     "test:integration": "node --test tests/integration/trpc.test.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1196.0",
+    "@aws-sdk/s3-request-presigner": "3.1196.0",
     "@solva/db": "workspace:*",
     "@solva/domain": "workspace:*",
     "@solva/shared": "workspace:*",

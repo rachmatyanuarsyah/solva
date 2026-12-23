@@ -14,6 +14,7 @@ import {
   createSqlContextRepository,
   type CaptchaVerifier,
   type CheckoutSecrets,
+  type ObjectStore,
   resolveContext,
   resolveSession,
   type AuthDeps,
@@ -37,6 +38,8 @@ export interface ServerDeps {
   readonly checkoutSecrets: CheckoutSecrets;
   /** Penyedia captcha (DEF-R1A-57); tanpa ini mode efektif OFF. */
   readonly captcha?: CaptchaVerifier;
+  /** Object storage privat bukti transfer (kontrak R1a 10 §3). */
+  readonly objectStore: ObjectStore;
 }
 
 export interface ServerContext {

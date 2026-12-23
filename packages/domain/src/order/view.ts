@@ -9,6 +9,7 @@ import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
 import { getPaymentsForOrders } from '../payment/payments.js';
+import { proofAcceptance } from '../payment/proofs.js';
 import { withStorefrontContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from './secrets.js';
@@ -51,6 +52,15 @@ export interface GuestOrderView {
     readonly reference: string;
     /** Hanya saat payment masih `PENDING`. */
     readonly accounts: readonly TransferAccount[];
+    /** Kontrak R1a `10` §4.1: isi bukti tidak pernah ditampilkan ke storefront. */
+    readonly proofs: readonly {
+      readonly status: string;
+      readonly uploadedAt: string;
+      readonly rejectReason: string | null;
+    }[];
+    readonly canUploadProof: boolean;
+    readonly partiallyReceived: boolean;
+    readonly amountReceived: string;
   } | null;
 }
 
@@ -135,6 +145,30 @@ export function viewGuestOrder(
     );
     const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
     const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
+    const { rows: proofs } =
+      payment === undefined
+        ? { rows: [] }
+        : await tx.query<{ status: string; created_at: Date; reject_reason: string | null }>(
+            `SELECT status, created_at, reject_reason FROM payment_proofs
+              WHERE payment_id = $1 ORDER BY created_at, id`,
+            [payment.id],
+          );
+    const { rows: pay } =
+      payment === undefined
+        ? { rows: [] }
+        : await tx.query<{ partially_received: boolean; amount_received: string }>(
+            `SELECT partially_received, amount_received::text FROM payments WHERE id = $1`,
+            [payment.id],
+          );
+    const canUploadProof =
+      payment !== undefined &&
+      proofAcceptance({
+        status: payment.status,
+        deadlineAt: new Date(payment.deadlineAt),
+        submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
+        total: proofs.length,
+        now: call.at ?? new Date(),
+      }).accepting;
     const snap = o.snapshot;
     return {
       orderNumber: o.order_number,
@@ -177,6 +211,18 @@ export function viewGuestOrder(
               deadlineAt: payment.deadlineAt,
               reference: o.order_number,
               accounts,
+              proofs: proofs.map((x) => ({
+                status: x.status,
+                uploadedAt: x.created_at.toISOString(),
+                // Alasan sistem tidak ditampilkan mentah.
+                rejectReason:
+                  x.reject_reason === 'ORDER_CANCELLED' || x.reject_reason === 'PAYMENT_CLOSED'
+                    ? null
+                    : x.reject_reason,
+              })),
+              canUploadProof,
+              partiallyReceived: pay[0]?.partially_received ?? false,
+              amountReceived: pay[0]?.amount_received ?? '0.0000',
             },
     };
   });

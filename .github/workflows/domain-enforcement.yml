@@ -334,6 +334,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:checkout:order
 
+      # R1a S5a: bukti transfer, review, receipt + P-01, SLA (kontrak r1a 10 §3–§5, §9).
+      - name: Integrasi pembayaran (S5a) — WAJIB 6/6
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:payments
+
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
         env:

@@ -67,6 +67,13 @@ export const EVENT_CATALOG = [
   'journal.reversed',
   // R1a S4a — architecture 7.7.3, kontrak R1a 09 §2.9.
   'order.placed',
+  // R1a S5a — architecture 7.7.3, kontrak R1a 10 §4–§5, §9.
+  'order.confirmed',
+  'payment.proof_uploaded',
+  'payment.proof_rejected',
+  'payment.receipt_recorded',
+  'payment.paid',
+  'payment.review_sla_breached',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];

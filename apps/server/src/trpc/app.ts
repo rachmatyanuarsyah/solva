@@ -33,6 +33,8 @@ import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js'
 import { storefrontRouter } from './routers/storefront.js';
 import { shippingRouter } from './routers/shipping.js';
 import { orderRouter } from './routers/order.js';
+import { paymentRouter } from './routers/payment.js';
+import { loadObjectStore } from '../storage/s3.js';
 
 export const appRouter = router({
   auth: authRouter,
@@ -45,6 +47,7 @@ export const appRouter = router({
   storefront: storefrontRouter,
   shipping: shippingRouter,
   order: orderRouter,
+  payment: paymentRouter,
 });
 
 export type AppRouter = typeof appRouter;
@@ -85,6 +88,7 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     },
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
     trustedProxies,
+    objectStore: loadObjectStore(env),
     checkoutSecrets: readCheckoutSecrets(env, (name) => {
       process.stderr.write(`${name} kosong: kunci acak per proses dipakai (bukan production)\n`);
     }),
