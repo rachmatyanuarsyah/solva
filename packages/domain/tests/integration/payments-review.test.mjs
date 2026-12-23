@@ -463,8 +463,9 @@ describe('S5a bukti transfer dan receipt', () => {
     );
     assert.equal(store.objects.size, count);
     // Kunci sama untuk order lain → bukan replay order pertama (operasi per order).
-    const o2 = await order(fx);
-    const r2 = await upload(fx, o2.orderToken, bytes, { key });
+    const fy = await payCompany();
+    const o2 = await order(fy);
+    const r2 = await upload(fy, o2.orderToken, bytes, { key });
     assert.notEqual(r2.proofId, r.proofId);
     assert.equal(r2.paymentStatus, 'UNDER_REVIEW');
 
@@ -814,8 +815,9 @@ describe('S5a bukti transfer dan receipt', () => {
     assert.equal(noPay.paymentProofs, null);
 
     // Job SLA paralel: tetap satu event per periode review.
-    const o2 = await order(fx);
-    await upload(fx, o2.orderToken, jpeg());
+    const fy = await payCompany();
+    const o2 = await order(fy);
+    await upload(fy, o2.orderToken, jpeg());
     const c = await admin.connect();
     try {
       await c.query('BEGIN');
@@ -870,6 +872,31 @@ const status = async (o) =>
       [o.orderId],
     )
   ).rows[0];
+
+/** Gudang PHYSICAL tambahan dengan lokasi default (satu transaksi: constraint deferred). */
+async function extraWarehouse(fx) {
+  const id = randomUUID();
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(
+      `INSERT INTO warehouses (id, tenant_id, company_id, code, name, warehouse_type, is_sellable,
+          status, created_by)
+       VALUES ($1, $2, $3, $4, $4, 'PHYSICAL', true, 'ACTIVE', $5)`,
+      [id, fx.tenantId, fx.co, `W-${id.slice(0, 6)}`, ACTOR],
+    );
+    await c.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name,
+          is_default, is_system, created_by)
+       VALUES ($1, $2, $3, $4, 'MAIN', 'MAIN', true, false, $5)`,
+      [randomUUID(), fx.tenantId, fx.co, id, ACTOR],
+    );
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+  return id;
+}
 
 async function activeReservations(orderId) {
   return (
@@ -1101,6 +1128,55 @@ describe('S5b expiry, late payment, pembatalan', () => {
       'PAYMENT_CLOSED',
     );
     assert.deepEqual(await refunds(none.paymentId), []);
+  });
+
+  it('AT-FUL-01: re-reservasi late payment mengikuti prioritas gudang storefront', async () => {
+    const fx = await payCompany();
+    const o = await order(fx, { qty: 2 });
+    await pastDeadline(o.paymentId);
+    await runPaymentExpiryJob(pool);
+    const up = await upload(fx, o.orderToken, jpeg());
+    // Stok default habis; gudang kedua di daftar prioritas punya stok.
+    const w2 = await extraWarehouse(fx);
+    await q(`UPDATE inventory_balances SET quantity_on_hand = 0 WHERE sku_id = $1`, [o.skuId]);
+    await q(
+      `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id,
+          quantity_on_hand) VALUES ($1, $2, $3, $4, $5, 5)`,
+      [randomUUID(), fx.tenantId, fx.co, w2, o.skuId],
+    );
+    await q(
+      `INSERT INTO config_parameters (id, tenant_id, company_id, storefront_id, parameter_key,
+          value, version, created_by)
+       VALUES ($1, $2, $3, $4, 'fulfillment.warehouse_priority', $5::jsonb, 1, $6)`,
+      [randomUUID(), fx.tenantId, fx.co, fx.sf, JSON.stringify([fx.warehouse, w2]), ACTOR],
+    );
+    const res = await recordReceipt(
+      staff(fx),
+      receiptInput(o, up.proofId, fx, { amount: '50000' }),
+    );
+    assert.equal(res.orderStatus, 'CONFIRMED');
+    const { rows } = await q(
+      `SELECT r.warehouse_id, r.quantity::int AS qty FROM inventory_reservations r
+         JOIN order_lines l ON l.id = r.source_id
+        WHERE l.order_id = $1 AND r.status = 'ACTIVE'`,
+      [o.orderId],
+    );
+    assert.deepEqual(rows, [{ warehouse_id: w2, qty: 2 }]);
+
+    // Tanpa gudang sellable sama sekali → tidak dapat direservasi → refund, bukan galat.
+    const fy = await payCompany();
+    const o2 = await order(fy);
+    await pastDeadline(o2.paymentId);
+    await runPaymentExpiryJob(pool);
+    const up2 = await upload(fy, o2.orderToken, jpeg());
+    await q(`UPDATE warehouses SET is_default = false, is_sellable = false WHERE company_id = $1`, [
+      fy.co,
+    ]);
+    const res2 = await recordReceipt(staff(fy), receiptInput(o2, up2.proofId, fy));
+    assert.equal(res2.orderStatus, 'EXPIRED');
+    assert.deepEqual(await refunds(o2.paymentId), [
+      { reason: 'LATE_PAYMENT_UNRESERVABLE', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
   });
 
   it('AT-PAY-12: pembatalan customer dan admin', async () => {

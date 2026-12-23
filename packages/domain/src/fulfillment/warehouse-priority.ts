@@ -2,8 +2,9 @@
  * Prioritas gudang per storefront — `fulfillment.warehousePriority.get/set`
  * (kontrak R1a `11` §2.7, FR-075, DEC-R1A-39).
  *
- * Disimpan di `config_parameters` (`fulfillment.warehouse_priority`, scope STOREFRONT). Daftar
- * kosong menghapus baris (kembali ke gudang default company). Perubahan diaudit
+ * Disimpan di `config_parameters` (`fulfillment.warehouse_priority`, scope STOREFRONT) lewat
+ * service registry (compare-and-set versi). Daftar kosong disimpan sebagai `[]` (= gudang default
+ * company); versi terus naik. Perubahan diaudit
  * `config.parameter.updated` dan menerbitkan `config.parameter_changed` (invalidasi cache HTML
  * storefront, `08` §5).
  */
@@ -11,7 +12,8 @@ import { AppError } from '@solva/shared';
 import { checkUuid, runMutation, runQuery } from '../catalog/mutation.js';
 import type { DomainCall } from '../catalog/mutation.js';
 import { writeAudit } from '../audit/audit.js';
-import { readWarehousePriority, setParameter } from '../registry/parameters.js';
+import { listSellableWarehouseIds } from '../inventory/reservations.js';
+import { compareAndSetWarehousePriority, readWarehousePriority } from '../registry/parameters.js';
 import { listCompanyStorefronts } from '../storefront/sites.js';
 
 const KEY = 'fulfillment.warehouse_priority';
@@ -90,56 +92,38 @@ export function setWarehousePriority(
       if (!own.some((s) => s.id === storefrontId)) {
         throw new AppError('NOT_FOUND', 'Storefront tidak ditemukan', cid);
       }
-      // Baris tersimpan dikunci supaya dua admin tidak saling menimpa.
-      await tx.query(
-        `SELECT 1 FROM config_parameters
-          WHERE parameter_key = $1 AND storefront_id = $2 FOR UPDATE`,
-        [KEY, storefrontId],
-      );
       const before = await readWarehousePriority(tx, storefrontId);
       if (before.version !== input.expectedVersion) {
         throw new AppError('CONFLICT', 'Prioritas gudang sudah diubah; muat ulang', cid, {
           reason: 'STALE_SETTING',
         });
       }
-      if (ids.length > 0) {
-        const { rows } = await tx.query<{ id: string }>(
-          `SELECT id FROM warehouses
-            WHERE id = ANY($1::uuid[]) AND warehouse_type = 'PHYSICAL' AND is_sellable
-              AND status = 'ACTIVE'`,
-          [ids],
-        );
-        const ok = new Set(rows.map((r) => r.id));
-        const bad = ids.filter((id) => !ok.has(id));
-        if (bad.length > 0) {
-          throw new AppError(
-            'VALIDATION_FAILED',
-            'Gudang tidak dapat dipakai untuk penjualan',
-            cid,
-            {
-              fieldErrors: { warehouseIds: ['Gudang wajib PHYSICAL, dapat dijual, dan aktif'] },
-            },
-          );
-        }
+      // Tanpa perubahan: tanpa versi baru, audit, atau event.
+      if (
+        before.warehouseIds.length === ids.length &&
+        before.warehouseIds.every((id, k) => id === ids[k])
+      ) {
+        return { result: { storefrontId, warehouseIds: ids, version: before.version } };
       }
-      let version: number;
-      if (ids.length === 0) {
-        await tx.query(
-          `DELETE FROM config_parameters WHERE parameter_key = $1 AND storefront_id = $2`,
-          [KEY, storefrontId],
-        );
-        version = 0;
-      } else {
-        const saved = await setParameter(tx, {
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          storefrontId,
-          parameterKey: KEY,
-          value: ids,
-          updatedBy: scope.userId,
-          correlationId: cid,
+      const sellable = await listSellableWarehouseIds(tx, ids);
+      if (sellable.length !== ids.length) {
+        throw new AppError('VALIDATION_FAILED', 'Gudang tidak dapat dipakai untuk penjualan', cid, {
+          fieldErrors: { warehouseIds: ['Gudang wajib PHYSICAL, dapat dijual, dan aktif'] },
         });
-        version = saved.version;
+      }
+      // Compare-and-set: dua admin dengan versi sama → yang kedua CONFLICT (tanpa menimpa).
+      const version = await compareAndSetWarehousePriority(tx, {
+        tenantId: scope.tenantId,
+        companyId: scope.companyId,
+        storefrontId,
+        warehouseIds: ids,
+        expectedVersion: input.expectedVersion,
+        updatedBy: scope.userId,
+      });
+      if (version === null) {
+        throw new AppError('CONFLICT', 'Prioritas gudang sudah diubah; muat ulang', cid, {
+          reason: 'STALE_SETTING',
+        });
       }
       await writeAudit(tx, {
         tenantId: scope.tenantId,

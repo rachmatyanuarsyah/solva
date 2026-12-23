@@ -668,3 +668,46 @@ export async function readWarehousePriority(
     version: Number(row.version),
   };
 }
+
+/**
+ * Simpan prioritas gudang storefront dengan compare-and-set versi (kontrak R1a `11` §2.7):
+ * `expectedVersion = 0` → baris baru (sudah ada → `false`); selain itu UPDATE hanya bila
+ * versi sama. Daftar kosong disimpan sebagai `[]` (versi tetap naik, tidak pernah dihapus),
+ * sehingga versi yang dibaca pengguna lain tidak pernah dipakai ulang. Validasi isi oleh
+ * pemanggil.
+ */
+export async function compareAndSetWarehousePriority(
+  tx: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly companyId: string;
+    readonly storefrontId: string;
+    readonly warehouseIds: readonly string[];
+    readonly expectedVersion: number;
+    readonly updatedBy: string;
+  },
+): Promise<number | null> {
+  const value = JSON.stringify(input.warehouseIds);
+  if (input.expectedVersion === 0) {
+    const { rows } = await tx.query<{ version: string }>(
+      `INSERT INTO config_parameters
+         (id, tenant_id, company_id, storefront_id, parameter_key, value, updated_by, version,
+          created_by)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'fulfillment.warehouse_priority', $4::jsonb, $5, 1, $5)
+       ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key) DO NOTHING
+       RETURNING version::text`,
+      [input.tenantId, input.companyId, input.storefrontId, value, input.updatedBy],
+    );
+    return rows[0] === undefined ? null : Number(rows[0].version);
+  }
+  const { rows } = await tx.query<{ version: string }>(
+    `UPDATE config_parameters
+        SET value = $3::jsonb, updated_by = $4, version = version + 1, updated_at = now()
+      WHERE parameter_key = 'fulfillment.warehouse_priority' AND storefront_id = $1
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND version = $2
+      RETURNING version::text`,
+    [input.storefrontId, input.expectedVersion, value, input.updatedBy],
+  );
+  return rows[0] === undefined ? null : Number(rows[0].version);
+}

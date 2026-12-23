@@ -176,9 +176,9 @@ export async function offersFor(
     const warehouses = await resolveSellableWarehouses(tx, priority.warehouseIds);
     if (warehouses.length > 0) {
       const rows = await getAvailability(tx, { skuIds: tracked, warehouseIds: warehouses });
-      const total = new Map<string, number>();
-      for (const r of rows) total.set(r.skuId, (total.get(r.skuId) ?? 0) + Number(r.available));
-      for (const [skuId, n] of total) if (n > 0) inStock.add(skuId);
+      // Tersedia bila salah satu gudang dalam daftar punya sisa > 0; pool negatif (on-hand di
+      // bawah reservasi) tidak menutupi stok gudang lain, sama dengan alokasi (`11` §3).
+      for (const r of rows) if (Number(r.available) > 0) inStock.add(r.skuId);
     }
   }
   const trackedSet = new Set(tracked);

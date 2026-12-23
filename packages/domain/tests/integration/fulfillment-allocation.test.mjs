@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   allocateReservations,
+  getLiveOffers,
   getWarehousePriority,
   resolveSellableWarehouses,
   setWarehousePriority,
@@ -368,6 +369,35 @@ describe('S7a alokasi gudang berprioritas (AT-FUL-01)', () => {
       assert.deepEqual(await resolveSellableWarehouses(tx, []), [fx.warehouse]);
       assert.deepEqual(await resolveSellableWarehouses(tx, [off, inactive]), [fx.warehouse]);
     });
+    // Gudang company lain di daftar tersimpan dilewati (RLS + predikat company).
+    const other = await company();
+    await inCompany(fx, async (tx) => {
+      assert.deepEqual(await resolveSellableWarehouses(tx, [other.warehouse, w2]), [w2]);
+    });
+  });
+
+  it('ketersediaan storefront = gudang dalam daftar efektif', async () => {
+    const fx = await company();
+    const w2 = await warehouse(fx);
+    const s = await sku(fx, { stock: 0 });
+    await stock(fx, w2, s, 4);
+    const offer = async () =>
+      (
+        await getLiveOffers({ pool, site: fx.site, correlationId: randomUUID() }, { skuIds: [s] })
+      )[0]?.status;
+    assert.equal(await offer(), 'OUT_OF_STOCK', 'default: hanya gudang default');
+    await q(
+      `INSERT INTO config_parameters (id, tenant_id, company_id, storefront_id, parameter_key,
+          value, version, created_by)
+       VALUES ($1, $2, $3, $4, 'fulfillment.warehouse_priority', $5::jsonb, 1, $6)`,
+      [randomUUID(), fx.tenantId, fx.co, fx.sf, JSON.stringify([fx.warehouse, w2]), ACTOR],
+    );
+    assert.equal(await offer(), 'IN_STOCK', 'stok di gudang kedua daftar');
+    await q(
+      `UPDATE inventory_balances SET quantity_on_hand = 0 WHERE warehouse_id = $1 AND sku_id = $2`,
+      [w2, s],
+    );
+    assert.equal(await offer(), 'OUT_OF_STOCK', 'stok gudang kedua habis');
   });
 
   it('satu gudang cukup → satu reservasi; dipecah; kurang → INSUFFICIENT_STOCK atomik', async () => {
@@ -519,7 +549,35 @@ describe('S7a alokasi gudang berprioritas (AT-FUL-01)', () => {
       expectedVersion: 1,
       idempotencyKey: randomUUID(),
     });
-    assert.deepEqual(cleared, { storefrontId: fx.sf, warehouseIds: [], version: 0 });
+    // Kosong disimpan sebagai [] dan versi tetap naik: versi lama tidak pernah dipakai ulang.
+    assert.deepEqual(cleared, { storefrontId: fx.sf, warehouseIds: [], version: 2 });
+    await rejectsCode(
+      () =>
+        setWarehousePriority(call, {
+          storefrontId: fx.sf,
+          warehouseIds: [w2],
+          expectedVersion: 1,
+          idempotencyKey: randomUUID(),
+        }),
+      'CONFLICT',
+      'versi sebelum dikosongkan',
+    );
+    // Tanpa perubahan → tanpa versi baru, audit, atau event.
+    const same = await setWarehousePriority(call, {
+      storefrontId: fx.sf,
+      warehouseIds: [],
+      expectedVersion: 2,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(same.version, 2);
+    const audits = await q(
+      `SELECT 1 FROM audit_logs WHERE resource_id = $1 AND action = 'config.parameter.updated'`,
+      [fx.sf],
+    );
+    assert.equal(audits.rowCount, 2);
+    await inCompany(fx, async (tx) => {
+      assert.deepEqual(await resolveSellableWarehouses(tx, []), [fx.warehouse], 'kosong = default');
+    });
   });
 
   it('order manual ditempatkan sesuai prioritas storefront internal', async () => {

@@ -420,21 +420,34 @@ export async function resolveSellableWarehouses(
   tx: PoolClient,
   candidates: readonly string[],
 ): Promise<string[]> {
-  const ids = candidates.map((c) => c.toLowerCase()).filter((c) => UUID_RE.test(c));
-  if (ids.length > 0) {
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT id FROM warehouses
-        WHERE id = ANY($1::uuid[])
-          AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
-          AND warehouse_type = 'PHYSICAL' AND is_sellable AND status = 'ACTIVE'`,
-      [ids],
-    );
-    const ok = new Set(rows.map((r) => r.id));
-    const out = [...new Set(ids)].filter((id) => ok.has(id));
-    if (out.length > 0) return out;
-  }
+  const out = await listSellableWarehouseIds(tx, candidates);
+  if (out.length > 0) return out;
   const fallback = await getDefaultSellableWarehouseId(tx);
   return fallback === null ? [] : [fallback];
+}
+
+/**
+ * Gudang company konteks yang `PHYSICAL`, sellable, dan `ACTIVE` di antara `ids`, urutan
+ * kemunculan pertama dipertahankan (tanpa fallback). `lock`: `FOR SHARE` (urut id) supaya status
+ * tidak berubah sampai transaksi selesai.
+ */
+export async function listSellableWarehouseIds(
+  tx: PoolClient,
+  ids: readonly string[],
+  lock = false,
+): Promise<string[]> {
+  const wanted = [...new Set(ids.map((c) => c.toLowerCase()).filter((c) => UUID_RE.test(c)))];
+  if (wanted.length === 0) return [];
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM warehouses
+      WHERE id = ANY($1::uuid[])
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND warehouse_type = 'PHYSICAL' AND is_sellable AND status = 'ACTIVE'
+      ORDER BY id${lock ? ' FOR SHARE' : ''}`,
+    [wanted],
+  );
+  const ok = new Set(rows.map((r) => r.id));
+  return wanted.filter((id) => ok.has(id));
 }
 
 export interface AllocateInput {
@@ -469,8 +482,10 @@ export async function allocateReservations(
   input: AllocateInput,
 ): Promise<AllocationResult> {
   const cid = scope.correlationId;
-  const warehouses = input.warehouseIds.map((w) => w.toLowerCase());
   if (input.lines.length === 0) return { refs: [], firstWarehouse: new Map() };
+  // Kunci gudang lebih dulu (urutan mesin) dan saring ulang di bawah lock: gudang yang berubah
+  // status setelah daftar efektif dihitung dilewati, bukan menggagalkan reservasi.
+  const warehouses = await listSellableWarehouseIds(tx, input.warehouseIds, true);
   if (warehouses.length === 0) {
     throw new AppError('INSUFFICIENT_STOCK', 'Stok tidak mencukupi', cid, {
       skuId: input.lines[0]?.skuId.toLowerCase(),
@@ -483,9 +498,6 @@ export async function allocateReservations(
     }
     return { sourceId: l.sourceId.toLowerCase(), skuId: l.skuId.toLowerCase(), qty: q };
   });
-  await tx.query(`SELECT id FROM warehouses WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE`, [
-    [...new Set(warehouses)].sort(),
-  ]);
   await lockSkusForInventory(
     tx,
     lines.map((l) => l.skuId),
