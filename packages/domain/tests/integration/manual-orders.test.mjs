@@ -813,6 +813,22 @@ describe('S5c order manual (AT-PAY-15)', () => {
       'NOT_FOUND',
       'order company lain',
     );
+    // ADR-0048: batas per pengguna dihitung sebelum order dicari, dengan user id konteks.
+    const seen = [];
+    await assert.rejects(
+      () =>
+        uploadStaffProof(staffAs(fx, r1), {
+          orderId: randomUUID(),
+          idempotencyKey: randomUUID(),
+          beforeLookup: (u) => {
+            seen.push(u);
+            throw new Error('RATE_LIMITED');
+          },
+          readBody: () => Promise.reject(new Error('body tidak boleh dibaca')),
+        }),
+      /RATE_LIMITED/,
+    );
+    assert.deepEqual(seen, [r1]);
     await rejectsCode(
       () => staffUpload(staffAs(fx, r1), o.orderId, Buffer.from('bukan gambar')),
       'VALIDATION_FAILED',
