@@ -38,7 +38,7 @@ Di luar R1a: retur (3.1.11, R1b), PPN di invoice (`tax.vat`, R1b, DEF-R1A-66), t
 
 - **Order mengorkestrasi** setiap use case yang mengubah status order: konfirmasi (membuat fulfillment), `fulfillment.allocate`, `fulfillment.handOver`, `order.cancelLines`, `order.cancel`. Procedure `fulfillment.*` di router memanggil application service di modul Order (`order/fulfillment-flow.ts`), yang mengunci order, memanggil service Fulfillment, lalu mengubah status order sendiri.
 - **Fulfillment tidak memanggil Order.** Data order yang dibutuhkan (line, qty, `line_net_amount`, harga, deskripsi, ongkir, prioritas gudang) diteruskan sebagai input oleh orkestrator.
-- Procedure yang tidak mengubah status order (`startPicking`, `markPacked`, exception, `split`, baca) langsung ke service Fulfillment.
+- Procedure yang tidak mengubah status order (`startPicking`, `markPacked`, exception, `split`) juga lewat orkestrator Order, karena §1.2 mewajibkan order dikunci lebih dulu dan Fulfillment tidak boleh membaca `orders`; orkestrator hanya mengunci order dan meneruskan ke service Fulfillment. Bacaan (`fulfillment.list`/`get`) juga lewat Order karena menampilkan nomor order dan deskripsi line (milik Order).
 
 | Modul | Pemilik tabel | Service yang dipanggil di S7a |
 |---|---|---|
@@ -177,7 +177,7 @@ RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` unt
 | `order.cancelLines` | `order.cancel` | §6 |
 
 - Semua mutation: `idempotencyKey`; mutation fulfillment membawa `expectedUpdatedAt` fulfillment (`CONFLICT`, `details.reason = 'STALE_FULFILLMENT'`); permission sebelum validasi; scope gudang dari gudang fulfillment (P-05; di luar himpunan → `NOT_FOUND`).
-- Status lain → `INVALID_STATE_TRANSITION` `details.reason = 'FULFILLMENT_STATE'`. Order `CANCELLED` → `INVALID_STATE_TRANSITION` `details.reason = 'ORDER_NOT_FULFILLABLE'` (kode api.md 10.3 yang ada).
+- Status lain → `INVALID_STATE_TRANSITION` `details.reason = 'FULFILLMENT_STATE'`. Pelanggaran Invariant Q setelah mutation → `CONFLICT` `details.reason = 'FULFILLMENT_QTY_MISMATCH'` (transaksi batal). Riwayat order untuk `CONFIRMED → IN_FULFILLMENT` memakai alasan `FULFILLMENT_ALLOCATED`. Order `CANCELLED` → `INVALID_STATE_TRANSITION` `details.reason = 'ORDER_NOT_FULFILLABLE'` (kode api.md 10.3 yang ada).
 - Event outbox (semua sudah ada di katalog 7.7.3, tanpa PII): `fulfillment.handed_over` (`{fulfillmentId, orderId, invoiceId}`), `order.fulfilled`, `order.lines_cancelled`. Alokasi dan pemecahan tidak menerbitkan event.
 - **Scope gudang untuk order** (`09` §3.2): `order.list`/`order.get` untuk `W` mencocokkan `order_lines.warehouse_id` **atau** `fulfillments.warehouse_id` di gudangnya, dan `hiddenLineCount` dihitung dari baris fulfillment gudang lain. Order yang seluruhnya tanpa stok terlihat lewat fulfillment-nya.
 
@@ -186,7 +186,8 @@ RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` unt
 Orkestrator konfirmasi Order (`confirmOrderInTx`: receipt lunas `10` §5 dan late payment `10` §6.2) memanggil `createFulfillments(tx, { orderId, reservations, untrackedLines, defaultWarehouseId })` dalam transaksi yang sama:
 
 - satu fulfillment `PENDING` per gudang reservasi aktif order; baris = reservasi `ORDER_LINE` gudang itu (`qty` = `quantity_remaining`, `reservation_id` terisi);
-- baris SKU tanpa `track_inventory` masuk fulfillment pertama yang sudah dibuat (urut prioritas gudang); bila order seluruhnya tanpa stok → satu fulfillment di gudang pertama daftar efektif storefront (§2.7);
+- baris SKU tanpa `track_inventory` masuk fulfillment pertama yang sudah dibuat (urut prioritas gudang) yang gudangnya masih di daftar efektif (bila tidak ada, fulfillment pertama); bila order seluruhnya tanpa stok → satu fulfillment di gudang pertama daftar efektif storefront (§2.7). Uang sudah diterima, jadi bila daftar efektif kosong saat konfirmasi (semua gudang jadi tidak sellable setelah order ditempatkan) dipakai gudang `PHYSICAL` `ACTIVE` mana pun (default dulu); tidak ada sama sekali → `INTEGRATION_NOT_CONFIGURED`. Late payment tanpa gudang sellable, termasuk order tanpa stok, tidak dipulihkan dan direfund (`10` §6.2);
+- Invariant Q diperiksa setelah pembuatan dan setelah setiap mutation fulfillment (line ber-stok tanpa reservasi aktif → `CONFLICT` `FULFILLMENT_QTY_MISMATCH`);
 - idempotent lewat `fulfillments_auto_uq`: order yang sudah punya fulfillment tidak dibuatkan lagi;
 - tanpa notifikasi; antrean menampilkan `PENDING`.
 
