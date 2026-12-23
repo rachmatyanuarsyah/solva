@@ -29,7 +29,17 @@ const secrets = readCheckoutSecrets(process.env, (name) =>
   log({ level: 'warn', msg: 'worker.secret_missing', name }),
 );
 const sender = loadEmailSender(process.env, log);
-const publicScheme = process.env['STOREFRONT_PUBLIC_SCHEME'] === 'http' ? 'http' : 'https';
+// Sama dengan apps/storefront: default https di production, http selain itu.
+const rawScheme = process.env['STOREFRONT_PUBLIC_SCHEME'];
+const publicScheme: 'http' | 'https' =
+  rawScheme === 'http' || rawScheme === 'https'
+    ? rawScheme
+    : process.env['DEPLOYMENT_ENV'] === 'production'
+      ? 'https'
+      : 'http';
+if (publicScheme === 'http' && process.env['DEPLOYMENT_ENV'] === 'production') {
+  throw new Error('STOREFRONT_PUBLIC_SCHEME=http tidak boleh di production');
+}
 
 const pool = new pg.Pool({
   connectionString: required('APP_DATABASE_URL'),

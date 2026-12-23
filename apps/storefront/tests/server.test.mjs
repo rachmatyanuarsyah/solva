@@ -1083,6 +1083,48 @@ describe('storefront SSR', () => {
 
     reply = { ok: false, status: 429, code: 'RATE_LIMITED' };
     assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 429);
+    reply = { ok: false, status: 503, code: 'TENANT_SUSPENDED' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 503);
+    reply = { ok: false, status: 500, code: 'INTERNAL_ERROR' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 502);
+
+    // Bentuk non-kanonik dan metode lain: 404 seragam, tanpa API, tanpa token di body.
+    const count = () => api.calls.filter((c) => c.procedure === 'order.redeemLink').length;
+    const n = count();
+    for (const path of [
+      `/pesanan/%61kses/${ORDER_TOKEN}`,
+      `/pesanan/akses/${ORDER_TOKEN.slice(0, 10)}%41${ORDER_TOKEN.slice(13)}`,
+    ]) {
+      const r = await get(h, `http://a.test${path}`);
+      assert.equal(r.status, 404, path);
+      assert.equal(r.headers.get('referrer-policy'), 'no-referrer', path);
+      assert.ok(!(await r.text()).includes(ORDER_TOKEN.slice(0, 20)), path);
+    }
+    const p = await post(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`, {}, {});
+    assert.equal(p.status, 404);
+    assert.ok(!(await p.text()).includes(ORDER_TOKEN));
+    assert.equal(count(), n);
+  });
+
+  it('SSR-17b: cookie tautan Secure; 301 alias tanpa cache + no-referrer', async () => {
+    const { h, api } = handlerWith({
+      api: fakeApi({ 'order.redeemLink': () => ({ ok: true, data: { valid: true } }) }),
+    });
+    const ok = await get(h, `https://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(ok.status, 303);
+    const cookie = ok.headers.get('set-cookie');
+    assert.match(cookie, /Secure/);
+    assert.match(cookie, /SameSite=Lax/);
+    assert.match(cookie, /Max-Age=2592000/);
+    const alias = await get(h, `https://alias.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(alias.status, 301);
+    assert.equal(alias.headers.get('cache-control'), 'no-store');
+    assert.equal(alias.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(alias.headers.get('location'), `https://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(
+      api.calls.filter((c) => c.procedure === 'order.redeemLink' && c.host === 'alias.test').length,
+      0,
+    );
   });
 
   it('SSR-14: unggah bukti dari /pesanan', async () => {

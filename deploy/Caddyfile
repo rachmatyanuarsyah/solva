@@ -75,6 +75,8 @@
 			wrap console
 			fields {
 				request>uri regexp "(?i)^/pesanan/akses/[^?#]*" "/pesanan/akses/[redacted]"
+				# Redirect 301 dari domain non-primer membawa token di Location.
+				resp_headers>Location regexp "(?i)/pesanan/akses/[^?#]*" "/pesanan/akses/[redacted]"
 			}
 		}
 	}
