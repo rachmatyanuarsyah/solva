@@ -60,8 +60,8 @@ try {
       notifications: { identityKey: secrets.identityKey },
       jobs: [
         ...DEFAULT_SCHEDULED_JOBS,
-        // Tautan /pesanan/akses menyala bersama route storefront-nya (10 §7.2).
-        ...notificationJobs({ sender, secrets, publicScheme, includeOrderLink: false }),
+        // Tautan /pesanan/akses/<token> di email customer (10 §7.2).
+        ...notificationJobs({ sender, secrets, publicScheme, includeOrderLink: true }),
       ],
       log,
     },

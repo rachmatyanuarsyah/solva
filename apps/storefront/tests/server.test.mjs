@@ -25,6 +25,9 @@
  *   SSR-16  Batal pesanan di /pesanan (kontrak R1a 10 §6.3): konfirmasi wajib, token + XFF ke
  *           API, ORDER_NOT_CANCELLABLE dipetakan; status kedaluwarsa + jendela late payment +
  *           pengembalian dana tampil.
+ *   SSR-17  Tautan email /pesanan/akses/:token (kontrak R1a 10 §7.2): sah → cookie order
+ *           (Path=/) + 303 ke /pesanan; tidak sah/format salah → 404 yang sama; no-store +
+ *           no-referrer; token + XFF ke order.redeemLink; RATE_LIMITED → 429.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
  *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
  *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
@@ -1045,6 +1048,41 @@ describe('storefront SSR', () => {
     assert.match(exp, /Pengembalian dana/);
     assert.match(exp, /pembayaran lewat batas waktu/);
     assert.doesNotMatch(exp, /name="intent" value="cancel"/);
+  });
+
+  it('SSR-17: tautan email /pesanan/akses → cookie + 303, tidak sah → 404', async () => {
+    let reply = { ok: true, data: { valid: true } };
+    const { h, api } = handlerWith({
+      api: fakeApi({ 'order.redeemLink': () => reply }),
+    });
+    const ok = await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`, {
+      headers: { 'x-forwarded-for': '203.0.113.9', 'x-solva-client-addr': '10.0.0.2' },
+    });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/pesanan');
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+    assert.equal(ok.headers.get('referrer-policy'), 'no-referrer');
+    const cookie = ok.headers.get('set-cookie');
+    assert.match(cookie, new RegExp(`solva_order=${ORDER_TOKEN}`));
+    assert.match(cookie, /Path=\//);
+    assert.match(cookie, /HttpOnly/);
+    const call = api.calls.find((c) => c.procedure === 'order.redeemLink');
+    assert.equal(call.input.orderToken, ORDER_TOKEN);
+    assert.equal(call.options.forwardedFor, '203.0.113.9, 10.0.0.2');
+
+    reply = { ok: true, data: { valid: false } };
+    const bad = await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`);
+    assert.equal(bad.status, 404);
+    assert.equal(bad.headers.get('cache-control'), 'no-store');
+    assert.equal(bad.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(bad.headers.get('set-cookie'), null);
+    const before = api.calls.filter((c) => c.procedure === 'order.redeemLink').length;
+    const malformed = await get(h, 'http://a.test/pesanan/akses/pendek');
+    assert.equal(malformed.status, 404);
+    assert.equal(api.calls.filter((c) => c.procedure === 'order.redeemLink').length, before);
+
+    reply = { ok: false, status: 429, code: 'RATE_LIMITED' };
+    assert.equal((await get(h, `http://a.test/pesanan/akses/${ORDER_TOKEN}`)).status, 429);
   });
 
   it('SSR-14: unggah bukti dari /pesanan', async () => {

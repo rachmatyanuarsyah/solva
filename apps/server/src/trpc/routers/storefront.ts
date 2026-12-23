@@ -13,6 +13,7 @@ import {
   getCheckoutOptions,
   placeGuestOrder,
   viewGuestOrder,
+  redeemOrderLink,
   getHomePage,
   getLiveOffers,
   getProductPage,
@@ -134,6 +135,16 @@ export const storefrontRouter = router({
         ctx.correlationId,
       );
       return cancelGuestOrder(call(ctx), i);
+    }),
+    // Kontrak R1a 10 §7.2: tukar tautan email; bucket ADR-0047 yang sama dengan batal.
+    redeemLink: storefrontProcedure.input(orderViewInput).mutation(({ ctx, input: i }) => {
+      enforceRateLimit(
+        ctx.deps.authDeps.rateLimiter,
+        'storefront.order_action.ip',
+        clientAddress(ctx.req, ctx.deps.trustedProxies),
+        ctx.correlationId,
+      );
+      return redeemOrderLink(call(ctx), i);
     }),
   }),
   cart: router({

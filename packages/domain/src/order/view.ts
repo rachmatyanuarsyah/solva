@@ -237,3 +237,22 @@ export function viewGuestOrder(
     };
   });
 }
+
+/**
+ * Tukar tautan email `/pesanan/akses/<token>` — kontrak R1a `10` §7.2 (DEC-R1A-31).
+ *
+ * Hanya mengembalikan sah/tidak, dengan aturan yang sama dengan `order.view` (token
+ * storefront ini, belum dicabut, masa tenggang status akhir). Tidak ada data order.
+ */
+export async function redeemOrderLink(
+  call: StorefrontCall,
+  input: { orderToken?: unknown },
+): Promise<{ valid: boolean }> {
+  try {
+    await viewGuestOrder(call, input);
+    return { valid: true };
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'NOT_FOUND') return { valid: false };
+    throw error;
+  }
+}

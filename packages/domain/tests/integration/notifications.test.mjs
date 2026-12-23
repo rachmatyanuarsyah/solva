@@ -5,7 +5,8 @@
  *              lease + batas 6 percobaan, alamat dicek ulang sebelum kirim, webhook Svix
  *              bertanda tangan (503 sebelum SENT, dedup, pemetaan status), tanpa alamat/token
  *              plaintext di tabel notifikasi.
- *              Bagian tautan /pesanan/akses (cookie + 303) diuji bersama route storefront-nya.
+ *              Tautan /pesanan/akses: order.redeemLink di sini; cookie + 303 + no-store di
+ *              apps/storefront SSR-17.
  *
  * Data sintetis. Prasyarat: migration 0001…0019, role app_rw.
  */
@@ -25,6 +26,7 @@ import {
   hashOrderToken,
   placeGuestOrder,
   recipientHash,
+  redeemOrderLink,
   rejectProof,
   reminderEventId,
   runNotificationSendJob,
@@ -901,5 +903,29 @@ describe('S5c notifikasi — tambahan review #158', () => {
       'DUPLICATE',
     );
     assert.equal((await deliveries(y.o.orderId))[0].status, 'SENT');
+  });
+});
+
+describe('S5c tautan email (AT-PAY-14, 10 §7.2)', () => {
+  it('order.redeemLink: hanya sah/tidak; token dicabut atau storefront lain → tidak sah', async () => {
+    const fx = await payCompany();
+    const o = await order(fx);
+    assert.deepEqual(await redeemOrderLink(sfCall(fx.site), { orderToken: o.orderToken }), {
+      valid: true,
+    });
+    assert.deepEqual(await redeemOrderLink(sfCall(fx.site), { orderToken: 'x'.repeat(43) }), {
+      valid: false,
+    });
+    assert.deepEqual(await redeemOrderLink(sfCall(fx.site), { orderToken: 'pendek' }), {
+      valid: false,
+    });
+    const other = await payCompany();
+    assert.deepEqual(await redeemOrderLink(sfCall(other.site), { orderToken: o.orderToken }), {
+      valid: false,
+    });
+    await q(`UPDATE orders SET access_token_hash = NULL WHERE id = $1`, [o.orderId]);
+    assert.deepEqual(await redeemOrderLink(sfCall(fx.site), { orderToken: o.orderToken }), {
+      valid: false,
+    });
   });
 });

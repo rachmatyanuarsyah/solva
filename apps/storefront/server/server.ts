@@ -372,8 +372,10 @@ export function createStorefrontHandler(
         status: 301,
         headers: {
           location: `${scheme}://${info.primaryDomain}${url.pathname}${url.search}`,
-          // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas.
-          'cache-control': 'public, max-age=3600',
+          // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas. Halaman
+          // pribadi (mis. tautan /pesanan/akses/<token>, 10 §7.2) tidak di-cache sama sekali.
+          'cache-control': isPrivatePath(url.pathname) ? 'no-store' : 'public, max-age=3600',
+          ...(isPrivatePath(url.pathname) ? { 'referrer-policy': 'no-referrer' } : {}),
         },
       });
     }
@@ -397,6 +399,11 @@ export function createStorefrontHandler(
       const out = new Response(res.body, res);
       out.headers.set('cache-control', 'no-store');
       out.headers.set('x-cache', 'BYPASS');
+      // Tautan email /pesanan/akses/<token> (10 §7.2): token tidak bocor lewat Referer,
+      // juga pada 404/429 yang dilempar loader.
+      if (url.pathname.toLowerCase().startsWith('/pesanan/akses/')) {
+        out.headers.set('referrer-policy', 'no-referrer');
+      }
       return out;
     }
 
