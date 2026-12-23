@@ -834,6 +834,12 @@ describe('S5c order manual (AT-PAY-15)', () => {
       ])
     ).rows[0];
     assert.deepEqual(row, { uploaded_by: 'USER', uploaded_by_user_id: r1 });
+    const pev = await q(
+      `SELECT actor_type, actor_id FROM payment_events
+        WHERE payment_id = $1 AND event_type = 'PROOF_SUBMITTED'`,
+      [o.paymentId],
+    );
+    assert.deepEqual(pev.rows, [{ actor_type: 'USER', actor_id: r1 }]);
     const ev = await q(
       `SELECT payload FROM outbox_events WHERE event_type = 'payment.proof_uploaded'
           AND aggregate_id = $1`,
@@ -841,6 +847,7 @@ describe('S5c order manual (AT-PAY-15)', () => {
     );
     assert.equal(ev.rowCount, 1);
     assert.equal(ev.rows[0].payload.payload.uploadedByUserId, r1);
+    assert.deepEqual(ev.rows[0].payload.actor, { type: 'USER', id: r1 });
     await handleNotificationEvent(pool, SECRETS.identityKey, ev.rows[0].payload);
     const del = await q(
       `SELECT template_key, recipient_type, recipient_id FROM notification_deliveries
@@ -852,6 +859,23 @@ describe('S5c order manual (AT-PAY-15)', () => {
       .map((d) => d.recipient_id);
     assert.ok(admins.includes(r2), 'reviewer lain diberi tahu');
     assert.ok(!admins.includes(r1), 'pengunggah tidak diberi tahu (§7.3)');
+    assert.ok(
+      del.rows.some(
+        (d) => d.template_key === 'payment_proof_received' && d.recipient_type === 'CUSTOMER',
+      ),
+      'customer tetap menerima payment_proof_received',
+    );
+    // Draft (belum ada payment) → NOT_FOUND.
+    const s = await sku(fx, { price: '10000' });
+    const draft = await createManualOrder(
+      staff(fx, MANUAL),
+      draftInput(fx, [{ skuId: s, qty: 1 }]),
+    );
+    await rejectsCode(
+      () => staffUpload(staffAs(fx, r1), draft.orderId, JPEG()),
+      'NOT_FOUND',
+      'draft tanpa payment',
+    );
   });
 
   it('DEC-R1A-36: receipt atas bukti unggahan sendiri wajib alasan + audit', async () => {

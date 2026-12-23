@@ -537,6 +537,12 @@ async function lockPaymentAndOrder(tx: PoolClient, scope: CompanyScope, paymentI
   return { order, payment };
 }
 
+/** 10–500 karakter dihitung per code point, sama dengan `char_length(btrim(...))` di DB. */
+function reasonLengthOk(value: string): boolean {
+  const n = [...value.trim()].length;
+  return n >= 10 && n <= 500;
+}
+
 async function lockSubmittedProof(
   tx: PoolClient,
   scope: CompanyScope,
@@ -859,13 +865,13 @@ export function recordReceipt(
         }
         const o = input.duplicateOverrideReason;
         if (o !== undefined && o !== null) {
-          if (typeof o !== 'string' || o.trim().length < 10 || o.trim().length > 500) {
+          if (typeof o !== 'string' || !reasonLengthOk(o)) {
             errors.add('duplicateOverrideReason', '10–500 karakter');
           }
         }
         const sv = input.selfVerificationReason;
         if (sv !== undefined && sv !== null) {
-          if (typeof sv !== 'string' || sv.trim().length < 10 || sv.trim().length > 500) {
+          if (typeof sv !== 'string' || !reasonLengthOk(sv)) {
             errors.add('selfVerificationReason', '10–500 karakter');
           }
         }
@@ -1171,7 +1177,7 @@ export function recordReceipt(
           resourceType: 'payment_proof',
           resourceId: proof.id,
           // Isi alasan tidak diaudit, hanya panjangnya (`10` §8).
-          after: { paymentId, receiptId, reasonLength: selfReason.length },
+          after: { paymentId, receiptId, reasonLength: [...selfReason].length },
           correlationId: cid,
         });
       }
