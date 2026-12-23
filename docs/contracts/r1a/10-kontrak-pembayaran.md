@@ -294,7 +294,7 @@ Pembatalan per line/qty: S7 (DEF-R1A-68).
 | `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
 | `storefront.expired_ratio_spiked` | `expired_ratio_spiked`               | Admin            |
 
-Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
+`payment.paid` untuk pembayaran yang memulihkan order kedaluwarsa (`latePayment`) tidak mengirim `payment_confirmed`, karena customer sudah menerima `late_payment_restored` dari event yang sama (DEF-R1A-81). Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 
 **Pengingat bayar.** Job 15 menit (§9) memilih payment `PENDING` dengan `deadline_at − notifications.payment_reminder_hours_before ≤ now() < deadline_at` (parameter 0 = mati). Job tidak membuat event outbox; job langsung membuat delivery dengan `event_id` = UUIDv5(`{payment_id}:{deadline_at}:reminder`), sehingga satu pengingat per batas waktu (unik `notification_deliveries_key_uq`, `ON CONFLICT DO NOTHING`).
 
@@ -326,7 +326,7 @@ Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 **Adapter dan env.** Adapter `EmailSender` → Resend. Nama pengirim = nama storefront; reply-to = email kontak storefront bila ada.
 
 - `EMAIL_FROM` satu per deployment (domain tenant pertama, email.md). Domain pengirim per tenant: sebelum SaaS GA (DEF-R1A-72).
-- Setiap proses hanya memegang secret miliknya: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Di production, proses gagal start bila env miliknya kosong.
+- Setiap proses hanya memegang secret miliknya: worker `RESEND_API_KEY` + `EMAIL_FROM`; api `RESEND_WEBHOOK_SECRET`. Worker juga membaca `CHECKOUT_IDENTITY_HASH_KEY` (hash penerima) dan `ORDER_ACCESS_TOKEN_KEY` (tautan §7.2) dengan nilai **sama** dengan api (DEF-R1A-81). Di production, proses gagal start bila env miliknya kosong.
 - Di luar production tanpa env: worker memakai adapter log (tanpa alamat dan tanpa isi); route webhook 404.
 
 **Route `POST /webhooks/resend`** (api.md 10.7, DEF-R1A-78):
@@ -345,7 +345,8 @@ Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
   - event lain → jawab 200 tanpa perubahan dan tanpa disimpan.
 - Dalam satu transaksi: insert `notification_webhook_events` (unik global `(provider, provider_event_id)`, id Svix; `ON CONFLICT DO NOTHING`), lalu cari delivery berdasarkan `delivery_id` dan `provider_message_id` = `data.email_id`.
   - Konflik dedup → 200.
-  - Delivery masih `PENDING` atau `provider_message_id` masih kosong (webhook datang sebelum `SENT` tercatat) → rollback dan jawab 503, sehingga Svix mengulang.
+  - Delivery masih `PENDING` (webhook datang sebelum `SENT` tercatat) → rollback dan jawab 503, sehingga Svix mengulang.
+  - Delivery `FAILED` (mis. provider menerima email tetapi hasilnya tidak tercatat) → log, jawab 200, status tetap, tanpa disimpan; `FAILED` final (DEF-R1A-81).
   - Delivery tidak ditemukan → rollback, log, 200.
   - Transisi tidak sah (mis. `DELIVERED` setelah `BOUNCED`) → event tetap tercatat, status tidak berubah, 200.
 - Batas laju 600 request/menit per IP (§11). IP Svix dipakai bersama, jadi batas ini praktis berlaku global; jawaban 429 diulang Svix.
