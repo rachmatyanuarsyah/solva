@@ -182,5 +182,13 @@ export interface GuestOrder {
     readonly deadlineAt: string;
     readonly reference: string;
     readonly accounts: readonly TransferAccount[];
+    readonly proofs?: readonly {
+      readonly status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | string;
+      readonly uploadedAt: string;
+      readonly rejectReason: string | null;
+    }[];
+    readonly canUploadProof?: boolean;
+    readonly partiallyReceived?: boolean;
+    readonly amountReceived?: string;
   } | null;
 }
