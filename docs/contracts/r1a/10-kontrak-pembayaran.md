@@ -13,6 +13,7 @@
 > - DEC-R1A-30: ADR-0047, bucket batas laju untuk unggah bukti dan batal pesanan (§4.1).
 > - DEC-R1A-31: tautan email memakai token order yang sama lewat `/pesanan/akses/<token>`, yang ditukar menjadi cookie (§7.2).
 > - DEC-R1A-32: aturan late payment yang tidak diatur 3.1.8.3 (§6.2).
+> - DEC-R1A-33: tagihan transfer (`amount_due`) = total order dibulatkan ke atas ke rupiah penuh (§2.1).
 
 ## 0. Lingkup
 
@@ -60,6 +61,8 @@ Semua tabel memakai `tenant_id`, `company_id`, RLS `FORCE`, dan FK komposit `(te
 | --------------------------------------- | ---------------------------------- | --------------------------------------------------------------------- |
 | `amount_received`                       | `numeric(19,4)` NOT NULL default 0 | Jumlah receipt; hanya naik                                            |
 | `under_review_since`                    | `timestamptz` NULL                 | Disetel saat masuk `UNDER_REVIEW`, dikosongkan saat keluar; dasar SLA |
+
+`amount_due` (S4a) = `ceil(total order)` ke rupiah penuh (DEC-R1A-33), karena receipt dan refund selalu rupiah bulat (§5). Instruksi pembayaran di checkout memakai nilai yang sama. Selisih pecahan (< Rp1) masuk `CUSTOMER_DEPOSIT` bersama porsi barang dan diselesaikan saat invoice (S7, DEF-R1A-74).
 | `paid_at`, `expired_at`, `cancelled_at` | `timestamptz` NULL                 | Disetel sekali saat transisi                                          |
 
 Penjaga transisi (trigger `payments_transition`, [K]). Edge sesuai 3.1.9.4:
@@ -161,9 +164,8 @@ Error hanya memakai kode api.md 10.3; alasan spesifik di `details.reason`. Semua
    - storefront dari `Host` (`resolveStorefrontHost`, sama dengan tRPC storefront);
    - token → order/payment, read-only (404 seragam untuk token tidak ada/salah/dicabut/milik storefront lain);
    - bucket `storefront.upload.order`;
-   - pemeriksaan murah `canUploadProof` (aturan di butir 3);
-   - replay: bila `Idempotency-Key` sudah punya hasil selesai, hasil itu dikembalikan tanpa membaca body.
-1. Body dibaca streaming dan ditolak begitu melewati 5 MiB (`FILE_SIZE`).
+   - pemeriksaan murah `canUploadProof` (aturan di butir 3), dilewati bila `Idempotency-Key` sudah punya hasil selesai untuk order ini (kandidat replay).
+1. Body dibaca streaming dan ditolak begitu melewati 5 MiB (`FILE_SIZE`); sisa body tidak dikuras, koneksi ditutup setelah respons. Replay: operasi idempotency di-scope per order (`payment.proof.upload:<orderId>`), hash permintaan = storefront + order + SHA-256 isi. Kunci selesai dengan hash sama → hasil asal tanpa object baru; hash beda → `IDEMPOTENCY_CONFLICT` (api.md 10.4).
 2. Di luar transaksi: magic bytes menentukan `content_type` (`FILE_TYPE` bila bukan JPEG/PNG/PDF), SHA-256 dihitung dari byte yang diterima, id bukti dibuat, lalu `put` ke kunci final.
 3. Di transaksi (urutan lock §1): `claimIdempotencyKey`, lalu aturan diulang di bawah lock. Payment harus menerima bukti:
    - `PENDING` dan sebelum `deadline_at`; atau
@@ -301,7 +303,7 @@ Migration S5c melonggarkan `orders_immutable` dan `order_lines_immutable` **hany
 
 ## 8. Audit dan layar
 
-Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `payment.proof.rejected`, `payment.proof.viewed`, `payment.proof.duplicate_override`, `order.cancelled` (admin). Kolom R0: aktor, aksi, resource, before/after tanpa PII, correlation ID, `ip_hash`.
+Penulis `audit_logs` minimal (S5a) mencatat: `payment.receipt.recorded`, `payment.proof.rejected`, `payment.proof.viewed`, `payment.proof.duplicate_override`, `order.cancelled` (admin). Kolom R0: aktor, aksi, resource, before/after tanpa PII, correlation ID, `ip_hash` (`ip_hash` kosong di S5a, DEF-R1A-75). Alasan teks bebas (mis. pencabutan token) tidak disimpan di audit, hanya panjangnya.
 
 - **S5a:**
   - Tab "Pembayaran" di `/orders`: antrean review dengan tanda SLA, duplikat, dan late payment; pratinjau bukti (signed URL); form receipt (checklist, jumlah, rekening tujuan, tanggal, pengirim, alasan override duplikat); tolak dengan alasan. Detail order menampilkan bukti dan receipt.
