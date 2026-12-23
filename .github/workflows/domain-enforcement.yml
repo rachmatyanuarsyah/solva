@@ -332,14 +332,14 @@ jobs:
         run: pnpm --filter @solva/domain test:checkout:cart
 
       # R1a S4a: checkout guest, halaman order, opsi checkout (kontrak r1a 09 §4).
-      - name: Integrasi checkout guest (S4a) — WAJIB 14/14
+      - name: Integrasi checkout guest (S4a) — WAJIB 15/15
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:checkout:order
 
       # R1a S5a: bukti transfer, review, receipt + P-01, SLA (kontrak r1a 10 §3–§5, §9).
-      - name: Integrasi pembayaran (S5a+S5b) — WAJIB 11/11
+      - name: Integrasi pembayaran (S5a+S5b) — WAJIB 12/12
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -358,6 +358,13 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:manual-orders
+
+      # R1a S7a: alokasi gudang berprioritas (kontrak r1a 11 §2.7, §3, AT-FUL-01).
+      - name: Integrasi alokasi gudang (S7a) — WAJIB 5/5
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:fulfillment-allocation
 
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2

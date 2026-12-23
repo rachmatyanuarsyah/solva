@@ -30,7 +30,8 @@ import {
 } from '../fulfillment/shipping-methods.js';
 import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
 import { getEstimatedUnitCosts } from '../inventory/estimates.js';
-import { getDefaultSellableWarehouseId, reserve } from '../inventory/reservations.js';
+import { allocateReservations, resolveSellableWarehouses } from '../inventory/reservations.js';
+import { readWarehousePriority } from '../registry/parameters.js';
 import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
 import { readCheckoutParameters, readPaymentParameters } from '../registry/parameters.js';
 import { getManualOrderStorefront } from '../storefront/sites.js';
@@ -304,7 +305,7 @@ async function replaceDraftLines(
   scope: CompanyScope,
   orderId: string,
   p: Priced,
-  warehouseId: string | null,
+  warehouseByLine: ReadonlyMap<string, string>,
   costs: ReadonlyMap<string, string | null>,
 ): Promise<void> {
   await tx.query(`DELETE FROM order_lines WHERE order_id = $1`, [orderId]);
@@ -314,26 +315,39 @@ async function replaceDraftLines(
     orderId,
     lines: p.priced.lines,
     taxByLine: p.priced.taxByLine,
-    warehouseId,
+    warehouseByLine,
     costs,
   });
 }
 
-/**
- * Gudang jual default untuk baris ber-stok. Draft sudah memakai gudang (CHECK
- * `order_lines_warehouse_ck`), tanpa reservasi; `order.place` menetapkan ulang.
- */
-async function warehouseFor(
+/** Daftar gudang efektif storefront internal (`11` §2.7); kosong → belum ada gudang jual. */
+async function sellableWarehouses(
   tx: PoolClient,
   scope: CompanyScope,
-  p: Priced,
-): Promise<string | null> {
-  if (!p.priced.lines.some((l) => l.trackInventory)) return null;
-  const id = await getDefaultSellableWarehouseId(tx);
-  if (id === null) {
+  storefrontId: string,
+): Promise<string[]> {
+  const priority = await readWarehousePriority(tx, storefrontId);
+  const ids = await resolveSellableWarehouses(tx, priority.warehouseIds);
+  if (ids.length === 0) {
     throw fail(scope, 'INTEGRATION_NOT_CONFIGURED', 'Gudang jual default belum diatur');
   }
-  return id;
+  return ids;
+}
+
+/**
+ * Gudang baris draft ber-stok: gudang pertama daftar efektif (CHECK `order_lines_warehouse_ck`),
+ * tanpa reservasi; `order.place` mengalokasikan ulang (`11` §3).
+ */
+async function draftWarehouses(
+  tx: PoolClient,
+  scope: CompanyScope,
+  storefrontId: string,
+  p: Priced,
+): Promise<ReadonlyMap<string, string>> {
+  const tracked = p.priced.lines.filter((l) => l.trackInventory);
+  if (tracked.length === 0) return new Map();
+  const first = (await sellableWarehouses(tx, scope, storefrontId))[0] as string;
+  return new Map(tracked.map((l) => [l.id, first]));
 }
 
 async function audit(
@@ -381,7 +395,7 @@ export function createManualOrder(
       const now = new Date();
       const ctx = await manualContext(tx, scope);
       const p = await priceDraft(tx, scope, ctx, d, now, 'order.manual.create');
-      const warehouseId = await warehouseFor(tx, scope, p);
+      const warehouseByLine = await draftWarehouses(tx, scope, ctx.storefrontId, p);
       const customerId = await getOrCreateGuestCustomer(tx, d.customer);
       const orderNumber = await allocateOrderNumber(tx, {
         tenantId: scope.tenantId,
@@ -422,7 +436,7 @@ export function createManualOrder(
         orderId,
         lines: p.priced.lines,
         taxByLine: p.priced.taxByLine,
-        warehouseId,
+        warehouseByLine,
         costs: new Map(),
       });
       await audit(tx, scope, 'order.manual.created', orderId, null, {
@@ -477,9 +491,9 @@ export function updateManualOrderDraft(
       const now = new Date();
       const ctx = await manualContext(tx, scope);
       const p = await priceDraft(tx, scope, ctx, d, now, 'order.manual.update');
-      const warehouseId = await warehouseFor(tx, scope, p);
+      const warehouseByLine = await draftWarehouses(tx, scope, ctx.storefrontId, p);
       const customerId = await getOrCreateGuestCustomer(tx, d.customer);
-      await replaceDraftLines(tx, scope, order.id, p, warehouseId, new Map());
+      await replaceDraftLines(tx, scope, order.id, p, warehouseByLine, new Map());
       const updatedAt = await writeDraftHeader(
         tx,
         order.id,
@@ -652,19 +666,15 @@ export function placeManualOrder(
         companyId: scope.companyId,
         correlationId: cid,
       });
-      // 4. Tulis ulang baris dengan harga final (gudang + estimasi cost).
-      const warehouseId = await warehouseFor(tx, scope, p);
-      const tracked = p.priced.lines.filter((l) => l.trackInventory);
-      const costs = await getEstimatedUnitCosts(
-        tx,
-        tracked.map((l) => ({ warehouseId: warehouseId as string, skuId: l.skuId })),
-      );
-      await replaceDraftLines(tx, scope, order.id, p, warehouseId, costs);
-      // 5. Reservasi.
+      // 4. Alokasi gudang berprioritas + reservasi (`11` §3), sebelum baris ditulis ulang
+      // (baris baru memakai id hasil pricing; baris draft lama tanpa reservasi dihapus).
       const deadline = new Date(now.getTime() + ctx.paymentDeadlineHours * 3_600_000);
+      const tracked = p.priced.lines.filter((l) => l.trackInventory);
+      let warehouseByLine: ReadonlyMap<string, string> = new Map();
       if (tracked.length > 0) {
+        const warehouses = await sellableWarehouses(tx, scope, ctx.storefrontId);
         try {
-          await reserve(
+          const allocation = await allocateReservations(
             tx,
             {
               tenantId: scope.tenantId,
@@ -674,15 +684,12 @@ export function placeManualOrder(
             },
             {
               sourceType: 'ORDER_LINE',
+              warehouseIds: warehouses,
               expiresAt: deadline.toISOString(),
-              lines: tracked.map((l) => ({
-                sourceId: l.id,
-                skuId: l.skuId,
-                warehouseId: warehouseId as string,
-                qty: String(l.qty),
-              })),
+              lines: tracked.map((l) => ({ sourceId: l.id, skuId: l.skuId, qty: String(l.qty) })),
             },
           );
+          warehouseByLine = allocation.firstWarehouse;
         } catch (error) {
           if (error instanceof AppError && error.code === 'INSUFFICIENT_STOCK') {
             const skuId = (error.details as { skuId?: string } | undefined)?.skuId;
@@ -691,6 +698,12 @@ export function placeManualOrder(
           throw error;
         }
       }
+      // 5. Tulis ulang baris dengan harga final (gudang pertama + estimasi cost).
+      const costs = await getEstimatedUnitCosts(
+        tx,
+        tracked.map((l) => ({ warehouseId: warehouseByLine.get(l.id) as string, skuId: l.skuId })),
+      );
+      await replaceDraftLines(tx, scope, order.id, p, warehouseByLine, costs);
       // 6. DRAFT → PLACED (tanpa token akses), payment, riwayat, event.
       const customerId = await getOrCreateGuestCustomer(tx, d.customer);
       const snapshot = {

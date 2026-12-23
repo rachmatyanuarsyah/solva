@@ -31,7 +31,8 @@ import type {
   SitemapEntry,
 } from '../catalog/public.js';
 import { resolvePricesInTx } from '../pricing/pricing.js';
-import { getAvailability, getDefaultSellableWarehouseId } from '../inventory/reservations.js';
+import { getAvailability, resolveSellableWarehouses } from '../inventory/reservations.js';
+import { readWarehousePriority } from '../registry/parameters.js';
 import { findRedirect } from '../seo/redirects.js';
 import { getStorefrontInfo, withStorefrontContext } from './sites.js';
 import type { StorefrontInfo, StorefrontSite } from './sites.js';
@@ -170,9 +171,13 @@ export async function offersFor(
   const tracked = skus.filter((s) => s.trackInventory).map((s) => s.id);
   const inStock = new Set<string>();
   if (tracked.length > 0) {
-    const warehouse = await getDefaultSellableWarehouseId(tx);
-    if (warehouse !== null) {
-      const rows = await getAvailability(tx, { skuIds: tracked, warehouseIds: [warehouse] });
+    // Σ daftar gudang efektif storefront (prioritas fulfillment, `08` §4.3, `11` §3).
+    const priority = await readWarehousePriority(tx, call.site.storefrontId);
+    const warehouses = await resolveSellableWarehouses(tx, priority.warehouseIds);
+    if (warehouses.length > 0) {
+      const rows = await getAvailability(tx, { skuIds: tracked, warehouseIds: warehouses });
+      // Tersedia bila salah satu gudang dalam daftar punya sisa > 0; pool negatif (on-hand di
+      // bawah reservasi) tidak menutupi stok gudang lain, sama dengan alokasi (`11` §3).
       for (const r of rows) if (Number(r.available) > 0) inStock.add(r.skuId);
     }
   }

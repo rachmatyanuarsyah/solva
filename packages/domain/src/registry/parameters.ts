@@ -123,8 +123,9 @@ export const PARAMETER_DEFINITIONS: readonly ParameterDefinition[] = [
   {
     parameterKey: 'fulfillment.warehouse_priority',
     scope: 'STOREFRONT',
-    valueType: 'STRING',
-    defaultValue: null,
+    // Array UUID gudang berurutan; [] = gudang default company (kontrak R1a `11` §2.7).
+    valueType: 'JSON',
+    defaultValue: [],
     validation: {},
     availableFrom: 'R1a',
   },
@@ -626,4 +627,87 @@ export async function readPaymentParameters(tx: PoolClient): Promise<PaymentPara
     paymentReminderHoursBefore: value('notifications.payment_reminder_hours_before') as number,
     manualTransferDeadlineHours: value('payments.manual_transfer.deadline_hours') as number,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Prioritas gudang storefront (kontrak R1a `11` §2.7)
+// ---------------------------------------------------------------------------
+
+const UUID_LIST_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface WarehousePriority {
+  /** Daftar tersimpan (belum difilter syarat gudang); [] = default. */
+  readonly warehouseIds: readonly string[];
+  /** Versi baris tersimpan; 0 bila belum pernah disimpan. */
+  readonly version: number;
+}
+
+/**
+ * Nilai tersimpan `fulfillment.warehouse_priority` untuk satu storefront (RLS company). Nilai
+ * yang bukan array UUID diabaikan (default), tidak pernah dipercaya mentah.
+ */
+export async function readWarehousePriority(
+  tx: PoolClient,
+  storefrontId: string,
+): Promise<WarehousePriority> {
+  const { rows } = await tx.query<{ value: unknown; version: string }>(
+    `SELECT value, version::text FROM config_parameters
+      WHERE parameter_key = 'fulfillment.warehouse_priority' AND storefront_id = $1
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid`,
+    [storefrontId],
+  );
+  const row = rows[0];
+  if (row === undefined) return { warehouseIds: [], version: 0 };
+  const v = row.value;
+  const ok =
+    Array.isArray(v) &&
+    v.length <= 20 &&
+    v.every((x) => typeof x === 'string' && UUID_LIST_RE.test(x));
+  return {
+    warehouseIds: ok ? (v as string[]).map((x) => x.toLowerCase()) : [],
+    version: Number(row.version),
+  };
+}
+
+/**
+ * Simpan prioritas gudang storefront dengan compare-and-set versi (kontrak R1a `11` §2.7):
+ * `expectedVersion = 0` → baris baru (sudah ada → `false`); selain itu UPDATE hanya bila
+ * versi sama. Daftar kosong disimpan sebagai `[]` (versi tetap naik, tidak pernah dihapus),
+ * sehingga versi yang dibaca pengguna lain tidak pernah dipakai ulang. Validasi isi oleh
+ * pemanggil.
+ */
+export async function compareAndSetWarehousePriority(
+  tx: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly companyId: string;
+    readonly storefrontId: string;
+    readonly warehouseIds: readonly string[];
+    readonly expectedVersion: number;
+    readonly updatedBy: string;
+  },
+): Promise<number | null> {
+  const value = JSON.stringify(input.warehouseIds);
+  if (input.expectedVersion === 0) {
+    const { rows } = await tx.query<{ version: string }>(
+      `INSERT INTO config_parameters
+         (id, tenant_id, company_id, storefront_id, parameter_key, value, updated_by, version,
+          created_by)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'fulfillment.warehouse_priority', $4::jsonb, $5, 1, $5)
+       ON CONFLICT (tenant_id, company_id, storefront_id, parameter_key) DO NOTHING
+       RETURNING version::text`,
+      [input.tenantId, input.companyId, input.storefrontId, value, input.updatedBy],
+    );
+    return rows[0] === undefined ? null : Number(rows[0].version);
+  }
+  const { rows } = await tx.query<{ version: string }>(
+    `UPDATE config_parameters
+        SET value = $3::jsonb, updated_by = $4, version = version + 1, updated_at = now()
+      WHERE parameter_key = 'fulfillment.warehouse_priority' AND storefront_id = $1
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND version = $2
+      RETURNING version::text`,
+    [input.storefrontId, input.expectedVersion, value, input.updatedBy],
+  );
+  return rows[0] === undefined ? null : Number(rows[0].version);
 }

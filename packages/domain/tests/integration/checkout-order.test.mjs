@@ -297,6 +297,51 @@ async function orderRow(orderId) {
   return (await q(`SELECT * FROM orders WHERE id = $1`, [orderId])).rows[0];
 }
 
+/** Gudang PHYSICAL tambahan dengan lokasi default (satu transaksi: constraint deferred). */
+async function extraWarehouse(fx, { sellable = true } = {}) {
+  const id = randomUUID();
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(
+      `INSERT INTO warehouses (id, tenant_id, company_id, code, name, warehouse_type, is_sellable,
+          status, created_by)
+       VALUES ($1, $2, $3, $4, $4, 'PHYSICAL', $5, 'ACTIVE', $6)`,
+      [id, fx.tenantId, fx.co, `W-${id.slice(0, 6)}`, sellable, ACTOR],
+    );
+    await c.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name,
+          is_default, is_system, created_by)
+       VALUES ($1, $2, $3, $4, 'MAIN', 'MAIN', true, false, $5)`,
+      [randomUUID(), fx.tenantId, fx.co, id, ACTOR],
+    );
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+  return id;
+}
+
+async function setStock(fx, warehouseId, skuId, qty) {
+  await q(
+    `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id,
+        quantity_on_hand)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id)
+       DO UPDATE SET quantity_on_hand = EXCLUDED.quantity_on_hand`,
+    [randomUUID(), fx.tenantId, fx.co, warehouseId, skuId, qty],
+  );
+}
+
+async function setPriority(fx, warehouseIds) {
+  await q(
+    `INSERT INTO config_parameters (id, tenant_id, company_id, storefront_id, parameter_key,
+        value, version, created_by)
+     VALUES ($1, $2, $3, $4, 'fulfillment.warehouse_priority', $5::jsonb, 1, $6)`,
+    [randomUUID(), fx.tenantId, fx.co, fx.sf, JSON.stringify(warehouseIds), ACTOR],
+  );
+}
+
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 3 });
   pool = new Pool({ connectionString: APP_URL, max: 6 });
@@ -1171,6 +1216,52 @@ describe('S4a checkout guest', () => {
       ),
       'PROVIDER_UNAVAILABLE',
       'penyedia error',
+    );
+  });
+
+  it('AT-FUL-01: checkout mengikuti prioritas gudang storefront dan memecah reservasi', async () => {
+    const fx = await company();
+    const w2 = await extraWarehouse(fx);
+    const s1 = await sku(fx, { price: '25000', stock: 2 });
+    await setStock(fx, w2, s1, 5);
+    await setPriority(fx, [w2, fx.warehouse]);
+    // 6 > stok gudang mana pun → dipecah: 5 dari w2 (prioritas pertama) + 1 dari default.
+    const res = await placeGuestOrder(
+      coCall(fx.site),
+      checkoutInput(await cartWith(fx, [[s1, 6]]), [{ skuId: s1, unitPrice: '25000', qty: 6 }], {
+        shippingMethodId: fx.pickup,
+      }),
+    );
+    const { rows: rsv } = await q(
+      `SELECT r.warehouse_id, r.quantity::int AS qty FROM inventory_reservations r
+         JOIN order_lines l ON l.id = r.source_id
+        WHERE l.order_id = $1 AND r.status = 'ACTIVE' ORDER BY r.quantity DESC`,
+      [res.orderId],
+    );
+    assert.deepEqual(rsv, [
+      { warehouse_id: w2, qty: 5 },
+      { warehouse_id: fx.warehouse, qty: 1 },
+    ]);
+    const { rows: lines } = await q(`SELECT warehouse_id FROM order_lines WHERE order_id = $1`, [
+      res.orderId,
+    ]);
+    assert.equal(lines[0].warehouse_id, w2, 'gudang line = gudang alokasi pertama');
+
+    // Daftar hanya berisi gudang yang tidak sellable → fallback default company.
+    const off = await extraWarehouse(fx, { sellable: false });
+    const fy = await company();
+    const s2 = await sku(fy, { price: '25000', stock: 3 });
+    await setPriority(fy, [off]);
+    const r2 = await placeGuestOrder(
+      coCall(fy.site),
+      checkoutInput(await cartWith(fy, [[s2, 1]]), [{ skuId: s2, unitPrice: '25000', qty: 1 }], {
+        shippingMethodId: fy.pickup,
+      }),
+    );
+    assert.equal(
+      (await q(`SELECT warehouse_id FROM order_lines WHERE order_id = $1`, [r2.orderId])).rows[0]
+        .warehouse_id,
+      fy.warehouse,
     );
   });
 });

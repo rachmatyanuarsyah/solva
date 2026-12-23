@@ -30,7 +30,8 @@ import { getCheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
 import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
 import { getEstimatedUnitCosts } from '../inventory/estimates.js';
-import { getDefaultSellableWarehouseId, reserve } from '../inventory/reservations.js';
+import { allocateReservations, resolveSellableWarehouses } from '../inventory/reservations.js';
+import { readWarehousePriority } from '../registry/parameters.js';
 import { appendEvent } from '../outbox/outbox.js';
 import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
 import { allocateOrderNumber } from './numbers.js';
@@ -643,31 +644,29 @@ async function placeInTx(
   // 10. Customer guest (tidak menimpa record yang ada, 09 §2.1).
   const customerId = await getOrCreateGuestCustomer(tx, parsed.customer);
 
-  // 11. Alokasi gudang + reservasi (hanya line ber-stok).
+  // 11. Alokasi gudang berprioritas + reservasi (hanya line ber-stok, `11` §3).
   const placedAt = now;
   const deadline = new Date(placedAt.getTime() + params.paymentDeadlineHours * 3_600_000);
   const tracked = lines.filter((l) => l.trackInventory);
-  let warehouseId: string | null = null;
+  let warehouseByLine: ReadonlyMap<string, string> = new Map();
   if (tracked.length > 0) {
-    warehouseId = await getDefaultSellableWarehouseId(tx);
-    if (warehouseId === null) {
+    const priority = await readWarehousePriority(tx, storefrontId);
+    const warehouses = await resolveSellableWarehouses(tx, priority.warehouseIds);
+    if (warehouses.length === 0) {
       throw fail('INTEGRATION_NOT_CONFIGURED', 'Toko belum siap menerima pesanan');
     }
     try {
-      await reserve(
+      const allocation = await allocateReservations(
         tx,
         { tenantId, companyId, userId: null, correlationId: cid },
         {
           sourceType: 'ORDER_LINE',
+          warehouseIds: warehouses,
           expiresAt: deadline.toISOString(),
-          lines: tracked.map((l) => ({
-            sourceId: l.id,
-            skuId: l.skuId,
-            warehouseId: warehouseId as string,
-            qty: String(l.qty),
-          })),
+          lines: tracked.map((l) => ({ sourceId: l.id, skuId: l.skuId, qty: String(l.qty) })),
         },
       );
+      warehouseByLine = allocation.firstWarehouse;
     } catch (error) {
       if (error instanceof AppError && error.code === 'INSUFFICIENT_STOCK') {
         const skuId = (error.details as { skuId?: string } | undefined)?.skuId;
@@ -687,7 +686,7 @@ async function placeInTx(
   // 12. Estimasi cost.
   const costs = await getEstimatedUnitCosts(
     tx,
-    tracked.map((l) => ({ warehouseId: warehouseId as string, skuId: l.skuId })),
+    tracked.map((l) => ({ warehouseId: warehouseByLine.get(l.id) as string, skuId: l.skuId })),
   );
 
   // 13. Nomor order + insert.
@@ -756,7 +755,7 @@ async function placeInTx(
     orderId,
     lines,
     taxByLine,
-    warehouseId,
+    warehouseByLine,
     costs,
   });
   await tx.query(

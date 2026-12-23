@@ -26,6 +26,7 @@ export * from './storefront/cache.js';
 export * from './storefront/cart.js';
 export * from './customer/carts.js';
 export * from './fulfillment/shipping-methods.js';
+export * from './fulfillment/warehouse-priority.js';
 export * from './customer/accounts.js';
 export * from './payment/payments.js';
 export * from './payment/proofs.js';
