@@ -406,7 +406,13 @@ export async function loadPaymentDetail(
 export function getPayment(
   call: DomainCall,
   input: { paymentId?: unknown },
-): Promise<PaymentDetail & { readonly receiptAccounts: readonly ReceiptBankAccount[] }> {
+): Promise<
+  PaymentDetail & {
+    /** Pemegang `payment.recordReceipt` company-wide (sama dengan penegakan server). */
+    readonly canRecordReceipt: boolean;
+    readonly receiptAccounts: readonly ReceiptBankAccount[];
+  }
+> {
   return runQuery(
     call,
     READ,
@@ -420,7 +426,11 @@ export function getPayment(
         throw new AppError('NOT_FOUND', 'Pembayaran tidak ditemukan', scope.correlationId);
       // Pilihan rekening tujuan untuk form receipt (tanpa perlu accounting.read).
       const canRecord = hasCompanyWide(call, 'payment.recordReceipt');
-      return { ...d, receiptAccounts: canRecord ? await listReceiptBankAccounts(tx) : [] };
+      return {
+        ...d,
+        canRecordReceipt: canRecord,
+        receiptAccounts: canRecord ? await listReceiptBankAccounts(tx) : [],
+      };
     },
     (errors) => checkUuid(errors, 'paymentId', input.paymentId),
   );

@@ -20,8 +20,9 @@
  *           sama; sukses → cookie order (Path=/pesanan), cart dihapus, 303 ke /pesanan.
  *   SSR-12  /pesanan: token hanya dari cookie; tidak ada/tidak dikenal → 404; no-store.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
- *           cookie + X-Forwarded-For; ukuran > 5 MiB ditolak tanpa memanggil API; alasan
- *           error dipetakan; status bukti tampil.
+ *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
+ *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
+ *           status bukti tampil.
  */
 /* global Request, setTimeout, Blob, URLSearchParams, FormData, Buffer */
 import assert from 'node:assert/strict';
@@ -965,5 +966,22 @@ describe('storefront SSR', () => {
       before,
       'API tidak dipanggil untuk body terlalu besar',
     );
+    // File sedikit di atas 5 MiB (body nyata, tanpa Content-Length) → 413 tanpa API.
+    const overFile = Buffer.alloc(5 * 1024 * 1024 + 10, 1);
+    const over = await send(overFile, { 'content-length': '' });
+    assert.equal(over.status, 413);
+    assert.equal(api.calls.filter((c) => c.procedure === 'uploadProof').length, before);
+    // Tanpa Content-Length, file kecil tetap diterima.
+    uploadResult = { ok: true, data: { proofId: 'p2', paymentStatus: 'UNDER_REVIEW' } };
+    const chunked = await send(jpeg, { 'content-length': '' });
+    assert.equal(chunked.status, 303);
+    // RATE_LIMITED dipetakan ke pesan sendiri.
+    uploadResult = { ok: false, status: 429, code: 'RATE_LIMITED', details: {} };
+    const limited = await send(jpeg);
+    assert.equal(limited.status, 429);
+    assert.match(await limited.text(), /Terlalu banyak percobaan/);
+    // Tanpa cookie token → 404.
+    const noCookie = await send(jpeg, { cookie: '' });
+    assert.equal(noCookie.status, 404);
   });
 });

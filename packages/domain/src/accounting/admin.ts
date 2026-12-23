@@ -1911,6 +1911,8 @@ export async function listReceiptBankAccounts(tx: PoolClient): Promise<ReceiptBa
     code: r.code,
     name: r.name,
     bankName: r.bank_name,
-    accountNumberLast4: r.account_number === null ? null : r.account_number.slice(-4),
+    // Nomor ≤ 4 digit tidak dipotong apa pun: tidak dikirim.
+    accountNumberLast4:
+      r.account_number === null || r.account_number.length <= 4 ? null : r.account_number.slice(-4),
   }));
 }

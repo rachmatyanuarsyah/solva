@@ -780,6 +780,8 @@ describe('S5a bukti transfer dan receipt', () => {
       paymentId: o.paymentId,
     });
     assert.deepEqual(readOnly.receiptAccounts, []);
+    assert.equal(readOnly.canRecordReceipt, false);
+    assert.equal(masked.canRecordReceipt, true);
     const full = await getPayment(staff(fx, [...PERMS, 'customer.read@COMPANY']), {
       paymentId: o.paymentId,
     });

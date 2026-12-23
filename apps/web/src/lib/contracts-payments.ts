@@ -104,6 +104,8 @@ export interface PaymentDetail {
     readonly status: string;
     readonly createdAt: string;
   }[];
+  /** Pemegang `payment.recordReceipt` company-wide (scope yang ditegakkan server). */
+  readonly canRecordReceipt: boolean;
   /** Kosong tanpa `payment.recordReceipt`. */
   readonly receiptAccounts: readonly ReceiptBankAccount[];
 }

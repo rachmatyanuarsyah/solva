@@ -35,9 +35,11 @@ import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 
-const RECORD = 'payment.recordReceipt';
 const REJECT = 'payment.rejectProof';
 const RUPIAH_SCALE = 10_000n;
+/** Batas jumlah satu receipt (domain `recordReceipt`). */
+const MAX_RECEIPT_RUPIAH = 1_000_000_000n;
+const OVERRIDE_MIN = 10;
 
 export function PaymentsTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
   const [storefrontId, setStorefrontId] = useState('');
@@ -60,6 +62,7 @@ export function PaymentsTab({ timeZone }: { readonly timeZone: string }): JSX.El
         <div className="row">
           <Field id="pay-filter-storefront" label="Storefront">
             <select
+              id="pay-filter-storefront"
               className="input"
               value={storefrontId}
               onChange={(e) => setStorefrontId(e.target.value)}
@@ -257,22 +260,39 @@ function ProofList({
     PAYMENT_PROCEDURES.proofViewUrl,
     { idempotent: false },
   );
+  const [blocked, setBlocked] = useState(false);
   const open = async (proofId: string): Promise<void> => {
     // Jendela dibuka sinkron (tidak diblokir popup blocker), lalu diarahkan ke signed URL.
+    // Pop-up diblokir → signed URL tidak diminta (tidak ada audit "dilihat" palsu).
     const win = window.open('about:blank', '_blank');
+    if (win === null) {
+      setBlocked(true);
+      return;
+    }
+    setBlocked(false);
+    win.opener = null;
     const r = await view.run({ proofId });
-    if (win === null) return;
-    if (r === null) {
+    let safe = false;
+    try {
+      safe = r !== null && new URL(r.url).protocol === 'https:';
+    } catch {
+      safe = false;
+    }
+    if (r === null || !safe) {
       win.close();
       return;
     }
-    win.opener = null;
     win.location.href = r.url;
   };
   return (
     <div className="stack-sm">
       <h3 className="card-title">Bukti transfer</h3>
       <FormError error={view.error} fields={[]} />
+      {blocked && (
+        <Banner tone="warning" title="Pop-up diblokir browser">
+          <p>Izinkan pop-up untuk halaman admin ini, lalu klik "Lihat bukti" lagi.</p>
+        </Banner>
+      )}
       <ul className="stack-sm">
         {proofs.map((x) => (
           <li key={x.id} className="row" aria-current={x.id === focusProofId ? 'true' : undefined}>
@@ -333,18 +353,18 @@ function ReviewForms({
   readonly onRejected: () => void;
 }): JSX.Element | null {
   const { hasPermission } = useSession();
-  const canRecord = hasPermission(RECORD);
+  // Sama dengan scope yang ditegakkan server untuk receipt; tolak tetap dicek server.
+  const canRecord = payment.canRecordReceipt;
   const canReject = hasPermission(REJECT);
   const [mode, setMode] = useState<'receipt' | 'reject'>('receipt');
   if (!canRecord && !canReject) return null;
   return (
     <div className="stack-sm">
-      <div className="row" role="tablist" aria-label="Keputusan review">
+      <div className="row" role="group" aria-label="Keputusan review">
         {canRecord && (
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === 'receipt'}
+            aria-pressed={mode === 'receipt'}
             className={mode === 'receipt' ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
             onClick={() => setMode('receipt')}
           >
@@ -354,8 +374,7 @@ function ReviewForms({
         {canReject && (
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === 'reject'}
+            aria-pressed={mode === 'reject'}
             className={mode === 'reject' ? 'btn btn-danger btn-sm' : 'btn btn-sm'}
             onClick={() => setMode('reject')}
           >
@@ -401,6 +420,7 @@ function ReceiptForm({
   const amountDigits = amount.replace(/\./g, '').trim();
   const valid =
     /^[1-9]\d{0,9}$/.test(amountDigits) &&
+    BigInt(amountDigits) <= MAX_RECEIPT_RUPIAH &&
     accountId !== '' &&
     transferDate !== '' &&
     senderName.trim() !== '' &&
@@ -408,7 +428,7 @@ function ReceiptForm({
     check.date &&
     check.account &&
     check.sender &&
-    (!duplicate || override.trim().length >= 3);
+    (!duplicate || override.trim().length >= OVERRIDE_MIN);
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     if (!valid) return;
@@ -447,10 +467,21 @@ function ReceiptForm({
           label="Jumlah diterima (rupiah)"
           hint="Sesuai mutasi rekening, tanpa sen."
         >
-          <input className="input" inputMode="numeric" value={amount} onChange={edit(setAmount)} />
+          <input
+            id="rcpt-amount"
+            className="input"
+            inputMode="numeric"
+            value={amount}
+            onChange={edit(setAmount)}
+          />
         </Field>
         <Field id="rcpt-cashBankAccountId" label="Rekening tujuan">
-          <select className="input" value={accountId} onChange={edit(setAccountId)}>
+          <select
+            id="rcpt-cashBankAccountId"
+            className="input"
+            value={accountId}
+            onChange={edit(setAccountId)}
+          >
             <option value="">Pilih rekening</option>
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
@@ -462,6 +493,7 @@ function ReceiptForm({
         </Field>
         <Field id="rcpt-transferDate" label="Tanggal transfer">
           <input
+            id="rcpt-transferDate"
             className="input"
             type="date"
             max={today}
@@ -471,6 +503,7 @@ function ReceiptForm({
         </Field>
         <Field id="rcpt-senderName" label="Nama pengirim">
           <input
+            id="rcpt-senderName"
             className="input"
             maxLength={120}
             autoComplete="off"
@@ -499,9 +532,10 @@ function ReceiptForm({
         <Field
           id="rcpt-duplicateOverrideReason"
           label="Alasan tetap menerima bukti duplikat"
-          hint="Bukti yang sama dipakai di pesanan lain. Alasan dicatat di audit."
+          hint="Bukti yang sama dipakai di pesanan lain. Minimal 10 karakter; dicatat di audit."
         >
           <textarea
+            id="rcpt-duplicateOverrideReason"
             className="input"
             rows={2}
             maxLength={500}
@@ -562,6 +596,7 @@ function RejectForm({
         hint="Ditampilkan ke customer di halaman pesanan. Jangan memuat data pribadi."
       >
         <textarea
+          id="reject-reason"
           className="input"
           rows={2}
           maxLength={500}

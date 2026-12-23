@@ -25,7 +25,38 @@ export async function loader({ context, request }: Route.LoaderArgs) {
 }
 
 /** Body form: file ≤ 5 MiB + bagian form lain (kontrak R1a `10` §4.1). */
-const MAX_FORM_BYTES = 5 * 1024 * 1024 + 64 * 1024;
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_FORM_BYTES = MAX_FILE_BYTES + 64 * 1024;
+
+/**
+ * Baca body form dengan batas, tanpa bergantung pada `Content-Length` (chunked/proxy).
+ * `null` bila melewati batas.
+ */
+async function readFormBounded(request: Request): Promise<FormData | null> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null && Number(declared) > MAX_FORM_BYTES) return null;
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader !== undefined) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_FORM_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const body = Buffer.concat(chunks);
+  return new Request(request.url, {
+    method: 'POST',
+    headers: { 'content-type': request.headers.get('content-type') ?? '' },
+    body,
+  }).formData();
+}
 
 const UPLOAD_MESSAGES: Record<string, string> = {
   FILE_TYPE: 'File harus JPG, PNG, atau PDF.',
@@ -38,15 +69,18 @@ const UPLOAD_MESSAGES: Record<string, string> = {
 export async function action({ context, request }: Route.ActionArgs) {
   const orderToken = readToken(request, ORDER_COOKIE);
   if (orderToken === null) throw data(null, { status: 404 });
-  const length = Number(request.headers.get('content-length'));
-  if (!Number.isFinite(length) || length <= 0 || length > MAX_FORM_BYTES) {
+  const form = await readFormBounded(request);
+  if (form === null) {
     return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
   }
-  const form = await request.formData();
   const file = form.get('proof');
   const idempotencyKey = form.get('idempotencyKey');
   if (!(file instanceof File) || file.size === 0 || typeof idempotencyKey !== 'string') {
     return data({ error: 'Pilih file bukti transfer.' }, { status: 422 });
+  }
+  // Ditolak di sini, bukan oleh API (yang menutup koneksi sebelum body terkirim).
+  if (file.size > MAX_FILE_BYTES) {
+    return data({ error: UPLOAD_MESSAGES['FILE_SIZE'] as string }, { status: 413 });
   }
   if (context.api.uploadProof === undefined) throw data(null, { status: 502 });
   const res = await context.api.uploadProof(

@@ -44,7 +44,8 @@ type Tab = 'orders' | 'payments' | 'shipping';
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
   const { hasPermission } = useSession();
-  const canReview = hasPermission('payment.proof.review');
+  // Antrean butuh payment.proof.review; kartu review memanggil payment.get (payment.read).
+  const canReview = hasPermission('payment.proof.review') && hasPermission('payment.read');
   const timeZone = useCompanyTimeZone();
   return (
     <div className="stack">
