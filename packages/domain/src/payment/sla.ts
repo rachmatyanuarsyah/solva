@@ -28,11 +28,19 @@ export function runReviewSlaJob(
       withTenantContext(pool, { tenantId: c.tenantId, companyId: c.companyId }, async (tx) => {
         const params = await readPaymentParameters(tx);
         const { rows } = await tx.query<{ id: string; order_id: string; under_review_since: Date }>(
-          `SELECT id, order_id, under_review_since FROM payments
-            WHERE company_id = $1 AND status = 'UNDER_REVIEW'
-              AND under_review_since < now() - make_interval(hours => $2)
-            ORDER BY under_review_since
-            LIMIT 500`,
+          // Hanya yang belum tercatat breach untuk periode review ini (tanpa starvation saat
+          // > 500 sudah tercatat), dikunci agar reviewer yang mencatat receipt bersamaan tidak
+          // ditimpa: SKIP LOCKED + WHERE dievaluasi ulang pada versi baris terkunci.
+          `SELECT p.id, p.order_id, p.under_review_since FROM payments p
+            WHERE p.company_id = $1 AND p.status = 'UNDER_REVIEW'
+              AND p.under_review_since < now() - make_interval(hours => $2)
+              AND NOT EXISTS (
+                SELECT 1 FROM payment_events e
+                 WHERE e.payment_id = p.id AND e.event_type = 'REVIEW_SLA_BREACHED'
+                   AND e.review_period_start = p.under_review_since)
+            ORDER BY p.under_review_since
+            LIMIT 500
+            FOR UPDATE OF p SKIP LOCKED`,
           [c.companyId, params.reviewSlaHours],
         );
         let n = 0;

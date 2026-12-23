@@ -8,7 +8,7 @@
 import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
-import { getPaymentsForOrders } from '../payment/payments.js';
+import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
 import { proofAcceptance } from '../payment/proofs.js';
 import { withStorefrontContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
@@ -145,21 +145,10 @@ export function viewGuestOrder(
     );
     const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
     const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
-    const { rows: proofs } =
-      payment === undefined
-        ? { rows: [] }
-        : await tx.query<{ status: string; created_at: Date; reject_reason: string | null }>(
-            `SELECT status, created_at, reject_reason FROM payment_proofs
-              WHERE payment_id = $1 ORDER BY created_at, id`,
-            [payment.id],
-          );
-    const { rows: pay } =
-      payment === undefined
-        ? { rows: [] }
-        : await tx.query<{ partially_received: boolean; amount_received: string }>(
-            `SELECT partially_received, amount_received::text FROM payments WHERE id = $1`,
-            [payment.id],
-          );
+    // Bukti & receipt lewat modul payment (ADR-001).
+    const summary =
+      payment === undefined ? undefined : await getPaymentProofSummary(tx, payment.id);
+    const proofs = summary?.proofs ?? [];
     const canUploadProof =
       payment !== undefined &&
       proofAcceptance({
@@ -213,16 +202,16 @@ export function viewGuestOrder(
               accounts,
               proofs: proofs.map((x) => ({
                 status: x.status,
-                uploadedAt: x.created_at.toISOString(),
+                uploadedAt: x.uploadedAt,
                 // Alasan sistem tidak ditampilkan mentah.
                 rejectReason:
-                  x.reject_reason === 'ORDER_CANCELLED' || x.reject_reason === 'PAYMENT_CLOSED'
+                  x.rejectReason === 'ORDER_CANCELLED' || x.rejectReason === 'PAYMENT_CLOSED'
                     ? null
-                    : x.reject_reason,
+                    : x.rejectReason,
               })),
               canUploadProof,
-              partiallyReceived: pay[0]?.partially_received ?? false,
-              amountReceived: pay[0]?.amount_received ?? '0.0000',
+              partiallyReceived: summary?.partiallyReceived ?? false,
+              amountReceived: summary?.amountReceived ?? '0.0000',
             },
     };
   });

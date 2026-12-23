@@ -2,10 +2,13 @@
  * Unggah bukti transfer oleh customer (token order) — kontrak R1a `10` §4.1 (S5a).
  *
  * Urutan (10 §4.1):
- *   0. Sebelum body dibaca: token → order/payment read-only (404 seragam), hook batas laju
- *      per order (ADR-0047), pemeriksaan murah, dan replay idempotency.
+ *   0. Sebelum body dibaca: token → order read-only (404 seragam), hook batas laju per order
+ *      (ADR-0047), lalu pemeriksaan murah (kecuali kunci sudah selesai: kandidat replay).
  *   1. Body dibaca pemanggil (streaming, ≤ 5 MiB).
- *   2. Di luar transaksi: tipe dari magic bytes, SHA-256, `put` ke kunci final.
+ *   2. Hash permintaan (storefront, order, SHA-256 isi). Kunci selesai dengan hash sama →
+ *      hasil asal; hash beda → IDEMPOTENCY_CONFLICT (api.md 10.4). Operasi idempotency
+ *      di-scope per order, jadi kunci order lain tidak pernah menjadi replay.
+ *   3. Di luar transaksi: tipe dari magic bytes, `put` ke kunci final.
  *   3. Transaksi: klaim idempotency, lock order → payment, aturan diulang, insert bukti,
  *      payment `PENDING → UNDER_REVIEW`, event.
  *   4. Gagal / replay bersamaan → object baru dihapus.
@@ -14,6 +17,7 @@ import type { PoolClient } from 'pg';
 import { AppError, isUuid, requestHash, uuidv7 } from '@solva/shared';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
 import { appendEvent } from '../outbox/outbox.js';
+import { findOrderIdByAccessToken } from '../order/payment-ops.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from '../order/secrets.js';
 import {
   PROOF_MAX_BYTES,
@@ -26,7 +30,8 @@ import { withStorefrontContext, withStorefrontWriteContext } from '../storefront
 import type { StorefrontCall } from '../storefront/storefront.js';
 
 export const PROOF_LIMIT = 10;
-const OPERATION = 'payment.proof.upload';
+/** Operasi idempotency per order: `payment.proof.upload:<orderId>`. */
+const operationFor = (orderId: string): string => `payment.proof.upload:${orderId}`;
 const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
 
 export interface ProofUploadResult {
@@ -71,10 +76,11 @@ export function proofAcceptance(p: {
   total: number;
   now: Date;
 }): ProofAcceptance {
+  // Bukti yang masih diperiksa diberi pesan sendiri (payment-nya UNDER_REVIEW).
+  if (p.submitted > 0) return { accepting: false, reason: 'PROOF_PENDING_REVIEW' };
   if (p.status !== 'PENDING' || p.deadlineAt.getTime() <= p.now.getTime()) {
     return { accepting: false, reason: 'PAYMENT_NOT_ACCEPTING_PROOF' };
   }
-  if (p.submitted > 0) return { accepting: false, reason: 'PROOF_PENDING_REVIEW' };
   if (p.total >= PROOF_LIMIT) return { accepting: false, reason: 'PROOF_LIMIT' };
   return { accepting: true, reason: null };
 }
@@ -131,23 +137,26 @@ export async function uploadGuestProof(
   const tokenHash = hashOrderToken(token);
   const now = () => call.at ?? new Date();
 
-  // 0. Read-only: token, replay, pemeriksaan murah (sebelum body dibaca).
+  // 0. Read-only: token → order (sebelum body dibaca).
+  const orderId = await withStorefrontContext(call.pool, call.site, cid, (tx) =>
+    findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId),
+  );
+  if (orderId === null) throw notFound();
+  input.beforeBody?.(orderId);
+  const operation = operationFor(orderId);
   const pre = await withStorefrontContext(call.pool, call.site, cid, async (tx) => {
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT id FROM orders WHERE access_token_hash = $1 AND storefront_id = $2`,
-      [tokenHash, call.site.storefrontId],
-    );
-    const orderId = rows[0]?.id;
-    if (orderId === undefined) throw notFound();
-    const { rows: done } = await tx.query<{ response_body: ProofUploadResult }>(
-      `SELECT response_body FROM idempotency_records
+    const { rows: done } = await tx.query<{
+      request_hash: string;
+      response_body: ProofUploadResult;
+    }>(
+      `SELECT request_hash, response_body FROM idempotency_records
         WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3
           AND status = 'COMPLETED' AND expires_at > now()`,
-      [call.site.tenantId, OPERATION, idempotencyKey],
+      [call.site.tenantId, operation, idempotencyKey],
     );
-    if (done[0] !== undefined) return { orderId, replay: done[0].response_body };
     const p = await readPayment(tx, orderId, false);
     if (p === undefined) throw notFound();
+    if (done[0] !== undefined) return { paymentId: p.id, done: done[0] };
     const acc = proofAcceptance({
       status: p.status,
       deadlineAt: p.deadline_at,
@@ -156,13 +165,22 @@ export async function uploadGuestProof(
       now: now(),
     });
     if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
-    return { orderId, paymentId: p.id, replay: null };
+    return { paymentId: p.id, done: null };
   });
-  if (pre.replay !== null) return pre.replay;
-  input.beforeBody?.(pre.orderId);
 
-  // 1–2. Body, validasi isi, simpan ke kunci final.
+  // 1–2. Body, hash permintaan, replay.
   const bytes = await input.readBody();
+  const sha256 = sha256Hex(bytes);
+  const hash = requestHash({ storefrontId: call.site.storefrontId, orderId, sha256 });
+  if (pre.done !== null) {
+    if (pre.done.request_hash === hash) return pre.done.response_body;
+    throw new AppError(
+      'IDEMPOTENCY_CONFLICT',
+      'Kunci idempotency dipakai ulang dengan file berbeda',
+      cid,
+      { operation: 'payment.proof.upload' },
+    );
+  }
   if (bytes.length === 0 || bytes.length > PROOF_MAX_BYTES) {
     throw new AppError('VALIDATION_FAILED', 'Ukuran file 1 byte – 5 MiB', cid, {
       reason: 'FILE_SIZE',
@@ -174,9 +192,8 @@ export async function uploadGuestProof(
       reason: 'FILE_TYPE',
     });
   }
-  const sha256 = sha256Hex(bytes);
   const proofId = uuidv7();
-  const paymentId = pre.paymentId as string;
+  const paymentId = pre.paymentId;
   const key = proofObjectKey({
     tenantId: call.site.tenantId,
     companyId: call.site.companyId,
@@ -193,20 +210,18 @@ export async function uploadGuestProof(
       const claim = {
         tenantId: call.site.tenantId,
         companyId: call.site.companyId,
-        operation: OPERATION,
+        operation,
         idempotencyKey,
-        requestHash: requestHash({ storefrontId: call.site.storefrontId, tokenHash, sha256 }),
+        requestHash: hash,
       };
       const outcome = await claimIdempotencyKey(tx, claim, cid);
       if (outcome.kind === 'REPLAY') {
         return outcome.record.responseBody as ProofUploadResult;
       }
-      const { rows } = await tx.query<{ id: string }>(
-        `SELECT id FROM orders WHERE access_token_hash = $1 AND storefront_id = $2 FOR UPDATE`,
-        [tokenHash, call.site.storefrontId],
-      );
-      if (rows[0]?.id !== pre.orderId) throw notFound();
-      const p = await readPayment(tx, pre.orderId, true);
+      // Lock order lewat modul order (10 §1), lalu payment.
+      const locked = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
+      if (locked !== orderId) throw notFound();
+      const p = await readPayment(tx, orderId, true);
       if (p === undefined || p.id !== paymentId) throw notFound();
       const acc = proofAcceptance({
         status: p.status,
@@ -253,7 +268,7 @@ export async function uploadGuestProof(
         correlationId: cid,
         idempotencyKey,
         actor: { type: 'SYSTEM', id: SYSTEM_ACTOR_ID },
-        payload: { paymentId, orderId: pre.orderId, proofId },
+        payload: { paymentId, orderId, proofId },
       });
       const out: ProofUploadResult = { proofId, paymentStatus: 'UNDER_REVIEW' };
       await recordIdempotentResult(tx, claim, 200, out);

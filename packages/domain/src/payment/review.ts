@@ -21,7 +21,6 @@ import {
   type FieldErrors,
   checkUuid,
   mapDatabaseError,
-  requirePermission,
   runMutation,
   runQuery,
 } from '../catalog/mutation.js';
@@ -31,9 +30,10 @@ import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js'
 import {
   confirmOrderInTx,
   getOrderNumbers,
+  filterOrderIdsByStorefront,
   getOrderSummaries,
-  listUnpaidOrderIdsForStorefront,
   lockOrder,
+  orderPlacedDateLocal,
 } from '../order/payment-ops.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import { PROOF_VIEW_TTL_SECONDS } from '../storage/object-store.js';
@@ -106,11 +106,9 @@ export function reviewQueue(
     async (tx) => {
       const params = await readPaymentParameters(tx);
       const cursor = typeof input.cursor === 'string' ? decodeCursor(input.cursor) : null;
-      let orderFilter: string[] | null = null;
-      if (typeof input.storefrontId === 'string') {
-        orderFilter = await listUnpaidOrderIdsForStorefront(tx, input.storefrontId.toLowerCase());
-      }
-      const { rows } = await tx.query<{
+      const storefrontId =
+        typeof input.storefrontId === 'string' ? input.storefrontId.toLowerCase() : null;
+      type Row = {
         payment_id: string;
         order_id: string;
         status: string;
@@ -120,21 +118,44 @@ export function reviewQueue(
         proof_id: string;
         created_at: Date;
         has_duplicate: boolean;
-      }>(
-        `SELECT p.id AS payment_id, p.order_id, p.status, p.amount_due::text,
-                p.amount_received::text, p.under_review_since, x.id AS proof_id, x.created_at,
-                EXISTS (
-                  SELECT 1 FROM payment_proofs d JOIN payments dp ON dp.id = d.payment_id
-                   WHERE d.sha256 = x.sha256 AND d.id <> x.id AND dp.order_id <> p.order_id
-                ) AS has_duplicate
-           FROM payment_proofs x JOIN payments p ON p.id = x.payment_id
-          WHERE x.status = 'SUBMITTED'
-            AND ($1::uuid[] IS NULL OR p.order_id = ANY($1::uuid[]))
-            AND ($2::timestamptz IS NULL OR (x.created_at, x.id) > ($2::timestamptz, $3::uuid))
-          ORDER BY x.created_at, x.id
-          LIMIT $4`,
-        [orderFilter, cursor?.[0] ?? null, cursor?.[1] ?? null, (limit as number) + 1],
-      );
+      };
+      // Kandidat dibaca per batch lalu disaring per storefront lewat modul order (ADR-001),
+      // sehingga biaya mengikuti antrean SUBMITTED, bukan seluruh order belum lunas.
+      const want = (limit as number) + 1;
+      const batch = storefrontId === null ? want : Math.max(want * 4, 100);
+      const rows: Row[] = [];
+      let after: [Date | string, string] | null = cursor;
+      for (;;) {
+        const { rows: cand } = await tx.query<Row>(
+          `SELECT p.id AS payment_id, p.order_id, p.status, p.amount_due::text,
+                  p.amount_received::text, p.under_review_since, x.id AS proof_id, x.created_at,
+                  EXISTS (
+                    SELECT 1 FROM payment_proofs d JOIN payments dp ON dp.id = d.payment_id
+                     WHERE d.sha256 = x.sha256 AND d.id <> x.id AND dp.order_id <> p.order_id
+                  ) AS has_duplicate
+             FROM payment_proofs x JOIN payments p ON p.id = x.payment_id
+            WHERE x.status = 'SUBMITTED'
+              AND ($1::timestamptz IS NULL OR (x.created_at, x.id) > ($1::timestamptz, $2::uuid))
+            ORDER BY x.created_at, x.id
+            LIMIT $3`,
+          [after?.[0] ?? null, after?.[1] ?? null, batch],
+        );
+        const keep =
+          storefrontId === null
+            ? null
+            : await filterOrderIdsByStorefront(
+                tx,
+                [...new Set(cand.map((r) => r.order_id))],
+                storefrontId,
+              );
+        for (const r of cand) {
+          if (keep === null || keep.has(r.order_id)) rows.push(r);
+          if (rows.length >= want) break;
+        }
+        const last = cand[cand.length - 1];
+        if (rows.length >= want || cand.length < batch || last === undefined) break;
+        after = [last.created_at, last.proof_id];
+      }
       const page = rows.slice(0, limit as number);
       const orders = await getOrderSummaries(
         tx,
@@ -246,6 +267,7 @@ export interface PaymentDetail {
 export async function loadPaymentDetail(
   tx: PoolClient,
   where: { paymentId?: string; orderId?: string },
+  opts: { maskSender: boolean } = { maskSender: true },
 ): Promise<PaymentDetail | null> {
   const { rows } = await tx.query<{
     id: string;
@@ -357,7 +379,8 @@ export async function loadPaymentDetail(
       amount: r.amount,
       cashBankAccountId: r.cash_bank_account_id,
       transferDate: r.transfer_date,
-      senderName: r.sender_name,
+      // Nama pengirim = data customer: disamarkan tanpa `customer.read` company-wide.
+      senderName: opts.maskSender ? maskSenderName(r.sender_name) : r.sender_name,
       latePayment: r.late_payment,
       journalEntryId: r.journal_entry_id,
       recordedAt: r.recorded_at.toISOString(),
@@ -387,9 +410,11 @@ export function getPayment(
     call,
     READ,
     async (tx, scope) => {
-      const d = await loadPaymentDetail(tx, {
-        paymentId: (input.paymentId as string).toLowerCase(),
-      });
+      const d = await loadPaymentDetail(
+        tx,
+        { paymentId: (input.paymentId as string).toLowerCase() },
+        { maskSender: !hasCompanyWide(call, 'customer.read') },
+      );
       if (d === null)
         throw new AppError('NOT_FOUND', 'Pembayaran tidak ditemukan', scope.correlationId);
       return d;
@@ -566,17 +591,22 @@ export function allocateReceipt(input: {
     const raw = (allocated * input.shippingAmount) / input.amountDue;
     return (raw / RUPIAH) * RUPIAH;
   };
+  // Porsi ongkir tidak pernah melebihi jumlah yang dialokasikan atau negatif.
+  const capped = (allocated: bigint, settles: boolean): bigint => {
+    const v = portion(allocated, settles);
+    return v < 0n ? 0n : v > allocated ? allocated : v;
+  };
   for (const prev of input.previous) {
     const remaining = input.amountDue - received;
     const allocated = prev < remaining ? prev : remaining > 0n ? remaining : 0n;
     const settles = allocated > 0n && allocated === remaining;
-    shippingSoFar += allocated > 0n ? portion(allocated, settles) : 0n;
+    shippingSoFar += allocated > 0n ? capped(allocated, settles) : 0n;
     received += prev;
   }
   const remaining = input.amountDue - received;
   const allocated = remaining <= 0n ? 0n : input.amount < remaining ? input.amount : remaining;
   const settles = allocated > 0n && allocated === remaining;
-  const shipping = allocated > 0n ? portion(allocated, settles) : 0n;
+  const shipping = allocated > 0n ? capped(allocated, settles) : 0n;
   return {
     goods: allocated - shipping,
     shipping,
@@ -680,11 +710,14 @@ export function recordReceipt(
         });
       }
       const today = await companyToday(tx, scope);
-      const orderDate = order.placedAt;
+      // Batas bawah: tanggal pesanan (zona waktu company) − 1 hari.
+      const placedLocal = await orderPlacedDateLocal(tx, order.id);
       const minDate =
-        orderDate === null
+        placedLocal === null
           ? null
-          : new Date(orderDate.getTime() - 86_400_000).toISOString().slice(0, 10);
+          : new Date(Date.parse(`${placedLocal}T00:00:00Z`) - 86_400_000)
+              .toISOString()
+              .slice(0, 10);
       if (input.transferDate > today || (minDate !== null && input.transferDate < minDate)) {
         throw new AppError('VALIDATION_FAILED', 'Tanggal transfer tidak sah', cid, {
           fieldErrors: { transferDate: ['Antara tanggal pesanan − 1 hari dan hari ini'] },
@@ -1009,12 +1042,14 @@ export function rejectProof(
   );
 }
 
-/** Dipakai router: permission dicek terpisah untuk tampilan ringkasan di order.get. */
-export function canReadPayments(call: DomainCall): boolean {
-  try {
-    requirePermission(call.ctx, READ);
-    return true;
-  } catch {
-    return false;
-  }
+function hasCompanyWide(call: DomainCall, key: string): boolean {
+  return call.ctx.permissions.has(`${key}@TENANT`) || call.ctx.permissions.has(`${key}@COMPANY`);
+}
+
+function maskSenderName(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter((p) => p !== '')
+    .map((p, i) => (i === 0 ? p : `${p.slice(0, 1)}.`))
+    .join(' ');
 }

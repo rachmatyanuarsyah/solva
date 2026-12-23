@@ -56,7 +56,7 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > limit) {
-      req.resume();
+      // Sisa body tidak dibaca: koneksi ditutup setelah respons (lihat closeAfterResponse).
       reject(tooLarge(cid));
       return;
     }
@@ -68,7 +68,7 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
       size += chunk.length;
       if (size > limit) {
         done = true;
-        req.resume();
+        req.pause();
         reject(tooLarge(cid));
         return;
       }
@@ -87,6 +87,18 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
       }
     });
   });
+}
+
+/**
+ * Body belum habis dibaca (ditolak lebih awal atau melebihi batas): kirim `connection: close`
+ * dan hancurkan socket setelah respons terkirim, alih-alih menguras body penyerang.
+ */
+function closeAfterResponse(req: IncomingMessage, res: ServerResponse): void {
+  if (req.complete) return;
+  res.shouldKeepAlive = false;
+  if (!res.headersSent) res.setHeader('connection', 'close');
+  res.once('finish', () => req.destroy());
+  res.once('close', () => req.destroy());
 }
 
 function tooLarge(cid: string): AppError {
@@ -132,7 +144,7 @@ export async function handleProofUpload(
     );
     sendJson(res, 200, result);
   } catch (error) {
-    if (!req.complete) req.resume();
+    closeAfterResponse(req, res);
     if (error instanceof AppError) {
       sendError(res, error);
       return;

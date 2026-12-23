@@ -14,6 +14,9 @@
  *   AT-PAY-06      Tolak bukti → PENDING + alasan di order.view; idempotensi; permission.
  *   AT-PAY-08      Job SLA: satu event per periode review; antrean menandai SLA.
  *   AT-PAY-09      Signed GET 5 menit + audit; antrean/detail tanpa permission → FORBIDDEN.
+ *   AT-PAY-10      Tagihan dibulatkan ke atas ke rupiah penuh (DEC-R1A-33); porsi ongkir tidak
+ *                  melebihi alokasi; nama pengirim disamarkan tanpa customer.read; order.get
+ *                  memuat ringkasan bukti/receipt; job SLA paralel tetap sekali.
  *
  * Data sintetis. Prasyarat: migration 0001…0017, role app_rw.
  */
@@ -24,6 +27,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   MemoryObjectStore,
+  allocateReceipt,
+  ceilRupiah,
+  getOrder,
   STRICT_POLICY_GATE,
   configurePolicyGate,
   ensureCompanyAccounting,
@@ -426,21 +432,33 @@ describe('S5a bukti transfer dan receipt', () => {
     assert.equal(pay.status, 'UNDER_REVIEW');
     assert.ok(pay.under_review_since);
 
-    // Replay: hasil sama, tanpa object baru, body tidak dibaca.
+    // Replay: file sama → hasil sama tanpa object baru (hash permintaan dicocokkan).
     const count = store.objects.size;
-    let replayRead = false;
-    const again = await upload(fx, o.orderToken, bytes, { key, onBody: () => (replayRead = true) });
+    const again = await upload(fx, o.orderToken, bytes, { key });
     assert.deepEqual(again, r);
-    assert.equal(replayRead, false);
     assert.equal(store.objects.size, count);
+    // Kunci sama, file beda → IDEMPOTENCY_CONFLICT, bukan hasil asal.
+    await rejectsCode(
+      upload(fx, o.orderToken, Buffer.concat([jpeg(), Buffer.from('beda')]), { key }),
+      'IDEMPOTENCY_CONFLICT',
+      'file beda',
+    );
+    assert.equal(store.objects.size, count);
+    // Kunci sama untuk order lain → bukan replay order pertama (operasi per order).
+    const o2 = await order(fx);
+    const r2 = await upload(fx, o2.orderToken, bytes, { key });
+    assert.notEqual(r2.proofId, r.proofId);
+    assert.equal(r2.paymentStatus, 'UNDER_REVIEW');
 
-    // Bukti kedua selama review → ditolak sebelum body dibaca.
+    // Bukti kedua selama review → PROOF_PENDING_REVIEW, sebelum body dibaca.
+    let secondRead = false;
     const second = await rejectsCode(
-      upload(fx, o.orderToken, jpeg()),
-      'INVALID_STATE_TRANSITION',
+      upload(fx, o.orderToken, jpeg(), { onBody: () => (secondRead = true) }),
+      'VALIDATION_FAILED',
       'kedua',
     );
-    assert.equal(second.details.reason, 'PAYMENT_NOT_ACCEPTING_PROOF');
+    assert.equal(second.details.reason, 'PROOF_PENDING_REVIEW');
+    assert.equal(secondRead, false);
 
     // Token company lain (storefront lain) → 404.
     const other = await payCompany();
@@ -723,5 +741,74 @@ describe('S5a bukti transfer dan receipt', () => {
     assert.equal(out, 1);
     const queue = await reviewQueue(staff(fx), {});
     assert.equal(queue.items.find((i) => i.paymentId === o.paymentId)?.slaBreached, true);
+  });
+
+  it('AT-PAY-10: pembulatan tagihan, batas alokasi, penyamaran, ringkasan order.get, SLA paralel', async () => {
+    assert.equal(ceilRupiah('25000.0000'), '25000.0000');
+    assert.equal(ceilRupiah('25000.5000'), '25001.0000');
+    assert.equal(ceilRupiah('25000.0001'), '25001.0000');
+    const R = 10000n;
+    // Ongkir lebih besar dari sisa yang dialokasikan → porsi ongkir dibatasi, barang ≥ 0.
+    const a = allocateReceipt({
+      amountDue: 10_000n * R,
+      shippingAmount: 15_000n * R,
+      previous: [],
+      amount: 10_000n * R,
+    });
+    assert.ok(a.goods >= 0n && a.shipping <= 10_000n * R);
+    assert.equal(a.goods + a.shipping + a.excess, 10_000n * R);
+
+    const fx = await payCompany();
+    const o = await order(fx, { price: '25000.5000' });
+    const due = (await q(`SELECT amount_due::text FROM payments WHERE id = $1`, [o.paymentId]))
+      .rows[0].amount_due;
+    assert.equal(due, '25001.0000');
+    assert.equal(o.instructions.amount, '25001.0000');
+    const up = await upload(fx, o.orderToken, jpeg());
+    const res = await recordReceipt(
+      staff(fx),
+      receiptInput(o, up.proofId, fx, { amount: '25001' }),
+    );
+    assert.equal(res.paymentStatus, 'PAID');
+
+    const masked = await getPayment(staff(fx), { paymentId: o.paymentId });
+    assert.equal(masked.receipts[0].senderName, 'Budi S.');
+    const full = await getPayment(staff(fx, [...PERMS, 'customer.read@COMPANY']), {
+      paymentId: o.paymentId,
+    });
+    assert.equal(full.receipts[0].senderName, 'Budi Santoso');
+
+    const detail = await getOrder(staff(fx, [...PERMS, 'order.read@COMPANY']), {
+      orderId: o.orderId,
+    });
+    assert.equal(detail.paymentProofs.proofs.length, 1);
+    assert.equal(detail.paymentProofs.receipts[0].amount, '25001.0000');
+    const noPay = await getOrder(staff(fx, ['order.read@COMPANY']), { orderId: o.orderId });
+    assert.equal(noPay.paymentProofs, null);
+
+    // Job SLA paralel: tetap satu event per periode review.
+    const o2 = await order(fx);
+    await upload(fx, o2.orderToken, jpeg());
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      await c.query(
+        `UPDATE payments SET under_review_since = now() - interval '13 hours' WHERE id = $1`,
+        [o2.paymentId],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await Promise.all([runReviewSlaJob(pool), runReviewSlaJob(pool), runReviewSlaJob(pool)]);
+    const n = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'payment.review_sla_breached'`,
+        [o2.paymentId],
+      )
+    ).rows[0].n;
+    assert.equal(n, 1);
   });
 });

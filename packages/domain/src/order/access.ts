@@ -50,7 +50,8 @@ export function revokeOrderAccessToken(
         resourceType: 'order',
         resourceId: orderId,
         before: { hasToken: rows[0].has_token },
-        after: { hasToken: false, reason: input.reason.trim() },
+        // Alasan teks bebas tidak disimpan di audit (bisa memuat PII); hanya panjangnya.
+        after: { hasToken: false, reasonLength: input.reason.trim().length },
         correlationId: scope.correlationId,
       });
       return { result: { orderId, revoked: rows[0].has_token } };

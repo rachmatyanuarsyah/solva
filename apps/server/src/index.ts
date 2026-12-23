@@ -116,7 +116,11 @@ export function createApiServer(
   config: ApiConfig = loadApiConfig(),
   deps: ServerDeps | null = null,
 ): Server {
-  const server = createServer(createRequestHandler(deps));
+  // Batas waktu tegas (ADR-0047): unggahan lambat/macet tidak menahan socket lama.
+  const server = createServer(
+    { requestTimeout: 60_000, headersTimeout: 15_000 },
+    createRequestHandler(deps),
+  );
 
   // Tanpa handler ini, `EADDRINUSE` (dan kegagalan listen lain) muncul sebagai
   // stack mentah yang tidak bisa dibaca operator.

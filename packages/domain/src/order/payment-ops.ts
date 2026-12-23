@@ -198,3 +198,44 @@ export async function getOrderSummaries(
   }
   return out;
 }
+
+/** Order dari hash token akses guest milik storefront (09 §3.3); `lock` = `FOR UPDATE`. */
+export async function findOrderIdByAccessToken(
+  tx: PoolClient,
+  tokenHash: Buffer,
+  storefrontId: string,
+  lock = false,
+): Promise<string | null> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM orders WHERE access_token_hash = $1 AND storefront_id = $2${lock ? ' FOR UPDATE' : ''}`,
+    [tokenHash, storefrontId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** Filter id order milik storefront (antrean review, 10 §4.2). */
+export async function filterOrderIdsByStorefront(
+  tx: PoolClient,
+  orderIds: readonly string[],
+  storefrontId: string,
+): Promise<Set<string>> {
+  if (orderIds.length === 0) return new Set();
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM orders WHERE id = ANY($1::uuid[]) AND storefront_id = $2`,
+    [orderIds, storefrontId],
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Tanggal (zona company) order ditempatkan, YYYY-MM-DD; batas bawah tanggal transfer. */
+export async function orderPlacedDateLocal(
+  tx: PoolClient,
+  orderId: string,
+): Promise<string | null> {
+  const { rows } = await tx.query<{ d: string | null }>(
+    `SELECT to_char((o.placed_at AT TIME ZONE c.timezone)::date, 'YYYY-MM-DD') AS d
+       FROM orders o JOIN companies c ON c.id = o.company_id WHERE o.id = $1`,
+    [orderId],
+  );
+  return rows[0]?.d ?? null;
+}
