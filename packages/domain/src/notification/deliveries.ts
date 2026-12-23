@@ -127,6 +127,10 @@ export async function handleNotificationEvent(
   // Pembayaran yang memulihkan order kedaluwarsa sudah diberitahukan lewat
   // `late_payment_restored`; konfirmasi biasa tidak dikirim dua kali (DEF-R1A-81).
   const lateRestore = envelope.event_name === 'payment.paid' && payload['latePayment'] === true;
+  // Bukti yang diunggah staf tidak diberitahukan ke pengunggahnya sendiri (`10` §7.3).
+  const rawUploader = payload['uploadedByUserId'];
+  const uploader =
+    typeof rawUploader === 'string' && UUID_RE.test(rawUploader) ? rawUploader.toLowerCase() : null;
 
   const created = await withTenantContext(
     pool,
@@ -165,6 +169,7 @@ export async function handleNotificationEvent(
             ADMIN_NOTIFICATION_PERMISSION,
           );
           for (const u of users) {
+            if (u.userId.toLowerCase() === uploader) continue;
             if (
               await insertDelivery(tx, identityKey, {
                 tenantId: envelope.tenant_id,

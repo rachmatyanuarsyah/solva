@@ -221,11 +221,14 @@ export interface PaymentProofView {
   readonly contentType: string;
   readonly sizeBytes: number;
   readonly uploadedBy: string;
+  /** `true` bila pemanggil sendiri pengunggahnya: receipt butuh alasan (DEC-R1A-36). */
+  readonly uploadedByCaller: boolean;
   readonly uploadedAt: string;
   readonly rejectReason: string | null;
   readonly reviewedAt: string | null;
   readonly duplicateOrderNumbers: readonly string[];
   readonly duplicateOverrideReason: string | null;
+  readonly selfVerificationReason: string | null;
 }
 
 export interface PaymentDetail {
@@ -271,8 +274,9 @@ export interface PaymentDetail {
 export async function loadPaymentDetail(
   tx: PoolClient,
   where: { paymentId?: string; orderId?: string },
-  opts: { maskSender: boolean } = { maskSender: true },
+  opts: { maskSender: boolean; callerId?: string | null } = { maskSender: true },
 ): Promise<PaymentDetail | null> {
+  const callerId = opts.callerId ?? null;
   const { rows } = await tx.query<{
     id: string;
     order_id: string;
@@ -297,14 +301,17 @@ export async function loadPaymentDetail(
     content_type: string;
     size_bytes: number;
     uploaded_by: string;
+    uploaded_by_user_id: string | null;
     created_at: Date;
     reject_reason: string | null;
     reviewed_at: Date | null;
     duplicate_override_reason: string | null;
+    self_verification_reason: string | null;
     dup_orders: string[];
   }>(
-    `SELECT x.id, x.status, x.content_type, x.size_bytes, x.uploaded_by, x.created_at,
-            x.reject_reason, x.reviewed_at, x.duplicate_override_reason,
+    `SELECT x.id, x.status, x.content_type, x.size_bytes, x.uploaded_by, x.uploaded_by_user_id,
+            x.created_at, x.reject_reason, x.reviewed_at, x.duplicate_override_reason,
+            x.self_verification_reason,
             coalesce(ARRAY(
               SELECT DISTINCT dp.order_id FROM payment_proofs d JOIN payments dp ON dp.id = d.payment_id
                WHERE d.sha256 = x.sha256 AND d.id <> x.id AND dp.order_id <> $2
@@ -369,6 +376,7 @@ export async function loadPaymentDetail(
       contentType: x.content_type,
       sizeBytes: x.size_bytes,
       uploadedBy: x.uploaded_by,
+      uploadedByCaller: x.uploaded_by_user_id !== null && x.uploaded_by_user_id === callerId,
       uploadedAt: x.created_at.toISOString(),
       rejectReason: x.reject_reason,
       reviewedAt: x.reviewed_at?.toISOString() ?? null,
@@ -376,6 +384,7 @@ export async function loadPaymentDetail(
         .map((id) => numbers.get(id) ?? '')
         .filter((n) => n !== ''),
       duplicateOverrideReason: x.duplicate_override_reason,
+      selfVerificationReason: x.self_verification_reason,
     })),
     receipts: receipts.map((r) => ({
       id: r.id,
@@ -423,7 +432,7 @@ export function getPayment(
       const d = await loadPaymentDetail(
         tx,
         { paymentId: (input.paymentId as string).toLowerCase() },
-        { maskSender: !hasCompanyWide(call, 'customer.read') },
+        { maskSender: !hasCompanyWide(call, 'customer.read'), callerId: scope.userId },
       );
       if (d === null)
         throw new AppError('NOT_FOUND', 'Pembayaran tidak ditemukan', scope.correlationId);
@@ -533,9 +542,15 @@ async function lockSubmittedProof(
   scope: CompanyScope,
   paymentId: string,
   proofId: string,
-): Promise<{ id: string; sha256: string }> {
-  const { rows } = await tx.query<{ id: string; sha256: string; status: string }>(
-    `SELECT id, sha256, status FROM payment_proofs WHERE id = $1 AND payment_id = $2 FOR UPDATE`,
+): Promise<{ id: string; sha256: string; uploaded_by_user_id: string | null }> {
+  const { rows } = await tx.query<{
+    id: string;
+    sha256: string;
+    status: string;
+    uploaded_by_user_id: string | null;
+  }>(
+    `SELECT id, sha256, status, uploaded_by_user_id FROM payment_proofs
+      WHERE id = $1 AND payment_id = $2 FOR UPDATE`,
     [proofId, paymentId],
   );
   const p = rows[0];
@@ -577,6 +592,8 @@ export interface RecordReceiptInput {
     readonly sender: boolean;
   };
   readonly duplicateOverrideReason?: string | null;
+  /** Wajib bila bukti diunggah pemanggil sendiri (DEC-R1A-36, `10` §7.3), 10–500 karakter. */
+  readonly selfVerificationReason?: string | null;
   readonly idempotencyKey: string;
 }
 
@@ -846,6 +863,12 @@ export function recordReceipt(
             errors.add('duplicateOverrideReason', '10–500 karakter');
           }
         }
+        const sv = input.selfVerificationReason;
+        if (sv !== undefined && sv !== null) {
+          if (typeof sv !== 'string' || sv.trim().length < 10 || sv.trim().length > 500) {
+            errors.add('selfVerificationReason', '10–500 karakter');
+          }
+        }
       },
     },
     async (tx, scope) => {
@@ -865,6 +888,17 @@ export function recordReceipt(
         });
       }
       const proof = await lockSubmittedProof(tx, scope, paymentId, input.proofId.toLowerCase());
+      // Verifikasi atas bukti unggahan sendiri: alasan wajib (DEC-R1A-36).
+      const selfVerified = proof.uploaded_by_user_id === scope.userId;
+      const selfReason = input.selfVerificationReason?.trim() ?? '';
+      if (selfVerified && selfReason === '') {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Bukti ini Anda unggah sendiri; isi alasan verifikasi',
+          cid,
+          { fieldErrors: { selfVerificationReason: ['Wajib 10–500 karakter'] } },
+        );
+      }
 
       // Duplikat dua arah (10 §5 butir 2): hash sama di order lain, status apa pun.
       const { rows: dups } = await tx.query<{ order_id: string }>(
@@ -982,9 +1016,15 @@ export function recordReceipt(
       );
       await tx.query(
         `UPDATE payment_proofs SET status = 'ACCEPTED', reviewed_by_user_id = $2,
-            reviewed_at = now(), duplicate_override_reason = $3, updated_at = now()
+            reviewed_at = now(), duplicate_override_reason = $3, self_verification_reason = $4,
+            updated_at = now()
           WHERE id = $1`,
-        [proof.id, scope.userId, dups.length > 0 ? override : null],
+        [
+          proof.id,
+          scope.userId,
+          dups.length > 0 ? override : null,
+          selfVerified ? selfReason : null,
+        ],
       );
       const received = (parseScaled(payment.amount_received, VALUE_SCALE) ?? 0n) + amount;
       const paid = received >= due;
@@ -1121,6 +1161,20 @@ export function recordReceipt(
         },
         correlationId: cid,
       });
+      if (selfVerified) {
+        await writeAudit(tx, {
+          tenantId: scope.tenantId,
+          companyId: scope.companyId,
+          actorType: 'USER',
+          actorId: scope.userId,
+          action: 'payment.receipt.self_verified',
+          resourceType: 'payment_proof',
+          resourceId: proof.id,
+          // Isi alasan tidak diaudit, hanya panjangnya (`10` §8).
+          after: { paymentId, receiptId, reasonLength: selfReason.length },
+          correlationId: cid,
+        });
+      }
       if (dups.length > 0) {
         await writeAudit(tx, {
           tenantId: scope.tenantId,

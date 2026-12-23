@@ -4,6 +4,10 @@
  * Dipanggil server `apps/storefront` (header `X-Order-Token`, `Idempotency-Key`), body byte
  * file mentah. Urutan: batas laju per IP → host → token (read-only, 404 seragam) → batas laju
  * per order → body streaming ≤ 5 MiB → domain (validasi isi, simpan, transaksi).
+ *
+ * Varian staf (S5c, `10` §7.3): header `X-Order-Id` + session admin + `X-Company-Id`. Origin
+ * wajib sama dengan host request (admin dan API satu origin, deploy/Caddyfile): body mentah tidak
+ * dilindungi pemeriksaan `application/json` tRPC. Bucket IP storefront tidak berlaku.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -11,10 +15,11 @@ import {
   enforceRateLimit,
   resolveStorefrontHost,
   uploadGuestProof,
+  uploadStaffProof,
 } from '@solva/domain';
 import { AppError } from '@solva/shared';
 import { clientAddress } from './trpc/client-ip.js';
-import type { ServerDeps } from './trpc/context.js';
+import { resolveRequestContext, type ServerDeps } from './trpc/context.js';
 
 export const PROOF_UPLOAD_PATH = '/uploads/payment-proof';
 
@@ -107,6 +112,45 @@ function tooLarge(cid: string): AppError {
   });
 }
 
+/** Origin wajib ada dan sama host-nya dengan `Host` request (CSRF, `10` §7.3). */
+export function sameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (typeof origin !== 'string' || typeof host !== 'string' || host === '') return false;
+  try {
+    const url = new URL(origin);
+    return (
+      (url.protocol === 'https:' || url.protocol === 'http:') && url.host === host.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function handleStaffUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ServerDeps,
+  correlationId: string,
+): Promise<void> {
+  if (!sameOrigin(req)) {
+    throw new AppError('FORBIDDEN', 'Origin tidak diizinkan', correlationId);
+  }
+  const request = await resolveRequestContext({ req, res, correlationId, deps }, 'company');
+  const limiter = deps.authDeps.rateLimiter;
+  const result = await uploadStaffProof(
+    { pool: deps.appPool, ctx: request, store: deps.objectStore },
+    {
+      orderId: req.headers['x-order-id'],
+      idempotencyKey: req.headers['idempotency-key'],
+      beforeBody: (orderId) =>
+        enforceRateLimit(limiter, 'storefront.upload.order', orderId, correlationId),
+      readBody: () => readLimitedBody(req, PROOF_MAX_BYTES, correlationId),
+    },
+  );
+  sendJson(res, 200, result);
+}
+
 export async function handleProofUpload(
   req: IncomingMessage,
   res: ServerResponse,
@@ -119,6 +163,19 @@ export async function handleProofUpload(
       throw new AppError('BAD_REQUEST', 'Gunakan POST', correlationId);
     }
     const limiter = deps.authDeps.rateLimiter;
+    const hasToken = req.headers['x-order-token'] !== undefined;
+    const hasOrderId = req.headers['x-order-id'] !== undefined;
+    if (hasToken === hasOrderId) {
+      throw new AppError(
+        'BAD_REQUEST',
+        'Kirim tepat satu dari X-Order-Token atau X-Order-Id',
+        correlationId,
+      );
+    }
+    if (hasOrderId) {
+      await handleStaffUpload(req, res, deps, correlationId);
+      return;
+    }
     enforceRateLimit(
       limiter,
       'storefront.upload.ip',

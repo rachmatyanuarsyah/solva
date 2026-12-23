@@ -46,6 +46,8 @@
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
+ *   RTR-29  Unggah bukti oleh staf (kontrak R1a 10 §7.3): header ganda → 400, Origin lain →
+ *           403, tanpa session → 401, order tidak dikenal → 404.
  */
 /* global process, fetch, URL */
 import assert from 'node:assert/strict';
@@ -919,7 +921,11 @@ describe('Router tRPC', () => {
     await ownA.call('auth.login', { email: a.email, password: PASSWORD });
     const ctx = await ownA.call('order.manualContext');
     assert.equal(ctx.status, 200, JSON.stringify(ctx.error));
-    assert.match(ctx.data.storefrontId, /^[0-9a-f-]{36}$/, 'storefront internal hasil provisioning');
+    assert.match(
+      ctx.data.storefrontId,
+      /^[0-9a-f-]{36}$/,
+      'storefront internal hasil provisioning',
+    );
     assert.deepEqual(ctx.data.drafts, []);
     const created = await ownA.call('order.createManual', {
       customer: { email: 'budi@contoh.test', fullName: 'Budi', phone: '081234567890' },
@@ -933,6 +939,49 @@ describe('Router tRPC', () => {
       idempotencyKey: randomUUID(),
     });
     assert.equal(discard.status, 404);
+  });
+
+  it('RTR-29: unggah bukti oleh staf — varian, Origin, session, order', async () => {
+    const target = new URL(`${base}/uploads/payment-proof`);
+    const host = target.host;
+    const post = (headers, body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])) =>
+      new Promise((resolve, reject) => {
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method: 'POST',
+            headers: { host, 'content-length': body.length, ...headers },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (c) => (raw += c));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const origin = `http://${host}`;
+    const base_ = {
+      'x-order-id': randomUUID(),
+      'idempotency-key': randomUUID(),
+      cookie: ownA.cookie,
+    };
+    const both = await post({ ...base_, origin, 'x-order-token': 'x'.repeat(43) });
+    assert.equal(both.status, 400);
+    const noOrigin = await post(base_);
+    assert.equal(noOrigin.status, 403);
+    const foreign = await post({ ...base_, origin: 'https://toko-lain.test' });
+    assert.equal(foreign.status, 403);
+    const anon = await post({ ...base_, origin, cookie: '' });
+    assert.equal(anon.status, 401);
+    const missing = await post({ ...base_, origin });
+    assert.equal(missing.status, 404, JSON.stringify(missing.body));
+    assert.equal(missing.body.error.code, 'NOT_FOUND');
   });
 
   it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {

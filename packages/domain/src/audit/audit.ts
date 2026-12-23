@@ -10,6 +10,7 @@ import { uuidv7 } from '@solva/shared';
 
 export type AuditAction =
   | 'payment.receipt.recorded'
+  | 'payment.receipt.self_verified'
   | 'payment.proof.rejected'
   | 'payment.proof.viewed'
   | 'payment.proof.duplicate_override'
