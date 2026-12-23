@@ -34,10 +34,11 @@ describe('TurnstileVerifier', () => {
     const v = new TurnstileVerifier(
       'site',
       'rahasia',
-      fakeFetch({ body: { success: true, hostname: 'toko.test' } }, seen),
+      fakeFetch({ body: { success: true, hostname: 'toko.test', action: 'checkout' } }, seen),
     );
     const verdict = await v.verify('tok', '203.0.113.7', KEY);
-    assert.deepEqual(verdict, { ok: true, hostname: 'toko.test' });
+    assert.deepEqual(verdict, { ok: true, hostname: 'toko.test', action: 'checkout' });
+    assert.equal(v.testMode, false);
     assert.equal(seen[0]?.url, TURNSTILE_SITEVERIFY_URL);
     assert.equal(seen[0]?.contentType, 'application/x-www-form-urlencoded');
     const form = new URLSearchParams(seen[0]?.body);
@@ -53,12 +54,19 @@ describe('TurnstileVerifier', () => {
       'k',
       fakeFetch({ body: { success: false, 'error-codes': ['timeout-or-duplicate'] } }),
     );
-    assert.deepEqual(await bad.verify('tok', '1.1.1.1', KEY), { ok: false, hostname: null });
+    assert.deepEqual(await bad.verify('tok', '1.1.1.1', KEY), {
+      ok: false,
+      hostname: null,
+      action: null,
+    });
     for (const reply of [
       new Error('ECONNRESET'),
       { ok: false, status: 502, body: {} },
       { body: { success: false, 'error-codes': ['internal-error'] } },
       { body: { success: false, 'error-codes': ['invalid-input-secret'] } },
+      { body: { success: false, 'error-codes': ['bad-request'] } },
+      { body: null },
+      { body: 'bukan json objek' },
     ]) {
       const v = new TurnstileVerifier('s', 'k', fakeFetch(reply));
       await assert.rejects(v.verify('tok', '1.1.1.1', KEY));
@@ -95,5 +103,14 @@ describe('loadCaptchaVerifier', () => {
     assert.throws(() => loadCaptchaVerifier({ TURNSTILE_SECRET_KEY: 'b' }));
     const v = loadCaptchaVerifier({ TURNSTILE_SITE_KEY: 'a', TURNSTILE_SECRET_KEY: 'b' });
     assert.equal(v?.siteKey, 'a');
+  });
+
+  it('secret uji Cloudflare: testMode di luar production, gagal start di production', () => {
+    const test = {
+      TURNSTILE_SITE_KEY: '1x00000000000000000000AA',
+      TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
+    };
+    assert.equal(loadCaptchaVerifier(test)?.testMode, true);
+    assert.throws(() => loadCaptchaVerifier({ ...test, NODE_ENV: 'production' }));
   });
 });

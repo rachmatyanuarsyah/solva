@@ -12,11 +12,15 @@ export interface CaptchaVerdict {
   readonly ok: boolean;
   /** Hostname halaman tempat widget diselesaikan (dicocokkan dengan host storefront). */
   readonly hostname: string | null;
+  /** Action widget (dicocokkan dengan `checkout`). */
+  readonly action: string | null;
 }
 
 export interface CaptchaVerifier {
   /** Site key publik untuk widget di storefront. */
   readonly siteKey: string;
+  /** Kunci uji penyedia (hostname/action tidak asli); tidak pernah di production. */
+  readonly testMode?: boolean;
   /**
    * Verifikasi token. Melempar bila penyedia tidak dapat dihubungi (→ `PROVIDER_UNAVAILABLE`);
    * `idempotencyKey` membuat percobaan ulang aman di sisi penyedia.

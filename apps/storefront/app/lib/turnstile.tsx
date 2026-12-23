@@ -34,10 +34,14 @@ function loadTurnstile(): Promise<TurnstileApi> {
     s.src = TURNSTILE_SCRIPT_URL;
     s.async = true;
     s.defer = true;
-    s.onload = () =>
-      window.turnstile === undefined
-        ? reject(new Error('turnstile tidak tersedia'))
-        : resolve(window.turnstile);
+    s.onload = () => {
+      if (window.turnstile === undefined) {
+        loading = null; // percobaan berikutnya memuat ulang script
+        reject(new Error('turnstile tidak tersedia'));
+        return;
+      }
+      resolve(window.turnstile);
+    };
     s.onerror = () => {
       loading = null;
       reject(new Error('script turnstile gagal dimuat'));

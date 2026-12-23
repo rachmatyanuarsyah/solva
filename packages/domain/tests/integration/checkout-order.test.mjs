@@ -48,6 +48,7 @@ import {
   STRICT_POLICY_GATE,
   configurePolicyGate,
   ensureCompanyWarehouses,
+  captchaIdempotencyKey,
   getCheckoutOptions,
   hashOrderToken,
   placeGuestOrder,
@@ -237,9 +238,10 @@ function fakeVerifier(seen = []) {
     siteKey: '1x00000000000000000000AA',
     async verify(t, ip, key) {
       seen.push([t, ip, key]);
-      if (t === 'lolos') return { ok: true, hostname: 'toko.test' };
-      if (t === 'lain') return { ok: true, hostname: 'penyerang.test' };
-      return { ok: false, hostname: null };
+      if (t === 'lolos') return { ok: true, hostname: 'toko.test', action: 'checkout' };
+      if (t === 'lain') return { ok: true, hostname: 'penyerang.test', action: 'checkout' };
+      if (t === 'aksi') return { ok: true, hostname: 'toko.test', action: 'login' };
+      return { ok: false, hostname: null, action: null };
     },
   };
 }
@@ -1054,6 +1056,15 @@ describe('S4a checkout guest', () => {
       'VALIDATION_FAILED',
       'hostname lain',
     );
+    // Token dari widget dengan action lain → ditolak.
+    await rejectsCode(
+      placeGuestOrder(coCall(fx.site, { captcha: verifier, ip: '198.51.100.9', usage: 0.5 }), {
+        ...input,
+        captchaToken: 'aksi',
+      }),
+      'VALIDATION_FAILED',
+      'action lain',
+    );
     const ok = await placeGuestOrder(
       coCall(fx.site, { captcha: verifier, ip: '198.51.100.9', usage: 0.5, host: 'TOKO.test:443' }),
       { ...input, captchaToken: 'lolos' },
@@ -1061,14 +1072,14 @@ describe('S4a checkout guest', () => {
     assert.ok(ok.orderId);
     assert.deepEqual(
       seen.at(-1),
-      ['lolos', '198.51.100.9', input.idempotencyKey],
-      'IP mentah + idempotency key ke penyedia',
+      ['lolos', '198.51.100.9', captchaIdempotencyKey(input.idempotencyKey, 'lolos')],
+      'IP mentah + kunci idempotency turunan (checkout ‖ token) ke penyedia',
     );
     // Retry setelah timeout dengan token captcha yang sama (sekali pakai): hasil asal.
     const used = {
       siteKey: 'x',
       async verify() {
-        return { ok: false, hostname: null };
+        return { ok: false, hostname: null, action: null };
       },
     };
     const again = await placeGuestOrder(coCall(fx.site, { captcha: used, usage: 1 }), {
@@ -1103,6 +1114,45 @@ describe('S4a checkout guest', () => {
       customer: inA.customer,
     });
     assert.ok(sameEmail.orderId, 'email dekat batas tidak memunculkan captcha');
+    // IP tinggal satu order dari batas per IP (default 5) → wajib.
+    const ipNear = '198.51.100.77';
+    for (let i = 0; i < 4; i += 1) {
+      const t = await cartWith(fx, [[s1, 1]]);
+      await placeGuestOrder(
+        coCall(fx.site, { ip: ipNear }),
+        checkoutInput(t, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+          shippingMethodId: fx.pickup,
+        }),
+      );
+    }
+    const tIp = await cartWith(fx, [[s1, 1]]);
+    await rejectsCode(
+      placeGuestOrder(
+        coCall(fx.site, { captcha: verifier, ip: ipNear }),
+        checkoutInput(tIp, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+          shippingMethodId: fx.pickup,
+        }),
+      ),
+      'VALIDATION_FAILED',
+      'IP dekat batas',
+    );
+    // Mode uji (kunci uji Cloudflare): hostname/action tidak dicocokkan.
+    const testVerifier = {
+      siteKey: '1x00000000000000000000AA',
+      testMode: true,
+      async verify() {
+        return { ok: true, hostname: 'example.com', action: null };
+      },
+    };
+    const tT = await cartWith(fx, [[s1, 1]]);
+    const testOk = await placeGuestOrder(
+      coCall(fx.site, { captcha: testVerifier, usage: 1 }),
+      checkoutInput(tT, [{ skuId: s1, unitPrice: '25000', qty: 1 }], {
+        shippingMethodId: fx.pickup,
+        extra: { captchaToken: 'XXXX.DUMMY.TOKEN.XXXX' },
+      }),
+    );
+    assert.ok(testOk.orderId);
     // Penyedia tidak terjangkau → PROVIDER_UNAVAILABLE.
     const down = {
       siteKey: 'x',

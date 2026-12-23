@@ -105,6 +105,8 @@ export const storefrontRouter = router({
     checkout: storefrontProcedure.input(checkoutInput).mutation(({ ctx, input: i }) => {
       const clientIp = clientAddress(ctx.req, ctx.deps.trustedProxies);
       const limiter = ctx.deps.authDeps.rateLimiter;
+      // Porsi bucket SEBELUM permintaan ini (09 §6 "sudah memakai ≥ 50%").
+      const usage = limiter.usage('storefront.checkout.ip', clientIp);
       enforceRateLimit(limiter, 'storefront.checkout.ip', clientIp, ctx.correlationId);
       return placeGuestOrder(
         {
@@ -113,7 +115,7 @@ export const storefrontRouter = router({
           secrets: ctx.deps.checkoutSecrets,
           clientIp,
           // Captcha ADAPTIVE (09 §6) + pencocokan hostname Turnstile (10 §10).
-          checkoutBucketUsage: limiter.usage('storefront.checkout.ip', clientIp),
+          checkoutBucketUsage: usage,
           ...(ctx.req.headers.host === undefined ? {} : { requestHost: ctx.req.headers.host }),
         },
         i,

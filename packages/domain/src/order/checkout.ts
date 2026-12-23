@@ -9,6 +9,7 @@
  *
  * Batas laju `storefront.checkout.ip` (ADR-0046) ditegakkan router sebelum fungsi ini.
  */
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { ErrorCode } from '@solva/shared';
 import {
@@ -43,7 +44,7 @@ import {
   createVatRuleEngine,
   TaxCalculationError,
 } from '../tax/calculator.js';
-import type { CaptchaVerifier } from '../storefront/captcha.js';
+import type { CaptchaVerdict, CaptchaVerifier } from '../storefront/captcha.js';
 import { ADAPTIVE_BUCKET_SHARE, effectiveCaptchaMode } from '../storefront/captcha.js';
 import { normalizeHost } from '../storefront/sites.js';
 import { withStorefrontContext, withStorefrontWriteContext } from '../storefront/sites.js';
@@ -353,68 +354,101 @@ async function replayResult(
 // ---------------------------------------------------------------------------
 
 /**
- * `ADAPTIVE` (`09` §6): wajib bila alamat klien sudah memakai ≥ 50% bucket checkout, atau
- * perangkat/IP tinggal satu order dari batas order belum lunas. Dimensi email TIDAK dipakai:
- * captcha yang muncul hanya untuk email tertentu membuka probe keberadaan order milik orang
- * lain (DEF-R1A-65); perangkat dan IP adalah milik pemanggil sendiri.
+ * `ADAPTIVE` (`09` §6): wajib bila alamat klien sudah memakai ≥ 50% bucket checkout SEBELUM
+ * permintaan ini, atau perangkat/IP tinggal satu order dari batas order belum lunas.
+ *
+ * Dimensi email TIDAK dipakai: captcha yang muncul hanya untuk email tertentu membuka probe
+ * keberadaan order milik orang lain (DEF-R1A-65, DEF-R1A-76). Pemicu ini lunak: `deviceId`
+ * berasal dari klien, hitungan dibaca di luar transaksi tulis, dan bucket in-memory per
+ * proses. Batas keras order belum lunas tetap ditegakkan di dalam transaksi (§4.2 butir 7).
  */
-async function adaptiveRequired(call: CheckoutCall, parsed: ParsedInput): Promise<boolean> {
+async function adaptiveRequired(
+  tx: PoolClient,
+  call: CheckoutCall,
+  parsed: ParsedInput,
+  params: CheckoutParameters,
+): Promise<boolean> {
   if ((call.checkoutBucketUsage ?? 0) >= ADAPTIVE_BUCKET_SHARE) return true;
   const { tenantId, storefrontId } = call.site;
   const hash = (dimension: IdentityDimension, value: string) =>
     identityHash(call.secrets, { tenantId, storefrontId, dimension, value });
-  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
-    const params = await readCheckoutParameters(tx, storefrontId);
-    const dims = [
-      {
-        column: 'checkout_device_hash',
-        value: hash('DEVICE', parsed.deviceId),
-        limit: params.maxUnpaidOrders,
-      },
-      {
-        column: 'checkout_ip_hash',
-        value: hash('IP', call.clientIp),
-        limit: params.maxUnpaidOrdersPerIp,
-      },
-    ];
-    for (const d of dims) {
-      if (d.limit === 0) continue; // 0 = tanpa batas
-      const { rows } = await tx.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM orders
-          WHERE storefront_id = $1 AND status = 'PLACED' AND ${d.column} = $2`,
-        [storefrontId, d.value],
-      );
-      if ((rows[0]?.n ?? 0) >= d.limit - 1) return true;
-    }
-    return false;
-  });
+  const dims = [
+    {
+      column: 'checkout_device_hash',
+      value: hash('DEVICE', parsed.deviceId),
+      limit: params.maxUnpaidOrders,
+    },
+    {
+      column: 'checkout_ip_hash',
+      value: hash('IP', call.clientIp),
+      limit: params.maxUnpaidOrdersPerIp,
+    },
+  ];
+  for (const d of dims) {
+    if (d.limit === 0) continue; // 0 = tanpa batas
+    const { rows } = await tx.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM orders
+        WHERE storefront_id = $1 AND status = 'PLACED' AND ${d.column} = $2`,
+      [storefrontId, d.value],
+    );
+    if ((rows[0]?.n ?? 0) >= d.limit - 1) return true;
+  }
+  return false;
 }
+
+/**
+ * Kunci idempotency siteverify = UUID dari SHA-256(kunci checkout ‖ token). Kunci checkout
+ * dipakai ulang lintas percobaan (mis. setelah `PRICE_CHANGED`) dengan token baru; kunci
+ * siteverify yang sama untuk token berbeda bisa membuat penyedia mengembalikan hasil lama
+ * (kegagalan terkunci, atau token baru tidak pernah diperiksa). Ulang dengan token sama →
+ * kunci sama (aman).
+ */
+export function captchaIdempotencyKey(checkoutKey: string, token: string): string {
+  const h = createHash('sha256').update(`${checkoutKey}\n${token}`, 'utf8').digest('hex');
+  // Format UUID v4-varian (bit versi/varian disetel) dari 128 bit pertama hash.
+  const v = `4${h.slice(13, 16)}`;
+  const variant = ((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${v}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Action widget storefront (`turnstile.tsx`). */
+export const CAPTCHA_ACTION = 'checkout';
 
 async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<void> {
   const verifier = call.captcha;
   if (verifier === undefined) return; // mode efektif OFF
-  const params = await withStorefrontContext(call.pool, call.site, call.correlationId, (tx) =>
-    readCheckoutParameters(tx, call.site.storefrontId),
+  // Satu transaksi baca untuk parameter + pemicu ADAPTIVE.
+  const required = await withStorefrontContext(
+    call.pool,
+    call.site,
+    call.correlationId,
+    async (tx) => {
+      const params = await readCheckoutParameters(tx, call.site.storefrontId);
+      const mode = effectiveCaptchaMode(params.captcha, verifier);
+      if (mode === 'OFF') return false;
+      if (mode === 'ALWAYS') return true;
+      return adaptiveRequired(tx, call, parsed, params);
+    },
   );
-  const mode = effectiveCaptchaMode(params.captcha, verifier);
-  if (mode === 'OFF') return;
-  if (mode === 'ADAPTIVE' && !(await adaptiveRequired(call, parsed))) return;
+  if (!required) return;
   const fail = (): never => {
     throw new AppError('VALIDATION_FAILED', 'Verifikasi captcha gagal', call.correlationId, {
       fieldErrors: { captchaToken: ['Verifikasi captcha gagal; ulangi'] },
     });
   };
   if (parsed.captchaToken === null) fail();
-  let verdict: { ok: boolean; hostname: string | null };
+  const token = parsed.captchaToken as string;
+  let verdict: CaptchaVerdict;
   try {
     verdict = await verifier.verify(
-      parsed.captchaToken as string,
+      token,
       call.clientIp,
-      parsed.idempotencyKey,
+      captchaIdempotencyKey(parsed.idempotencyKey, token),
     );
   } catch (error) {
+    // Pesan galat tidak memuat secret; nama saja tidak membedakan secret salah vs gangguan.
     process.stderr.write(
-      `[${call.correlationId}] captcha: ${error instanceof Error ? error.name : 'Error'}\n`,
+      `[${call.correlationId}] captcha: ${error instanceof Error ? error.message : 'Error'}\n`,
     );
     throw new AppError(
       'PROVIDER_UNAVAILABLE',
@@ -422,9 +456,15 @@ async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<v
       call.correlationId,
     );
   }
-  // Token dari widget di host lain (mis. situs penyerang dengan site key yang sama) ditolak.
+  if (!verdict.ok) fail();
+  // Kunci uji Cloudflare tidak mengembalikan hostname/action asli: dilewati hanya dalam mode
+  // uji (kunci uji ditolak saat start di production).
+  if (verifier.testMode === true) return;
+  // Token dari widget di host lain (mis. situs penyerang dengan site key yang sama) atau dari
+  // widget dengan action lain ditolak.
   const expected = normalizeHost(call.requestHost);
-  if (!verdict.ok || expected === null || normalizeHost(verdict.hostname) !== expected) fail();
+  if (expected === null || normalizeHost(verdict.hostname) !== expected) fail();
+  if (verdict.action !== CAPTCHA_ACTION) fail();
 }
 
 // ---------------------------------------------------------------------------
