@@ -12,7 +12,7 @@
 - Kontrak S5 ([`10`](../contracts/r1a/10-kontrak-pembayaran.md)) menambah tiga aksi publik dengan token order:
   - route unggah bukti `POST /uploads/payment-proof`;
   - `storefront.order.cancel`;
-  - tautan email `/pesanan/akses/<token>`, yang memanggil `storefront.order.view`.
+  - tautan email `/pesanan/akses/<token>`, yang memanggil `storefront.order.redeemLink`.
 - ADR-0046 hanya memberi bucket untuk `cart.setLine` dan `order.checkout`. Memakai `storefront.checkout.ip` untuk unggahan akan menghabiskan kuota checkout pembeli di NAT bersama, dan mendorong captcha `ADAPTIVE` (kontrak `09` §6, ≥ 50% bucket).
 
 ## Keputusan
@@ -23,9 +23,9 @@ Penyimpanan dan perilaku sama dengan ADR-0045/0046: in-memory per proses di R1a,
 |---|---|---|---|
 | `storefront.upload.ip` | 20 / 10 menit | alamat klien | `POST /uploads/payment-proof` |
 | `storefront.upload.order` | 5 / jam | order | `POST /uploads/payment-proof` |
-| `storefront.order_action.ip` | 30 / 10 menit | alamat klien | `storefront.order.cancel`, `storefront.order.view` lewat `/pesanan/akses` |
+| `storefront.order_action.ip` | 30 / 10 menit | alamat klien | `storefront.order.cancel`, `storefront.order.redeemLink` |
 
-- Bucket per IP dihitung sebelum body dibaca, jadi unggahan yang ditolak tidak memakan bandwidth.
+- Kedua bucket upload dihitung sebelum body dibaca: per IP lebih dulu, lalu per order setelah token diresolusi (read-only). Token acak mendapat 404 tanpa body dibaca atau disimpan.
 - `storefront.upload.order` membatasi satu order yang tokennya bocor. Batas 10 bukti per payment (kontrak `10` §11) tetap berlaku.
 
 ## Alternatif yang ditolak
