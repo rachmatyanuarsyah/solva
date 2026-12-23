@@ -1,0 +1,173 @@
+/**
+ * Siklus order untuk S5b — kontrak R1a `10` §1, §6 (expiry, late payment, pembatalan).
+ *
+ * Dipakai modul Pembayaran di transaksi yang sama (ADR-001): `payment/` tidak menyentuh
+ * `orders`, `order_lines`, maupun reservasi secara langsung. Urutan lock: order → payment →
+ * reservasi/stok (10 §1).
+ */
+import type { PoolClient } from 'pg';
+import { AppError } from '@solva/shared';
+import {
+  listActiveReservationIdsForSource,
+  releaseReservations,
+  reserve,
+} from '../inventory/reservations.js';
+import type { ReservationScope } from '../inventory/reservations.js';
+import type { OrderActor, OrderForPayment } from './payment-ops.js';
+import { transitionOrder } from './payment-ops.js';
+
+const ORDER_COLUMNS = `id, order_number, status, storefront_id, total_amount, shipping_amount, placed_at`;
+
+interface OrderRow {
+  id: string;
+  order_number: string;
+  status: string;
+  storefront_id: string;
+  total_amount: string;
+  shipping_amount: string;
+  placed_at: Date | null;
+}
+
+function toOrder(r: OrderRow): OrderForPayment {
+  return {
+    id: r.id,
+    orderNumber: r.order_number,
+    status: r.status,
+    storefrontId: r.storefront_id,
+    totalAmount: r.total_amount,
+    shippingAmount: r.shipping_amount,
+    placedAt: r.placed_at,
+  };
+}
+
+/** Kunci order tanpa menunggu (`SKIP LOCKED`, job expiry 10 §6.1); `null` bila sedang dikunci. */
+export async function lockOrderSkipLocked(
+  tx: PoolClient,
+  orderId: string,
+): Promise<OrderForPayment | null> {
+  const { rows } = await tx.query<OrderRow>(
+    `SELECT ${ORDER_COLUMNS} FROM orders WHERE id = $1 FOR UPDATE SKIP LOCKED`,
+    [orderId],
+  );
+  return rows[0] === undefined ? null : toOrder(rows[0]);
+}
+
+async function orderLineIds(tx: PoolClient, orderId: string): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
+    [orderId],
+  );
+  return rows.map((r) => r.id);
+}
+
+/** Lepas reservasi aktif semua line order (dilewati bila kosong, 10 §6.1/§6.3). */
+async function releaseOrderReservations(
+  tx: PoolClient,
+  scope: ReservationScope,
+  orderId: string,
+  reason: string,
+): Promise<number> {
+  const lines = await orderLineIds(tx, orderId);
+  const ids = await listActiveReservationIdsForSource(tx, {
+    sourceType: 'ORDER_LINE',
+    sourceIds: lines,
+  });
+  if (ids.length > 0) await releaseReservations(tx, scope, { reservationIds: ids, reason });
+  return ids.length;
+}
+
+/** Order `PLACED → EXPIRED` (`PAYMENT_EXPIRED`) + lepas reservasi. Order sudah dikunci. */
+export async function expireOrderInTx(
+  tx: PoolClient,
+  scope: ReservationScope,
+  order: OrderForPayment,
+): Promise<{ readonly releasedReservations: number }> {
+  await transitionOrder(tx, {
+    orderId: order.id,
+    from: order.status,
+    to: 'EXPIRED',
+    reason: 'PAYMENT_EXPIRED',
+    actor: { type: 'SYSTEM' },
+  });
+  return {
+    releasedReservations: await releaseOrderReservations(tx, scope, order.id, 'ORDER_EXPIRED'),
+  };
+}
+
+/** Order → `CANCELLED` + lepas reservasi (10 §6.3). Order sudah dikunci; status dicek pemanggil. */
+export async function cancelOrderInTx(
+  tx: PoolClient,
+  scope: ReservationScope,
+  input: { readonly order: OrderForPayment; readonly actor: OrderActor; readonly reason: string },
+): Promise<void> {
+  await releaseOrderReservations(tx, scope, input.order.id, 'ORDER_CANCELLED');
+  await transitionOrder(tx, {
+    orderId: input.order.id,
+    from: input.order.status,
+    to: 'CANCELLED',
+    reason: input.reason,
+    actor: input.actor,
+  });
+}
+
+/**
+ * Late payment lunas dalam jendela (10 §6.2): reservasi ulang semua line tracked di gudang
+ * snapshot line (`order_lines.warehouse_id`), tanpa kedaluwarsa. Atomik: satu line gagal →
+ * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
+ * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
+ * Order tanpa line tracked → `true` tanpa memanggil `reserve`.
+ */
+export async function reReserveOrderInTx(
+  tx: PoolClient,
+  scope: ReservationScope,
+  orderId: string,
+): Promise<boolean> {
+  const { rows } = await tx.query<{
+    id: string;
+    sku_id: string;
+    qty: string;
+    warehouse_id: string;
+  }>(
+    `SELECT id, sku_id, qty::text, warehouse_id FROM order_lines
+      WHERE order_id = $1 AND track_inventory AND warehouse_id IS NOT NULL
+      ORDER BY line_no`,
+    [orderId],
+  );
+  if (rows.length === 0) return true;
+  await tx.query('SAVEPOINT late_payment_reserve');
+  try {
+    await reserve(tx, scope, {
+      sourceType: 'ORDER_LINE',
+      expiresAt: null,
+      lines: rows.map((r) => ({
+        sourceId: r.id,
+        skuId: r.sku_id,
+        warehouseId: r.warehouse_id,
+        qty: r.qty,
+      })),
+    });
+    await tx.query('RELEASE SAVEPOINT late_payment_reserve');
+    return true;
+  } catch (error) {
+    await tx.query('ROLLBACK TO SAVEPOINT late_payment_reserve');
+    // Stok kurang ATAU line tidak lagi dapat direservasi (SKU diarsipkan/tidak tracked,
+    // gudang nonaktif: VALIDATION_FAILED) → tidak dapat dipulihkan, refund (10 §6.2).
+    // Galat database (deadlock/lock timeout) diteruskan agar runMutation mengulang.
+    if (error instanceof AppError && error.code !== 'CONFLICT') return false;
+    throw error;
+  }
+}
+
+/** Order `EXPIRED → CONFIRMED` (`LATE_PAYMENT`). Order sudah dikunci; reservasi sudah dibuat. */
+export async function restoreLateOrderInTx(
+  tx: PoolClient,
+  input: { readonly order: OrderForPayment; readonly actor: OrderActor },
+): Promise<void> {
+  await transitionOrder(tx, {
+    orderId: input.order.id,
+    from: input.order.status,
+    to: 'CONFIRMED',
+    reason: 'LATE_PAYMENT',
+    actor: input.actor,
+  });
+}

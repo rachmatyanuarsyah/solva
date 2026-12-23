@@ -6,6 +6,8 @@
  */
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
+import { readPaymentParameters } from '../registry/parameters.js';
+import { CLOSING_REFUND_SQL } from './lifecycle.js';
 
 export interface PaymentSummary {
   readonly id: string;
@@ -144,4 +146,20 @@ export async function getPaymentsForOrders(
     });
   }
   return out;
+}
+
+/**
+ * Payment `EXPIRED` masih menerima bukti late payment (jendela terbuka, belum tertutup) —
+ * untuk tampilan `order.view` (10 §4.1).
+ */
+export async function latePaymentOpen(tx: PoolClient, paymentId: string): Promise<boolean> {
+  const days = (await readPaymentParameters(tx)).latePaymentWindowDays;
+  const { rows } = await tx.query<{ open: boolean }>(
+    `SELECT p.expired_at + make_interval(days => $2) > now()
+            AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id
+                     AND r.reason IN ${CLOSING_REFUND_SQL}) AS open
+       FROM payments p WHERE p.id = $1 AND p.status = 'EXPIRED'`,
+    [paymentId, days],
+  );
+  return rows[0]?.open === true;
 }

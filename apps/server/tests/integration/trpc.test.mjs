@@ -41,6 +41,8 @@
  *           mapping; usulan ke akun tenant lain → 404.
  *   RTR-25  payment.* + POST /uploads/payment-proof (kontrak R1a 10 §4): token salah → 404
  *           JSON no-store; host tak dikenal → 404; batas laju per IP (ADR-0047) + Retry-After.
+ *   RTR-27  storefront.order.cancel: token tidak dikenal → 404, 30 / 10 menit per alamat → 429
+ *           (ADR-0047); order.cancel admin lewat router (404, 422).
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  */
 /* global process, fetch, URL */
@@ -870,6 +872,44 @@ describe('Router tRPC', () => {
     });
     assert.equal(blocked.status, 429);
     assert.ok(blocked.headers['retry-after']);
+  });
+
+  it('RTR-27: batal pesanan — storefront (ADR-0047) dan admin (kontrak R1a 10 §6.3)', async () => {
+    const { rows } = await admin.query(
+      `SELECT d.domain FROM storefront_domains d WHERE d.tenant_id = $1 AND d.is_primary`,
+      [a.tenantId],
+    );
+    const domainA = rows[0].domain;
+    const ip = { 'x-forwarded-for': '203.0.113.140' };
+    // Token tidak dikenal → 404 seragam; 30 / 10 menit per alamat, lalu 429.
+    for (let i = 0; i < 30; i += 1) {
+      const r = await hostCall(
+        domainA,
+        'storefront.order.cancel',
+        { orderToken: 'C'.repeat(43) },
+        ip,
+      );
+      assert.equal(r.status, 404, `panggilan ${String(i + 1)}: ${JSON.stringify(r.error)}`);
+    }
+    const blocked = await hostCall(
+      domainA,
+      'storefront.order.cancel',
+      { orderToken: 'C'.repeat(43) },
+      ip,
+    );
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.error.code, 'RATE_LIMITED');
+
+    const ownA = client();
+    await ownA.call('auth.login', { email: a.email, password: PASSWORD });
+    const missing = await ownA.call('order.cancel', {
+      orderId: randomUUID(),
+      reason: 'uji batal',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(missing.status, 404);
+    const bad = await ownA.call('order.cancel', { idempotencyKey: randomUUID() });
+    assert.equal(bad.status, 422);
   });
 
   it('RTR-26: object storage — production wajib env, konfigurasi parsial ditolak', () => {

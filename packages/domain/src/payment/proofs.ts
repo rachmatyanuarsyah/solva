@@ -18,6 +18,8 @@ import { AppError, isUuid, requestHash, uuidv7 } from '@solva/shared';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
 import { appendEvent } from '../outbox/outbox.js';
 import { findOrderIdByAccessToken } from '../order/payment-ops.js';
+import { readPaymentParameters } from '../registry/parameters.js';
+import { CLOSING_REFUND_SQL, lateWindowOpen } from './lifecycle.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from '../order/secrets.js';
 import {
   PROOF_MAX_BYTES,
@@ -56,6 +58,9 @@ interface PaymentRow {
   id: string;
   status: string;
   deadline_at: Date;
+  expired_at: Date | null;
+  db_now: Date;
+  closed: boolean;
   submitted: number;
   total: number;
 }
@@ -66,8 +71,8 @@ export interface ProofAcceptance {
 }
 
 /**
- * Apakah payment menerima bukti baru (10 §4.1 butir 3). S5a: hanya `PENDING` sebelum batas
- * waktu; `EXPIRED` dalam jendela late payment menyusul di S5b.
+ * Apakah payment menerima bukti baru (10 §4.1 butir 3): `PENDING` sebelum batas waktu, atau
+ * `EXPIRED` yang masih dalam jendela late payment dan belum tertutup (S5b, §2.5).
  */
 export function proofAcceptance(p: {
   status: string;
@@ -75,10 +80,14 @@ export function proofAcceptance(p: {
   submitted: number;
   total: number;
   now: Date;
+  /** Payment `EXPIRED`: jendela late payment masih terbuka dan belum tertutup. */
+  lateOpen?: boolean;
 }): ProofAcceptance {
   // Bukti yang masih diperiksa diberi pesan sendiri (payment-nya UNDER_REVIEW).
   if (p.submitted > 0) return { accepting: false, reason: 'PROOF_PENDING_REVIEW' };
-  if (p.status !== 'PENDING' || p.deadlineAt.getTime() <= p.now.getTime()) {
+  const pendingOpen = p.status === 'PENDING' && p.deadlineAt.getTime() > p.now.getTime();
+  const lateOk = p.status === 'EXPIRED' && p.lateOpen === true;
+  if (!pendingOpen && !lateOk) {
     return { accepting: false, reason: 'PAYMENT_NOT_ACCEPTING_PROOF' };
   }
   if (p.total >= PROOF_LIMIT) return { accepting: false, reason: 'PROOF_LIMIT' };
@@ -110,7 +119,9 @@ async function readPayment(
   lock: boolean,
 ): Promise<PaymentRow | undefined> {
   const { rows } = await tx.query<PaymentRow>(
-    `SELECT p.id, p.status, p.deadline_at,
+    `SELECT p.id, p.status, p.deadline_at, p.expired_at, now() AS db_now,
+            EXISTS (SELECT 1 FROM refunds r WHERE r.payment_id = p.id
+                     AND r.reason IN ${CLOSING_REFUND_SQL}) AS closed,
             (SELECT count(*)::int FROM payment_proofs x
               WHERE x.payment_id = p.id AND x.status = 'SUBMITTED') AS submitted,
             (SELECT count(*)::int FROM payment_proofs x WHERE x.payment_id = p.id) AS total
@@ -157,12 +168,14 @@ export async function uploadGuestProof(
     const p = await readPayment(tx, orderId, false);
     if (p === undefined) throw notFound();
     if (done[0] !== undefined) return { paymentId: p.id, done: done[0] };
+    const windowDays = (await readPaymentParameters(tx)).latePaymentWindowDays;
     const acc = proofAcceptance({
       status: p.status,
       deadlineAt: p.deadline_at,
       submitted: p.submitted,
       total: p.total,
       now: now(),
+      lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, p.db_now),
     });
     if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
     return { paymentId: p.id, done: null };
@@ -223,12 +236,14 @@ export async function uploadGuestProof(
       if (locked !== orderId) throw notFound();
       const p = await readPayment(tx, orderId, true);
       if (p === undefined || p.id !== paymentId) throw notFound();
+      const windowDays = (await readPaymentParameters(tx)).latePaymentWindowDays;
       const acc = proofAcceptance({
         status: p.status,
         deadlineAt: p.deadline_at,
         submitted: p.submitted,
         total: p.total,
         now: now(),
+        lateOpen: !p.closed && lateWindowOpen(p.expired_at, windowDays, p.db_now),
       });
       if (!acc.accepting) rejectAcceptance(cid, acc.reason ?? 'PAYMENT_NOT_ACCEPTING_PROOF');
       await tx.query(
@@ -246,16 +261,29 @@ export async function uploadGuestProof(
           bytes.length,
         ],
       );
-      await tx.query(
-        `UPDATE payments SET status = 'UNDER_REVIEW', under_review_since = now(), updated_at = now()
-          WHERE id = $1`,
-        [paymentId],
-      );
+      // Payment EXPIRED (late payment) tetap EXPIRED; PENDING → UNDER_REVIEW (10 §4.1).
+      const nextStatus = p.status === 'EXPIRED' ? 'EXPIRED' : 'UNDER_REVIEW';
+      if (nextStatus === 'UNDER_REVIEW') {
+        await tx.query(
+          `UPDATE payments SET status = 'UNDER_REVIEW', under_review_since = now(),
+              updated_at = now()
+            WHERE id = $1`,
+          [paymentId],
+        );
+      }
       await tx.query(
         `INSERT INTO payment_events (id, tenant_id, company_id, payment_id, event_type,
             from_status, to_status, actor_type, data)
-         VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', 'PENDING', 'UNDER_REVIEW', 'CUSTOMER', $5)`,
-        [uuidv7(), call.site.tenantId, call.site.companyId, paymentId, JSON.stringify({ proofId })],
+         VALUES ($1, $2, $3, $4, 'PROOF_SUBMITTED', $5, $6, 'CUSTOMER', $7)`,
+        [
+          uuidv7(),
+          call.site.tenantId,
+          call.site.companyId,
+          paymentId,
+          p.status,
+          nextStatus,
+          JSON.stringify({ proofId }),
+        ],
       );
       await appendEvent(tx, {
         eventId: uuidv7(),
@@ -270,7 +298,7 @@ export async function uploadGuestProof(
         actor: { type: 'SYSTEM', id: SYSTEM_ACTOR_ID },
         payload: { paymentId, orderId, proofId },
       });
-      const out: ProofUploadResult = { proofId, paymentStatus: 'UNDER_REVIEW' };
+      const out: ProofUploadResult = { proofId, paymentStatus: nextStatus };
       await recordIdempotentResult(tx, claim, 200, out);
       stored = true;
       return out;

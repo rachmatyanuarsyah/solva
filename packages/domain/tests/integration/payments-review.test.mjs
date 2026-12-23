@@ -14,11 +14,23 @@
  *   AT-PAY-06      Tolak bukti → PENDING + alasan di order.view; idempotensi; permission.
  *   AT-PAY-08      Job SLA: satu event per periode review; antrean menandai SLA.
  *   AT-PAY-09      Signed GET 5 menit + audit; antrean/detail tanpa permission → FORBIDDEN.
- *   AT-PAY-10      Tagihan dibulatkan ke atas ke rupiah penuh (DEC-R1A-33); porsi ongkir tidak
- *                  melebihi alokasi; nama pengirim disamarkan tanpa customer.read; order.get
- *                  memuat ringkasan bukti/receipt; job SLA paralel tetap sekali.
+ *   S5a-R          (tambahan review #147/#149, bukan ID kontrak) Tagihan dibulatkan ke atas ke
+ *                  rupiah penuh (DEC-R1A-33); porsi ongkir tidak melebihi alokasi; nama
+ *                  pengirim disamarkan tanpa customer.read; order.get memuat ringkasan
+ *                  bukti/receipt; job SLA paralel tetap sekali.
  *
- * Data sintetis. Prasyarat: migration 0001…0017, role app_rw.
+ * S5b (kontrak §6):
+ *   AT-PAY-10      Expiry tepat sekali (job paralel), reservasi dilepas, order tanpa line
+ *                  tracked, UNDER_REVIEW tidak di-expire, tolak setelah batas waktu → expire job
+ *                  berikutnya.
+ *   AT-PAY-11      Late payment: dalam jendela + stok ada → CONFIRMED LATE_PAYMENT; stok kurang →
+ *                  refund penuh, payment tertutup; luar jendela → refund; jendela tutup dengan
+ *                  bukti SUBMITTED → bukti ditolak sistem, refund sekali.
+ *   AT-PAY-12      Batal: PLACED tanpa/dengan penerimaan, CONFIRMED (payment tetap PAID), sisa
+ *                  refund saja; EXPIRED → ORDER_NOT_CANCELLABLE; permission.
+ *   AT-PAY-13      Alert rasio expired: ambang, minimum, sekali per 24 jam.
+ *
+ * Data sintetis. Prasyarat: migration 0001…0018, role app_rw.
  */
 /* global process, Buffer */
 import assert from 'node:assert/strict';
@@ -41,6 +53,12 @@ import {
   rejectProof,
   reviewQueue,
   runReviewSlaJob,
+  runPaymentExpiryJob,
+  runExpiredRatioJob,
+  expiredRatioDecision,
+  cancelGuestOrder,
+  cancelOrder,
+  uuidv5,
   seedRegistry,
   setCartLine,
   uploadGuestProof,
@@ -320,8 +338,8 @@ async function payCompany() {
   return fx;
 }
 
-async function order(fx, { flat = false, price = '25000', qty = 1 } = {}) {
-  const s = await sku(fx, { price });
+async function order(fx, { flat = false, price = '25000', qty = 1, track = true } = {}) {
+  const s = await sku(fx, { price, track });
   const token = await cartWith(fx, [[s, qty]]);
   const res = await placeGuestOrder(
     coCall(fx.site),
@@ -743,7 +761,7 @@ describe('S5a bukti transfer dan receipt', () => {
     assert.equal(queue.items.find((i) => i.paymentId === o.paymentId)?.slaBreached, true);
   });
 
-  it('AT-PAY-10: pembulatan tagihan, batas alokasi, penyamaran, ringkasan order.get, SLA paralel', async () => {
+  it('S5a-R: pembulatan tagihan, batas alokasi, penyamaran, ringkasan order.get, SLA paralel', async () => {
     assert.equal(ceilRupiah('25000.0000'), '25000.0000');
     assert.equal(ceilRupiah('25000.5000'), '25001.0000');
     assert.equal(ceilRupiah('25000.0001'), '25001.0000');
@@ -819,5 +837,433 @@ describe('S5a bukti transfer dan receipt', () => {
       )
     ).rows[0].n;
     assert.equal(n, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S5b — expiry, late payment, pembatalan, alert rasio (kontrak 10 §6)
+// ---------------------------------------------------------------------------
+
+/** Ubah kolom waktu tanpa trigger (sesi uji saja). */
+async function backdate(sql, params) {
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SET LOCAL session_replication_role = replica`);
+    await c.query(sql, params);
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+}
+
+const pastDeadline = (paymentId) =>
+  backdate(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
+    paymentId,
+  ]);
+
+const status = async (o) =>
+  (
+    await q(
+      `SELECT o.status AS order_status, p.status AS payment_status, p.expired_at
+         FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = $1`,
+      [o.orderId],
+    )
+  ).rows[0];
+
+async function activeReservations(orderId) {
+  return (
+    await q(
+      `SELECT r.id, r.expires_at FROM inventory_reservations r
+         JOIN order_lines l ON l.id = r.source_id
+        WHERE l.order_id = $1 AND r.status = 'ACTIVE'`,
+      [orderId],
+    )
+  ).rows;
+}
+
+async function refunds(paymentId) {
+  return (
+    await q(
+      `SELECT reason, amount::text, status FROM refunds WHERE payment_id = $1 ORDER BY created_at`,
+      [paymentId],
+    )
+  ).rows;
+}
+
+const ADMIN_PERMS = [...PERMS, 'order.cancel@COMPANY', 'order.read@COMPANY'];
+
+describe('S5b expiry, late payment, pembatalan', () => {
+  it('AT-PAY-10: expiry tepat sekali, reservasi dilepas, UNDER_REVIEW tidak di-expire', async () => {
+    const fx = await payCompany();
+    const a = await order(fx);
+    const noTrack = await order(fx, { track: false });
+    const review = await order(fx);
+    await upload(fx, review.orderToken, jpeg());
+    for (const o of [a, noTrack, review]) await pastDeadline(o.paymentId);
+    assert.equal((await activeReservations(a.orderId)).length, 1);
+
+    // Dua worker paralel.
+    await Promise.all([runPaymentExpiryJob(pool), runPaymentExpiryJob(pool)]);
+    for (const o of [a, noTrack]) {
+      const st = await status(o);
+      assert.equal(st.order_status, 'EXPIRED');
+      assert.equal(st.payment_status, 'EXPIRED');
+      assert.ok(st.expired_at);
+    }
+    assert.equal((await activeReservations(a.orderId)).length, 0, 'reservasi dilepas');
+    const ev = (
+      await q(
+        `SELECT id, event_type FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'order.expired'`,
+        [a.orderId],
+      )
+    ).rows;
+    assert.equal(ev.length, 1, 'tepat sekali');
+    assert.equal(ev[0].id, uuidv5(`order-expire:${a.orderId}`));
+    const hist = (
+      await q(
+        `SELECT reason FROM order_status_history WHERE order_id = $1 AND to_status = 'EXPIRED'`,
+        [a.orderId],
+      )
+    ).rows;
+    assert.deepEqual(
+      hist.map((h) => h.reason),
+      ['PAYMENT_EXPIRED'],
+    );
+
+    // UNDER_REVIEW tidak di-expire; setelah ditolak → job berikutnya meng-expire.
+    assert.equal((await status(review)).payment_status, 'UNDER_REVIEW');
+    const proof = (
+      await q(`SELECT id FROM payment_proofs WHERE payment_id = $1`, [review.paymentId])
+    ).rows[0].id;
+    // Receipt dan job expiry bersamaan (order lain lewat batas waktu): tanpa deadlock.
+    const conc = await order(fx);
+    const concUp = await upload(fx, conc.orderToken, jpeg());
+    const other = await order(fx);
+    await pastDeadline(other.paymentId);
+    const [concRes] = await Promise.all([
+      recordReceipt(staff(fx), receiptInput(conc, concUp.proofId, fx)),
+      runPaymentExpiryJob(pool),
+    ]);
+    assert.equal(concRes.paymentStatus, 'PAID');
+    assert.equal((await status(other)).order_status, 'EXPIRED');
+
+    await rejectProof(staff(fx), {
+      proofId: proof,
+      reason: 'Foto buram',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal((await status(review)).payment_status, 'PENDING');
+    await runPaymentExpiryJob(pool);
+    assert.equal((await status(review)).order_status, 'EXPIRED');
+  });
+
+  it('AT-PAY-11: late payment — pulih, stok kurang, luar jendela, jendela tutup', async () => {
+    const fx = await payCompany();
+
+    // (a) Dalam jendela + stok ada → CONFIRMED (LATE_PAYMENT), reservasi tanpa kedaluwarsa.
+    const ok = await order(fx);
+    await pastDeadline(ok.paymentId);
+    await runPaymentExpiryJob(pool);
+    assert.equal((await status(ok)).order_status, 'EXPIRED');
+    const up = await upload(fx, ok.orderToken, jpeg());
+    assert.equal(up.paymentStatus, 'EXPIRED');
+    const queue = await reviewQueue(staff(fx), {});
+    assert.equal(queue.items.find((i) => i.paymentId === ok.paymentId)?.isLatePayment, true);
+    const res = await recordReceipt(staff(fx), receiptInput(ok, up.proofId, fx));
+    assert.equal(res.paymentStatus, 'PAID');
+    assert.equal(res.orderStatus, 'CONFIRMED');
+    const rsv = await activeReservations(ok.orderId);
+    assert.equal(rsv.length, 1);
+    assert.equal(rsv[0].expires_at, null);
+    const late = (
+      await q(`SELECT late_payment FROM payment_receipts WHERE payment_id = $1`, [ok.paymentId])
+    ).rows[0];
+    assert.equal(late.late_payment, true);
+    const restored = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'order.late_payment_restored'`,
+        [ok.orderId],
+      )
+    ).rows[0].n;
+    assert.equal(restored, 1);
+    const reason = (
+      await q(
+        `SELECT reason FROM order_status_history WHERE order_id = $1 AND to_status = 'CONFIRMED'`,
+        [ok.orderId],
+      )
+    ).rows[0].reason;
+    assert.equal(reason, 'LATE_PAYMENT');
+
+    // (b) Stok kurang → refund penuh, payment tertutup, unggah berikutnya ditolak.
+    const short = await order(fx);
+    await pastDeadline(short.paymentId);
+    await runPaymentExpiryJob(pool);
+    const upS = await upload(fx, short.orderToken, jpeg());
+    await q(`UPDATE inventory_balances SET quantity_on_hand = 0 WHERE sku_id = $1`, [short.skuId]);
+    const resS = await recordReceipt(staff(fx), receiptInput(short, upS.proofId, fx));
+    assert.equal(resS.paymentStatus, 'EXPIRED');
+    assert.equal(resS.orderStatus, 'EXPIRED');
+    assert.deepEqual(await refunds(short.paymentId), [
+      { reason: 'LATE_PAYMENT_UNRESERVABLE', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
+    assert.equal((await activeReservations(short.orderId)).length, 0, 'savepoint dibatalkan');
+    const closed = await rejectsCode(
+      upload(fx, short.orderToken, jpeg()),
+      'INVALID_STATE_TRANSITION',
+      'tertutup',
+    );
+    assert.equal(closed.details.reason, 'PAYMENT_NOT_ACCEPTING_PROOF');
+    const closedReceipt = await rejectsCode(
+      recordReceipt(staff(fx), receiptInput(short, upS.proofId, fx)),
+      'INVALID_STATE_TRANSITION',
+      'receipt setelah tertutup',
+    );
+    assert.equal(closedReceipt.details.reason, 'PAYMENT_CLOSED');
+
+    // (b2) Line tidak lagi dapat direservasi (SKU dinonaktifkan) → refund, bukan galat.
+    const arch = await order(fx);
+    await pastDeadline(arch.paymentId);
+    await runPaymentExpiryJob(pool);
+    const upA = await upload(fx, arch.orderToken, jpeg());
+    await q(`UPDATE skus SET status = 'INACTIVE' WHERE id = $1`, [arch.skuId]);
+    const resA = await recordReceipt(staff(fx), receiptInput(arch, upA.proofId, fx));
+    assert.equal(resA.orderStatus, 'EXPIRED');
+    assert.deepEqual(await refunds(arch.paymentId), [
+      { reason: 'LATE_PAYMENT_UNRESERVABLE', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
+    const leftover = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events o
+          WHERE o.event_type = 'inventory.reserved' AND o.payload->'payload'->'lines' @> $1::jsonb`,
+        [JSON.stringify([{ skuId: arch.skuId }])],
+      )
+    ).rows[0].n;
+    assert.ok(leftover <= 1, 'tidak ada event reservasi dari savepoint yang dibatalkan');
+
+    // (c) Luar jendela (bukti diunggah saat jendela masih buka) → refund LATE_PAYMENT_OUT_OF_WINDOW.
+    const outW = await order(fx);
+    await pastDeadline(outW.paymentId);
+    await runPaymentExpiryJob(pool);
+    const upO = await upload(fx, outW.orderToken, jpeg());
+    await backdate(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
+      outW.paymentId,
+    ]);
+    const resO = await recordReceipt(staff(fx), receiptInput(outW, upO.proofId, fx));
+    assert.equal(resO.paymentStatus, 'EXPIRED');
+    assert.deepEqual(await refunds(outW.paymentId), [
+      { reason: 'LATE_PAYMENT_OUT_OF_WINDOW', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
+
+    // (d) Parsial dalam jendela, bukti berikutnya SUBMITTED, jendela tutup → job menolak bukti
+    //     (PAYMENT_CLOSED) dan membuat refund sekali.
+    const part = await order(fx);
+    await pastDeadline(part.paymentId);
+    await runPaymentExpiryJob(pool);
+    const p1 = await upload(fx, part.orderToken, jpeg());
+    const resP = await recordReceipt(
+      staff(fx),
+      receiptInput(part, p1.proofId, fx, { amount: '10000' }),
+    );
+    assert.equal(resP.paymentStatus, 'EXPIRED');
+    const p2 = await upload(fx, part.orderToken, jpeg());
+    await backdate(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
+      part.paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+    await runPaymentExpiryJob(pool);
+    const pr = (
+      await q(`SELECT status, reject_reason FROM payment_proofs WHERE id = $1`, [p2.proofId])
+    ).rows[0];
+    assert.deepEqual(pr, { status: 'REJECTED', reject_reason: 'PAYMENT_CLOSED' });
+    assert.deepEqual(await refunds(part.paymentId), [
+      { reason: 'LATE_PAYMENT_OUT_OF_WINDOW', amount: '10000.0000', status: 'REQUESTED' },
+    ]);
+
+    // (e) Jendela tutup tanpa penerimaan, bukti SUBMITTED → bukti ditolak saja, tanpa refund.
+    const none = await order(fx);
+    await pastDeadline(none.paymentId);
+    await runPaymentExpiryJob(pool);
+    const n1 = await upload(fx, none.orderToken, jpeg());
+    await backdate(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
+      none.paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+    assert.equal(
+      (await q(`SELECT reject_reason FROM payment_proofs WHERE id = $1`, [n1.proofId])).rows[0]
+        .reject_reason,
+      'PAYMENT_CLOSED',
+    );
+    assert.deepEqual(await refunds(none.paymentId), []);
+  });
+
+  it('AT-PAY-12: pembatalan customer dan admin', async () => {
+    const fx = await payCompany();
+
+    // PLACED tanpa penerimaan (customer).
+    const a = await order(fx);
+    const ra = await cancelGuestOrder(sfCall(fx.site), { orderToken: a.orderToken });
+    assert.deepEqual(ra, {
+      orderId: a.orderId,
+      orderStatus: 'CANCELLED',
+      paymentStatus: 'CANCELLED',
+      refundId: null,
+    });
+    assert.equal((await activeReservations(a.orderId)).length, 0);
+    // Ulang setelah respons hilang → hasil yang sama (idempotensi alami).
+    const again = await cancelGuestOrder(sfCall(fx.site), { orderToken: a.orderToken });
+    assert.deepEqual(again, ra);
+
+    // UNDER_REVIEW tanpa penerimaan (customer) → bukti ditolak sistem, tanpa refund.
+    const u = await order(fx);
+    const u1 = await upload(fx, u.orderToken, jpeg());
+    const ru = await cancelGuestOrder(sfCall(fx.site), { orderToken: u.orderToken });
+    assert.equal(ru.paymentStatus, 'CANCELLED');
+    assert.equal(ru.refundId, null);
+    const ue = (
+      await q(
+        `SELECT event_type, from_status, to_status FROM payment_events
+          WHERE payment_id = $1 ORDER BY occurred_at, id`,
+        [u.paymentId],
+      )
+    ).rows.map((e) => `${e.event_type}:${e.from_status}>${e.to_status}`);
+    assert.deepEqual(ue.slice(-2), [
+      'PROOF_REJECTED:UNDER_REVIEW>PENDING',
+      'CANCELLED:PENDING>CANCELLED',
+    ]);
+    assert.equal(
+      (await q(`SELECT reject_reason FROM payment_proofs WHERE id = $1`, [u1.proofId])).rows[0]
+        .reject_reason,
+      'ORDER_CANCELLED',
+    );
+
+    // PLACED dengan penerimaan parsial + bukti kedua sedang direview (customer).
+    const b = await order(fx);
+    const b1 = await upload(fx, b.orderToken, jpeg());
+    await recordReceipt(staff(fx), receiptInput(b, b1.proofId, fx, { amount: '10000' }));
+    const b2 = await upload(fx, b.orderToken, jpeg());
+    const rb = await cancelGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
+    assert.equal(rb.paymentStatus, 'CANCELLED');
+    assert.deepEqual(await refunds(b.paymentId), [
+      { reason: 'ORDER_CANCELLED', amount: '10000.0000', status: 'REQUESTED' },
+    ]);
+    const pr = (
+      await q(`SELECT status, reject_reason FROM payment_proofs WHERE id = $1`, [b2.proofId])
+    ).rows[0];
+    assert.deepEqual(pr, { status: 'REJECTED', reject_reason: 'ORDER_CANCELLED' });
+
+    // CONFIRMED dengan kelebihan bayar yang sudah direfund (admin) → refund hanya sisa.
+    const c = await order(fx);
+    const c1 = await upload(fx, c.orderToken, jpeg());
+    await recordReceipt(staff(fx), receiptInput(c, c1.proofId, fx, { amount: '30000' }));
+    assert.deepEqual(await refunds(c.paymentId), [
+      { reason: 'OVERPAYMENT', amount: '5000.0000', status: 'REQUESTED' },
+    ]);
+    await rejectsCode(
+      cancelOrder(staff(fx, PERMS), {
+        orderId: c.orderId,
+        reason: 'Stok rusak',
+        idempotencyKey: randomUUID(),
+      }),
+      'FORBIDDEN',
+      'tanpa order.cancel',
+    );
+    const rc = await cancelOrder(staff(fx, ADMIN_PERMS), {
+      orderId: c.orderId,
+      reason: 'Stok rusak',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(rc.paymentStatus, 'PAID', 'payment PAID tetap PAID');
+    assert.deepEqual(await refunds(c.paymentId), [
+      { reason: 'OVERPAYMENT', amount: '5000.0000', status: 'REQUESTED' },
+      { reason: 'ORDER_CANCELLED', amount: '25000.0000', status: 'REQUESTED' },
+    ]);
+    assert.equal((await activeReservations(c.orderId)).length, 0);
+    const audit = (
+      await q(
+        `SELECT after_snapshot FROM audit_logs WHERE action = 'order.cancelled' AND resource_id = $1`,
+        [c.orderId],
+      )
+    ).rows[0];
+    assert.equal(audit.after_snapshot.reasonLength, 'Stok rusak'.length);
+
+    // Admin membatalkan order PLACED.
+    const pl = await order(fx);
+    const rpl = await cancelOrder(staff(fx, ADMIN_PERMS), {
+      orderId: pl.orderId,
+      reason: 'Permintaan pembeli via telepon',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(rpl.paymentStatus, 'CANCELLED');
+    const refundEvent = (
+      await q(
+        `SELECT payload FROM outbox_events WHERE event_type = 'refund.requested'
+          AND aggregate_id = $1`,
+        [rc.refundId],
+      )
+    ).rows[0];
+    assert.equal(refundEvent.payload.payload.amount, '25000.0000');
+
+    // EXPIRED → ORDER_NOT_CANCELLABLE.
+    const d = await order(fx);
+    await pastDeadline(d.paymentId);
+    await runPaymentExpiryJob(pool);
+    const ed = await rejectsCode(
+      cancelOrder(staff(fx, ADMIN_PERMS), {
+        orderId: d.orderId,
+        reason: 'Coba batal',
+        idempotencyKey: randomUUID(),
+      }),
+      'INVALID_STATE_TRANSITION',
+      'expired',
+    );
+    assert.equal(ed.details.reason, 'ORDER_NOT_CANCELLABLE');
+  });
+
+  it('AT-PAY-13: alert rasio expired — ambang, minimum, sekali per 24 jam', async () => {
+    const day = (placed, expired) => ({ placed, expired });
+    const base = Array.from({ length: 14 }, () => day(10, 1));
+    // Pembanding 0,1; rasio 0,5 > 0,3 dan 5 expired → alert.
+    assert.equal(expiredRatioDecision(day(10, 5), base).alert, true);
+    // Hanya 4 expired → tidak.
+    assert.equal(expiredRatioDecision(day(8, 4), base).alert, false);
+    // Rasio 0,3 tidak > 3 × 0,1 → tidak.
+    assert.equal(expiredRatioDecision(day(20, 6), base).alert, false);
+    // Hari dengan penyebut 0 diabaikan.
+    assert.equal(
+      expiredRatioDecision(day(10, 5), [day(0, 0), ...base.slice(1)]).baseline.toFixed(4),
+      '0.1000',
+    );
+
+    const fx = await payCompany();
+    const orders = [];
+    for (let i = 0; i < 5; i += 1) orders.push(await order(fx));
+    for (const o of orders) await pastDeadline(o.paymentId);
+    await runPaymentExpiryJob(pool);
+    await runExpiredRatioJob(pool);
+    await runExpiredRatioJob(pool);
+    const ev = (
+      await q(
+        `SELECT payload FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'storefront.expired_ratio_spiked'`,
+        [fx.sf],
+      )
+    ).rows;
+    assert.equal(ev.length, 1, 'sekali per 24 jam');
+    assert.equal(ev[0].payload.payload.expired24h, 5);
+    // 25 jam kemudian boleh lagi.
+    await runExpiredRatioJob(pool, { now: () => new Date(Date.now() + 25 * 3_600_000) });
+    const later = (
+      await q(
+        `SELECT count(*)::int AS n FROM outbox_events
+          WHERE aggregate_id = $1 AND event_type = 'storefront.expired_ratio_spiked'`,
+        [fx.sf],
+      )
+    ).rows[0].n;
+    // Jendela bergeser 25 jam: expiry tadi jatuh ke hari pembanding, 24 jam terakhir kosong →
+    // tidak ada alert baru.
+    assert.equal(later, 1);
   });
 });

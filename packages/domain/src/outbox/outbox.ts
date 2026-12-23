@@ -74,6 +74,14 @@ export const EVENT_CATALOG = [
   'payment.receipt_recorded',
   'payment.paid',
   'payment.review_sla_breached',
+  // R1a S5b — architecture 7.7.3, kontrak R1a 10 §6 (refund.requested dan
+  // storefront.expired_ratio_spiked: DEF-R1A-73).
+  'order.expired',
+  'order.cancelled',
+  'order.late_payment_restored',
+  'payment.expired',
+  'refund.requested',
+  'storefront.expired_ratio_spiked',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];
