@@ -109,13 +109,14 @@ async function unit(co, fn) {
 }
 const runPost = (co, req, poster = post) => unit(co, (tx, scope) => poster(tx, scope, req));
 
-async function rejectsCode(promise, code, message) {
+async function rejectsCode(promise, code, message, reason) {
   await assert.rejects(promise, (err) => {
     assert.equal(
       err.code,
       code,
       `${message}: ${code} diharapkan, dapat ${err.code} (${err.message})`,
     );
+    if (reason !== undefined) assert.equal(err.details?.reason, reason, message);
     return true;
   });
 }
@@ -970,7 +971,7 @@ describe('S3a mesin posting', () => {
     );
   });
 
-  it('AT-RSV-07: konsumsi reservasi sebagian (qty > sisa reservasi)', async () => {
+  it('AT-RSV-07: qty > sisa reservasi ditolak, sebagian diterima (kontrak 11 §5 butir 4)', async () => {
     const co = await companyFixture();
     await receipt(co, '10', '100');
     const [res] = await unit(co, (tx, scope) =>
@@ -979,16 +980,23 @@ describe('S3a mesin posting', () => {
         lines: [{ sourceId: randomUUID(), skuId: co.skus[0], warehouseId: co.w1, qty: '2' }],
       }),
     );
-    // Issue 5 dengan reservasi 2: 2 dari reservasi + 3 dari available (8).
-    await issue(co, '5', co.w1, co.skus[0], { consumeReservationId: res.reservationId });
-    const s = await assertR08(co, co.w1, co.skus[0]);
-    assert.equal(s.qty, '5.000000');
-    assert.equal(s.reserved, '0.000000');
+    // Issue 5 dengan reservasi 2: sisanya tidak diambil dari stok bebas (available 8).
+    await rejectsCode(
+      issue(co, '5', co.w1, co.skus[0], { consumeReservationId: res.reservationId }),
+      'CONFLICT',
+      'qty melebihi sisa reservasi',
+      'RESERVATION_MISMATCH',
+    );
+    let s = await assertR08(co, co.w1, co.skus[0]);
+    assert.deepEqual([s.qty, s.reserved], ['10.000000', '2.000000']);
+    await issue(co, '1', co.w1, co.skus[0], { consumeReservationId: res.reservationId });
+    s = await assertR08(co, co.w1, co.skus[0]);
+    assert.deepEqual([s.qty, s.reserved], ['9.000000', '1.000000']);
     const { rows } = await admin.query(
       `SELECT status, quantity_consumed::text FROM inventory_reservations WHERE id = $1`,
       [res.reservationId],
     );
-    assert.deepEqual(rows[0], { status: 'CLOSED', quantity_consumed: '2.000000' });
+    assert.deepEqual(rows[0], { status: 'ACTIVE', quantity_consumed: '1.000000' });
   });
 
   it('AT-POST-07: tidak ada impor @solva/domain/testing atau createInventoryPoster di src', () => {
@@ -1280,8 +1288,9 @@ describe('S3a reservasi dan ketersediaan', () => {
           { postingType: 'ISSUE' },
         ),
       ),
-      'INSUFFICIENT_STOCK',
+      'CONFLICT', // qty > sisa reservasi (kontrak 11 §5 butir 4)
       'konsumsi reservasi yang sama dua kali',
+      'RESERVATION_MISMATCH',
     );
     const s = await assertR08(co, co.w1, co.skus[0]);
     assert.equal(s.reserved, '10.000000');

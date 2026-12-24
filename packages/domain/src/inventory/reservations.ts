@@ -403,6 +403,20 @@ export async function listActiveReservationsForSource(
   }));
 }
 
+/** Sisa qty reservasi `ACTIVE` per id (Invariant R, `11` §2.2); id tidak aktif tidak ada di peta. */
+export async function activeReservationRemaining(
+  tx: PoolClient,
+  reservationIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (reservationIds.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; remaining: string }>(
+    `SELECT id, quantity_remaining::text AS remaining FROM inventory_reservations
+      WHERE id = ANY($1::uuid[]) AND status = 'ACTIVE'`,
+    [reservationIds],
+  );
+  return new Map(rows.map((r) => [r.id, r.remaining]));
+}
+
 /** Order `CONFIRMED`: kosongkan `expires_at` reservasi aktif (3.1.12.5 butir 6). */
 export async function clearReservationExpiry(
   tx: PoolClient,

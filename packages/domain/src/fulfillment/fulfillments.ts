@@ -574,6 +574,37 @@ export async function changeFulfillmentStatus(
   });
 }
 
+/**
+ * Status akhir handover (`11` §5 butir 8): → `HANDED_OVER` dengan posting dan invoice (penjaga DB
+ * `fulfillments_transition`, `fulfillments_handover_ck`) + event `STATUS`. Sudah dikunci.
+ */
+export async function markHandedOver(
+  tx: PoolClient,
+  scope: FulfillmentScope,
+  input: {
+    readonly fulfillment: FulfillmentRow;
+    readonly userId: string;
+    /** `null` bila semua baris tanpa stok. */
+    readonly inventoryPostingId: string | null;
+    readonly salesInvoiceId: string;
+  },
+): Promise<void> {
+  await tx.query(
+    `UPDATE fulfillments
+        SET status = 'HANDED_OVER', handed_over_at = now(), handed_over_by = $2,
+            inventory_posting_id = $3, sales_invoice_id = $4, updated_at = ${NEXT_VERSION}
+      WHERE id = $1`,
+    [input.fulfillment.id, input.userId, input.inventoryPostingId, input.salesInvoiceId],
+  );
+  await appendFulfillmentEvent(tx, scope, {
+    fulfillmentId: input.fulfillment.id,
+    eventType: 'STATUS',
+    fromStatus: input.fulfillment.status,
+    toStatus: 'HANDED_OVER',
+    actor: { type: 'USER', id: input.userId },
+  });
+}
+
 export interface SplitLine {
   readonly fulfillmentLineId: string;
   /** Qty pindah, skala 6. */

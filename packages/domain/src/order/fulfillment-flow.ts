@@ -20,7 +20,7 @@ import {
   requireCompanyScope,
   runMutation,
 } from '../catalog/mutation.js';
-import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
+import type { CompanyScope, DomainCall, MutationOutcome } from '../catalog/mutation.js';
 import { withResolvedContext } from '../context/resolve.js';
 import type { RequestContext } from '../context/resolve.js';
 import {
@@ -45,20 +45,27 @@ import type {
   FulfillmentStatus,
   SplitLine,
 } from '../fulfillment/fulfillments.js';
-import { formatScaled, parseScaled, QTY_SCALE } from '../inventory/decimal.js';
+import { completeHandover, prepareHandover, readHandoverValues } from '../fulfillment/handover.js';
+import type { HandoverGoodsLine } from '../fulfillment/handover.js';
+import { formatScaled, parseScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
 import {
   listActivePhysicalWarehouseIds,
   resolveSellableWarehouses,
 } from '../inventory/reservations.js';
+import { goodsDeposit } from '../payment/allocation.js';
+import { lockPaymentForOrder } from '../payment/lifecycle.js';
 import { writeAudit } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import { loadActorWarehouseScopes } from '../rbac/enforce.js';
 import { readWarehousePriority } from '../registry/parameters.js';
-import { transitionOrder } from './payment-ops.js';
+import { lineEventValue } from './line-value.js';
+import { lockOrder, transitionOrder } from './payment-ops.js';
 
 const READ = 'fulfillment.read';
 const ALLOCATE = 'fulfillment.allocate';
 const PACK = 'fulfillment.pack';
+const HAND_OVER = 'fulfillment.handOver';
+const COST_READ = 'inventory.cost.read';
 const FULFILLABLE = new Set(['CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_FULFILLED']);
 const NUMBER_RE = /^[A-Z0-9-]{1,32}$/;
 const MAX_SPLIT_LINES = 100;
@@ -194,7 +201,12 @@ function authorizeFulfillment(call: DomainCall, raw: unknown, permission: string
 }
 
 interface Locked {
-  readonly order: { id: string; status: string };
+  readonly order: {
+    readonly id: string;
+    readonly status: string;
+    readonly orderNumber: string;
+    readonly shippingAmount: string;
+  };
   readonly fulfillment: FulfillmentRow;
   readonly all: FulfillmentRow[];
   readonly lines: FulfillmentLineRow[];
@@ -210,12 +222,7 @@ async function lockForMutation(
   const cid = scope.correlationId;
   const ref = await findFulfillmentRef(tx, fulfillmentId);
   if (ref === null) throw notFound(cid);
-  const { rows } = await tx.query<{ id: string; status: string }>(
-    `SELECT id, status FROM orders WHERE id = $1 FOR UPDATE`,
-    [ref.orderId],
-  );
-  const order = rows[0];
-  if (order === undefined) throw notFound(cid);
+  const order = await lockOrder(tx, ref.orderId, cid);
   const { fulfillments, lines } = await lockOrderFulfillments(tx, order.id);
   const f = fulfillments.find((x) => x.id === fulfillmentId.toLowerCase());
   if (f === undefined) throw notFound(cid);
@@ -289,15 +296,16 @@ export interface FulfillmentMutationInput {
   idempotencyKey: string;
 }
 
-/** Kerangka mutation fulfillment: otorisasi → validasi → kunci → aksi → baca ulang. */
-function mutate(
+/** Kerangka mutation fulfillment: otorisasi → validasi → kunci → aksi → Invariant Q → hasil. */
+function runFulfillmentMutation<A, R>(
   call: DomainCall,
   operation: string,
   permission: string,
   input: FulfillmentMutationInput & Record<string, unknown>,
   validate: (errors: FieldErrors) => void,
-  act: (tx: PoolClient, scope: CompanyScope, locked: Locked) => Promise<void>,
-): Promise<FulfillmentDetail> {
+  act: (tx: PoolClient, scope: CompanyScope, locked: Locked) => Promise<A>,
+  finish: (tx: PoolClient, locked: Locked, acted: A) => Promise<MutationOutcome<R>>,
+): Promise<R> {
   const { idempotencyKey, ...payload } = input;
   return runMutation(
     call,
@@ -315,7 +323,7 @@ function mutate(
     },
     async (tx, scope) => {
       const locked = await lockForMutation(tx, scope, input.fulfillmentId, input.expectedUpdatedAt);
-      await act(tx, scope, locked);
+      const acted = await act(tx, scope, locked);
       // Setiap perubahan fulfillment menaikkan versi order (`expectedUpdatedAt` order.cancelLines,
       // `11` §6), lalu Invariant Q diperiksa (`11` §2.2).
       await tx.query(
@@ -324,8 +332,28 @@ function mutate(
         [locked.order.id],
       );
       await assertInvariantQ(tx, locked.order.id, scope.correlationId);
-      return { result: await detail(tx, locked.fulfillment.id) };
+      return finish(tx, locked, acted);
     },
+  );
+}
+
+/** Mutation yang hasilnya detail fulfillment terbaru. */
+function mutate(
+  call: DomainCall,
+  operation: string,
+  permission: string,
+  input: FulfillmentMutationInput & Record<string, unknown>,
+  validate: (errors: FieldErrors) => void,
+  act: (tx: PoolClient, scope: CompanyScope, locked: Locked) => Promise<void>,
+): Promise<FulfillmentDetail> {
+  return runFulfillmentMutation(
+    call,
+    operation,
+    permission,
+    input,
+    validate,
+    act,
+    async (tx, locked) => ({ result: await detail(tx, locked.fulfillment.id) }),
   );
 }
 
@@ -551,6 +579,185 @@ export function splitFulfillmentFlow(
 }
 
 // ---------------------------------------------------------------------------
+// Handover (`11` §5, ADR-013)
+// ---------------------------------------------------------------------------
+
+/** Nilai invoice dan COGS: scope company dan `inventory.cost.read` (`11` §4.1, §5). */
+const canSeeValues = (ctx: RequestContext, permission: string): boolean =>
+  companyWide(ctx, permission) && companyWide(ctx, COST_READ);
+
+interface HandoverOrderLine {
+  id: string;
+  line_no: number;
+  product_name: string;
+  sku_name: string;
+  qty: string;
+  qty_cancelled: string;
+  unit_price: string;
+  line_net_amount: string;
+}
+
+/** Baris barang invoice: nilai = pembagian kumulatif per order line (`11` §2.6). */
+async function invoiceGoods(
+  tx: PoolClient,
+  l: Locked,
+  own: readonly FulfillmentLineRow[],
+): Promise<HandoverGoodsLine[]> {
+  const { rows } = await tx.query<HandoverOrderLine>(
+    `SELECT id, line_no, product_name, sku_name, qty::text, qty_cancelled::text,
+            unit_price::text, line_net_amount::text
+       FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
+    [l.order.id],
+  );
+  const handedOver = new Set(l.all.filter((f) => f.status === 'HANDED_OVER').map((f) => f.id));
+  const out: HandoverGoodsLine[] = [];
+  for (const ol of rows) {
+    const line = own.find((x) => x.orderLineId === ol.id);
+    if (line === undefined) continue;
+    const qty = effectiveQty(line);
+    const before =
+      (parseScaled(ol.qty_cancelled, QTY_SCALE) ?? 0n) +
+      l.lines
+        .filter((x) => x.orderLineId === ol.id && handedOver.has(x.fulfillmentId))
+        .reduce((a, x) => a + effectiveQty(x), 0n);
+    out.push({
+      orderLineId: ol.id,
+      fulfillmentLineId: line.id,
+      skuId: line.skuId,
+      description: [...`${ol.product_name} - ${ol.sku_name}`].slice(0, 300).join(''),
+      qty: fmtQty(qty),
+      unitPrice: ol.unit_price,
+      netAmount: lineEventValue({
+        lineNet: parseScaled(ol.line_net_amount, VALUE_SCALE) ?? 0n,
+        lineQty: parseScaled(ol.qty, QTY_SCALE) ?? 0n,
+        before,
+        qty,
+      }),
+    });
+  }
+  return out;
+}
+
+export interface HandOverResult {
+  readonly fulfillmentId: string;
+  readonly status: 'HANDED_OVER';
+  readonly invoiceId: string;
+  readonly invoiceNumber: string;
+  readonly orderStatus: 'PARTIALLY_FULFILLED' | 'FULFILLED';
+  /** `null` tanpa scope company atau tanpa `inventory.cost.read`. */
+  readonly cogs: string | null;
+}
+
+/**
+ * `fulfillment.handOver`: issue stok WAC + konsumsi reservasi, P-03, `cost_snapshots`, invoice
+ * + P-02, status fulfillment dan order, audit, dan event dalam satu transaksi (US-010 [K]).
+ */
+export async function handOverFulfillment(
+  call: DomainCall,
+  input: FulfillmentMutationInput,
+): Promise<HandOverResult> {
+  const result = await runFulfillmentMutation<HandOverResult, HandOverResult>(
+    call,
+    'fulfillment.handOver',
+    HAND_OVER,
+    { ...input },
+    () => {},
+    async (tx, scope, l) => {
+      const cid = scope.correlationId;
+      const f = l.fulfillment;
+      requireStatus(f, ['ALLOCATED', 'PICKING', 'PACKED'], cid);
+      if (l.order.status === 'CONFIRMED') {
+        throw new AppError('INVALID_STATE_TRANSITION', 'Order tidak dapat diproses', cid, {
+          reason: 'ORDER_NOT_FULFILLABLE',
+        });
+      }
+      const prepared = await prepareHandover(tx, fscope(scope), {
+        fulfillment: f,
+        all: l.all,
+        lines: l.lines,
+      });
+      // Urutan lock `11` §1.2: payment di sini; kebijakan, periode, stok, mapping, dan counter
+      // di modul Fulfillment.
+      const payment = await lockPaymentForOrder(tx, l.order.id);
+      const done = await completeHandover(
+        tx,
+        { ...fscope(scope), userId: scope.userId },
+        {
+          prepared,
+          orderNumber: l.order.orderNumber,
+          goods: await invoiceGoods(tx, l, prepared.lines),
+          shippingAmount: l.order.shippingAmount,
+          goodsDeposit:
+            payment === null
+              ? 0n
+              : await goodsDeposit(tx, { payment, shippingAmount: l.order.shippingAmount }),
+        },
+      );
+
+      const orderStatus = prepared.closesOrder ? 'FULFILLED' : 'PARTIALLY_FULFILLED';
+      if (l.order.status !== orderStatus) {
+        await transitionOrder(tx, {
+          orderId: l.order.id,
+          from: l.order.status,
+          to: orderStatus,
+          reason: 'FULFILLMENT_HANDED_OVER',
+          actor: { type: 'STAFF', id: scope.userId },
+        });
+      }
+      await audit(
+        tx,
+        scope,
+        'fulfillment.handed_over',
+        f.id,
+        { status: f.status, orderStatus: l.order.status },
+        {
+          status: 'HANDED_OVER',
+          orderStatus,
+          inventoryPostingId: done.inventoryPostingId,
+          invoiceId: done.invoiceId,
+          invoiceNumber: done.invoiceNumber,
+        },
+      );
+      return {
+        fulfillmentId: f.id,
+        status: 'HANDED_OVER',
+        invoiceId: done.invoiceId,
+        invoiceNumber: done.invoiceNumber,
+        orderStatus,
+        cogs: done.cogs,
+      };
+    },
+    async (_tx, l, r) => ({
+      result: r,
+      events: [
+        {
+          eventName: 'fulfillment.handed_over',
+          aggregateType: 'fulfillment',
+          aggregateId: r.fulfillmentId,
+          payload: {
+            fulfillmentId: r.fulfillmentId,
+            orderId: l.order.id,
+            invoiceId: r.invoiceId,
+          },
+        },
+        ...(r.orderStatus === 'FULFILLED'
+          ? [
+              {
+                eventName: 'order.fulfilled',
+                aggregateType: 'order',
+                aggregateId: l.order.id,
+                payload: { orderId: l.order.id },
+              },
+            ]
+          : []),
+      ],
+    }),
+  );
+  // Disaring setelah idempotency: replay oleh pemanggil lain mengikuti hak pemanggil itu.
+  return canSeeValues(call.ctx, HAND_OVER) ? result : { ...result, cogs: null };
+}
+
+// ---------------------------------------------------------------------------
 // Baca
 // ---------------------------------------------------------------------------
 
@@ -583,6 +790,10 @@ export interface FulfillmentDetail {
   readonly exceptionReason: string | null;
   readonly handedOverAt: string | null;
   readonly salesInvoiceId: string | null;
+  readonly invoiceNumber: string | null;
+  /** Nilai: `null` sebelum handover, tanpa scope company, atau tanpa `inventory.cost.read`. */
+  readonly invoiceTotal: string | null;
+  readonly cogs: string | null;
   readonly createdAt: string;
   /** Versi untuk `expectedUpdatedAt`. */
   readonly updatedAt: string;
@@ -601,7 +812,11 @@ export interface FulfillmentDetail {
 
 const fmtQty = (n: bigint): string => formatScaled(n, QTY_SCALE);
 
-async function detail(tx: PoolClient, fulfillmentId: string): Promise<FulfillmentDetail> {
+async function detail(
+  tx: PoolClient,
+  fulfillmentId: string,
+  withValues = false,
+): Promise<FulfillmentDetail> {
   const { fulfillments, lines } = await readFulfillments(tx, [fulfillmentId]);
   const f = fulfillments[0] as FulfillmentRow;
   const { rows: o } = await tx.query<{ order_number: string; status: string }>(
@@ -620,6 +835,7 @@ async function detail(tx: PoolClient, fulfillmentId: string): Promise<Fulfillmen
   const info = new Map(ol.map((r) => [r.id, r]));
   const children = await listSplitChildren(tx, f.id);
   const events = await listFulfillmentEvents(tx, f.id);
+  const handover = await readHandoverValues(tx, f);
   return {
     id: f.id,
     fulfillmentNumber: f.fulfillmentNumber,
@@ -633,6 +849,9 @@ async function detail(tx: PoolClient, fulfillmentId: string): Promise<Fulfillmen
     exceptionReason: f.exceptionReason,
     handedOverAt: iso(f.handedOverAt),
     salesInvoiceId: f.salesInvoiceId,
+    invoiceNumber: handover?.invoiceNumber ?? null,
+    invoiceTotal: withValues ? (handover?.invoiceTotal ?? null) : null,
+    cogs: withValues ? (handover?.cogs ?? null) : null,
     createdAt: iso(f.createdAt) as string,
     updatedAt: iso(f.updatedAt) as string,
     lines: lines
@@ -696,7 +915,7 @@ export function getFulfillment(
     if (ref === null || (set !== null && !set.has(ref.warehouseId))) {
       throw notFound(scope.correlationId);
     }
-    return detail(tx, raw.toLowerCase());
+    return detail(tx, raw.toLowerCase(), canSeeValues(call.ctx, READ));
   });
 }
 

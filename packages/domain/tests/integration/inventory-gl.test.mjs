@@ -2,7 +2,7 @@
  * R1a S3b PR 2a — port produksi Accounting untuk mesin posting inventory
  * (kontrak R1a `04` §5.1, §5.6; `06` §5.1; 15-akuntansi P-12/P-13).
  *
- *   AT-POST-01b  ISSUE/RECEIPT ditolak ACCOUNT_MAPPING_MISSING (POSTING_TYPE_NOT_AVAILABLE);
+ *   AT-POST-01b  RECEIPT ditolak ACCOUNT_MAPPING_MISSING (POSTING_TYPE_NOT_AVAILABLE);
  *                ADJUSTMENT tanpa pengesahan → POLICY_APPROVAL_REQUIRED; akuntansi
  *                company belum ter-provision → ACCOUNTING_NOT_PROVISIONED; tanpa baris.
  *   AT-GL-01     Satu posting ADJUSTMENT masuk + keluar → dua jurnal: P-12 (Debit
@@ -20,7 +20,8 @@
  *   AT-GL-05     Dua gudang satu purpose: baris INVENTORY per gudang, INVENTORY_ADJUSTMENT
  *                tanpa gudang; STOCK_COUNT memakai jalur yang sama.
  *   AT-GL-06     REVERSAL: asal tidak ada → NOT_FOUND; asal REVERSAL → REVERSAL_NOT_ALLOWED;
- *                asal RECEIPT → POSTING_TYPE_NOT_AVAILABLE; ISSUE/OPENING_BALANCE ditolak.
+ *                asal RECEIPT → POSTING_TYPE_NOT_AVAILABLE; OPENING_BALANCE ditolak; ISSUE (S7a) → P-03,
+ *                reversal-nya ditolak.
  *
  * DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=... APP_DATABASE_URL=... pnpm --filter @solva/domain test:inventory:gl
@@ -531,7 +532,6 @@ describe('S3b port produksi P-12/P-13', () => {
       'reversal atas reversal',
     );
     for (const [movementType, postingType, extra] of [
-      ['ISSUE_OUT', 'ISSUE', {}],
       ['OPENING_IN', 'OPENING_BALANCE', { inValue: '1' }],
     ]) {
       await rejectsCode(
@@ -547,5 +547,54 @@ describe('S3b port produksi P-12/P-13', () => {
       );
     }
     assert.equal(await count('inventory_postings', co.companyId), before, 'tanpa baris baru');
+  });
+
+  it('AT-GL-07: ISSUE dua gudang → satu P-03 per posting; reversal ISSUE ditolak', async () => {
+    const co = await companyFixture();
+    await run(
+      co,
+      adj([
+        inLine(co, 0, '10', { fallbackUnitCost: '1500' }),
+        { ...inLine(co, 0, '4', { fallbackUnitCost: '1000' }), warehouseId: co.w2 },
+      ]),
+    );
+    const issue = await run(co, {
+      ...adj([
+        { warehouseId: co.w1, skuId: co.skus[0], movementType: 'ISSUE_OUT', quantity: '2' },
+        { warehouseId: co.w2, skuId: co.skus[0], movementType: 'ISSUE_OUT', quantity: '1' },
+      ]),
+      postingType: 'ISSUE',
+    });
+    const { rows } = await admin.query(
+      `SELECT l.posting_purpose, jl.posting_purpose_line AS purpose, jl.debit::float8 AS debit,
+              jl.credit::float8 AS credit, jl.warehouse_id
+         FROM inventory_posting_gl_links l JOIN journal_lines jl
+           ON jl.journal_entry_id = l.journal_entry_id
+        WHERE l.inventory_posting_id = $1 ORDER BY jl.credit`,
+      [issue.postingId],
+    );
+    assert.deepEqual(rows, [
+      { posting_purpose: 'P-03', purpose: 'COGS', debit: 4000, credit: 0, warehouse_id: null },
+      {
+        posting_purpose: 'P-03',
+        purpose: 'INVENTORY',
+        debit: 0,
+        credit: 1000,
+        warehouse_id: co.w2,
+      },
+      {
+        posting_purpose: 'P-03',
+        purpose: 'INVENTORY',
+        debit: 0,
+        credit: 3000,
+        warehouse_id: co.w1,
+      },
+    ]);
+    await rejectsCode(
+      run(co, reversalOf(issue.postingId)),
+      'ACCOUNT_MAPPING_MISSING',
+      'reversal ISSUE',
+      { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
+    );
   });
 });

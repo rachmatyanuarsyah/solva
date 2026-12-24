@@ -23,7 +23,8 @@ export type AuditAction =
   | 'config.parameter.updated'
   | 'fulfillment.allocated'
   | 'fulfillment.split'
-  | 'fulfillment.exception';
+  | 'fulfillment.exception'
+  | 'fulfillment.handed_over';
 
 export interface AuditEntry {
   readonly tenantId: string;
