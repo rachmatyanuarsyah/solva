@@ -233,7 +233,8 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - **ongkir** ikut direfund hanya bila pembatalan ini membatalkan seluruh sisa order sebelum shipment pertama `BOOKED` (3.1.8.2); di S7a belum ada shipment, jadi syaratnya tidak ada fulfillment `HANDED_OVER`;
 - semua qty order batal → order `CANCELLED` (alasan `ALL_LINES_CANCELLED`); sisa semuanya sudah handover → `FULFILLED`;
 - sisa pembulatan deposit pada pembatalan penutup: §2.6 (diselesaikan S9);
-- audit `order.lines_cancelled`, event `order.lines_cancelled`.
+- versi order basi → `CONFLICT` `details.reason = 'STALE_ORDER'`; status order lain → `INVALID_STATE_TRANSITION` `ORDER_NOT_CANCELLABLE`; alasan riwayat order `REMAINING_LINES_CANCELLED` bila menjadi `FULFILLED`;
+- audit `order.lines_cancelled`; event `order.lines_cancelled` (`{orderId, lines, orderStatus, refundId}`), ditambah `order.cancelled` atau `order.fulfilled` bila status order berubah, dan `refund.requested` bila ada refund.
 
 `order.cancel` penuh (`10` §6.3) untuk order `CONFIRMED`/`IN_FULFILLMENT` tanpa fulfillment `HANDED_OVER`: semua fulfillment → `CANCELLED` (`event_type = 'STATUS'`), reservasi dilepas, refund `ORDER_CANCELLED` termasuk ongkir (aturan `10` §6.3). Ada handover → `ORDER_NOT_CANCELLABLE`; gunakan `order.cancelLines`.
 
