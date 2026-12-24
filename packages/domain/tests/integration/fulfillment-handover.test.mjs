@@ -909,6 +909,54 @@ describe('S7a handover', () => {
     assert.equal(await depositBalance(o.orderId), 0);
   });
 
+  it('AT-FUL-05/06: dua SKU ber-stok dan qty pecahan — nilai per baris tepat', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '1.0001', qty: '4', cost: '1000' });
+    const b = await stocked(fx, { price: '20000', qty: '4', cost: '7000' });
+    const o = await paidOrder(fx, [
+      { skuId: a, qty: 1, price: '1.0001' },
+      { skuId: b, qty: 2, price: '20000' },
+    ]);
+    const [f] = await allocated(fx, o.orderId);
+    const la = f.lines.find((l) => l.skuId === a);
+    const origin = await splitFulfillmentFlow(
+      staff(fx, FUL),
+      mut(f, { lines: [{ fulfillmentLineId: la.id, qty: '0.5' }] }),
+    );
+    const child = await allocateFulfillment(
+      staff(fx, FUL),
+      mut(await get(fx, origin.splitInto[0])),
+    );
+    assert.equal((await handOver(fx, origin)).cogs, '14500.0000');
+    assert.equal((await handOver(fx, child)).cogs, '500.0000');
+    const snap = await q(
+      `SELECT fulfillment_id, sku_id, qty::float8 AS qty, issue_value::float8 AS value
+         FROM cost_snapshots WHERE order_id = $1 ORDER BY issue_value`,
+      [o.orderId],
+    );
+    assert.deepEqual(
+      snap.rows.map((r) => [r.sku_id, r.qty, r.value]),
+      [
+        [a, 0.5, 500],
+        [a, 0.5, 500],
+        [b, 2, 14000],
+      ],
+    );
+    // 1,0001 dibagi 0,5 + 0,5: porsi kedua memperhitungkan qty yang sudah diserahkan.
+    const nets = await q(
+      `SELECT l.line_net_amount::text AS net
+         FROM sales_invoice_lines l JOIN sales_invoices i ON i.id = l.sales_invoice_id
+        WHERE l.order_id = $1 AND l.sku_id = $2 ORDER BY i.invoice_number`,
+      [o.orderId, a],
+    );
+    assert.deepEqual(
+      nets.rows.map((r) => r.net),
+      ['0.5001', '0.5000'],
+    );
+    assert.equal((await invoicesOf(o.orderId))[1].rounding, '0.9999');
+    assert.equal(await depositBalance(o.orderId), 0);
+  });
+
   it('AT-FUL-06: batal 1, serahkan 1, serahkan 1 — sisa (−) setelah refund ceil', async () => {
     const fx = await payCompany();
     const a = await stocked(fx, { price: '3333.3', qty: '9', cost: '1000' });
@@ -1080,6 +1128,12 @@ describe('S7a handover', () => {
     const seen = await getFulfillment(opCall, { fulfillmentId: inW2.id });
     assert.equal(seen.invoiceNumber, r.invoiceNumber);
     assert.deepEqual([seen.invoiceTotal, seen.cogs], [null, null]);
+    // Hak cost di scope company tidak membuka nilai bila hak fulfillment-nya hanya scope gudang.
+    const opCost = staff({ ...fx, userId: op }, ['inventory.cost.read@COMPANY']);
+    const partial = await getFulfillment(opCost, { fulfillmentId: inW2.id });
+    assert.deepEqual([partial.invoiceTotal, partial.cogs], [null, null]);
+    const replayed = await handOverFulfillment(opCost, mut(inW2, { idempotencyKey: key }));
+    assert.equal(replayed.cogs, null);
     const noCost = await getFulfillment(staff(fx, ['fulfillment.read@COMPANY']), {
       fulfillmentId: inW2.id,
     });

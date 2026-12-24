@@ -109,13 +109,14 @@ async function unit(co, fn) {
 }
 const runPost = (co, req, poster = post) => unit(co, (tx, scope) => poster(tx, scope, req));
 
-async function rejectsCode(promise, code, message) {
+async function rejectsCode(promise, code, message, reason) {
   await assert.rejects(promise, (err) => {
     assert.equal(
       err.code,
       code,
       `${message}: ${code} diharapkan, dapat ${err.code} (${err.message})`,
     );
+    if (reason !== undefined) assert.equal(err.details?.reason, reason, message);
     return true;
   });
 }
@@ -983,6 +984,7 @@ describe('S3a mesin posting', () => {
     await rejectsCode(
       issue(co, '5', co.w1, co.skus[0], { consumeReservationId: res.reservationId }),
       'CONFLICT',
+      'qty melebihi sisa reservasi',
       'RESERVATION_MISMATCH',
     );
     let s = await assertR08(co, co.w1, co.skus[0]);
@@ -1286,8 +1288,9 @@ describe('S3a reservasi dan ketersediaan', () => {
           { postingType: 'ISSUE' },
         ),
       ),
-      'CONFLICT', // RESERVATION_MISMATCH: qty > sisa reservasi (kontrak 11 §5 butir 4)
+      'CONFLICT', // qty > sisa reservasi (kontrak 11 §5 butir 4)
       'konsumsi reservasi yang sama dua kali',
+      'RESERVATION_MISMATCH',
     );
     const s = await assertR08(co, co.w1, co.skus[0]);
     assert.equal(s.reserved, '10.000000');
