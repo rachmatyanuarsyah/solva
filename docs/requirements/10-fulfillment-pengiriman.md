@@ -31,7 +31,7 @@ PENDING → ALLOCATED → PICKING → PACKED → HANDED_OVER
 ##### 3.1.10.3 Shipment
 
 ```text
-DRAFT → BOOKED → IN_TRANSIT → DELIVERED (ACTUAL | ASSUMED)
+DRAFT → BOOKED → (IN_TRANSIT) → DELIVERED (ACTUAL | ASSUMED)
           ├→ FAILED
           ├→ CANCELLED
           └→ RETURN_TO_SENDER
@@ -41,7 +41,8 @@ DRAFT → BOOKED → IN_TRANSIT → DELIVERED (ACTUAL | ASSUMED)
 - Shipment manual yang tidak diperbarui otomatis menjadi `DELIVERED` dengan `delivery_basis = ASSUMED` setelah `shipping.auto_deliver_days_after_booked` (default 7) hari sejak `BOOKED`. Admin boleh mengisi tanggal aktual lebih awal (`ACTUAL`).
 - `DELIVERED` berbasis `ASSUMED` masih boleh diubah admin menjadi `FAILED` atau `RETURN_TO_SENDER` dengan alasan. `DELIVERED` berbasis `ACTUAL`, `CANCELLED`, dan `RETURN_TO_SENDER` adalah terminal.
 - R3: event provider disimpan append-only di `shipment_events`; event terlambat tidak memundurkan status terminal.
-- `RETURN_TO_SENDER` ditangani sebagai retur dengan alasan `UNDELIVERABLE`.
+- `FAILED` dan `RETURN_TO_SENDER` juga dapat dicapai dari `IN_TRANSIT`. Setelah `FAILED`, kirim ulang memakai shipment baru, atau shipment menjadi `RETURN_TO_SENDER` bila paketnya kembali.
+- `RETURN_TO_SENDER` ditangani sebagai retur dengan alasan `UNDELIVERABLE`. Sampai retur tersedia (R1b), hanya statusnya yang dicatat (DEC-R1A-48).
 
 ##### 3.1.10.4 Metode pengiriman
 

@@ -220,7 +220,7 @@ Dalam satu transaksi tulis:
 
    Total porsi ongkir semua receipt = `shipping_amount` tepat, dan total porsi barang = `amount_due − shipping_amount`.
 
-6. Jurnal P-01 (`postSystemJournal`, `source_type='payment_receipt'`, `source_id` = id receipt): Debit `BANK` (rekening tujuan) `amount`; Kredit `CUSTOMER_DEPOSIT` porsi barang + `kelebihan`; Kredit `SHIPPING_PASS_THROUGH` porsi ongkir (baris dihilangkan bila 0).
+6. Jurnal P-01 (`postSystemJournal`, `source_type='PAYMENT_RECEIPT'`, `source_id` = id receipt): Debit `BANK` (rekening tujuan) `amount`; Kredit `CUSTOMER_DEPOSIT` porsi barang + `kelebihan`; Kredit `SHIPPING_PASS_THROUGH` porsi ongkir (baris dihilangkan bila 0).
 7. Receipt di-insert, bukti → `ACCEPTED`, `amount_received += amount`.
 8. Hasil:
    - **Lunas** (`amount_received ≥ amount_due`): payment `PAID` (`paid_at`), order `CONFIRMED` (`confirmOrderInTx`, alasan `PAYMENT_CONFIRMED`), `clearReservationExpiry` untuk reservasi `ACTIVE` order (`listActiveReservationIdsForSource`; dilewati bila kosong), event `payment.paid` dan `order.confirmed`. Bila `kelebihan` > 0, refund `REQUESTED` (`OVERPAYMENT`, `source_receipt_id`).
@@ -296,6 +296,8 @@ Pembatalan per line/qty: `order.cancelLines`, S7a (`11` §6, DEF-R1A-68). Sejak 
 | `order.expired`                   | `order_expired`                      | Customer         |
 | `order.late_payment_restored`     | `late_payment_restored` (+ pembayaran dikonfirmasi) | Customer |
 | `refund.requested`                | `refund_requested`                   | Customer         |
+| `shipment.booked` (S7b)            | `order_shipped` (`11` §8.8)          | Customer         |
+| `shipment.status_changed` → `DELIVERED` (S7b) | `order_delivered` (`11` §8.8) | Customer |
 | `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
 | `storefront.expired_ratio_spiked` | `expired_ratio_spiked`               | Admin            |
 

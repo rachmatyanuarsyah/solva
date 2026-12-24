@@ -248,6 +248,10 @@ Keputusan pemilik produk:
 | DEC-R1A-43 | Kontrak S7 `11` §9 (prioritas gudang 1–20, urutan pengurangan qty batal, refund `ceil` kumulatif, sisa pembulatan ke `ROUNDING_DIFFERENCE`, baris ongkir di invoice pertama, pecah dari `EXCEPTION`, penomoran `FUL-`/`INV-`), arah modul Order → Fulfillment (architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui (ditetapkan 2026-12-24, review PR #171) |
 | DEC-R1A-44 | Handover mengambil stok dari satu lokasi per baris: lokasi default dulu, lalu lokasi `ACTIVE` lain yang cukup urut kode; tidak ada yang cukup → ditolak `NO_SINGLE_LOCATION` (#178 opsi A, ditetapkan 2026-12-24) |
 | DEC-R1A-45 | `track_inventory` SKU tidak dapat diubah selama SKU ada di order yang belum selesai (#181 opsi A, ditetapkan 2026-12-24) |
+| DEC-R1A-46 | Satu shipment (resi) aktif per fulfillment; barang dalam beberapa paket dipecah menjadi beberapa fulfillment sebelum handover (ditetapkan 2026-12-25) |
+| DEC-R1A-47 | Setelah shipment `FAILED` boleh dibuat shipment pengganti; order `COMPLETED` setelah pengganti terkirim (ditetapkan 2026-12-25) |
+| DEC-R1A-48 | `RETURN_TO_SENDER` di R1a hanya mencatat status dan alasan; order tertahan `FULFILLED`, stok dan refund menunggu retur R1b (ditetapkan 2026-12-25) |
+| DEC-R1A-49 | Operator gudang boleh melihat nama, telepon, dan alamat lengkap customer untuk order di gudangnya sejak fulfillment diproses sampai paket terkirim; setiap pembukaan diaudit (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -272,5 +276,6 @@ Keputusan pemilik produk:
 | DEF-R1A-90 dan DEF-R1A-91 diputuskan (DEC-R1A-44, DEC-R1A-45): pemilihan lokasi `ISSUE_OUT` di mesin posting; `SKU_IN_OPEN_ORDER`; late payment dengan flag SKU berubah → refund; AT-FUL-11, AT-SKU-02 | 3.1.4; `01` INV-C1; `02`; `03`; `04` §3, §5.1, §5.3; `05`; `09` §4.2; `10` §6.2, §7.3; `11` §1.2, §5, §10, §11 |
 | `order.cancelLines`: `STALE_ORDER`, alasan riwayat `REMAINING_LINES_CANCELLED`, dan event ikutan (`order.cancelled`/`order.fulfilled`/`refund.requested`) dirinci; email refund menyebut nominal hanya bila payment punya satu refund; `order.get` memuat id line dan qty batal | `11` §6; `10` §7.1; `09` §3.2 |
 | Layar S7a: `order.cancelLinesPreview`; `fulfillment.list` dengan `orderId`, nama gudang, dan invoice; aturan line terlihat untuk scope gudang; letak layar prioritas gudang; qty belum diserahkan di `order.get` | `11` §4.1, §6, §7; `09` §3.2 |
+| Kontrak S7b dirinci: shipment, resi manual, `DELIVERED` `ASSUMED`, `COMPLETED` otomatis, alamat untuk gudang, email pesanan dikirim dan diterima, titipan `COLLECTED` (`REFUNDED` pindah ke S9); DEF-R1A-92–96; AT-SHP-01–09 | `11` §0, §8–§11; `00`; `03`; `09` §3.2; `10` §7.1; 3.1.10.3; api.md 10.5 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
