@@ -30,8 +30,9 @@ import type {
 import { callProcedure } from '../lib/trpc.js';
 import {
   formatDateTime,
+  formatQuantity,
   formatRupiah,
-  parseDecimalInput,
+  parseQuantityInput,
   parseRupiahInput,
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
@@ -904,14 +905,16 @@ function UomConversionForm({
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setSaved(null);
-    const conversionToBase = parseDecimalInput(factor);
+    const conversionToBase = parseQuantityInput(factor);
     if (conversionToBase === null || /^0+(\.0+)?$/.test(conversionToBase)) {
-      setLocalError('Faktor konversi harus angka desimal > 0 (maks. 6 digit desimal).');
+      setLocalError(
+        'Faktor konversi harus angka > 0 (maks. 6 digit desimal). Titik = ribuan, koma = desimal.',
+      );
       return;
     }
     const result = await mutation.run({ skuId, uomId, conversionToBase });
     if (result !== null) {
-      setSaved(`1 ${targetCode} = ${conversionToBase} ${baseCode} tersimpan.`);
+      setSaved(`1 ${targetCode} = ${formatQuantity(conversionToBase)} ${baseCode} tersimpan.`);
       setFactor('');
     }
   };
