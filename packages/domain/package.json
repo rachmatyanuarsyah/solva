@@ -50,6 +50,7 @@
     "test:fulfillment-allocation": "node --test tests/integration/fulfillment-allocation.test.mjs",
     "test:fulfillment-flow": "node --test tests/integration/fulfillment-flow.test.mjs",
     "test:fulfillment-handover": "node --test tests/integration/fulfillment-handover.test.mjs",
+    "test:shipments": "node --test tests/integration/shipments.test.mjs",
     "test:order:admin": "node --test tests/integration/order-admin.test.mjs"
   },
   "dependencies": {

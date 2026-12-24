@@ -179,6 +179,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0021_fulfillment.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0022_sku_track_inventory_lock.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -380,6 +381,13 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:fulfillment-handover
+
+      # R1a S7b: shipment, alamat gudang, titipan ongkir (kontrak r1a 11 §8, AT-SHP-01..03, 06, 07, 09).
+      - name: Integrasi shipment (S7b) — WAJIB 10/10
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:shipments
 
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2

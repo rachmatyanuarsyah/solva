@@ -997,7 +997,7 @@ export function listFulfillments(
     }
     errors.throwIfAny(scope.correlationId);
     let warehouseIds: string[] | null = set === null ? null : [...set];
-    if (input.warehouseId !== undefined) {
+    if (typeof input.warehouseId === 'string') {
       const w = input.warehouseId.toLowerCase();
       warehouseIds = warehouseIds === null || warehouseIds.includes(w) ? [w] : [];
     }
@@ -1014,7 +1014,7 @@ export function listFulfillments(
       }
       orderIds = rows.map((r) => r.id);
     }
-    if (input.orderId !== undefined) {
+    if (typeof input.orderId === 'string') {
       const id = input.orderId.toLowerCase();
       orderIds = orderIds === null || orderIds.includes(id) ? [id] : [];
     }
@@ -1024,7 +1024,7 @@ export function listFulfillments(
       ...(input.status === undefined ? {} : { status: input.status as FulfillmentStatus }),
       warehouseIds,
       orderIds,
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+      ...(typeof input.cursor === 'string' ? { cursor: input.cursor } : {}),
       limit: input.limit ?? 50,
     });
     const ids = page.rows.map((r) => r.id);

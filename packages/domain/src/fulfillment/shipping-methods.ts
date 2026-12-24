@@ -126,6 +126,26 @@ export async function getCheckoutShippingMethod(
   return row === undefined ? null : toCheckout(row);
 }
 
+/** Jenis metode (tidak pernah berubah); `null` bila tidak ada. */
+export async function getShippingMethodType(
+  tx: PoolClient,
+  shippingMethodId: string,
+): Promise<ShippingMethodType | null> {
+  const { rows } = await tx.query<{ method_type: ShippingMethodType }>(
+    `SELECT method_type FROM shipping_methods WHERE id = $1`,
+    [shippingMethodId],
+  );
+  return rows[0]?.method_type ?? null;
+}
+
+/** Semua metode `FLAT_RATE` company, termasuk yang nonaktif (order lama tetap dikirim). */
+export async function listFlatRateMethodIds(tx: PoolClient): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM shipping_methods WHERE method_type = 'FLAT_RATE'`,
+  );
+  return rows.map((r) => r.id);
+}
+
 // ---------------------------------------------------------------------------
 // Admin (`shipping.method.*`)
 // ---------------------------------------------------------------------------

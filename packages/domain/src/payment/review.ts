@@ -35,6 +35,7 @@ import {
   getOrderSummaries,
   lockOrder,
   orderPlacedDateLocal,
+  recordOrderShippingCollected,
 } from '../order/payment-ops.js';
 import type { OrderForPayment } from '../order/payment-ops.js';
 import { reReserveOrderInTx, restoreLateOrderInTx } from '../order/lifecycle.js';
@@ -980,6 +981,14 @@ export function recordReceipt(
           late,
         ],
       );
+      // Entri titipan = baris SHIPPING_PASS_THROUGH P-01, di transaksi yang sama (`11` §8.7).
+      if (alloc.shipping > 0n) {
+        await recordOrderShippingCollected(tx, scope, {
+          orderId: order.id,
+          receiptId,
+          amount: formatScaled(alloc.shipping, VALUE_SCALE),
+        });
+      }
       await tx.query(
         `UPDATE payment_proofs SET status = 'ACCEPTED', reviewed_by_user_id = $2,
             reviewed_at = now(), duplicate_override_reason = $3, self_verification_reason = $4,

@@ -167,6 +167,10 @@ const TRANSACTION_TABLES = new Set([
   'cost_snapshots',
   'sales_invoices',
   'sales_invoice_lines',
+  // R1a S7b: shipment dan titipan ongkir (kontrak r1a 11 §8.1, §8.7).
+  'shipments',
+  'shipment_events',
+  'shipping_pass_through_entries',
 ]);
 
 /**
@@ -266,6 +270,9 @@ const CREATED_BY_EXEMPT = new Set([
   'fulfillment_events',
   'cost_snapshots',
   'sales_invoice_lines',
+  // R1a S7b: riwayat memakai actor_type/actor_id; titipan memakai source_type/source_id.
+  'shipment_events',
+  'shipping_pass_through_entries',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -296,6 +303,9 @@ const APPEND_ONLY_TABLES = new Set([
   'cost_snapshots',
   'sales_invoices',
   'sales_invoice_lines',
+  // R1a S7b (kontrak r1a 11 §8.1, §8.7).
+  'shipment_events',
+  'shipping_pass_through_entries',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */
