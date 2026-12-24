@@ -389,6 +389,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:shipments
 
+      # R1a S7b: job terkirim asumsi, COMPLETED, email per paket, order.view (kontrak r1a 11 §8.4, §8.6, §8.8).
+      - name: Integrasi job pengiriman (S7b) — WAJIB 11/11
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:shipment-jobs
+
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
         env:

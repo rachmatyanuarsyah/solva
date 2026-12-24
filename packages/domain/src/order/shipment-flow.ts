@@ -671,7 +671,7 @@ export interface ShipmentDetail extends ShipmentView {
 
 async function detail(
   tx: PoolClient,
-  scope: CompanyScope,
+  scope: Pick<CompanyScope, 'tenantId' | 'companyId'>,
   shipmentId: string,
 ): Promise<ShipmentDetail> {
   const ref = (await findShipmentRef(tx, shipmentId)) as { orderId: string; fulfillmentId: string };
@@ -931,4 +931,32 @@ export function getShipmentRecipient(
       note: address.note ?? null,
     };
   });
+}
+
+/** Isi email satu paket (`11` §8.8): tanpa alamat, telepon, dan alasan. */
+export interface ShipmentNotificationContext {
+  readonly status: string;
+  readonly deliveryBasis: string | null;
+  readonly deliveredOn: string | null;
+  readonly courier: string;
+  readonly trackingNumber: string | null;
+  readonly lines: ShipmentDetail['lines'];
+}
+
+/** Konteks company (RLS); `null` bila shipment tidak ada. */
+export async function getShipmentNotificationContext(
+  tx: PoolClient,
+  scope: Pick<CompanyScope, 'tenantId' | 'companyId'>,
+  shipmentId: string,
+): Promise<ShipmentNotificationContext | null> {
+  if ((await findShipmentRef(tx, shipmentId)) === null) return null;
+  const d = await detail(tx, scope, shipmentId);
+  return {
+    status: d.status,
+    deliveryBasis: d.deliveryBasis,
+    deliveredOn: d.deliveredOn,
+    courier: d.courier,
+    trackingNumber: d.trackingNumber,
+    lines: d.lines,
+  };
 }

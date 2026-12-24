@@ -55,6 +55,9 @@ export const NOTIFICATION_EVENTS: Readonly<Record<string, readonly Target[]>> = 
   'order.late_payment_restored': [{ template: 'late_payment_restored', to: 'CUSTOMER' }],
   'refund.requested': [{ template: 'refund_requested', to: 'CUSTOMER' }],
   'payment.review_sla_breached': [{ template: 'review_sla_breached', to: 'ADMIN' }],
+  // S7b (`11` §8.8): satu email per paket.
+  'shipment.booked': [{ template: 'order_shipped', to: 'CUSTOMER' }],
+  'shipment.status_changed': [{ template: 'order_delivered', to: 'CUSTOMER' }],
   'storefront.expired_ratio_spiked': [{ template: 'expired_ratio_spiked', to: 'ADMIN' }],
 };
 
@@ -69,6 +72,8 @@ export interface NewDelivery {
   readonly recipientId: string;
   readonly email: string;
   readonly orderId: string | null;
+  /** Wajib untuk template per paket (`order_shipped`, `order_delivered`). */
+  readonly shipmentId?: string;
 }
 
 /** Sisipkan delivery `PENDING`; idempotent per kunci unik (`10` §7.1). `true` bila baru. */
@@ -80,8 +85,8 @@ export async function insertDelivery(
   const hash = recipientHash(identityKey, d.tenantId, d.email);
   const res = await tx.query(
     `INSERT INTO notification_deliveries (id, tenant_id, company_id, event_id, template_key,
-        recipient_type, recipient_id, recipient_hash, recipient_ref, order_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        recipient_type, recipient_id, recipient_hash, recipient_ref, order_id, shipment_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT ON CONSTRAINT notification_deliveries_key_uq DO NOTHING`,
     [
       uuidv7(),
@@ -94,6 +99,7 @@ export async function insertDelivery(
       hash,
       recipientRef(d.recipientType, d.recipientId, hash),
       d.orderId,
+      d.shipmentId ?? null,
     ],
   );
   return (res.rowCount ?? 0) > 0;
@@ -132,6 +138,17 @@ export async function handleNotificationEvent(
   const uploader =
     typeof rawUploader === 'string' && UUID_RE.test(rawUploader) ? rawUploader.toLowerCase() : null;
 
+  // Dari semua transisi shipment hanya `DELIVERED` yang diberitahukan (`11` §8.8).
+  if (envelope.event_name === 'shipment.status_changed' && payload['to'] !== 'DELIVERED') {
+    return 'SKIPPED';
+  }
+  const rawShipmentId = payload['shipmentId'];
+  const shipmentId =
+    typeof rawShipmentId === 'string' && UUID_RE.test(rawShipmentId) ? rawShipmentId : undefined;
+  if (envelope.event_name.startsWith('shipment.') && shipmentId === undefined) {
+    throw new PoisonEventError(`${envelope.event_name} tanpa shipmentId`);
+  }
+
   const created = await withTenantContext(
     pool,
     { tenantId: envelope.tenant_id, companyId },
@@ -157,6 +174,7 @@ export async function handleNotificationEvent(
               recipientId: order.customerAccountId,
               email,
               orderId,
+              ...(shipmentId === undefined ? {} : { shipmentId }),
             })
           ) {
             n += 1;

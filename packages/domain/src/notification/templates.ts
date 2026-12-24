@@ -16,6 +16,8 @@ export const NOTIFICATION_TEMPLATES = [
   'order_expired',
   'late_payment_restored',
   'refund_requested',
+  'order_shipped',
+  'order_delivered',
   'review_sla_breached',
   'expired_ratio_spiked',
 ] as const;
@@ -44,6 +46,19 @@ export interface TemplateData {
   readonly refundAmount?: string | null;
   /** Tautan `/pesanan/akses/<token>` (`10` §7.2); `null` bila token dicabut/tanpa host. */
   readonly orderLink?: string | null;
+  /** Paket yang diberitahukan (`11` §8.8); tanpa alamat dan telepon. */
+  readonly shipment?: {
+    readonly courier: string;
+    readonly trackingNumber: string | null;
+    readonly deliveryBasis: string | null;
+    /** `YYYY-MM-DD`, zona waktu company. */
+    readonly deliveredOn: string | null;
+    readonly lines: readonly {
+      readonly productName: string;
+      readonly skuName: string;
+      readonly qty: string;
+    }[];
+  };
   /**
    * Order manual tanpa halaman pesanan (`10` §7.3): bukti dikirim lewat balasan email atau
    * kontak toko, bukan diunggah customer.
@@ -91,6 +106,28 @@ export function formatDeadline(at: Date): string {
   return `${String(d.getUTCDate())} ${MONTHS[d.getUTCMonth()] as string} ${String(
     d.getUTCFullYear(),
   )} pukul ${hh}.${mm} WIB`;
+}
+
+/** `2026-12-24` → "24 Desember 2026". */
+function formatDay(day: string): string {
+  const [y = '', m = '', d = ''] = day.split('-');
+  return `${String(Number(d))} ${MONTHS[Number(m) - 1] ?? m} ${y}`;
+}
+
+/** `2.000000` → `2`; `1.500000` → `1,5`. */
+function formatQty(qty: string): string {
+  const [whole = '0', fraction = ''] = qty.split('.');
+  const rest = fraction.replace(/0+$/, '');
+  return rest === '' ? whole : `${whole},${rest}`;
+}
+
+function parcelText(s: NonNullable<TemplateData['shipment']>): string {
+  return [
+    `Kurir: ${s.courier}`,
+    ...(s.trackingNumber === null ? [] : [`Nomor resi: ${s.trackingNumber}`]),
+    'Isi paket:',
+    ...s.lines.map((l) => `- ${l.productName} (${l.skuName}) × ${formatQty(l.qty)}`),
+  ].join('\n');
 }
 
 function escapeHtml(value: string): string {
@@ -270,6 +307,35 @@ export function renderNotification(
         ],
         customerFooter,
       );
+    case 'order_shipped':
+      return build(
+        `Pesanan ${no} dikirim`,
+        [
+          { p: greet },
+          { p: `Paket untuk pesanan ${no} sudah kami serahkan untuk dikirim.` },
+          ...(data.shipment === undefined ? [] : [{ p: parcelText(data.shipment) }]),
+          ...linkBlock(data),
+        ],
+        customerFooter,
+      );
+    case 'order_delivered': {
+      const assumed = data.shipment?.deliveryBasis === 'ASSUMED';
+      const on = data.shipment?.deliveredOn;
+      return build(
+        assumed ? `Pesanan ${no} diperkirakan sudah sampai` : `Pesanan ${no} sudah sampai`,
+        [
+          { p: greet },
+          {
+            p: assumed
+              ? `Menurut perkiraan waktu kirim, paket pesanan ${no} seharusnya sudah Anda terima. Bila belum, segera hubungi ${store}.`
+              : `Paket pesanan ${no} tercatat sudah diterima${on ? ` pada ${formatDay(on)}` : ''}. Terima kasih sudah berbelanja di ${store}.`,
+          },
+          ...(data.shipment === undefined ? [] : [{ p: parcelText(data.shipment) }]),
+          ...linkBlock(data),
+        ],
+        customerFooter,
+      );
+    }
     case 'payment_proof_new':
       return build(
         `Bukti transfer baru: pesanan ${no}`,

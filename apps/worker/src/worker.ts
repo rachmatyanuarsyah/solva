@@ -10,8 +10,10 @@ import {
   runNotificationSendJob,
   runPaymentReminderJob,
   runExpiredRatioJob,
+  runOrderCompletionJob,
   runPaymentExpiryJob,
   runReviewSlaJob,
+  runShipmentAutoDeliverJob,
   consumersTransport,
   handleHtmlCacheEvent,
   perTickInvalidator,
@@ -56,6 +58,21 @@ function companyErrorLogger(
     });
 }
 
+function orderErrorLogger(
+  job: string,
+  log: (entry: Record<string, unknown>) => void,
+): (company: { tenantId: string; companyId: string }, orderId: string, error: unknown) => void {
+  return (company, orderId, error) =>
+    log({
+      level: 'error',
+      msg: `job.${job}.order_error`,
+      tenantId: company.tenantId,
+      companyId: company.companyId,
+      orderId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+}
+
 export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
   // S5b (10 §6.1): expiry + penutupan jendela late payment setiap menit.
   {
@@ -64,15 +81,26 @@ export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
     run: (pool, log) =>
       runPaymentExpiryJob(pool, {
         onError: companyErrorLogger('payment.expiry', log),
-        onOrderError: (company, orderId, error) =>
-          log({
-            level: 'error',
-            msg: 'job.payment.expiry.order_error',
-            tenantId: company.tenantId,
-            companyId: company.companyId,
-            orderId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
+        onOrderError: orderErrorLogger('payment.expiry', log),
+      }),
+  },
+  // S7b (11 §8.4, §8.6): anggapan terkirim, lalu penyelesaian order, setiap jam.
+  {
+    name: 'shipment.auto_deliver',
+    everyMs: 60 * 60_000,
+    run: (pool, log) =>
+      runShipmentAutoDeliverJob(pool, {
+        onError: companyErrorLogger('shipment.auto_deliver', log),
+        onOrderError: orderErrorLogger('shipment.auto_deliver', log),
+      }),
+  },
+  {
+    name: 'order.complete',
+    everyMs: 60 * 60_000,
+    run: (pool, log) =>
+      runOrderCompletionJob(pool, {
+        onError: companyErrorLogger('order.complete', log),
+        onOrderError: orderErrorLogger('order.complete', log),
       }),
   },
   // S5b (10 §6.4): alert rasio order kedaluwarsa setiap jam.

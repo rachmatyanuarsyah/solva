@@ -605,27 +605,56 @@ const PAYMENT_KEYS = [
   'payments.manual_transfer.deadline_hours',
 ] as const;
 
-/** Nilai efektif parameter pembayaran company konteks (RLS); nilai tidak sah → default. */
-export async function readPaymentParameters(tx: PoolClient): Promise<PaymentParameters> {
+/** Pembaca nilai level company untuk `keys`; tidak tersimpan atau tidak sah → default. */
+async function companyValues<K extends string>(
+  tx: PoolClient,
+  keys: readonly K[],
+): Promise<(key: K) => unknown> {
   const { rows } = await tx.query<{ parameter_key: string; value: unknown }>(
     `SELECT parameter_key, value FROM config_parameters
       WHERE parameter_key = ANY($1::text[])
         AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
         AND storefront_id IS NULL`,
-    [PAYMENT_KEYS],
+    [keys],
   );
-  const value = (key: (typeof PAYMENT_KEYS)[number]): unknown => {
+  return (key: K): unknown => {
     const def = PARAMETER_DEFINITIONS.find((d) => d.parameterKey === key);
     if (def === undefined) throw new Error(`Parameter ${key} tidak terdaftar`);
     const pick = rows.find((r) => r.parameter_key === key);
     if (pick === undefined) return def.defaultValue;
     return validateParameterValue(def, pick.value).length === 0 ? pick.value : def.defaultValue;
   };
+}
+
+/** Nilai efektif parameter pembayaran company konteks (RLS); nilai tidak sah → default. */
+export async function readPaymentParameters(tx: PoolClient): Promise<PaymentParameters> {
+  const value = await companyValues(tx, PAYMENT_KEYS);
   return {
     reviewSlaHours: value('payments.manual_transfer.review_sla_hours') as number,
     latePaymentWindowDays: value('payments.manual_transfer.late_payment_window_days') as number,
     paymentReminderHoursBefore: value('notifications.payment_reminder_hours_before') as number,
     manualTransferDeadlineHours: value('payments.manual_transfer.deadline_hours') as number,
+  };
+}
+
+export interface ShippingParameters {
+  /** Hari sejak resi dicatat sampai dianggap terkirim (3.1.10.3). */
+  readonly autoDeliverDays: number;
+  /** Hari setelah semua terkirim/diserahkan sampai order selesai (3.1.8.1). */
+  readonly completionDays: number;
+}
+
+const SHIPPING_KEYS = [
+  'shipping.auto_deliver_days_after_booked',
+  'order.completion_days_after_delivery',
+] as const;
+
+/** Nilai efektif parameter pengiriman company konteks (RLS); nilai tidak sah → default. */
+export async function readShippingParameters(tx: PoolClient): Promise<ShippingParameters> {
+  const value = await companyValues(tx, SHIPPING_KEYS);
+  return {
+    autoDeliverDays: value('shipping.auto_deliver_days_after_booked') as number,
+    completionDays: value('order.completion_days_after_delivery') as number,
   };
 }
 

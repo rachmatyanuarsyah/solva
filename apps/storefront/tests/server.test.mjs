@@ -923,6 +923,89 @@ describe('storefront SSR', () => {
     assert.ok(!failing.api.calls.some((c) => c.procedure === 'cart.setLine'));
   });
 
+  it('SSR-18: pengiriman dan status lanjutan di /pesanan (kontrak R1a 11 §8.8)', async () => {
+    const ship = (over) => ({
+      courier: 'JNE',
+      trackingNumber: 'JNE0001',
+      status: 'BOOKED',
+      bookedAt: '2026-12-24T03:00:00.000Z',
+      deliveredOn: null,
+      deliveryBasis: null,
+      ...over,
+    });
+    const base = {
+      orderNumber: 'SO-2026-000011',
+      status: 'FULFILLED',
+      placedAt: '2026-12-23T03:00:00.000Z',
+      paymentDeadlineAt: '2026-12-24T03:00:00.000Z',
+      customer: { email: 'ri***@contoh.test', phone: '+62***7890', fullName: 'Rina A.' },
+      shipping: {
+        name: 'Kurir',
+        methodType: 'FLAT_RATE',
+        fee: '15000.0000',
+        pickupNote: null,
+        city: 'Bandung',
+        province: 'Jawa Barat',
+      },
+      lines: [],
+      totals: {
+        subtotal: '50000.0000',
+        shipping: '15000.0000',
+        tax: '0.0000',
+        total: '65000.0000',
+        pricesIncludeTax: true,
+      },
+      payment: null,
+      canCancel: false,
+    };
+    const page = async (over) => {
+      const { h } = handlerWith({
+        api: fakeApi({ 'order.view': () => ({ ok: true, data: { ...base, ...over } }) }),
+      });
+      const res = await get(h, 'http://a.test/pesanan', {
+        headers: { cookie: `solva_order=${ORDER_TOKEN}` },
+      });
+      return (await res.text()).replaceAll('<!-- -->', '');
+    };
+    const html = await page({
+      shipments: [
+        ship({}),
+        ship({
+          trackingNumber: 'A1B',
+          status: 'DELIVERED',
+          deliveredOn: '2026-12-25',
+          deliveryBasis: 'ACTUAL',
+        }),
+        ship({
+          trackingNumber: 'A2B',
+          status: 'DELIVERED',
+          deliveredOn: '2026-12-25',
+          deliveryBasis: 'ASSUMED',
+        }),
+        ship({ trackingNumber: 'A3B', status: 'FAILED' }),
+        ship({ courier: 'Diantar toko', trackingNumber: null, status: 'RETURN_TO_SENDER' }),
+      ],
+    });
+    assert.match(html, /Status: <strong>Dikirim<\/strong>/);
+    for (const li of [
+      'JNE — resi <strong>JNE0001</strong> — Dalam pengiriman',
+      'JNE — resi <strong>A1B</strong> — Sudah sampai 25 Des 2026',
+      'JNE — resi <strong>A2B</strong> — Diperkirakan sudah sampai',
+      'JNE — resi <strong>A3B</strong> — Pengiriman gagal',
+      'Diantar toko — Kembali ke penjual',
+    ]) {
+      assert.ok(html.includes(`<li>${li}</li>`), li);
+    }
+    assert.match(await page({ status: 'COMPLETED' }), /Status: <strong>Selesai<\/strong>/);
+    const pickup = await page({
+      status: 'FULFILLED',
+      shipping: { ...base.shipping, methodType: 'PICKUP' },
+      shipments: [],
+    });
+    assert.match(pickup, /Status: <strong>Sudah diambil<\/strong>/);
+    assert.equal(pickup.includes('<h2>Pengiriman</h2>'), false);
+  });
+
   it('SSR-16: batal pesanan, status kedaluwarsa, pengembalian dana di /pesanan', async () => {
     const base = {
       orderNumber: 'SO-2026-000010',
