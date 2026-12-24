@@ -9,8 +9,8 @@
  * Izin, scope gudang, status, dan versi ditegakkan server; layar hanya menyembunyikan aksi yang
  * pasti ditolak.
  */
-import { useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import { FULFILLMENT_PROCEDURES } from '../lib/contracts-fulfillment.js';
 import type { FulfillmentDetail } from '../lib/contracts-fulfillment.js';
 import { INVENTORY_PROCEDURES } from '../lib/contracts-inventory.js';
@@ -28,7 +28,7 @@ import type {
   ShipmentRecipient,
   ShipmentView,
 } from '../lib/contracts-shipments.js';
-import { fieldErrorsOf, isApiError } from '../lib/errors.js';
+import { fieldErrorsOf, isApiError, isPermissionError } from '../lib/errors.js';
 import { formatDateTime, formatDay, formatQuantity, isoToZonedLocal } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useDebounced } from '../lib/use-debounced.js';
@@ -59,9 +59,18 @@ function Tracking({ shipment }: { readonly shipment: ShipmentView | null }): JSX
     <>
       {shipment.courier}
       <br />
-      <span className="small mono">{shipment.trackingNumber ?? 'tanpa resi'}</span>
+      <span className="small mono" style={{ overflowWrap: 'anywhere' }}>
+        {shipment.trackingNumber ?? 'tanpa resi'}
+      </span>
     </>
   );
+}
+
+/** Fokus ke elemen yang menggantikan tombol pembukanya, sekali saat muncul. */
+function useFocusOnMount<T extends HTMLElement>(): RefObject<T> {
+  const ref = useRef<T>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return ref;
 }
 
 const reasonOf = (error: unknown): unknown =>
@@ -139,6 +148,8 @@ export function ShipmentsTab({ timeZone }: { readonly timeZone: string }): JSX.E
               className="input mono"
               aria-label="Nomor pesanan"
               placeholder="SO-2026-…"
+              aria-invalid={numberError !== undefined || undefined}
+              aria-describedby={numberError === undefined ? undefined : 'shp-number-error'}
               value={orderNumber}
               onChange={(e) => setOrderNumber(e.target.value)}
             />
@@ -149,14 +160,14 @@ export function ShipmentsTab({ timeZone }: { readonly timeZone: string }): JSX.E
         </div>
         <div className="card-body stack">
           {numberError !== undefined && (
-            <p className="field-error" role="alert">
+            <p className="field-error" role="alert" id="shp-number-error">
               {numberError}
             </p>
           )}
           <AsyncBoundary
             loading={list.loading && list.data === null}
             error={numberError === undefined ? list.error : null}
-            isEmpty={items.length === 0 && pager.page === 1}
+            isEmpty={items.length === 0 && pager.page === 1 && numberError === undefined}
             emptyTitle={
               show === NEEDS_TRACKING ? 'Tidak ada paket yang perlu resi' : 'Tidak ada paket'
             }
@@ -242,7 +253,19 @@ function PackageCard({
   readonly onChanged: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const [shipmentId, setShipmentId] = useState(item.shipment?.id ?? null);
+  const [openedId, setOpenedId] = useState<string | null>(null);
+  const knownId = openedId ?? item.shipment?.id ?? null;
+  // Resi dapat dicatat staf lain (atau respons simpan hilang) selagi kartu ini terbuka, jadi
+  // kartu tanpa resi mencari shipment berlakunya sendiri dan ikut "Muat ulang".
+  const lookup = useQueryProcedure<ShipmentListResult>(
+    SHIPMENT_PROCEDURES.list,
+    { orderId: item.orderId, limit: 100 },
+    knownId === null,
+  );
+  const shipmentId =
+    knownId ??
+    lookup.data?.items.find((x) => x.fulfillmentId === item.fulfillmentId)?.shipment?.id ??
+    null;
   const shipment = useQueryProcedure<ShipmentDetail>(
     SHIPMENT_PROCEDURES.get,
     { shipmentId },
@@ -254,6 +277,9 @@ function PackageCard({
     { fulfillmentId: item.fulfillmentId },
     shipmentId === null,
   );
+  const [notice, setNotice] = useState('');
+  // Kartu muncul di bawah tabel: pindahkan fokus supaya terlihat dan terbaca pembaca layar.
+  const heading = useFocusOnMount<HTMLHeadingElement>();
   const s = shipment.data;
   const source = shipmentId === null ? fulfillment : shipment;
   const lines =
@@ -261,9 +287,15 @@ function PackageCard({
     fulfillment.data?.lines
       .filter((l) => /[1-9]/.test(l.qtyEffective))
       .map((l) => ({ ...l, qty: l.qtyEffective }));
+  const reload = (): void => {
+    if (knownId === null) lookup.reload();
+    source.reload();
+  };
   const done = (r: ShipmentDetail): void => {
     if (r.id === shipmentId) shipment.reload();
-    else setShipmentId(r.id);
+    setOpenedId(r.id);
+    setNotice(`Tersimpan: ${shipmentStatusLabel(r.status, r.deliveryBasis).toLowerCase()}.`);
+    heading.current?.focus();
     onChanged();
   };
   const active = (s === null ? [] : [s, ...s.others]).find(
@@ -273,9 +305,11 @@ function PackageCard({
   return (
     <section className="card" aria-label="Detail paket">
       <div className="card-head">
-        <h2 className="card-title">Paket {item.orderNumber}</h2>
+        <h2 className="card-title" ref={heading} tabIndex={-1}>
+          Paket {item.orderNumber}
+        </h2>
         <div className="row">
-          <button type="button" className="btn btn-sm" onClick={source.reload}>
+          <button type="button" className="btn btn-sm" onClick={reload}>
             Muat ulang
           </button>
           <button type="button" className="btn btn-sm" onClick={onClose}>
@@ -284,13 +318,16 @@ function PackageCard({
         </div>
       </div>
       <div className="card-body stack">
+        <p role="status" className="small" hidden={notice === ''}>
+          {notice}
+        </p>
         <AsyncBoundary
           loading={source.loading && source.data === null}
           error={source.error}
           isEmpty={false}
           emptyTitle=""
           emptyText=""
-          onRetry={source.reload}
+          onRetry={reload}
         >
           {source.data !== null && (
             <>
@@ -324,8 +361,18 @@ function PackageCard({
                 <BookForm
                   key={`book:${s?.id ?? ''}:${s?.updatedAt ?? ''}`}
                   fulfillmentId={item.fulfillmentId}
-                  resend={s !== null}
+                  title={
+                    s === null
+                      ? 'Catat resi'
+                      : s.status === 'CANCELLED'
+                        ? 'Catat resi baru'
+                        : 'Kirim ulang dengan resi baru'
+                  }
                   onDone={done}
+                  onStale={() => {
+                    reload();
+                    onChanged();
+                  }}
                 />
               )}
               {s !== null && <ShipmentHistory s={s} timeZone={timeZone} />}
@@ -341,7 +388,10 @@ function PackageCard({
                           type="button"
                           className="btn btn-ghost btn-sm"
                           aria-label={`Buka resi ${o.trackingNumber ?? o.courier}`}
-                          onClick={() => setShipmentId(o.id)}
+                          onClick={() => {
+                            setNotice('');
+                            setOpenedId(o.id);
+                          }}
                         >
                           Buka
                         </button>
@@ -373,7 +423,10 @@ function ShipmentSummary({
           'tanpa resi'
         ) : (
           <>
-            resi <span className="mono">{s.trackingNumber}</span>
+            resi{' '}
+            <span className="mono" style={{ overflowWrap: 'anywhere' }}>
+              {s.trackingNumber}
+            </span>
           </>
         )}{' '}
         · dicatat {formatDateTime(s.bookedAt, timeZone)}
@@ -383,7 +436,7 @@ function ShipmentSummary({
         <Banner tone="info" title="Dianggap terkirim">
           <p>
             Tidak ada kabar dari kurir sampai batas waktu, jadi paket dianggap sampai. Bila ternyata
-            belum, koreksi statusnya di bawah.
+            belum, status ini masih dapat dikoreksi.
           </p>
         </Banner>
       )}
@@ -421,7 +474,9 @@ function ShipmentHistory({
           <li key={h.id}>
             {formatDateTime(h.occurredAt, timeZone)} —{' '}
             {shipmentStatusLabel(h.toStatus, h.deliveryBasis)} (
-            {h.actorType === 'SYSTEM' ? 'otomatis' : 'staf'}){h.reason !== null && ` · ${h.reason}`}
+            {h.actorType === 'SYSTEM' ? 'otomatis' : 'staf'})
+            {h.deliveredOn !== null && ` · sampai ${formatDay(h.deliveredOn)}`}
+            {h.reason !== null && ` · ${h.reason}`}
           </li>
         ))}
       </ul>
@@ -447,33 +502,14 @@ export function RecipientPanel({
   );
   if (!hasPermission('shipment.book')) return null;
   if (recipient !== null) {
-    const r = recipient;
-    return (
-      <div className="stack-sm">
-        <h3 className="card-title">Alamat kirim</h3>
-        <address className="small" style={{ fontStyle: 'normal' }}>
-          <strong>{r.recipientName}</strong> · {r.phone}
-          <br />
-          {r.line1}
-          {r.line2 !== null && `, ${r.line2}`}
-          <br />
-          {r.district}, {r.city}, {r.province} {r.postalCode}
-          {r.note !== null && (
-            <>
-              <br />
-              Catatan: {r.note}
-            </>
-          )}
-        </address>
-        <div className="row">
-          <button type="button" className="btn btn-sm" onClick={() => setRecipient(null)}>
-            Sembunyikan alamat
-          </button>
-        </div>
-      </div>
-    );
+    return <RecipientAddress r={recipient} onHide={() => setRecipient(null)} />;
   }
-  const unavailable = reasonOf(open.error) === 'RECIPIENT_NOT_AVAILABLE';
+  const refusal =
+    reasonOf(open.error) === 'RECIPIENT_NOT_AVAILABLE'
+      ? 'Tidak ada alamat kirim: pesanan ini diambil sendiri, atau paketnya sudah selesai.'
+      : isPermissionError(open.error)
+        ? 'Anda tidak berhak melihat alamat customer untuk paket ini.'
+        : null;
   return (
     <div className="stack-sm">
       <div className="row">
@@ -492,13 +528,49 @@ export function RecipientPanel({
         </button>
         <span className="small muted">Setiap pembukaan alamat dicatat.</span>
       </div>
-      {unavailable ? (
+      {refusal !== null ? (
         <p className="small" role="alert">
-          Tidak ada alamat kirim: pesanan ini diambil sendiri, atau paketnya sudah selesai.
+          {refusal}
         </p>
       ) : (
         <FormError error={open.error} fields={[]} />
       )}
+    </div>
+  );
+}
+
+function RecipientAddress({
+  r,
+  onHide,
+}: {
+  readonly r: ShipmentRecipient;
+  readonly onHide: () => void;
+}): JSX.Element {
+  const heading = useFocusOnMount<HTMLHeadingElement>();
+  return (
+    <div className="stack-sm">
+      <h3 className="card-title" tabIndex={-1} ref={heading}>
+        Alamat kirim
+      </h3>
+      <address className="small" style={{ fontStyle: 'normal' }}>
+        <strong>{r.recipientName}</strong> · {r.phone}
+        <br />
+        {r.line1}
+        {r.line2 !== null && `, ${r.line2}`}
+        <br />
+        {r.district}, {r.city}, {r.province} {r.postalCode}
+        {r.note !== null && (
+          <>
+            <br />
+            Catatan: {r.note}
+          </>
+        )}
+      </address>
+      <div className="row">
+        <button type="button" className="btn btn-sm" onClick={onHide}>
+          Sembunyikan alamat
+        </button>
+      </div>
     </div>
   );
 }
@@ -517,12 +589,15 @@ interface BookInput {
 
 function BookForm({
   fulfillmentId,
-  resend,
+  title,
   onDone,
+  onStale,
 }: {
   readonly fulfillmentId: string;
-  readonly resend: boolean;
+  readonly title: string;
   readonly onDone: (r: ShipmentDetail) => void;
+  /** Resi sudah dicatat di tempat lain. */
+  readonly onStale: () => void;
 }): JSX.Element | null {
   const { hasPermission } = useSession();
   const [courierCode, setCourierCode] = useState('');
@@ -531,20 +606,38 @@ function BookForm({
   const book = useMutationProcedure<BookInput, ShipmentDetail>(SHIPMENT_PROCEDURES.book, {
     idempotent: true,
   });
+  // Peringatan resi ganda bertahan sampai isian berubah: percobaan ulang setelah galat jaringan
+  // wajib mengirim payload yang sama persis dengan kunci yang sama.
+  const [duplicateOf, setDuplicateOf] = useState<readonly string[] | null>(null);
+  const confirmed = useRef(false);
+  const { error } = book;
+  const stale = useRef(onStale);
+  stale.current = onStale;
+  useEffect(() => {
+    const reason = reasonOf(error);
+    if (reason === 'SHIPMENT_EXISTS') stale.current();
+    if (reason === 'DUPLICATE_TRACKING' && isApiError(error)) {
+      const numbers = error.details?.['orderNumbers'];
+      setDuplicateOf(Array.isArray(numbers) ? numbers.map(String) : []);
+    }
+  }, [error]);
   if (!hasPermission('shipment.book')) return null;
   const touch = (): void => {
     book.resetKey();
     book.clearError();
+    setDuplicateOf(null);
+    confirmed.current = false;
   };
   const tracking = trackingNumber.trim();
-  const duplicate = reasonOf(book.error) === 'DUPLICATE_TRACKING';
-  const numbers = isApiError(book.error) ? book.error.details?.['orderNumbers'] : undefined;
   const ready =
     courierCode !== '' &&
     (tracking !== '' || courierCode === 'SELF') &&
     (courierCode !== 'OTHER' || courierName.trim() !== '');
   const submit = (confirmDuplicate: boolean): void => {
-    if (confirmDuplicate) book.resetKey();
+    if (confirmDuplicate && !confirmed.current) {
+      confirmed.current = true;
+      book.resetKey();
+    }
     void book
       .run({
         fulfillmentId,
@@ -566,7 +659,7 @@ function BookForm({
         if (ready) submit(false);
       }}
     >
-      <h3 className="card-title">{resend ? 'Kirim ulang dengan resi baru' : 'Catat resi'}</h3>
+      <h3 className="card-title">{title}</h3>
       <div className="grid-2">
         <Field id="shp-courierCode" label="Kurir" error={book.error}>
           <select
@@ -624,19 +717,19 @@ function BookForm({
         </Field>
       </div>
       <p className="small muted">Customer menerima email berisi kurir dan nomor resi.</p>
-      {duplicate ? (
+      {duplicateOf !== null ? (
         <ConfirmBar
           title="Resi ini sudah dipakai paket lain"
           impact={[
-            Array.isArray(numbers) && numbers.length > 0
-              ? `Dipakai di pesanan ${numbers.join(', ')}.`
+            duplicateOf.length > 0
+              ? `Dipakai di pesanan ${duplicateOf.join(', ')}.`
               : 'Dipakai di paket gudang lain.',
             'Lanjutkan hanya bila barangnya memang dikirim dalam satu paket.',
           ]}
           confirmLabel="Tetap simpan"
           pendingLabel="Menyimpan…"
           pending={book.pending}
-          error={null}
+          error={reasonOf(book.error) === 'DUPLICATE_TRACKING' ? null : book.error}
           onConfirm={() => submit(true)}
           onCancel={touch}
         />
@@ -732,6 +825,7 @@ function DeliveredPanel({
 }): JSX.Element {
   const today = isoToZonedLocal(new Date().toISOString(), timeZone).slice(0, 10);
   const [deliveredOn, setDeliveredOn] = useState(today);
+  const first = useFocusOnMount<HTMLInputElement>();
   const mutation = useMutationProcedure<
     ReturnType<typeof base> & { deliveredOn: string },
     ShipmentDetail
@@ -742,6 +836,7 @@ function DeliveredPanel({
         <input
           id="shp-deliveredOn"
           type="date"
+          ref={first}
           className="input"
           {...(s.handedOverAt === null
             ? {}
@@ -750,6 +845,7 @@ function DeliveredPanel({
           value={deliveredOn}
           onChange={(e) => {
             mutation.resetKey();
+            mutation.clearError();
             setDeliveredOn(e.target.value);
           }}
         />
@@ -830,7 +926,16 @@ function ReasonPanel({
   readonly onCancel: () => void;
 }): JSX.Element {
   const p = REASON_PANEL[kind];
+  // `COMPLETED` tidak mundur walau shipment asumsi dikoreksi (`11` §8.6).
+  const impact =
+    kind === 'failed' && s.orderStatus === 'COMPLETED'
+      ? [
+          'Status pesanan tetap selesai. Paket dapat dikirim ulang dengan resi baru.',
+          ...p.impact.slice(1),
+        ]
+      : p.impact;
   const [reason, setReason] = useState('');
+  const first = useFocusOnMount<HTMLTextAreaElement>();
   const mutation = useMutationProcedure<
     ReturnType<typeof base> & { reason: string },
     ShipmentDetail
@@ -841,19 +946,21 @@ function ReasonPanel({
       <Field id="shp-reason" label="Alasan" hint={p.hint} error={mutation.error}>
         <textarea
           id="shp-reason"
+          ref={first}
           className="input"
           rows={2}
           maxLength={500}
           value={reason}
           onChange={(e) => {
             mutation.resetKey();
+            mutation.clearError();
             setReason(e.target.value);
           }}
         />
       </Field>
       <ConfirmBar
         title={p.title}
-        impact={p.impact}
+        impact={impact}
         confirmLabel={p.confirm}
         pendingLabel="Menyimpan…"
         pending={mutation.pending}
@@ -966,16 +1073,41 @@ function OrderShipmentHistory({
   const s = useQueryProcedure<ShipmentDetail>(SHIPMENT_PROCEDURES.get, { shipmentId });
   if (s.data !== null) {
     return (
-      <ShipmentHistory
-        s={s.data}
-        timeZone={timeZone}
-        title={`Riwayat paket ${s.data.fulfillmentNumber}`}
-      />
+      <>
+        <ShipmentHistory
+          s={s.data}
+          timeZone={timeZone}
+          title={`Riwayat paket ${s.data.fulfillmentNumber}`}
+        />
+        {s.data.others.map((o) => (
+          <OrderShipmentAttempt key={o.id} shipmentId={o.id} timeZone={timeZone} />
+        ))}
+      </>
     );
   }
   return s.error === null ? (
     <p className="small muted">Memuat…</p>
   ) : (
     <FormError error={s.error} fields={[]} />
+  );
+}
+
+/** Percobaan kirim sebelumnya untuk paket yang sama (gagal atau resi dibatalkan). */
+function OrderShipmentAttempt({
+  shipmentId,
+  timeZone,
+}: {
+  readonly shipmentId: string;
+  readonly timeZone: string;
+}): JSX.Element | null {
+  const s = useQueryProcedure<ShipmentDetail>(SHIPMENT_PROCEDURES.get, { shipmentId });
+  if (s.error !== null) return <FormError error={s.error} fields={[]} />;
+  if (s.data === null) return null;
+  return (
+    <ShipmentHistory
+      s={s.data}
+      timeZone={timeZone}
+      title={`Resi sebelumnya: ${s.data.courier} ${s.data.trackingNumber ?? 'tanpa resi'}`}
+    />
   );
 }

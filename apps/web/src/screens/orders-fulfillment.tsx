@@ -114,6 +114,8 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
               className="input mono"
               aria-label="Nomor pesanan"
               placeholder="SO-2026-…"
+              aria-invalid={numberError !== undefined || undefined}
+              aria-describedby={numberError === undefined ? undefined : 'ful-number-error'}
               value={orderNumber}
               onChange={(e) => setOrderNumber(e.target.value)}
             />
@@ -124,7 +126,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
         </div>
         <div className="card-body stack">
           {numberError !== undefined && (
-            <p className="field-error" role="alert">
+            <p className="field-error" role="alert" id="ful-number-error">
               {numberError}
             </p>
           )}
@@ -132,7 +134,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
             loading={list.loading && list.data === null}
             error={numberError === undefined ? list.error : null}
             // Halaman lanjutan yang habis diproses tetap menampilkan tombol "Sebelumnya".
-            isEmpty={items.length === 0 && pager.page === 1}
+            isEmpty={items.length === 0 && pager.page === 1 && numberError === undefined}
             emptyTitle="Tidak ada fulfillment"
             emptyText="Fulfillment dibuat otomatis saat pembayaran pesanan lunas. Ubah filter status untuk melihat yang lain."
             onRetry={list.reload}
