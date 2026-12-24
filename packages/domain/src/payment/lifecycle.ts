@@ -134,6 +134,51 @@ export async function createClosingRefund(
   return { refundId, amount: formatScaled(amount, VALUE_SCALE) };
 }
 
+/**
+ * Refund `REQUESTED` `LINE_CANCELLED` (`11` §6): `ceil(target) − Σ refund LINE_CANCELLED
+ * sebelumnya`, maksimal penerimaan yang belum direfund. `target` = Σ nilai batal kumulatif order
+ * (skala 4), termasuk ongkir bila seluruh order batal. Hasil 0 → `null`. Payment sudah dikunci.
+ */
+export async function createLineCancelRefund(
+  tx: PoolClient,
+  input: {
+    readonly tenantId: string;
+    readonly companyId: string;
+    readonly orderId: string;
+    readonly paymentId: string;
+    readonly target: bigint;
+    readonly userId: string;
+  },
+): Promise<{ readonly refundId: string; readonly amount: string } | null> {
+  const { rows } = await tx.query<{ prior: string }>(
+    `SELECT coalesce(sum(amount), 0)::text AS prior FROM refunds
+      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED'`,
+    [input.paymentId],
+  );
+  const prior = parseScaled((rows[0] as { prior: string }).prior, VALUE_SCALE) ?? 0n;
+  const rupiah = 10n ** BigInt(VALUE_SCALE);
+  const wanted = ((input.target + rupiah - 1n) / rupiah) * rupiah - prior;
+  const left = await unrefundedAmount(tx, input.paymentId);
+  const amount = wanted < left ? wanted : left;
+  if (amount <= 0n) return null;
+  const refundId = uuidv7();
+  await tx.query(
+    `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
+        created_actor_type, created_by_user_id)
+     VALUES ($1, $2, $3, $4, $5, $6, 'LINE_CANCELLED', 'USER', $7)`,
+    [
+      refundId,
+      input.tenantId,
+      input.companyId,
+      input.orderId,
+      input.paymentId,
+      formatScaled(amount, VALUE_SCALE),
+      input.userId,
+    ],
+  );
+  return { refundId, amount: formatScaled(amount, VALUE_SCALE) };
+}
+
 /** Bukti `SUBMITTED` → `REJECTED` oleh sistem (`ORDER_CANCELLED` / `PAYMENT_CLOSED`). */
 export async function rejectSubmittedProofsBySystem(
   tx: PoolClient,

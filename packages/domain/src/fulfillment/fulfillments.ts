@@ -9,7 +9,11 @@
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
 import { formatScaled, parseScaled, QTY_SCALE } from '../inventory/decimal.js';
-import { listActiveReservationsForSource } from '../inventory/reservations.js';
+import {
+  activeReservationRemaining,
+  listActiveReservationsForSource,
+  releaseReservationQty,
+} from '../inventory/reservations.js';
 import { allocateDocumentNumbers, ensureDocumentSequence } from '../provisioning/sequence.js';
 
 export const FULFILLMENT_STATUSES = [
@@ -706,4 +710,136 @@ export async function cancelOrderFulfillments(
     n += 1;
   }
   return n;
+}
+
+/** Belum diserahkan dan belum batal. */
+export const isOpenFulfillment = (f: FulfillmentRow): boolean =>
+  f.status !== 'HANDED_OVER' && f.status !== 'CANCELLED';
+
+/**
+ * Invariant R (`11` §2.2): Σ qty efektif baris fulfillment terbuka per reservasi = sisa
+ * reservasi. `all`/`lines` = semua fulfillment order dan barisnya, sudah dikunci.
+ */
+export async function assertReservationsMatch(
+  tx: PoolClient,
+  scope: FulfillmentScope,
+  input: {
+    readonly reservationIds: readonly string[];
+    readonly all: readonly FulfillmentRow[];
+    readonly lines: readonly FulfillmentLineRow[];
+  },
+): Promise<void> {
+  const open = new Set(input.all.filter(isOpenFulfillment).map((x) => x.id));
+  const remaining = await activeReservationRemaining(tx, input.reservationIds);
+  for (const id of input.reservationIds) {
+    const sum = input.lines
+      .filter((x) => x.reservationId === id && open.has(x.fulfillmentId))
+      .reduce((a, x) => a + effectiveQty(x), 0n);
+    if (sum !== q6(remaining.get(id) ?? '0')) {
+      throw new AppError(
+        'CONFLICT',
+        'Reservasi tidak sesuai qty fulfillment',
+        scope.correlationId,
+        { reason: 'RESERVATION_MISMATCH' },
+      );
+    }
+  }
+}
+
+/**
+ * Batal qty order (`11` §6): kurangi fulfillment yang belum diserahkan, gudang prioritas
+ * terakhir dulu (gudang di luar `warehouseOrder` dianggap paling akhir), lalu nomor fulfillment
+ * terbaru; reservasi dilepas sebagian; fulfillment yang habis → `CANCELLED`; Invariant R
+ * diperiksa. Order, fulfillment, dan payment sudah dikunci; qty sudah divalidasi pemanggil
+ * terhadap qty terbuka.
+ */
+export async function cancelFulfillmentQty(
+  tx: PoolClient,
+  scope: FulfillmentScope & { readonly userId: string },
+  input: {
+    readonly orderId: string;
+    readonly all: readonly FulfillmentRow[];
+    readonly lines: readonly FulfillmentLineRow[];
+    /** Qty batal per order line, skala 6. */
+    readonly cancel: ReadonlyMap<string, bigint>;
+    readonly warehouseOrder: readonly string[];
+  },
+): Promise<void> {
+  const actor: FulfillmentActor = { type: 'USER', id: scope.userId };
+  const rank = (w: string): number => {
+    const i = input.warehouseOrder.indexOf(w);
+    return i === -1 ? input.warehouseOrder.length : i;
+  };
+  const open = input.all.filter(isOpenFulfillment).sort(
+    (a, b) =>
+      rank(b.warehouseId) - rank(a.warehouseId) ||
+      b.warehouseId.localeCompare(a.warehouseId) ||
+      // Nomor FUL-{tahun}-{6 digit}: urutan teks = urutan pembuatan.
+      b.fulfillmentNumber.localeCompare(a.fulfillmentNumber),
+  );
+  const taken = new Map<string, bigint>();
+  for (const [orderLineId, qty] of input.cancel) {
+    let left = qty;
+    for (const f of open) {
+      const line = input.lines.find(
+        (l) => l.fulfillmentId === f.id && l.orderLineId === orderLineId,
+      );
+      if (line === undefined || left === 0n) continue;
+      const available = effectiveQty(line);
+      const take = available < left ? available : left;
+      if (take > 0n) taken.set(line.id, take);
+      left -= take;
+    }
+    if (left !== 0n) {
+      throw new AppError('CONFLICT', 'Qty fulfillment tidak sesuai order', scope.correlationId, {
+        reason: 'FULFILLMENT_QTY_MISMATCH',
+      });
+    }
+  }
+
+  const release = new Map<string, bigint>();
+  for (const f of open) {
+    const own = input.lines.filter((l) => l.fulfillmentId === f.id);
+    const changed = own.filter((l) => taken.has(l.id));
+    if (changed.length === 0) continue;
+    for (const l of changed) {
+      const qty = taken.get(l.id) as bigint;
+      await tx.query(
+        `UPDATE fulfillment_lines
+            SET qty_cancelled = qty_cancelled + $2, updated_at = clock_timestamp()
+          WHERE id = $1`,
+        [l.id, formatScaled(qty, QTY_SCALE)],
+      );
+      if (l.reservationId !== null) {
+        release.set(l.reservationId, (release.get(l.reservationId) ?? 0n) + qty);
+      }
+    }
+    await tx.query(`UPDATE fulfillments SET updated_at = ${NEXT_VERSION} WHERE id = $1`, [f.id]);
+    await appendFulfillmentEvent(tx, scope, {
+      fulfillmentId: f.id,
+      eventType: 'QTY_CANCELLED',
+      fromStatus: null,
+      toStatus: null,
+      actor,
+      data: {
+        lines: changed.map((l) => ({
+          orderLineId: l.orderLineId,
+          qty: formatScaled(taken.get(l.id) as bigint, QTY_SCALE),
+        })),
+      },
+    });
+    if (own.every((l) => effectiveQty(l) === (taken.get(l.id) ?? 0n))) {
+      await changeFulfillmentStatus(tx, scope, { fulfillment: f, to: 'CANCELLED', actor });
+    }
+  }
+  await releaseReservationQty(tx, scope, {
+    lines: [...release].map(([reservationId, qty]) => ({ reservationId, qty })),
+    reason: 'ORDER_LINE_CANCELLED',
+  });
+  const after = await lockOrderFulfillments(tx, input.orderId);
+  await assertReservationsMatch(tx, scope, {
+    reservationIds: [...release.keys()],
+    all: after.fulfillments,
+    lines: after.lines,
+  });
 }

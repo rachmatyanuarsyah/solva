@@ -51,6 +51,7 @@ export * from './order/view.js';
 export * from './order/admin.js';
 export * from './order/lifecycle.js';
 export * from './order/cancel.js';
+export * from './order/cancel-lines.js';
 export * from './order/expired-ratio.js';
 export * from './order/manual.js';
 export * from './order/pricing-lines.js';

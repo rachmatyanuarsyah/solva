@@ -249,6 +249,44 @@ export async function reserve(
   return refs;
 }
 
+/** Reserved pool = SUM sisa reservasi `ACTIVE`; pool sudah dikunci pemanggil. */
+async function refreshReserved(tx: PoolClient, keys: Iterable<string>): Promise<void> {
+  for (const k of keys) {
+    const [warehouseId, skuId] = k.split('|') as [string, string];
+    await tx.query(
+      `UPDATE inventory_balances b
+          SET quantity_reserved = COALESCE((
+                SELECT SUM(r.quantity_remaining) FROM inventory_reservations r
+                 WHERE r.warehouse_id = b.warehouse_id AND r.sku_id = b.sku_id AND r.status = 'ACTIVE'), 0),
+              version = version + 1, updated_at = now()
+        WHERE b.warehouse_id = $1 AND b.sku_id = $2`,
+      [warehouseId, skuId],
+    );
+  }
+}
+
+async function appendReleasedEvent(
+  tx: PoolClient,
+  scope: ReservationScope,
+  input: { readonly id: string; readonly qty: string; readonly reason: string },
+): Promise<void> {
+  await appendEvent(tx, {
+    eventId: uuidv7(),
+    eventName: 'inventory.reservation_released',
+    occurredAt: new Date(),
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    aggregateType: 'inventory_reservation',
+    aggregateId: input.id,
+    correlationId: scope.correlationId,
+    actor:
+      scope.userId === null
+        ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
+        : { type: 'USER', id: scope.userId },
+    payload: { reservationId: input.id, qty: input.qty, reason: input.reason },
+  });
+}
+
 /**
  * Lepas SELURUH sisa tiap reservasi (batal/expiry). Atomik: bila satu saja sudah
  * tidak `ACTIVE` atau tidak ada, seluruh panggilan `CONFLICT` (pelepasan ganda).
@@ -297,34 +335,57 @@ export async function releaseReservations(
       throw new AppError('CONFLICT', 'Reservasi tidak ditemukan atau sudah dilepas', cid);
     released.push({ id, qty: row.released_qty });
   }
-  // Reserved pool = SUM sisa reservasi ACTIVE (pool sudah dikunci di atas).
-  for (const [k] of pools) {
-    const [warehouseId, skuId] = k.split('|') as [string, string];
-    await tx.query(
-      `UPDATE inventory_balances b
-          SET quantity_reserved = COALESCE((
-                SELECT SUM(r.quantity_remaining) FROM inventory_reservations r
-                 WHERE r.warehouse_id = b.warehouse_id AND r.sku_id = b.sku_id AND r.status = 'ACTIVE'), 0),
-              version = version + 1, updated_at = now()
-        WHERE b.warehouse_id = $1 AND b.sku_id = $2`,
-      [warehouseId, skuId],
+  await refreshReserved(tx, pools.keys());
+  for (const r of released) await appendReleasedEvent(tx, scope, { ...r, reason: input.reason });
+}
+
+/**
+ * Lepas SEBAGIAN reservasi aktif (batal qty order, 3.1.12.5 butir 5, `11` §6); sisa 0 → `CLOSED`.
+ * Atomik: qty melebihi sisa atau reservasi tidak `ACTIVE` → `CONFLICT` `RESERVATION_MISMATCH`.
+ * Satu baris per reservasi. Urutan lock pool sama dengan `releaseReservations`.
+ */
+export async function releaseReservationQty(
+  tx: PoolClient,
+  scope: ReservationScope,
+  input: {
+    /** Qty skala 6, > 0. */
+    readonly lines: readonly { readonly reservationId: string; readonly qty: bigint }[];
+    readonly reason: string;
+  },
+): Promise<void> {
+  const lines = [...input.lines].sort((a, b) =>
+    a.reservationId < b.reservationId ? -1 : a.reservationId > b.reservationId ? 1 : 0,
+  );
+  if (lines.length === 0) return;
+  const mismatch = (): AppError =>
+    new AppError('CONFLICT', 'Reservasi tidak sesuai qty yang dilepas', scope.correlationId, {
+      reason: 'RESERVATION_MISMATCH',
+    });
+  const { rows: meta } = await tx.query<{ id: string; warehouse_id: string; sku_id: string }>(
+    `SELECT id, warehouse_id, sku_id FROM inventory_reservations WHERE id = ANY($1::uuid[])`,
+    [lines.map((l) => l.reservationId)],
+  );
+  if (meta.length !== lines.length) throw mismatch();
+  const pools = await lockPools(tx, [
+    ...new Set(meta.map((m) => poolKey(m.warehouse_id, m.sku_id))),
+  ]);
+  for (const l of lines) {
+    const res = await tx.query(
+      `UPDATE inventory_reservations
+          SET quantity_released = quantity_released + $2,
+              status = CASE WHEN quantity_remaining = $2 THEN 'CLOSED' ELSE status END,
+              updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE' AND quantity_remaining >= $2`,
+      [l.reservationId, formatScaled(l.qty, QTY_SCALE)],
     );
+    if (res.rowCount !== 1) throw mismatch();
   }
-  for (const r of released) {
-    await appendEvent(tx, {
-      eventId: uuidv7(),
-      eventName: 'inventory.reservation_released',
-      occurredAt: new Date(),
-      tenantId: scope.tenantId,
-      companyId: scope.companyId,
-      aggregateType: 'inventory_reservation',
-      aggregateId: r.id,
-      correlationId: cid,
-      actor:
-        scope.userId === null
-          ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
-          : { type: 'USER', id: scope.userId },
-      payload: { reservationId: r.id, qty: r.qty, reason: input.reason },
+  await refreshReserved(tx, pools.keys());
+  for (const l of lines) {
+    await appendReleasedEvent(tx, scope, {
+      id: l.reservationId,
+      qty: formatScaled(l.qty, QTY_SCALE),
+      reason: input.reason,
     });
   }
 }

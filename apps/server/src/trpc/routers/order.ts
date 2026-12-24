@@ -6,6 +6,7 @@
  */
 import {
   cancelOrder,
+  cancelOrderLines,
   createManualOrder,
   discardManualOrderDraft,
   getManualOrderContext,
@@ -37,6 +38,10 @@ export const orderRouter = router({
     .mutation(({ ctx, input: i }) => revokeOrderAccessToken(call(ctx), i)),
   // Kontrak R1a 10 §6.3: batal order penuh (permission order.cancel, audit).
   cancel: companyProcedure.input(input).mutation(({ ctx, input: i }) => cancelOrder(call(ctx), i)),
+  // Kontrak R1a 11 §6: batal per line/qty (permission order.cancel, audit).
+  cancelLines: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => cancelOrderLines(call(ctx), i)),
   // Kontrak R1a 10 §7.3: order manual (permission order.createManual, idempotency, audit).
   manualContext: companyProcedure.query(({ ctx }) => getManualOrderContext(call(ctx))),
   createManual: companyProcedure

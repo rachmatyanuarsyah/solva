@@ -98,7 +98,11 @@ async function orderLines(tx: PoolClient, orderId: string): Promise<OrderLineRow
  * Invariant Q (`11` §2.2): per order line, Σ qty efektif fulfillment non-`CANCELLED` =
  * `qty − qty_cancelled`. Order `CANCELLED` dikecualikan (pemanggil tidak memanggil).
  */
-async function assertInvariantQ(tx: PoolClient, orderId: string, cid: string): Promise<void> {
+export async function assertInvariantQ(
+  tx: PoolClient,
+  orderId: string,
+  cid: string,
+): Promise<void> {
   const sums = await effectiveQtyByOrderLine(tx, orderId);
   for (const l of await orderLines(tx, orderId)) {
     const want = parseScaled(l.effective, QTY_SCALE) ?? 0n;
