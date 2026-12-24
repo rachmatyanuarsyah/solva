@@ -12,7 +12,7 @@
  *   AT-FUL-09   Permission, scope gudang, nilai invoice/COGS tersembunyi, RLS company lain [K].
  *   AT-FUL-10   Handover bersamaan: fulfillment sama, dua fulfillment order sama.
  *
- * Data sintetis. Prasyarat: migration 0001…0021, role app_rw.
+ * Data sintetis. Prasyarat: migration 0001…0022, role app_rw.
  */
 /* global process, Buffer, setTimeout */
 import assert from 'node:assert/strict';
@@ -1587,8 +1587,7 @@ async function waitBlocked(client) {
 }
 
 describe('S7a lokasi asal handover (DEC-R1A-44)', () => {
-  async function location(fx, code) {
-    const id = randomUUID();
+  async function location(fx, code, id = randomUUID()) {
     await q(
       `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name,
           is_default, is_system, created_by) VALUES ($1, $2, $3, $4, $5, $5, false, false, $6)`,
@@ -1614,9 +1613,10 @@ describe('S7a lokasi asal handover (DEC-R1A-44)', () => {
 
   it('AT-FUL-11: default dulu, lalu urut kode; hanya cukup digabung → NO_SINGLE_LOCATION', async () => {
     const fx = await payCompany();
-    // Dibuat terbalik supaya urutan id tidak kebetulan sama dengan urutan kode.
-    const b = await location(fx, 'RAK-B');
-    const a1 = await location(fx, 'RAK-A');
+    // Id RAK-B < id RAK-A: urutan id berlawanan dengan urutan kode.
+    const [low, high] = [randomUUID(), randomUUID()].sort();
+    const b = await location(fx, 'RAK-B', low);
+    const a1 = await location(fx, 'RAK-A', high);
     const a = await sku(fx, { price: '10000', stock: 0 });
     await receive(fx, a, '3', '1000');
     await receive(fx, a, '4', '1000', fx.warehouse, a1);
@@ -1641,6 +1641,16 @@ describe('S7a lokasi asal handover (DEC-R1A-44)', () => {
     await handOver(fx, child);
     assert.equal((await handOver(fx, origin)).orderStatus, 'FULFILLED');
     assert.deepEqual(await balances(a), { '*': 0, 'RAK-A': 0, 'RAK-B': 0 });
+  });
+
+  it('AT-FUL-11: default didahulukan walau ada kode yang lebih awal', async () => {
+    const fx = await payCompany();
+    const early = await location(fx, 'AAA');
+    const a = await sku(fx, { price: '10000', stock: 0 });
+    await receive(fx, a, '2', '1000', fx.warehouse, early);
+    await receive(fx, a, '2', '1000');
+    await handOver(fx, (await ready(fx, a, 2)).f);
+    assert.deepEqual(await balances(a), { '*': 0, AAA: 2 });
   });
 
   it('AT-FUL-11: dua handover bersamaan berebut lokasi yang sama', async () => {
@@ -1686,6 +1696,8 @@ describe('S7a kunci track_inventory (DEC-R1A-45)', () => {
       assert.equal(err.details.reason, 'SKU_IN_OPEN_ORDER');
     }
     assert.equal((await setTrack(fx, s, false)).trackInventory, false, 'tanpa perubahan');
+    const moved = await stocked(fx, { price: '7000', qty: '1', cost: '1000' });
+    await rejectsCode(setTrack(fx, moved, false), 'INVALID_STATE_TRANSITION', 'punya movement');
     for (const status of ['FULFILLED', 'COMPLETED', 'CANCELLED', 'EXPIRED']) {
       await force(`UPDATE orders SET status = $2 WHERE id = $1`, [o.orderId, status]);
       await setTrack(fx, s, true);

@@ -248,7 +248,7 @@ jobs:
       # R1a S3a: mesin posting (port uji), reservasi, ketersediaan, provisioning
       # gudang lewat app_rw. Meng-commit posting: hanya di DB sekali pakai CI
       # (kontrak R1a 04 §8). Kredensial LOKAL service container.
-      - name: Integrasi inventory inti (S3a) — WAJIB 21/21
+      - name: Integrasi inventory inti (S3a) — WAJIB 22/22
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -375,7 +375,7 @@ jobs:
         run: pnpm --filter @solva/domain test:fulfillment-flow
 
       # R1a S7a: handover — issue WAC, P-03, snapshot, invoice, P-02 (kontrak r1a 11 §5, US-010 [K]).
-      - name: Integrasi handover + batal per qty + kunci SKU (S7a) — WAJIB 27/27
+      - name: Integrasi handover + batal per qty + kunci SKU (S7a) — WAJIB 28/28
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

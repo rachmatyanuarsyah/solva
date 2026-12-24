@@ -876,6 +876,13 @@ export function updateSku(
             reason: 'SKU_IN_OPEN_ORDER',
           });
         }
+        if (e.constraint === 'sku_inventory_fields_locked') {
+          throw new AppError(
+            'INVALID_STATE_TRANSITION',
+            'SKU sudah punya pergerakan stok; pelacakan stok tidak dapat diubah',
+            cid,
+          );
+        }
         return mapDatabaseError(error, cid);
       },
       idempotencyKey,

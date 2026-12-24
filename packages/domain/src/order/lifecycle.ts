@@ -120,7 +120,8 @@ export async function cancelOrderInTx(
  * `order_lines` tidak diubah (reservasi menjadi sumber kebenaran gudang). Atomik: satu line gagal →
  * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
  * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
- * Flag `track_inventory` SKU berubah → `false`. Tanpa gudang sellable → `false` (juga order tanpa line tracked); selain itu order tanpa line
+ * Flag `track_inventory` SKU berubah → `false`.
+ * Tanpa gudang sellable → `false` (juga order tanpa line tracked); selain itu order tanpa line
  * tracked → `true` tanpa reservasi.
  */
 export async function reReserveOrderInTx(
