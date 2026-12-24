@@ -9,7 +9,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0020, role app_rw.
  */
-/* global process, Buffer */
+/* global process, Buffer, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -524,6 +524,47 @@ describe('S5c order manual (AT-PAY-15)', () => {
     assert.deepEqual(h.rows, [
       { from_status: 'DRAFT', to_status: 'CANCELLED', actor_type: 'STAFF' },
     ]);
+  });
+
+  it('tempatkan: track_inventory berubah bersamaan → SKU_CHANGED, tetap DRAFT (DEC-R1A-45)', async () => {
+    const fx = await manualCompany();
+    const s = await sku(fx, { price: '20000', track: false });
+    const d = await createManualOrder(staff(fx, MANUAL), draftInput(fx, [{ skuId: s, qty: 1 }]));
+    const place = () =>
+      placeManualOrder(staff(fx, MANUAL), {
+        orderId: d.orderId,
+        expectedTotal: '20000',
+        idempotencyKey: randomUUID(),
+      });
+    const changer = await admin.connect();
+    let pending;
+    try {
+      await changer.query('BEGIN');
+      // Order DRAFT tidak menghalangi perubahan.
+      await changer.query(`UPDATE skus SET track_inventory = true WHERE id = $1`, [s]);
+      const { rows } = await changer.query(`SELECT pg_backend_pid() AS pid`);
+      pending = place();
+      pending.catch(() => {});
+      let blocked = false;
+      for (let i = 0; i < 300 && !blocked; i += 1) {
+        const w = await q(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))`, [
+          rows[0].pid,
+        ]);
+        blocked = w.rowCount > 0;
+        if (!blocked) await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(blocked, 'order.place menunggu kunci SKU');
+      await changer.query('COMMIT');
+    } finally {
+      await changer.query('ROLLBACK');
+      changer.release();
+    }
+    await assert.rejects(pending, (e) => {
+      assert.equal(e.code, 'CONFLICT');
+      assert.equal(e.details.reason, 'SKU_CHANGED');
+      return true;
+    });
+    assert.equal((await orderRow(d.orderId)).status, 'DRAFT');
   });
 
   it('tempatkan: PRICE_CHANGED, reservasi, payment PENDING, order.placed tanpa token', async () => {

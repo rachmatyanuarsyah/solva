@@ -7,6 +7,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
+import { lockSkusTrackInventoryUnchanged } from '../catalog/inventory-lock.js';
 import {
   allocateReservations,
   listActiveReservationIdsForSource,
@@ -119,6 +120,7 @@ export async function cancelOrderInTx(
  * `order_lines` tidak diubah (reservasi menjadi sumber kebenaran gudang). Atomik: satu line gagal →
  * `false` dan TIDAK ada reservasi yang tersimpan (savepoint di dalam fungsi ini). "Gagal"
  * = stok kurang atau line tidak lagi dapat direservasi (SKU/gudang berubah).
+ * Flag `track_inventory` SKU berubah → `false`.
  * Tanpa gudang sellable → `false` (juga order tanpa line tracked); selain itu order tanpa line
  * tracked → `true` tanpa reservasi.
  */
@@ -127,18 +129,21 @@ export async function reReserveOrderInTx(
   scope: ReservationScope,
   orderId: string,
 ): Promise<boolean> {
-  const { rows } = await tx.query<{
+  const { rows: lines } = await tx.query<{
     id: string;
     sku_id: string;
     qty: string;
-    storefront_id: string;
+    track_inventory: boolean;
   }>(
-    `SELECT l.id, l.sku_id, l.qty::text, o.storefront_id
-       FROM order_lines l JOIN orders o ON o.id = l.order_id
-      WHERE l.order_id = $1 AND l.track_inventory
-      ORDER BY l.line_no`,
+    `SELECT id, sku_id, qty::text, track_inventory FROM order_lines
+      WHERE order_id = $1 ORDER BY line_no`,
     [orderId],
   );
+  // Flag stok SKU berubah sejak order ditempatkan (order EXPIRED tidak menahannya): tidak
+  // dipulihkan → refund (DEC-R1A-45, `10` §6.2). Berlaku juga untuk order tanpa line tracked.
+  const flags = lines.map((l) => ({ skuId: l.sku_id, trackInventory: l.track_inventory }));
+  if (!(await lockSkusTrackInventoryUnchanged(tx, flags))) return false;
+  const rows = lines.filter((l) => l.track_inventory);
   const { rows: o } = await tx.query<{ storefront_id: string }>(
     `SELECT storefront_id FROM orders WHERE id = $1`,
     [orderId],

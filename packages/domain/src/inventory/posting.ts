@@ -276,16 +276,24 @@ function canonicalInstant(value: string): string {
 }
 
 interface NormalLine extends InventoryPostingLine {
+  /** `''` = `ISSUE_OUT` tanpa lokasi: dipilih di bawah lock pool (DEC-R1A-44). */
   readonly locationId: string;
 }
 
-/** Isi lokasi default, lalu hash kanonik (§5.1). */
+const picksLocation = (l: { movementType: string; locationId?: string }): boolean =>
+  l.movementType === 'ISSUE_OUT' && (l.locationId === undefined || l.locationId === '');
+
+/** Isi lokasi default (kecuali `ISSUE_OUT`, dipilih saat eksekusi), lalu hash kanonik (§5.1). */
 async function normalize(
   tx: PoolClient,
   req: InventoryPostingRequest,
 ): Promise<{ lines: NormalLine[]; hash: string }> {
   const missing = [
-    ...new Set(req.lines.filter((l) => l.locationId === undefined).map((l) => l.warehouseId)),
+    ...new Set(
+      req.lines
+        .filter((l) => l.locationId === undefined && !picksLocation(l))
+        .map((l) => l.warehouseId),
+    ),
   ];
   const defaults = new Map<string, string>();
   if (missing.length > 0) {
@@ -298,7 +306,7 @@ async function normalize(
   }
   const lines: NormalLine[] = req.lines.map((l) => ({
     ...l,
-    locationId: l.locationId ?? defaults.get(l.warehouseId) ?? '',
+    locationId: picksLocation(l) ? '' : (l.locationId ?? defaults.get(l.warehouseId) ?? ''),
   }));
   const canonicalLines = lines
     .map((l) => ({
@@ -506,7 +514,7 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
       const e = new Errors();
       const seen = new Set<string>();
       lines.forEach((l, i) => {
-        if (l.locationId === '')
+        if (l.locationId === '' && !picksLocation(l))
           e.add(`lines.${i}.locationId`, 'Gudang tanpa lokasi default ACTIVE');
         // Satu movement per (gudang, lokasi, SKU, jenis) per posting (unique key 9.6).
         const k = `${l.warehouseId}|${l.locationId}|${l.skuId}|${l.movementType}`.toLowerCase();
@@ -682,10 +690,21 @@ async function execute(
     [warehouseIds],
   );
   const whById = new Map(whs.map((w) => [w.id, w]));
-  const locationIds = [...new Set(lines.map((l) => l.locationId))].sort();
-  const { rows: locs } = await tx.query<{ id: string; warehouse_id: string; status: string }>(
-    `SELECT id, warehouse_id, status FROM warehouse_locations WHERE id = ANY($1::uuid[]) ORDER BY id FOR SHARE`,
-    [locationIds],
+  const locationIds = [
+    ...new Set(lines.filter((l) => !picksLocation(l)).map((l) => l.locationId)),
+  ].sort();
+  const pickIn = [...new Set(lines.filter(picksLocation).map((l) => l.warehouseId))].sort();
+  const { rows: locs } = await tx.query<{
+    id: string;
+    warehouse_id: string;
+    status: string;
+    code: string;
+    is_default: boolean;
+  }>(
+    `SELECT id, warehouse_id, status, code, is_default FROM warehouse_locations
+      WHERE id = ANY($1::uuid[]) OR (warehouse_id = ANY($2::uuid[]) AND status = 'ACTIVE')
+      ORDER BY id FOR SHARE`,
+    [locationIds, pickIn],
   );
   const locById = new Map(locs.map((l) => [l.id, l]));
   const skus = await lockSkusForInventory(
@@ -701,7 +720,9 @@ async function execute(
     else if (w.status !== 'ACTIVE') e.add(`lines.${i}.warehouseId`, 'Gudang tidak aktif');
     else if (w.warehouse_type !== 'PHYSICAL')
       e.add(`lines.${i}.warehouseId`, 'Posting ke gudang IN_TRANSIT belum didukung');
-    if (loc === undefined || loc.warehouse_id !== l.warehouseId)
+    if (picksLocation(l)) {
+      // Lokasi dipilih di langkah 7, setelah cek reservasi dan stok gudang.
+    } else if (loc === undefined || loc.warehouse_id !== l.warehouseId)
       e.add(`lines.${i}.locationId`, 'Lokasi bukan milik gudang ini');
     else if (loc.status !== 'ACTIVE') e.add(`lines.${i}.locationId`, 'Lokasi tidak aktif');
     if (sku === undefined) e.add(`lines.${i}.skuId`, 'SKU tidak ditemukan');
@@ -789,7 +810,12 @@ async function execute(
   // 7. Hitung baris (WAC 3.1.14.3) dan validasi stok, berurutan per pool.
   const planned: PlannedLine[] = [];
   const consumed = new Map<string, bigint>();
-  for (const line of lines) {
+  /** Lokasi yang sudah dipakai posting ini per pool (satu movement per grain, 9.6). */
+  const usedLocations = new Set(
+    lines.map((l) => `${poolKey(l.warehouseId, l.skuId)}|${l.locationId}`),
+  );
+  for (const requested of lines) {
+    let line = requested;
     const p = pools.get(poolKey(line.warehouseId, line.skuId)) as Pool6;
     const qty = parseScaled(line.quantity, QTY_SCALE) as bigint;
     const inbound = isInbound(line.movementType);
@@ -893,6 +919,38 @@ async function execute(
           );
         }
         throw insufficient(cid, p.warehouseId, p.skuId);
+      }
+      if (picksLocation(line)) {
+        // Satu lokasi per baris: default dulu, lalu urut kode (DEC-R1A-44, `11` §5 butir 4).
+        // Saldo lokasi hanya berubah di bawah lock pool, jadi aman dibaca di sini.
+        const { rows: d } = await tx.query<{ location_id: string }>(
+          `SELECT location_id FROM inventory_balance_details
+            WHERE warehouse_id = $1 AND sku_id = $2 AND quantity_on_hand >= $3`,
+          [line.warehouseId, line.skuId, line.quantity],
+        );
+        const enough = new Set(d.map((r) => r.location_id));
+        const picked = locs
+          .filter(
+            (l) =>
+              l.warehouse_id === line.warehouseId &&
+              l.status === 'ACTIVE' &&
+              enough.has(l.id) &&
+              !usedLocations.has(`${p.key}|${l.id}`),
+          )
+          .sort(
+            (a, b) =>
+              Number(b.is_default) - Number(a.is_default) ||
+              (a.code < b.code ? -1 : a.code > b.code ? 1 : 0),
+          )[0];
+        if (picked === undefined) {
+          throw new AppError('INSUFFICIENT_STOCK', 'Stok tidak cukup di satu lokasi', cid, {
+            warehouseId: p.warehouseId,
+            skuId: p.skuId,
+            reason: 'NO_SINGLE_LOCATION',
+          });
+        }
+        usedLocations.add(`${p.key}|${picked.id}`);
+        line = { ...line, locationId: picked.id };
       }
       if (src !== null) {
         // Reversal masuk: wajib ≤ available (3.1.14.6), nilai persis.

@@ -971,6 +971,55 @@ describe('S3a mesin posting', () => {
     );
   });
 
+  it('AT-FUL-11: ISSUE_OUT tanpa lokasi — replay setelah default dipindah, campur lokasi eksplisit', async () => {
+    const co = await companyFixture();
+    await receipt(co, '10', '100');
+    const def = (
+      await admin.query(
+        `SELECT id FROM warehouse_locations WHERE warehouse_id = $1 AND is_default`,
+        [co.w1],
+      )
+    ).rows[0].id;
+    const loc2 = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name,
+          is_default, is_system, created_by) VALUES ($1, $2, $3, $4, 'R2', 'R2', false, false, $5)`,
+      [loc2, tenantId, co.companyId, co.w1, co.userId],
+    );
+    const line = (extra) => ({
+      warehouseId: co.w1,
+      skuId: co.skus[0],
+      movementType: 'ISSUE_OUT',
+      quantity: '2',
+      ...extra,
+    });
+    await runPost(
+      co,
+      req([line({ movementType: 'ADJUSTMENT_IN', quantity: '5', locationId: loc2 })]),
+    );
+    const issueReq = req([line()], { postingType: 'ISSUE' });
+    const first = await runPost(co, issueReq);
+    assert.equal(first.lines[0].locationId, def);
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`UPDATE warehouse_locations SET is_default = false WHERE id = $1`, [def]);
+      await c.query(`UPDATE warehouse_locations SET is_default = true WHERE id = $1`, [loc2]);
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    const again = await runPost(co, issueReq);
+    assert.deepEqual(again.lines, first.lines, 'replay tidak bergantung pada lokasi default');
+    // Default baru sudah dipakai baris eksplisit: baris tanpa lokasi memakai lokasi lain.
+    const mixed = await runPost(
+      co,
+      req([line({ locationId: loc2 }), line()], { postingType: 'ISSUE' }),
+    );
+    assert.deepEqual(mixed.lines.map((l) => l.locationId).sort(), [def, loc2].sort());
+    await assertR08(co, co.w1, co.skus[0]);
+  });
+
   it('AT-RSV-07: qty > sisa reservasi ditolak, sebagian diterima (kontrak 11 §5 butir 4)', async () => {
     const co = await companyFixture();
     await receipt(co, '10', '100');

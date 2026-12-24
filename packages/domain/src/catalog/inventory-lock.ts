@@ -49,6 +49,22 @@ export async function lockSkusForInventory(
   );
 }
 
+/**
+ * Kunci SKU `FOR SHARE` dan bandingkan `track_inventory` dengan snapshot pemanggil (DEC-R1A-45).
+ * `false` bila ada yang berbeda. Kunci dipegang sampai commit, sehingga perubahan flag yang
+ * menunggu melihat order pemanggil (`sku_track_inventory_open_order`).
+ */
+export async function lockSkusTrackInventoryUnchanged(
+  tx: PoolClient,
+  lines: readonly { readonly skuId: string; readonly trackInventory: boolean }[],
+): Promise<boolean> {
+  const facts = await lockSkusForInventory(
+    tx,
+    lines.map((l) => l.skuId),
+  );
+  return lines.every((l) => facts.get(l.skuId)?.trackInventory === l.trackInventory);
+}
+
 export interface SkuLabel {
   readonly skuId: string;
   readonly skuCode: string;

@@ -16,6 +16,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, isMoneyAmount, isUuid, toScaledInteger, uuidv7 } from '@solva/shared';
+import { lockSkusTrackInventoryUnchanged } from '../catalog/inventory-lock.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
@@ -697,6 +698,12 @@ export function placeManualOrder(
           }
           throw error;
         }
+      }
+      // Flag stok SKU dikunci sampai commit (DEC-R1A-45).
+      if (!(await lockSkusTrackInventoryUnchanged(tx, p.priced.lines))) {
+        throw new AppError('CONFLICT', 'Produk berubah; muat ulang pesanan', cid, {
+          reason: 'SKU_CHANGED',
+        });
       }
       // 5. Tulis ulang baris dengan harga final (gudang pertama + estimasi cost).
       const costs = await getEstimatedUnitCosts(

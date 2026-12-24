@@ -17,6 +17,7 @@ import {
   isSlug,
   iso,
   knownKeys,
+  mapDatabaseError,
   runMutation,
   runQuery,
   slugify,
@@ -851,9 +852,8 @@ const SKU_FIELD_COLUMNS: Readonly<Record<keyof SkuFields, string>> = {
 
 /**
  * `skuCode` tidak dapat diubah (kode tidak dipakai ulang, FR-035).
- * INV-C1: `trackInventory` dikunci setelah ada movement — tabel movement belum
- * ada sampai slice S3, jadi di slice ini perubahan masih diterima. Slice S3
- * WAJIB memindahkan aturan ini ke trigger database.
+ * INV-C1: `trackInventory` dikunci trigger database setelah ada movement (S3), dan selama SKU
+ * ada di order yang belum selesai (`SKU_IN_OPEN_ORDER`, DEC-R1A-45).
  */
 export function updateSku(
   call: DomainCall,
@@ -869,6 +869,22 @@ export function updateSku(
     {
       operation: 'catalog.sku.update',
       permission: 'catalog.manage',
+      mapError: (error, cid) => {
+        const e = error as { constraint?: string };
+        if (e.constraint === 'sku_track_inventory_open_order') {
+          throw new AppError('CONFLICT', 'SKU masih ada di pesanan yang belum selesai', cid, {
+            reason: 'SKU_IN_OPEN_ORDER',
+          });
+        }
+        if (e.constraint === 'sku_inventory_fields_locked') {
+          throw new AppError(
+            'INVALID_STATE_TRANSITION',
+            'SKU sudah punya pergerakan stok; pelacakan stok tidak dapat diubah',
+            cid,
+          );
+        }
+        return mapDatabaseError(error, cid);
+      },
       idempotencyKey,
       payload: { skuId, expectedUpdatedAt, ...fields },
       validate: (errors) => {

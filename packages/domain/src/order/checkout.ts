@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { ErrorCode } from '@solva/shared';
+import { lockSkusTrackInventoryUnchanged } from '../catalog/inventory-lock.js';
 import {
   AppError,
   isMoneyAmount,
@@ -681,6 +682,13 @@ async function placeInTx(
       }
       throw error;
     }
+  }
+
+  // Flag stok SKU dikunci sampai commit (DEC-R1A-45): berubah sejak repricing → muat ulang.
+  if (!(await lockSkusTrackInventoryUnchanged(tx, lines))) {
+    throw fail('VALIDATION_FAILED', 'Produk sedang tidak dapat dipesan; muat ulang keranjang', {
+      fieldErrors: { cartToken: ['Produk sedang tidak dapat dipesan'] },
+    });
   }
 
   // 12. Estimasi cost.

@@ -427,6 +427,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_grants -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -d solva_grants -f packages/db/tests/0001_grants.sql
 
       - name: Gate uji negatif (0001_negative.sql)
@@ -452,6 +453,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_negative -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -d solva_negative -f packages/db/tests/0001_negative.sql
 
       - name: Gate isolasi RLS (0001_rls.sql)
@@ -477,6 +479,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_rls -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -d solva_rls -f packages/db/tests/0001_rls.sql
 
   # ---------------------------------------------------------------------------
@@ -574,6 +577,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/solva_lint" \
             node packages/db/scripts/schema-lint.mjs
 
@@ -611,6 +615,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_lint_neg -f packages/db/tests/lint_violations.sql
 
           set +e
@@ -726,6 +731,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_test') THEN

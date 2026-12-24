@@ -12,7 +12,7 @@
  *   AT-FUL-09   Permission, scope gudang, nilai invoice/COGS tersembunyi, RLS company lain [K].
  *   AT-FUL-10   Handover bersamaan: fulfillment sama, dua fulfillment order sama.
  *
- * Data sintetis. Prasyarat: migration 0001…0021, role app_rw.
+ * Data sintetis. Prasyarat: migration 0001…0022, role app_rw.
  */
 /* global process, Buffer, setTimeout */
 import assert from 'node:assert/strict';
@@ -43,6 +43,7 @@ import {
   cancelOrderLines,
   seedRegistry,
   setCartLine,
+  updateSku,
   uploadGuestProof,
 } from '../../dist/index.js';
 
@@ -515,7 +516,7 @@ const mut = (f, over = {}) => ({
 });
 
 /** Stok masuk lewat mesin posting (nilai dan lokasi konsisten). */
-async function receive(fx, skuId, qty, unitCost, warehouseId = fx.warehouse) {
+async function receive(fx, skuId, qty, unitCost, warehouseId = fx.warehouse, locationId) {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
@@ -541,6 +542,7 @@ async function receive(fx, skuId, qty, unitCost, warehouseId = fx.warehouse) {
             warehouseId,
             skuId,
             movementType: 'ADJUSTMENT_IN',
+            ...(locationId === undefined ? {} : { locationId }),
             quantity: qty,
             fallbackUnitCost: unitCost,
           },
@@ -1568,5 +1570,190 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
       else assert.equal(res[1].reason.details.reason, 'STALE_ORDER');
       assert.equal(await orderStatus(o.orderId), h ? 'FULFILLED' : 'IN_FULFILLMENT');
     }
+  });
+});
+
+/** Ada koneksi yang menunggu kunci milik `client`. */
+async function waitBlocked(client) {
+  const { rows } = await client.query(`SELECT pg_backend_pid() AS pid`);
+  for (let i = 0; i < 300; i += 1) {
+    const w = await q(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))`, [
+      rows[0].pid,
+    ]);
+    if (w.rowCount > 0) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.fail('tidak ada yang menunggu kunci');
+}
+
+describe('S7a lokasi asal handover (DEC-R1A-44)', () => {
+  async function location(fx, code, id = randomUUID()) {
+    await q(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name,
+          is_default, is_system, created_by) VALUES ($1, $2, $3, $4, $5, $5, false, false, $6)`,
+      [id, fx.tenantId, fx.co, fx.warehouse, code, ACTOR],
+    );
+    return id;
+  }
+  /** Saldo per lokasi, default ditulis `*`. */
+  async function balances(skuId) {
+    const { rows } = await q(
+      `SELECT CASE WHEN l.is_default THEN '*' ELSE l.code END AS code,
+              d.quantity_on_hand::float8 AS qty
+         FROM inventory_balance_details d JOIN warehouse_locations l ON l.id = d.location_id
+        WHERE d.sku_id = $1`,
+      [skuId],
+    );
+    return Object.fromEntries(rows.map((r) => [r.code, r.qty]));
+  }
+  const ready = async (fx, a, qty) => {
+    const o = await paidOrder(fx, [{ skuId: a, qty, price: '10000' }]);
+    return { o, f: (await allocated(fx, o.orderId))[0] };
+  };
+
+  it('AT-FUL-11: default dulu, lalu urut kode; hanya cukup digabung → NO_SINGLE_LOCATION', async () => {
+    const fx = await payCompany();
+    // Id RAK-B < id RAK-A: urutan id berlawanan dengan urutan kode.
+    const [low, high] = [randomUUID(), randomUUID()].sort();
+    const b = await location(fx, 'RAK-B', low);
+    const a1 = await location(fx, 'RAK-A', high);
+    const a = await sku(fx, { price: '10000', stock: 0 });
+    await receive(fx, a, '3', '1000');
+    await receive(fx, a, '4', '1000', fx.warehouse, a1);
+    await receive(fx, a, '5', '1000', fx.warehouse, b);
+
+    const one = await ready(fx, a, 2);
+    const key = randomUUID();
+    const r1 = await handOver(fx, one.f, { idempotencyKey: key });
+    assert.deepEqual(await balances(a), { '*': 1, 'RAK-A': 4, 'RAK-B': 5 });
+    const two = await ready(fx, a, 4);
+    await handOver(fx, two.f);
+    assert.deepEqual(await balances(a), { '*': 1, 'RAK-A': 0, 'RAK-B': 5 });
+    assert.deepEqual(await handOver(fx, one.f, { idempotencyKey: key }), r1, 'replay');
+
+    const three = await ready(fx, a, 6);
+    const before = await traces(fx);
+    const err = await rejectsCode(handOver(fx, three.f), 'INSUFFICIENT_STOCK', 'gabungan');
+    assert.equal(err.details.reason, 'NO_SINGLE_LOCATION');
+    assert.deepEqual(await traces(fx), before);
+    // Jalan keluar: pecah fulfillment, tiap pecahan memilih lokasinya sendiri.
+    const [origin, child] = await splitOff(fx, three.f, '1');
+    await handOver(fx, child);
+    assert.equal((await handOver(fx, origin)).orderStatus, 'FULFILLED');
+    assert.deepEqual(await balances(a), { '*': 0, 'RAK-A': 0, 'RAK-B': 0 });
+  });
+
+  it('AT-FUL-11: default didahulukan walau ada kode yang lebih awal', async () => {
+    const fx = await payCompany();
+    const early = await location(fx, 'AAA');
+    const a = await sku(fx, { price: '10000', stock: 0 });
+    await receive(fx, a, '2', '1000', fx.warehouse, early);
+    await receive(fx, a, '2', '1000');
+    await handOver(fx, (await ready(fx, a, 2)).f);
+    assert.deepEqual(await balances(a), { '*': 0, AAA: 2 });
+  });
+
+  it('AT-FUL-11: dua handover bersamaan berebut lokasi yang sama', async () => {
+    const fx = await payCompany();
+    const a1 = await location(fx, 'RAK-A');
+    const a = await sku(fx, { price: '10000', stock: 0 });
+    await receive(fx, a, '2', '1000');
+    await receive(fx, a, '2', '1000', fx.warehouse, a1);
+    const x = await ready(fx, a, 2);
+    const y = await ready(fx, a, 2);
+    await Promise.all([handOver(fx, x.f), handOver(fx, y.f)]);
+    assert.deepEqual(await balances(a), { '*': 0, 'RAK-A': 0 });
+  });
+});
+
+describe('S7a kunci track_inventory (DEC-R1A-45)', () => {
+  async function setTrack(fx, skuId, trackInventory) {
+    const { rows } = await q(`SELECT updated_at FROM skus WHERE id = $1`, [skuId]);
+    return updateSku(staff(fx, ['catalog.manage@COMPANY']), {
+      skuId,
+      expectedUpdatedAt: rows[0].updated_at.toISOString(),
+      trackInventory,
+      idempotencyKey: randomUUID(),
+    });
+  }
+  async function place(fx, skuId) {
+    const { cartToken } = await setCartLine(sfCall(fx.site), { skuId, qty: 1 });
+    return placeGuestOrder(
+      coCall(fx.site),
+      checkoutInput(cartToken, [{ skuId, unitPrice: '7000', qty: 1 }], {
+        shippingMethodId: fx.pickup,
+      }),
+    );
+  }
+
+  it('AT-SKU-02: ditolak selama order terbuka, boleh setelah selesai', async () => {
+    const fx = await payCompany();
+    const s = await sku(fx, { price: '7000', track: false });
+    const o = await place(fx, s);
+    for (const status of ['PLACED', 'CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_FULFILLED']) {
+      await force(`UPDATE orders SET status = $2 WHERE id = $1`, [o.orderId, status]);
+      const err = await rejectsCode(setTrack(fx, s, true), 'CONFLICT', status);
+      assert.equal(err.details.reason, 'SKU_IN_OPEN_ORDER');
+    }
+    assert.equal((await setTrack(fx, s, false)).trackInventory, false, 'tanpa perubahan');
+    const moved = await stocked(fx, { price: '7000', qty: '1', cost: '1000' });
+    await rejectsCode(setTrack(fx, moved, false), 'INVALID_STATE_TRANSITION', 'punya movement');
+    for (const status of ['FULFILLED', 'COMPLETED', 'CANCELLED', 'EXPIRED']) {
+      await force(`UPDATE orders SET status = $2 WHERE id = $1`, [o.orderId, status]);
+      await setTrack(fx, s, true);
+      await setTrack(fx, s, false);
+    }
+  });
+
+  it('AT-SKU-02: checkout menunggu perubahan flag lalu ditolak; balapan tidak meninggalkan flag lama', async () => {
+    const fx = await payCompany();
+    const s = await sku(fx, { price: '7000', track: false });
+    const changer = await admin.connect();
+    let pending;
+    try {
+      await changer.query('BEGIN');
+      await changer.query(`UPDATE skus SET track_inventory = true WHERE id = $1`, [s]);
+      pending = place(fx, s);
+      pending.catch(() => {});
+      await waitBlocked(changer);
+      await changer.query('COMMIT');
+    } finally {
+      await changer.query('ROLLBACK');
+      changer.release();
+    }
+    await rejectsCode(pending, 'VALIDATION_FAILED', 'flag berubah');
+    const n = await q(`SELECT count(*)::int AS n FROM orders WHERE company_id = $1`, [fx.co]);
+    assert.equal(n.rows[0].n, 0);
+
+    for (let i = 0; i < 8; i += 1) {
+      const t = await sku(fx, { price: '7000', track: false });
+      await Promise.allSettled([place(fx, t), setTrack(fx, t, true)]);
+      const bad = await q(
+        `SELECT 1 FROM order_lines l JOIN skus k ON k.id = l.sku_id
+          WHERE l.sku_id = $1 AND l.track_inventory <> k.track_inventory`,
+        [t],
+      );
+      assert.equal(bad.rowCount, 0);
+    }
+  });
+
+  it('AT-SKU-02: late payment dengan flag yang sudah berubah → refund, order tetap EXPIRED', async () => {
+    const fx = await payCompany();
+    const s = await sku(fx, { price: '7000', track: false });
+    const o = await place(fx, s);
+    const paymentId = (await q(`SELECT id FROM payments WHERE order_id = $1`, [o.orderId])).rows[0]
+      .id;
+    await force(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
+      paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+    await setTrack(fx, s, true);
+    const up = await upload(fx, o.orderToken, jpeg());
+    const r = await recordReceipt(
+      staff(fx),
+      receiptInput({ paymentId }, up.proofId, fx, { amount: '7000' }),
+    );
+    assert.equal(r.orderStatus, 'EXPIRED');
+    assert.deepEqual(await refundsOf(o.orderId), [['LATE_PAYMENT_UNRESERVABLE', 7000]]);
   });
 });
