@@ -45,13 +45,19 @@ import type {
   FulfillmentStatus,
   SplitLine,
 } from '../fulfillment/fulfillments.js';
-import { completeHandover, prepareHandover, readHandoverValues } from '../fulfillment/handover.js';
+import {
+  completeHandover,
+  prepareHandover,
+  readHandoverInvoices,
+} from '../fulfillment/handover.js';
 import type { HandoverGoodsLine } from '../fulfillment/handover.js';
 import { formatScaled, parseScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
 import {
   listActivePhysicalWarehouseIds,
   resolveSellableWarehouses,
+  warehouseLabels,
 } from '../inventory/reservations.js';
+import { fulfillmentCogs } from '../inventory/cost-snapshots.js';
 import { goodsDeposit } from '../payment/allocation.js';
 import { lockPaymentForOrder } from '../payment/lifecycle.js';
 import { writeAudit } from '../audit/audit.js';
@@ -788,6 +794,8 @@ export interface FulfillmentDetail {
   readonly orderNumber: string;
   readonly orderStatus: string;
   readonly warehouseId: string;
+  readonly warehouseCode: string;
+  readonly warehouseName: string;
   readonly splitFromId: string | null;
   /** Fulfillment hasil pecah dari fulfillment ini. */
   readonly splitInto: readonly string[];
@@ -797,6 +805,8 @@ export interface FulfillmentDetail {
   readonly invoiceNumber: string | null;
   /** Nilai: `null` sebelum handover, tanpa scope company, atau tanpa `inventory.cost.read`. */
   readonly invoiceTotal: string | null;
+  /** Bagian ongkir di `invoiceTotal`. */
+  readonly invoiceShipping: string | null;
   readonly cogs: string | null;
   readonly createdAt: string;
   /** Versi untuk `expectedUpdatedAt`. */
@@ -839,7 +849,9 @@ async function detail(
   const info = new Map(ol.map((r) => [r.id, r]));
   const children = await listSplitChildren(tx, f.id);
   const events = await listFulfillmentEvents(tx, f.id);
-  const handover = await readHandoverValues(tx, f);
+  const invoice = (await readHandoverInvoices(tx, [f])).get(f.id);
+  const cogs = withValues && invoice !== undefined ? await fulfillmentCogs(tx, f.id) : null;
+  const warehouse = (await warehouseLabels(tx, [f.warehouseId])).get(f.warehouseId);
   return {
     id: f.id,
     fulfillmentNumber: f.fulfillmentNumber,
@@ -848,14 +860,17 @@ async function detail(
     orderNumber: o[0]?.order_number ?? '',
     orderStatus: o[0]?.status ?? '',
     warehouseId: f.warehouseId,
+    warehouseCode: warehouse?.code ?? '',
+    warehouseName: warehouse?.name ?? '',
     splitFromId: f.splitFromId,
     splitInto: children,
     exceptionReason: f.exceptionReason,
     handedOverAt: iso(f.handedOverAt),
     salesInvoiceId: f.salesInvoiceId,
-    invoiceNumber: handover?.invoiceNumber ?? null,
-    invoiceTotal: withValues ? (handover?.invoiceTotal ?? null) : null,
-    cogs: withValues ? (handover?.cogs ?? null) : null,
+    invoiceNumber: invoice?.invoiceNumber ?? null,
+    invoiceTotal: withValues ? (invoice?.total ?? null) : null,
+    invoiceShipping: withValues ? (invoice?.shipping ?? null) : null,
+    cogs,
     createdAt: iso(f.createdAt) as string,
     updatedAt: iso(f.updatedAt) as string,
     lines: lines
@@ -928,6 +943,7 @@ export interface FulfillmentListInput {
   warehouseId?: string;
   /** Awalan nomor order. */
   orderNumber?: string;
+  orderId?: string;
   cursor?: string;
   limit?: number;
 }
@@ -939,13 +955,19 @@ export interface FulfillmentListItem {
   readonly orderId: string;
   readonly orderNumber: string;
   readonly warehouseId: string;
+  readonly warehouseCode: string;
+  readonly warehouseName: string;
   readonly splitFromId: string | null;
   readonly lineCount: number;
+  readonly invoiceNumber: string | null;
+  /** Nilai: aturan sama dengan `fulfillment.get`. */
+  readonly invoiceTotal: string | null;
+  readonly invoiceShipping: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
-/** `fulfillment.list` — filter status, gudang, awalan nomor order; kursor. */
+/** `fulfillment.list` — filter status, gudang, order (awalan nomor atau id); kursor. */
 export function listFulfillments(
   call: DomainCall,
   input: FulfillmentListInput,
@@ -959,6 +981,7 @@ export function listFulfillments(
       errors.add('status', 'Status fulfillment tidak dikenal');
     }
     checkUuid(errors, 'warehouseId', input.warehouseId, true);
+    checkUuid(errors, 'orderId', input.orderId, true);
     checkUuid(errors, 'cursor', input.cursor, true);
     if (
       input.orderNumber !== undefined &&
@@ -991,6 +1014,10 @@ export function listFulfillments(
       }
       orderIds = rows.map((r) => r.id);
     }
+    if (input.orderId !== undefined) {
+      const id = input.orderId.toLowerCase();
+      orderIds = orderIds === null || orderIds.includes(id) ? [id] : [];
+    }
     if (warehouseIds?.length === 0 || orderIds?.length === 0)
       return { items: [], nextCursor: null };
     const page = await pageFulfillments(tx, {
@@ -1009,6 +1036,12 @@ export function listFulfillments(
       [[...new Set(page.rows.map((r) => r.orderId))]],
     );
     const numberOf = new Map(numbers.map((r) => [r.id, r.order_number]));
+    const labels = await warehouseLabels(
+      tx,
+      page.rows.map((r) => r.warehouseId),
+    );
+    const invoices = await readHandoverInvoices(tx, page.rows);
+    const withValues = canSeeValues(call.ctx, READ);
     return {
       items: page.rows.map((r) => ({
         id: r.id,
@@ -1017,8 +1050,13 @@ export function listFulfillments(
         orderId: r.orderId,
         orderNumber: numberOf.get(r.orderId) ?? '',
         warehouseId: r.warehouseId,
+        warehouseCode: labels.get(r.warehouseId)?.code ?? '',
+        warehouseName: labels.get(r.warehouseId)?.name ?? '',
         splitFromId: r.splitFromId,
         lineCount: counts.get(r.id) ?? 0,
+        invoiceNumber: invoices.get(r.id)?.invoiceNumber ?? null,
+        invoiceTotal: withValues ? (invoices.get(r.id)?.total ?? null) : null,
+        invoiceShipping: withValues ? (invoices.get(r.id)?.shipping ?? null) : null,
         createdAt: iso(r.createdAt) as string,
         updatedAt: iso(r.updatedAt) as string,
       })),

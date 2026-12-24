@@ -11,6 +11,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, forbidden, isUuid } from '@solva/shared';
+import { orderInWarehousesSql, orderLineIdsInWarehouses } from '../fulfillment/fulfillments.js';
 import { FieldErrors, iso, mapDatabaseError, requireCompanyScope } from '../catalog/mutation.js';
 import { withResolvedContext } from '../context/resolve.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
@@ -79,9 +80,11 @@ export function maskName(name: string): string {
     .join(' ');
 }
 
-/** Order-read dengan scope gudang hanya melihat order yang punya line di gudangnya. */
-const WAREHOUSE_FILTER = `EXISTS (SELECT 1 FROM order_lines ol
-   WHERE ol.order_id = o.id AND ol.warehouse_id = ANY($WH::uuid[]))`;
+/** Scope gudang: order dengan line atau fulfillment di gudangnya (`11` §4.1). */
+const warehouseFilter = (param: string): string =>
+  `(EXISTS (SELECT 1 FROM order_lines ol
+     WHERE ol.order_id = o.id AND ol.warehouse_id = ANY(${param}::uuid[]))
+    OR ${orderInWarehousesSql('o.id', param)})`;
 
 /**
  * Baca berkonteks company (RLS). Permission `order.read` diperiksa di transaksi karena scope
@@ -160,7 +163,7 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
     if (input.orderNumber !== undefined) add(`o.order_number LIKE $? || '%'`, input.orderNumber);
     if (wh !== null) {
       params.push([...wh]);
-      where.push(WAREHOUSE_FILTER.replace('$WH', `$${String(params.length)}`));
+      where.push(warehouseFilter(`$${String(params.length)}`));
     }
     if (input.cursor !== undefined) {
       params.push(input.cursor.toLowerCase());
@@ -387,8 +390,14 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
          FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
       [id],
     );
+    const inWarehouse =
+      wh === null ? new Set<string>() : await orderLineIdsInWarehouses(tx, id, [...wh]);
     const visible =
-      wh === null ? lines : lines.filter((l) => l.warehouse_id !== null && wh.has(l.warehouse_id));
+      wh === null
+        ? lines
+        : lines.filter(
+            (l) => inWarehouse.has(l.id) || (l.warehouse_id !== null && wh.has(l.warehouse_id)),
+          );
     // Scope gudang tanpa line di gudangnya: order tidak terlihat (sama dengan order.list).
     if (wh !== null && visible.length === 0) throw notFound();
     const cost = await warehouseScope(tx, call.ctx, scope, COST_READ);

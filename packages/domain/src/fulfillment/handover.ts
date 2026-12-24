@@ -6,11 +6,15 @@
  * Accounting (architecture 7.4) dan tidak membaca tabel order atau payment.
  */
 import type { PoolClient } from 'pg';
-import { invoicedGoodsTotal, issueSalesInvoice, readSalesInvoice } from '../accounting/invoices.js';
-import type { SalesInvoiceGoodsLine } from '../accounting/invoices.js';
+import {
+  invoicedGoodsTotal,
+  issueSalesInvoice,
+  readSalesInvoices,
+} from '../accounting/invoices.js';
+import type { SalesInvoiceGoodsLine, SalesInvoiceSummary } from '../accounting/invoices.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
-import { fulfillmentCogs, recordCostSnapshots } from '../inventory/cost-snapshots.js';
+import { recordCostSnapshots } from '../inventory/cost-snapshots.js';
 import { formatScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
 import { companyToday } from '../inventory/doc-common.js';
 import { postInventory } from '../inventory/posting.js';
@@ -142,22 +146,21 @@ export async function completeHandover(
   };
 }
 
-/** Nomor dan nilai invoice serta COGS fulfillment; `null` sebelum handover. */
-export async function readHandoverValues(
+/** Invoice per fulfillment (id fulfillment → ringkasan); belum handover → tidak ada di peta. */
+export async function readHandoverInvoices(
   tx: PoolClient,
-  f: FulfillmentRow,
-): Promise<{
-  readonly invoiceNumber: string;
-  readonly invoiceTotal: string;
-  readonly cogs: string;
-} | null> {
-  const invoice = f.salesInvoiceId === null ? null : await readSalesInvoice(tx, f.salesInvoiceId);
-  if (invoice === null) return null;
-  return {
-    invoiceNumber: invoice.invoiceNumber,
-    invoiceTotal: invoice.total,
-    cogs: await fulfillmentCogs(tx, f.id),
-  };
+  fulfillments: readonly FulfillmentRow[],
+): Promise<Map<string, SalesInvoiceSummary>> {
+  const invoices = await readSalesInvoices(
+    tx,
+    fulfillments.flatMap((f) => (f.salesInvoiceId === null ? [] : [f.salesInvoiceId])),
+  );
+  return new Map(
+    fulfillments.flatMap((f) => {
+      const v = f.salesInvoiceId === null ? undefined : invoices.get(f.salesInvoiceId);
+      return v === undefined ? [] : [[f.id, v] as const];
+    }),
+  );
 }
 
 /** Σ nilai barang order yang sudah di-invoice (skala 4), untuk nilai batal kumulatif (`11` §6). */

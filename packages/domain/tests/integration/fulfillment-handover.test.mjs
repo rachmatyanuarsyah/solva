@@ -25,6 +25,8 @@ import {
   getFulfillment,
   getOrder,
   handOverFulfillment,
+  listFulfillments,
+  listOrders,
   lineEventValue,
   markException,
   markPacked,
@@ -36,6 +38,7 @@ import {
   ensureCompanyAccounting,
   ensureCompanyWarehouses,
   placeGuestOrder,
+  previewCancelOrderLines,
   recordReceipt,
   runPaymentExpiryJob,
   lockMappingKeyForChange,
@@ -396,6 +399,15 @@ async function setPriority(fx, warehouseIds) {
   );
 }
 
+/** Ganti prioritas yang sudah ada. */
+async function replacePriority(fx, warehouseIds) {
+  await q(
+    `UPDATE config_parameters SET value = $2::jsonb, version = version + 1
+      WHERE storefront_id = $1 AND parameter_key = 'fulfillment.warehouse_priority'`,
+    [fx.sf, JSON.stringify(warehouseIds)],
+  );
+}
+
 /** Role dengan grant `key@SCOPE`, di-assign WAREHOUSE (gudang tertentu). */
 async function assignWarehouse(fx, userId, grants, warehouseId) {
   const roleId = randomUUID();
@@ -668,16 +680,27 @@ const orderLine = async (orderId, skuId) =>
   (await q(`SELECT id FROM order_lines WHERE order_id = $1 AND sku_id = $2`, [orderId, skuId]))
     .rows[0].id;
 
-/** `order.cancelLines` dengan versi order terbaru; `lines` = [[orderLineId, qty]]. */
+/**
+ * `order.cancelLines` dengan versi order terbaru; `lines` = [[orderLineId, qty]]. Setiap
+ * pembatalan yang berhasil dibandingkan dengan pratinjaunya.
+ */
 async function cancelLines(fx, orderId, lines, over = {}) {
-  return cancelOrderLines(staff(fx, CANCEL), {
-    orderId,
-    expectedUpdatedAt: await orderVersion(orderId),
-    lines: lines.map(([orderLineId, qty]) => ({ orderLineId, qty })),
+  const input = { orderId, lines: lines.map(([orderLineId, qty]) => ({ orderLineId, qty })) };
+  const expectedUpdatedAt = await orderVersion(orderId);
+  const preview = await previewCancelOrderLines(staff(fx, CANCEL), input).catch(() => null);
+  const r = await cancelOrderLines(staff(fx, CANCEL), {
+    ...input,
+    expectedUpdatedAt,
     reason: 'Stok rusak',
     idempotencyKey: randomUUID(),
     ...over,
   });
+  assert.deepEqual(
+    [preview?.orderStatus, preview?.refundAmount],
+    [r.orderStatus, r.refundAmount],
+    'pratinjau = hasil',
+  );
+  return r;
 }
 
 const refundsOf = async (orderId) =>
@@ -1543,8 +1566,18 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
       idempotencyKey: randomUUID(),
     };
     await rejectsCode(cancelOrderLines(staff(fx, FUL), base), 'FORBIDDEN', 'tanpa order.cancel');
+    await rejectsCode(
+      previewCancelOrderLines(staff(fx, FUL), base),
+      'FORBIDDEN',
+      'pratinjau tanpa order.cancel',
+    );
     const other = await payCompany();
     await rejectsCode(cancelOrderLines(staff(other, CANCEL), base), 'NOT_FOUND', 'company lain');
+    await rejectsCode(
+      previewCancelOrderLines(staff(other, CANCEL), base),
+      'NOT_FOUND',
+      'pratinjau company lain',
+    );
     await rejectsCode(
       cancelLines(fx, o.orderId, [[await orderLine(p.orderId, a), '1']]),
       'VALIDATION_FAILED',
@@ -1585,6 +1618,75 @@ async function waitBlocked(client) {
   }
   assert.fail('tidak ada yang menunggu kunci');
 }
+
+describe('S7a bacaan layar (kontrak 11 §4.1)', () => {
+  it('AT-FUL-09: order terlihat lewat fulfillment gudang; invoice di daftar per order', async () => {
+    const fx = await payCompany();
+    const w2 = await extraWarehouse(fx);
+    const a = await sku(fx, { price: '10000', stock: 0 });
+    await receive(fx, a, '1', '4000');
+    await receive(fx, a, '2', '5000', w2);
+    const svc = await sku(fx, { price: '5000', track: false });
+    await setPriority(fx, [fx.warehouse, w2]);
+    // `a` dipecah ke dua gudang (gudang pertama line = default); `svc` ikut fulfillment pertama.
+    const o = await paidOrder(
+      fx,
+      [
+        { skuId: a, qty: 3, price: '10000' },
+        { skuId: svc, qty: 1, price: '5000' },
+      ],
+      { flat: true },
+    );
+    await replacePriority(fx, [w2]);
+    const only = await paidOrder(fx, [{ skuId: svc, qty: 1, price: '5000' }]);
+
+    const user = async (warehouseId) => {
+      const id = randomUUID();
+      await q(
+        `INSERT INTO users (id, email_normalized, display_name, status)
+         VALUES ($1, $2, 'Op', 'ACTIVE')`,
+        [id, `op-${id.slice(0, 8)}@contoh.test`],
+      );
+      await assignWarehouse(
+        fx,
+        id,
+        ['order.read@WAREHOUSE', 'fulfillment.read@WAREHOUSE'],
+        warehouseId,
+      );
+      return staff({ ...fx, userId: id }, []);
+    };
+    const op1 = await user(fx.warehouse);
+    const op2 = await user(w2);
+    const ids = async (c) => (await listOrders(c, {})).items.map((x) => x.id).sort();
+    assert.deepEqual(await ids(op1), [o.orderId]);
+    assert.deepEqual(await ids(op2), [o.orderId, only.orderId].sort());
+    const seen1 = await getOrder(op1, { orderId: o.orderId });
+    assert.deepEqual([seen1.lines.map((l) => l.skuId), seen1.hiddenLineCount], [[a, svc], 0]);
+    const seen2 = await getOrder(op2, { orderId: o.orderId });
+    assert.deepEqual([seen2.lines.map((l) => l.skuId), seen2.hiddenLineCount], [[a], 1]);
+    assert.equal(seen2.totals, null);
+    await rejectsCode(getOrder(op1, { orderId: only.orderId }), 'NOT_FOUND', 'gudang lain');
+
+    const fs = await allocated(fx, o.orderId);
+    const first = fs.find((f) => f.warehouseId === fx.warehouse);
+    const r = await handOver(fx, first);
+    const list = await listFulfillments(staff(fx, FUL), { orderId: o.orderId });
+    assert.equal(list.items.length, 2, 'hanya order ini');
+    const done = list.items.find((x) => x.id === first.id);
+    assert.deepEqual(
+      [done.invoiceNumber, done.invoiceTotal, done.invoiceShipping],
+      [r.invoiceNumber, '30000.0000', '15000.0000'],
+    );
+    assert.ok(done.warehouseCode !== '' && done.warehouseName !== '');
+    const other = list.items.find((x) => x.id !== first.id);
+    assert.deepEqual([other.invoiceNumber, other.invoiceTotal], [null, null]);
+    const thin = await listFulfillments(op1, { orderId: o.orderId });
+    assert.deepEqual(
+      thin.items.map((x) => [x.id, x.invoiceNumber, x.invoiceTotal, x.invoiceShipping]),
+      [[first.id, r.invoiceNumber, null, null]],
+    );
+  });
+});
 
 describe('S7a lokasi asal handover (DEC-R1A-44)', () => {
   async function location(fx, code, id = randomUUID()) {

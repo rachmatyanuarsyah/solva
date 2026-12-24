@@ -20,8 +20,8 @@ export const ORDER_STATUS_LABEL: Readonly<Record<string, string>> = {
   PLACED: 'Menunggu pembayaran',
   CONFIRMED: 'Dikonfirmasi',
   IN_FULFILLMENT: 'Diproses',
-  PARTIALLY_FULFILLED: 'Sebagian dikirim',
-  FULFILLED: 'Dikirim',
+  PARTIALLY_FULFILLED: 'Sebagian diserahkan',
+  FULFILLED: 'Diserahkan',
   COMPLETED: 'Selesai',
   EXPIRED: 'Kedaluwarsa',
   CANCELLED: 'Dibatalkan',
@@ -62,12 +62,14 @@ export interface OrderListResult {
 }
 
 export interface OrderDetailLine {
+  readonly id: string;
   readonly lineNo: number;
   readonly skuId: string;
   readonly skuCode: string;
   readonly productName: string;
   readonly skuName: string;
   readonly qty: string;
+  readonly qtyCancelled: string;
   readonly unitPrice: string;
   readonly priceSource: string;
   readonly priceListId: string | null;
@@ -86,6 +88,8 @@ export interface OrderDetail {
   readonly placedAt: string | null;
   readonly paymentDeadlineAt: string | null;
   readonly createdActorType: string;
+  /** Versi untuk `order.cancelLines`. */
+  readonly updatedAt: string;
   readonly customer: {
     readonly fullName: string;
     readonly email: string;

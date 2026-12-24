@@ -189,16 +189,35 @@ export async function issueSalesInvoice(
   return { invoiceId, invoiceNumber, journalEntryId };
 }
 
-export async function readSalesInvoice(
+export interface SalesInvoiceSummary {
+  readonly invoiceNumber: string;
+  readonly total: string;
+  /** Penggantian ongkos kirim di dalam `total`. */
+  readonly shipping: string;
+}
+
+/** Nomor dan nilai invoice per id (konteks company, RLS). */
+export async function readSalesInvoices(
   tx: PoolClient,
-  invoiceId: string,
-): Promise<{ readonly invoiceNumber: string; readonly total: string } | null> {
-  const { rows } = await tx.query<{ invoice_number: string; total: string }>(
-    `SELECT invoice_number, total::text FROM sales_invoices WHERE id = $1`,
-    [invoiceId],
+  invoiceIds: readonly string[],
+): Promise<Map<string, SalesInvoiceSummary>> {
+  if (invoiceIds.length === 0) return new Map();
+  const { rows } = await tx.query<{
+    id: string;
+    invoice_number: string;
+    total: string;
+    shipping: string;
+  }>(
+    `SELECT id, invoice_number, total::text, shipping_reimbursement::text AS shipping
+       FROM sales_invoices WHERE id = ANY($1::uuid[])`,
+    [invoiceIds],
   );
-  const r = rows[0];
-  return r === undefined ? null : { invoiceNumber: r.invoice_number, total: r.total };
+  return new Map(
+    rows.map((r) => [
+      r.id,
+      { invoiceNumber: r.invoice_number, total: r.total, shipping: r.shipping },
+    ]),
+  );
 }
 
 /** Σ nilai barang yang sudah di-invoice untuk satu order (skala 4). */
