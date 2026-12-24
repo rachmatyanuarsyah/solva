@@ -245,8 +245,8 @@ Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`l
 - **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba reservasi ulang semua line tracked lewat alokasi berprioritas storefront order (`11` §3; daftar gudang efektif saat ini, boleh berbeda dari `order_lines.warehouse_id` yang immutable), dalam transaksi yang sama. Tidak ada gudang sellable atau stok kurang → tidak dapat direservasi (butir berikut).
   - Berhasil → payment `PAID`, order `CONFIRMED` (alasan `LATE_PAYMENT`), event `LATE_PAYMENT_RECOVERED`. Kelebihan bayar → refund `OVERPAYMENT` seperti §5.
   - Gagal untuk satu line → savepoint dibatalkan, order tetap `EXPIRED`, refund `REQUESTED` `LATE_PAYMENT_UNRESERVABLE` sebesar seluruh penerimaan yang belum direfund; payment tertutup.
-  - Order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
-  - `track_inventory` SKU sudah berbeda dari snapshot `order_lines` (dicek di bawah lock SKU) → dianggap tidak dapat direservasi: refund `LATE_PAYMENT_UNRESERVABLE` (DEC-R1A-45).
+  - Sebelum dipulihkan, semua SKU order (termasuk tanpa stok) dikunci `FOR SHARE` dan `track_inventory`-nya dibandingkan dengan snapshot `order_lines`. Berbeda → dianggap tidak dapat direservasi: refund `LATE_PAYMENT_UNRESERVABLE` (DEC-R1A-45).
+  - Pemeriksaan itu lolos dan order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
   - Berhasil juga memancarkan `order.late_payment_restored`.
 - **Di luar jendela, lunas maupun parsial** (payment yang belum disapu job penutupan) → receipt + P-01, lalu refund `LATE_PAYMENT_OUT_OF_WINDOW` sebesar seluruh penerimaan yang belum direfund (3.1.8.3: "di luar jendela → selalu refund"); payment tertutup.
 - **Parsial** (dalam jendela) → payment tetap `EXPIRED`. Customer boleh mengunggah bukti berikutnya. Bila jendela tutup sebelum lunas, sapuan §6.1 membuat refund.
@@ -408,7 +408,7 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
   1. kunci order `DRAFT` (`FOR UPDATE`); `expectedUpdatedAt` diisi dan berbeda → `CONFLICT STALE_DRAFT` (staf lain mengubah draft yang sedang ditinjau);
   2. reprice di channel `MANUAL`; total berbeda dari `expectedTotal` → `PRICE_CHANGED` dengan rincian baru (draft tidak berubah);
   3. total ≤ 0 → `VALIDATION_FAILED`; rekening transfer kosong → `INTEGRATION_NOT_CONFIGURED`; gerbang kebijakan posting seperti checkout (3.1.15.11);
-  4. tulis ulang baris dengan harga final;
+  4. tulis ulang baris dengan harga final; Lalu semua SKU order (termasuk tanpa stok) dikunci `FOR SHARE`; `track_inventory` berbeda dari yang dipakai saat harga dihitung → `CONFLICT` (`reason: SKU_CHANGED`) (DEC-R1A-45).
   5. reservasi baris ber-stok (gudang jual default, kedaluwarsa = batas waktu); stok kurang → `INSUFFICIENT_STOCK`;
   6. `DRAFT → PLACED`: `placed_at`, `payment_deadline_at`, snapshot lengkap (pricing channel `MANUAL`, pajak, kebijakan posting), payment `PENDING` (`amount_due` = ceil total, DEC-R1A-33), riwayat status, event `order.placed`.
   - **Tanpa token akses**: storefront Order manual tidak punya domain, jadi email customer dikirim tanpa tautan (`10` §7.2) dan customer tidak punya halaman `/pesanan`.

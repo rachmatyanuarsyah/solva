@@ -106,6 +106,7 @@ Pemetaan constraint **per nama** (bukan per SQLSTATE saja). Pelanggaran yang tid
 | `warehouse_inactive_with_stock`, `warehouse_unsellable_with_reservations`, `location_inactive_with_stock`, `location_default_required`, `warehouse_in_transit_locked`, `location_system_locked`, `warehouse_type_immutable` | `INVALID_STATE_TRANSITION` |
 | `inventory_reservation_warehouse` | `VALIDATION_FAILED` (field `warehouseId`) |
 | `sku_inventory_fields_locked` | `INVALID_STATE_TRANSITION` |
+| `sku_track_inventory_open_order` (DEC-R1A-45) | `CONFLICT`, `details.reason = 'SKU_IN_OPEN_ORDER'`; dipetakan oleh `catalog.sku.update` dari nama constraint |
 | `inventory_append_only`, `inventory_reservation_immutable`, `inventory_in_transit_movement`, `inventory_in_transit_reserved`, `inventory_posting_gl_required`, `inventory_projection_key_immutable`, `inventory_movements_sign_ck`, `*_r1a_null_ck` | `INTERNAL_ERROR` (tidak boleh tercapai lewat service) |
 | Unique idempotency `inventory_postings` | Ditangani mesin (replay), tidak pernah ke klien |
 | `inventory_postings_reversal_uq` (`23505`, migration `0010`) | `REVERSAL_NOT_ALLOWED` (posting asal sudah dibalik; DEF-R1A-24) |
