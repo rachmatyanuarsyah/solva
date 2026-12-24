@@ -296,6 +296,7 @@ Pembatalan per line/qty: `order.cancelLines`, S7a (`11` §6, DEF-R1A-68). Sejak 
 | `order.expired`                   | `order_expired`                      | Customer         |
 | `order.late_payment_restored`     | `late_payment_restored` (+ pembayaran dikonfirmasi) | Customer |
 | `refund.requested`                | `refund_requested`                   | Customer         |
+| `refund.paid` (S9) | `refund_paid` (`12` §6) | Customer |
 | `shipment.booked` (S7b)            | `order_shipped` (`11` §8.8)          | Customer         |
 | `shipment.status_changed` → `DELIVERED` (S7b) | `order_delivered` (`11` §8.8) | Customer |
 | `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
