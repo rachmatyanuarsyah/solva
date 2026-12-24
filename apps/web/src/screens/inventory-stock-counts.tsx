@@ -28,7 +28,7 @@ import {
   formatDocumentDate,
   formatQuantity,
   formatRupiah,
-  parseDecimalInput,
+  parseQuantityInput,
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
@@ -434,9 +434,11 @@ function StockCountDetail({
     for (const l of c.lines) {
       const d = drafts[lineKey(l)];
       if (d === undefined) continue;
-      const qty = parseDecimalInput(d.countedQty);
+      const qty = parseQuantityInput(d.countedQty);
       if (qty === null || Number(qty) < 0) {
-        return setLocalError(`${l.skuCode ?? l.skuId.slice(0, 8)}: hasil hitung wajib angka ≥ 0.`);
+        return setLocalError(
+          `${l.skuCode ?? l.skuId.slice(0, 8)}: hasil hitung wajib angka ≥ 0. Titik = ribuan, koma = desimal.`,
+        );
       }
       const entry: Record<string, unknown> = {
         skuId: l.skuId,
@@ -446,26 +448,32 @@ function StockCountDetail({
         recount: d.recount || (l.countedBy !== null && l.countedBy !== myId),
       };
       if (canCost && d.fallbackUnitCost.trim() !== '') {
-        const cost = parseDecimalInput(d.fallbackUnitCost, 4);
-        if (cost === null) return setLocalError('Biaya satuan tidak valid.');
+        const cost = parseQuantityInput(d.fallbackUnitCost, { maxFraction: 8 });
+        if (cost === null)
+          return setLocalError('Biaya satuan tidak valid. Titik = ribuan, koma = desimal.');
         entry.fallbackUnitCost = cost;
       }
       counts.push(entry);
       labels.push(lineLabel(l));
     }
     if (found.sku !== null) {
-      const qty = parseDecimalInput(found.qty);
+      const qty = parseQuantityInput(found.qty);
       if (found.locationId === '') return setLocalError('Barang temuan: pilih lokasi.');
       if (qty === null || Number(qty) < 0)
-        return setLocalError('Barang temuan: hasil hitung wajib angka ≥ 0.');
+        return setLocalError(
+          'Barang temuan: hasil hitung wajib angka ≥ 0. Titik = ribuan, koma = desimal.',
+        );
       const entry: Record<string, unknown> = {
         skuId: found.sku.id,
         locationId: found.locationId,
         countedQty: qty,
       };
       if (canCost && found.cost.trim() !== '') {
-        const cost = parseDecimalInput(found.cost, 4);
-        if (cost === null) return setLocalError('Barang temuan: biaya satuan tidak valid.');
+        const cost = parseQuantityInput(found.cost, { maxFraction: 8 });
+        if (cost === null)
+          return setLocalError(
+            'Barang temuan: biaya satuan tidak valid. Titik = ribuan, koma = desimal.',
+          );
         entry.fallbackUnitCost = cost;
       }
       counts.push(entry);
@@ -903,7 +911,7 @@ function CountRow({
   // Koreksi hitungan milik orang lain wajib "hitung ulang" (kontrak 04 §4.6).
   const othersCount = l.countedBy !== null && l.countedBy !== myId;
   const base: CountDraft = draft ?? {
-    countedQty: l.countedQty ?? '',
+    countedQty: l.countedQty === null ? '' : formatQuantity(l.countedQty),
     recount: othersCount,
     fallbackUnitCost: '',
   };

@@ -30,8 +30,9 @@ import type {
 import { callProcedure } from '../lib/trpc.js';
 import {
   formatDateTime,
+  formatQuantity,
   formatRupiah,
-  parseDecimalInput,
+  parseQuantityInput,
   parseRupiahInput,
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
@@ -904,14 +905,16 @@ function UomConversionForm({
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setSaved(null);
-    const conversionToBase = parseDecimalInput(factor);
+    const conversionToBase = parseQuantityInput(factor);
     if (conversionToBase === null || /^0+(\.0+)?$/.test(conversionToBase)) {
-      setLocalError('Faktor konversi harus angka desimal > 0 (maks. 6 digit desimal).');
+      setLocalError(
+        'Faktor konversi harus angka > 0 (maks. 6 digit desimal). Titik = ribuan, koma = desimal.',
+      );
       return;
     }
     const result = await mutation.run({ skuId, uomId, conversionToBase });
     if (result !== null) {
-      setSaved(`1 ${targetCode} = ${conversionToBase} ${baseCode} tersimpan.`);
+      setSaved(`1 ${targetCode} = ${formatQuantity(conversionToBase)} ${baseCode} tersimpan.`);
       setFactor('');
     }
   };
@@ -952,7 +955,7 @@ function UomConversionForm({
         <Field
           id="conv-conversionToBase"
           label={`Isi per 1 ${targetCode} (dalam ${baseCode})`}
-          hint="Contoh: 1 DUS = 12 PCS → isi 12"
+          hint="Contoh: 1 DUS = 12 PCS → isi 12; 1 GR = 0,001 KG → isi 0,001"
           error={mutation.error}
         >
           <input

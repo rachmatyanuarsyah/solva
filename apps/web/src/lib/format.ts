@@ -30,31 +30,33 @@ export function parseRupiahInput(raw: string): string | null {
     .replace(/^rp\s*/i, '')
     .replace(/\s+/g, '');
   if (cleaned === '') return null;
-  if (!/^\d{1,3}(\.\d{3})*(,\d{1,4})?$|^\d+(,\d{1,4})?$/.test(cleaned)) return null;
+  if (!/^[1-9]\d{0,2}(\.\d{3})+(,\d{1,4})?$|^\d+(,\d{1,4})?$/.test(cleaned)) return null;
   const [whole = '', fraction] = cleaned.split(',');
   const digits = whole.replace(/\./g, '').replace(/^0+(?=\d)/, '');
   if (digits.length > 15) return null;
   return fraction === undefined ? digits : `${digits}.${fraction}`;
 }
 
-/** Desimal positif (konversi UOM, dimensi): titik atau koma sebagai desimal. */
-export function parseDecimalInput(raw: string, maxFraction = 6): string | null {
-  const cleaned = raw.trim().replace(',', '.');
-  const re = new RegExp(`^\\d{1,13}(\\.\\d{1,${String(maxFraction)}})?$`);
-  return re.test(cleaned) ? cleaned : null;
-}
-
 /**
- * Kuantitas gaya Indonesia → string desimal kontrak, atau `null` bila tidak sah. Sama dengan
+ * Angka gaya Indonesia → string desimal kontrak, atau `null` bila tidak sah. Sama dengan
  * tampilan `formatQuantity`: titik = ribuan, koma = desimal (`1.000` → `1000`, `1,5` → `1.5`).
- * `1.5` ditolak, tidak ditebak.
+ * `1.5` dan `0.500` ditolak, tidak ditebak. Nilai dari server WAJIB lewat `formatQuantity` sebelum mengisi
+ * input. `signed`: boleh negatif (delta stok). `maxFraction`: 6 untuk qty, 8 untuk biaya satuan.
  */
-export function parseQuantityInput(raw: string): string | null {
-  const cleaned = raw.trim();
-  if (!/^(\d{1,3}(\.\d{3}){1,4}|\d{1,13})(,\d{1,6})?$/.test(cleaned)) return null;
-  const [whole = '', fraction] = cleaned.split(',');
+export function parseQuantityInput(
+  raw: string,
+  { maxFraction = 6, signed = false }: { maxFraction?: number; signed?: boolean } = {},
+): string | null {
+  const cleaned = raw.trim().replace(/^\u2212/, '-');
+  const re = new RegExp(
+    `^(-?)([1-9]\\d{0,2}(?:\\.\\d{3}){1,4}|\\d{1,13})(?:,(\\d{1,${String(maxFraction)}}))?$`,
+  );
+  const m = re.exec(cleaned);
+  if (m === null) return null;
+  const [, sign = '', whole = '', fraction] = m;
+  if (sign !== '' && !signed) return null;
   const digits = whole.replace(/\./g, '').replace(/^0+(?=\d)/, '');
-  return fraction === undefined ? digits : `${digits}.${fraction}`;
+  return `${sign}${digits}${fraction === undefined ? '' : `.${fraction}`}`;
 }
 
 /** ISO → `18 Des 2026 14.30` di zona waktu company. */

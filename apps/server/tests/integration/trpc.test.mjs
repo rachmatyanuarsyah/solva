@@ -50,7 +50,7 @@
  *           403, tanpa session → 401, order tidak dikenal → 404, 30 / 10 menit per pengguna
  *           lalu 429 (ADR-0048).
  */
-/* global process, fetch, URL */
+/* global process, fetch, setTimeout, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -80,6 +80,16 @@ let admin;
 let server;
 let deps;
 let base;
+
+/**
+ * Tunggu bila periode TOTP hampir habis: kode langkah sebelumnya hanya diterima selama periode
+ * sekarang, jadi pergantian periode di antara hitung dan kirim membuat uji gagal acak.
+ */
+async function awayFromTotpBoundary() {
+  const period = TOTP_PERIOD_SECONDS * 1000;
+  const left = period - (Date.now() % period);
+  if (left < 5000) await new Promise((r) => setTimeout(r, left + 50));
+}
 
 async function makeOwner(label) {
   const userId = randomUUID();
@@ -384,6 +394,7 @@ describe('Router tRPC', () => {
       new URL(enrolled.data.otpauthUri).searchParams.get('secret'),
     );
     const now = () => Math.floor(Date.now() / 1000);
+    await awayFromTotpBoundary();
     const confirmed = await cc.call('auth.mfa.confirm', {
       totpCode: totpCodeAt(secret, now() - TOTP_PERIOD_SECONDS),
     });
