@@ -1116,6 +1116,31 @@ describe('Router tRPC', () => {
     assert.equal(foreign.status, 404);
   });
 
+  it('RTR-30: shipment S7b lewat router', async () => {
+    const ownB = client();
+    const login = await ownB.call('auth.login', { email: b.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const list = await ownB.call('shipment.list', { needsTracking: true });
+    assert.equal(list.status, 200, JSON.stringify(list.error));
+    assert.deepEqual(list.data, { items: [], nextCursor: null });
+    const base = { idempotencyKey: randomUUID(), expectedUpdatedAt: new Date().toISOString() };
+    for (const [path, input] of [
+      ['shipment.get', { shipmentId: randomUUID() }],
+      ['shipment.recipient', { fulfillmentId: randomUUID() }],
+      [
+        'shipment.book',
+        { ...base, fulfillmentId: randomUUID(), courierCode: 'JNE', trackingNumber: 'JNE0001' },
+      ],
+      ['shipment.cancel', { ...base, shipmentId: randomUUID(), reason: 'uji router' }],
+      ['shipment.markDelivered', { ...base, shipmentId: randomUUID(), deliveredOn: '2026-01-01' }],
+      ['shipment.markFailed', { ...base, shipmentId: randomUUID(), reason: 'uji router' }],
+      ['shipment.markReturned', { ...base, shipmentId: randomUUID(), reason: 'uji router' }],
+    ]) {
+      const r = await ownB.call(path, input);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+  });
+
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {
     const d = await makeOwner('nocomp');
     await admin.query(`UPDATE company_memberships SET status = 'SUSPENDED' WHERE user_id = $1`, [
