@@ -6,9 +6,9 @@
  * `runInventoryUnit`). Urutan langkah dikunci di §5.3.
  *
  * Port periode dan jurnal milik modul Accounting. Implementasi produksi ada di
- * `gl-ports.ts` (S3b, kontrak 04 §5.6): ADJUSTMENT/STOCK_COUNT (dan reversal-nya)
- * menulis jurnal P-12/P-13; jenis lain tetap ditolak `ACCOUNT_MAPPING_MISSING`
- * sebelum menulis apa pun sampai slicenya (S7/S8/S10). Factory ber-port
+ * `gl-ports.ts` (kontrak 04 §5.6, 11 §5): ADJUSTMENT/STOCK_COUNT (dan reversal-nya)
+ * menulis jurnal P-12/P-13, ISSUE menulis P-03; jenis lain tetap ditolak
+ * `ACCOUNT_MAPPING_MISSING` sebelum menulis apa pun sampai slicenya (S8/S10). Factory ber-port
  * `createInventoryPoster` hanya diekspor lewat `@solva/domain/testing`; database
  * menegakkan hal yang sama lewat constraint trigger `inventory_posting_gl_required`.
  */
@@ -862,18 +862,28 @@ async function execute(
           res.warehouse_id !== line.warehouseId ||
           res.sku_id !== line.skuId
         ) {
-          throw new AppError('CONFLICT', 'Reservasi tidak aktif atau bukan milik pool ini', cid);
+          throw new AppError('CONFLICT', 'Reservasi tidak aktif atau bukan milik pool ini', cid, {
+            reason: 'RESERVATION_MISMATCH',
+          });
         }
         const remaining =
           (parseScaled(res.quantity_remaining, QTY_SCALE) ?? 0n) -
           (consumed.get(line.consumeReservationId) ?? 0n);
-        ownReserved = qty < remaining ? qty : remaining;
+        // Melebihi sisa reservasi: ditolak, tidak mengambil sisanya dari stok bebas (`11` §5).
+        if (qty > remaining) {
+          throw new AppError('CONFLICT', 'Qty melebihi sisa reservasi', cid, {
+            reason: 'RESERVATION_MISMATCH',
+          });
+        }
+        ownReserved = qty;
         consumed.set(
           line.consumeReservationId,
           (consumed.get(line.consumeReservationId) ?? 0n) + ownReserved,
         );
       }
-      if (qty > p.onHand - p.reserved + ownReserved) {
+      // `qty > onHand` hanya mungkin bila proyeksi reservasi rusak; stok negatif tetap dilarang
+      // (3.1.14.5).
+      if (qty > p.onHand || qty > p.onHand - p.reserved + ownReserved) {
         // Reversal transaksi masuk yang melebihi available: REVERSAL_NOT_ALLOWED (3.1.14.6).
         if (src !== null) {
           throw new AppError(
@@ -1157,8 +1167,8 @@ async function execute(
 }
 
 /**
- * Posting inventory produksi dengan port Accounting `gl-ports.ts` (S3b): ADJUSTMENT/
- * STOCK_COUNT menulis jurnal P-12/P-13; jenis lain ditolak `ACCOUNT_MAPPING_MISSING`
+ * Posting inventory produksi dengan port Accounting `gl-ports.ts`: ADJUSTMENT/
+ * STOCK_COUNT menulis jurnal P-12/P-13, ISSUE menulis P-03; jenis lain ditolak `ACCOUNT_MAPPING_MISSING`
  * tanpa menulis apa pun (AT-POST-01b).
  */
 export const postInventory = createInventoryPoster(PRODUCTION_PORTS);

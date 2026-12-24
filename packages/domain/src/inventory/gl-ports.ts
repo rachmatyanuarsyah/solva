@@ -1,17 +1,21 @@
 /**
- * Port produksi Accounting untuk mesin posting inventory — R1a S3b
- * (kontrak R1a `04` §5.6, `06` §5.1; 15-akuntansi P-12/P-13).
+ * Port produksi Accounting untuk mesin posting inventory — R1a S3b, S7a
+ * (kontrak R1a `04` §5.6, `06` §5.1, `11` §5; 15-akuntansi P-03/P-12/P-13).
  *
  * - `ADJUSTMENT`, `STOCK_COUNT`, dan `REVERSAL` atas keduanya: gerbang pengesahan
  *   kebijakan, periode `CURRENT` (waktu transaksi = `inventory_postings.posted_at`),
  *   lalu jurnal `SYSTEM` per arah movement.
+ * - `ISSUE` (handover, S7a): gerbang dan periode yang sama, satu jurnal P-03. Reversal-nya
+ *   belum tersedia (retur, R1b).
  * - Jenis posting lain ditolak `ACCOUNT_MAPPING_MISSING`
  *   (`POSTING_TYPE_NOT_AVAILABLE`) di langkah periode, sebelum menulis apa pun.
  *
  * Accounting tidak membaca tabel inventory: data posting asal untuk reversal diisi
  * mesin inventory (architecture 7.4).
  */
+import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
+import { SALES_INVOICE_PURPOSES } from '../accounting/invoices.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import {
@@ -23,8 +27,10 @@ import type { JournalSide, SystemJournalLine } from '../accounting/journal.js';
 import { VALUE_SCALE, formatScaled, parseScaled } from './decimal.js';
 import type { GlOutcome, InventoryPostingPorts } from './posting.js';
 
-/** Jenis posting yang punya tabel posting akuntansi di S3b. */
-const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT']);
+/** Jenis posting yang punya tabel posting akuntansi. */
+const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT', 'ISSUE']);
+/** Jenis posting asal yang boleh dibalik. */
+const REVERSIBLE = new Set(['ADJUSTMENT', 'STOCK_COUNT']);
 
 /** Arah movement → purpose (15-akuntansi: P-12 masuk, P-13 keluar). */
 const PURPOSE_OF: Readonly<Record<string, 'P-12' | 'P-13'>> = {
@@ -34,7 +40,7 @@ const PURPOSE_OF: Readonly<Record<string, 'P-12' | 'P-13'>> = {
 
 function supported(postingType: string, originPostingType: string | undefined): boolean {
   if (postingType === 'REVERSAL')
-    return originPostingType !== undefined && SUPPORTED.has(originPostingType);
+    return originPostingType !== undefined && REVERSIBLE.has(originPostingType);
   return SUPPORTED.has(postingType);
 }
 
@@ -51,6 +57,56 @@ const DESCRIPTION: Readonly<Record<string, string>> = {
   ADJUSTMENT: 'Adjustment persediaan',
   STOCK_COUNT: 'Selisih stock opname',
 };
+
+type JournalInput = Parameters<InventoryPostingPorts['writeInventoryJournal']>[1];
+
+/** P-03 (`11` §5 butir 5): Debit `COGS`, Kredit `INVENTORY` per gudang, nilai Σ `value_delta`. */
+async function writeCogsJournal(tx: PoolClient, input: JournalInput): Promise<GlOutcome[]> {
+  const { scope } = input;
+  const byWarehouse = new Map<string, bigint>();
+  let total = 0n;
+  for (const l of input.lines) {
+    const value = parseScaled(l.valueDelta, VALUE_SCALE);
+    if (l.movementType !== 'ISSUE_OUT' || value === null || value > 0n) {
+      throw new AppError('INTERNAL_ERROR', 'Movement tidak sah untuk ISSUE', scope.correlationId);
+    }
+    byWarehouse.set(l.warehouseId, (byWarehouse.get(l.warehouseId) ?? 0n) - value);
+    total -= value;
+  }
+  const warehouses = [...byWarehouse.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  // P-02 ditulis setelah P-03 dalam transaksi handover yang sama: mapping-nya dikunci di sini,
+  // sebelum counter jurnal pertama (`11` §1.2 butir 6).
+  await lockJournalMappings(tx, scope, [
+    { purpose: 'COGS' },
+    ...warehouses.map(([warehouseId]) => ({ purpose: 'INVENTORY', warehouseId })),
+    ...SALES_INVOICE_PURPOSES.map((purpose) => ({ purpose })),
+  ]);
+  const documentTotal = formatScaled(total, VALUE_SCALE);
+  const r = await postSystemJournal(tx, scope, {
+    sourceType: 'INVENTORY_POSTING',
+    sourceId: input.postingId,
+    postingPurpose: 'P-03',
+    documentDate: input.documentDate,
+    effectivePeriodId: input.effectivePeriodId,
+    description: 'Harga pokok penjualan',
+    documentTotal,
+    anchorSide: 'CREDIT',
+    lines: [
+      { purpose: 'COGS', side: 'DEBIT', amount: documentTotal },
+      ...warehouses.map(([warehouseId, amount]): SystemJournalLine => ({
+        purpose: 'INVENTORY',
+        side: 'CREDIT',
+        amount: formatScaled(amount, VALUE_SCALE),
+        warehouseId,
+      })),
+    ],
+  });
+  return [
+    r.status === 'SKIPPED'
+      ? { postingPurpose: 'P-03', journalEntryId: null, skipReason: 'NO_GL_IMPACT' }
+      : { postingPurpose: 'P-03', journalEntryId: r.journalEntryId, skipReason: null },
+  ];
+}
 
 export const PRODUCTION_PORTS: InventoryPostingPorts = {
   async resolvePostingPeriod(tx, input) {
@@ -102,6 +158,8 @@ export const PRODUCTION_PORTS: InventoryPostingPorts = {
       }
       return out;
     }
+
+    if (input.postingType === 'ISSUE') return writeCogsJournal(tx, input);
 
     // Kelompokkan per arah movement, lalu per gudang (dimensi INVENTORY, override per gudang).
     const groups = new Map<'P-12' | 'P-13', Map<string, bigint>>();

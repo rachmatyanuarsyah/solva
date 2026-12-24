@@ -6,6 +6,7 @@ import {
   allocateFulfillment,
   getFulfillment,
   getWarehousePriority,
+  handOverFulfillment,
   listFulfillments,
   markException,
   markPacked,
@@ -48,6 +49,9 @@ export const fulfillmentRouter = router({
   resolveException: companyProcedure
     .input(input)
     .mutation(({ ctx, input: i }) => resolveException(call(ctx), i)),
+  handOver: companyProcedure
+    .input(input)
+    .mutation(({ ctx, input: i }) => handOverFulfillment(call(ctx), i)),
   warehousePriority: router({
     get: companyProcedure
       .input(input)

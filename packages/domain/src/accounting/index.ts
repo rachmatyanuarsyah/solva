@@ -6,6 +6,7 @@ export * from './errors.js';
 export * from './admin.js';
 export * from './manual.js';
 export * from './reports.js';
+export * from './invoices.js';
 export {
   COA_TEMPLATE,
   type CoaTemplateAccount,
