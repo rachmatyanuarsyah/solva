@@ -1,7 +1,12 @@
 /** Isian angka admin: titik = ribuan, koma = desimal, sama dengan tampilannya (#187). */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { formatQuantity, parseQuantityInput, parseRupiahInput } from '../src/lib/format.js';
+import {
+  formatDay,
+  formatQuantity,
+  parseQuantityInput,
+  parseRupiahInput,
+} from '../src/lib/format.js';
 
 describe('parseQuantityInput', () => {
   it('membaca ribuan dan desimal gaya Indonesia', () => {
@@ -73,5 +78,12 @@ describe('parseRupiahInput', () => {
     ] as const) {
       assert.equal(parseRupiahInput(raw), want, raw);
     }
+  });
+});
+
+describe('formatDay', () => {
+  it('tanggal kalender tidak bergeser oleh zona waktu', () => {
+    assert.equal(formatDay('2026-01-01'), '01 Jan 2026');
+    assert.equal(formatDay('bukan'), 'bukan');
   });
 });

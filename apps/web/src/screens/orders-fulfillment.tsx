@@ -9,7 +9,7 @@
  * Izin, scope gudang, status, dan versi ditegakkan server; layar hanya menyembunyikan aksi yang
  * pasti ditolak.
  */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { FULFILLMENT_PROCEDURES, FULFILLMENT_STATUS_LABEL } from '../lib/contracts-fulfillment.js';
 import type {
@@ -23,11 +23,13 @@ import type { Warehouse } from '../lib/contracts-inventory.js';
 import { ORDER_STATUS_LABEL } from '../lib/contracts-orders.js';
 import { formatDateTime, formatQuantity, formatRupiah, parseQuantityInput } from '../lib/format.js';
 import { fieldErrorsOf } from '../lib/errors.js';
+import { useDebounced } from '../lib/use-debounced.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner, Spinner } from '../components/states.js';
 import { ConfirmBar, Field, FormError } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
+import { RecipientPanel } from './orders-shipments.js';
 
 const statusTone = (s: string): 'neutral' | 'success' | 'warning' | 'danger' | 'info' =>
   s === 'PENDING'
@@ -42,16 +44,6 @@ const statusTone = (s: string): 'neutral' | 'success' | 'warning' | 'danger' | '
 
 function StatusBadge({ status }: { readonly status: string }): JSX.Element {
   return <Badge tone={statusTone(status)}>{FULFILLMENT_STATUS_LABEL[status] ?? status}</Badge>;
-}
-
-/** Nilai setelah berhenti berubah `ms`; menahan permintaan per ketikan. */
-export function useDebounced(value: string, ms = 300): string {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return settled;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +114,8 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
               className="input mono"
               aria-label="Nomor pesanan"
               placeholder="SO-2026-…"
+              aria-invalid={numberError !== undefined || undefined}
+              aria-describedby={numberError === undefined ? undefined : 'ful-number-error'}
               value={orderNumber}
               onChange={(e) => setOrderNumber(e.target.value)}
             />
@@ -132,7 +126,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
         </div>
         <div className="card-body stack">
           {numberError !== undefined && (
-            <p className="field-error" role="alert">
+            <p className="field-error" role="alert" id="ful-number-error">
               {numberError}
             </p>
           )}
@@ -140,7 +134,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
             loading={list.loading && list.data === null}
             error={numberError === undefined ? list.error : null}
             // Halaman lanjutan yang habis diproses tetap menampilkan tombol "Sebelumnya".
-            isEmpty={items.length === 0 && pager.page === 1}
+            isEmpty={items.length === 0 && pager.page === 1 && numberError === undefined}
             emptyTitle="Tidak ada fulfillment"
             emptyText="Fulfillment dibuat otomatis saat pembayaran pesanan lunas. Ubah filter status untuk melihat yang lain."
             onRetry={list.reload}
@@ -320,7 +314,7 @@ function FulfillmentCard({
                     {(
                       ORDER_STATUS_LABEL[handedOver.orderStatus] ?? handedOver.orderStatus
                     ).toLowerCase()}
-                    .
+                    . Untuk pesanan dengan ongkir, catat resinya di tab Pengiriman.
                   </p>
                 </Banner>
               )}
@@ -337,6 +331,9 @@ function FulfillmentCard({
                     Buka pecahan terakhir
                   </button>
                 </div>
+              )}
+              {['ALLOCATED', 'PICKING', 'PACKED', 'EXCEPTION'].includes(f.status) && (
+                <RecipientPanel fulfillmentId={f.id} />
               )}
               {/* `key` = versi: kunci idempotency dan form dibuang saat fulfillment berubah. */}
               <FulfillmentActions
