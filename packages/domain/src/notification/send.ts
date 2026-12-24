@@ -15,6 +15,7 @@ import { getCustomerEmail } from '../customer/accounts.js';
 import { forEachCompany } from '../jobs/scheduled.js';
 import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
 import { getOrderNotificationContext } from '../order/payment-ops.js';
+import { getShipmentNotificationContext } from '../order/shipment-flow.js';
 import { hashOrderToken, orderAccessToken } from '../order/secrets.js';
 import type { CheckoutSecrets } from '../order/secrets.js';
 import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
@@ -62,6 +63,7 @@ interface Claimed {
   recipient_id: string;
   recipient_hash: Buffer;
   order_id: string | null;
+  shipment_id: string | null;
 }
 
 type Prepared =
@@ -70,7 +72,8 @@ type Prepared =
 
 async function claim(tx: PoolClient, companyId: string): Promise<Claimed[]> {
   const { rows } = await tx.query<Claimed>(
-    `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id
+    `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id,
+            shipment_id
        FROM notification_deliveries
       WHERE company_id = $1 AND status = 'PENDING' AND next_attempt_at <= now()
       ORDER BY next_attempt_at
@@ -128,6 +131,19 @@ async function prepare(
       // Pengingat basi: payment sudah dibayar/kedaluwarsa sebelum terkirim.
       return { kind: 'FAIL', code: 'OBSOLETE' };
     }
+    const shipment =
+      d.shipment_id === null ? null : await getShipmentNotificationContext(tx, c, d.shipment_id);
+    if (d.template_key === 'order_shipped' || d.template_key === 'order_delivered') {
+      if (shipment === null) return { kind: 'FAIL', code: 'SHIPMENT_MISSING' };
+      // Basi (`11` §8.8): resi dibatalkan, atau "terkirim" sudah dikoreksi sebelum email keluar.
+      if (
+        d.template_key === 'order_shipped'
+          ? shipment.status === 'CANCELLED'
+          : shipment.status !== 'DELIVERED'
+      ) {
+        return { kind: 'FAIL', code: 'OBSOLETE' };
+      }
+    }
     let orderLink: string | null = null;
     if (deps.includeOrderLink === true && site?.host && order.accessTokenHash !== null) {
       const token = orderAccessToken(deps.secrets, { tenantId: c.tenantId, orderId: order.id });
@@ -161,6 +177,7 @@ async function prepare(
       rejectReason: rejected?.rejectReason ?? null,
       refundAmount: refund?.amount ?? null,
       orderLink,
+      ...(shipment === null ? {} : { shipment }),
       manualOrder: order.createdActorType === 'STAFF',
     };
     // Order manual: balasan customer ke pembuat order bila masih aktif (`10` §7.3).

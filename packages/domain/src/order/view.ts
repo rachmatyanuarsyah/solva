@@ -8,6 +8,7 @@
 import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
+import { courierLabel, listCustomerShipments } from '../fulfillment/shipments.js';
 import {
   getPaymentProofSummary,
   getPaymentsForOrders,
@@ -70,6 +71,15 @@ export interface GuestOrderView {
     /** Refund yang diajukan (jumlah + alasan), 10 §8 S5b. */
     readonly refunds: readonly { readonly amount: string; readonly reason: string }[];
   } | null;
+  /** Paket order (`11` §8.8): tanpa shipment `CANCELLED`, tanpa alasan. */
+  readonly shipments: readonly {
+    readonly courier: string;
+    readonly trackingNumber: string | null;
+    readonly status: string;
+    readonly bookedAt: string | null;
+    readonly deliveredOn: string | null;
+    readonly deliveryBasis: string | null;
+  }[];
   /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
   readonly canCancel: boolean;
 }
@@ -174,6 +184,7 @@ export function viewGuestOrder(
         lateOpen,
       }).accepting;
     const snap = o.snapshot;
+    const shipments = await listCustomerShipments(tx, call.site, o.id);
     return {
       orderNumber: o.order_number,
       status: o.status,
@@ -233,6 +244,14 @@ export function viewGuestOrder(
                 reason: r.reason,
               })),
             },
+      shipments: shipments.map((s) => ({
+        courier: courierLabel(s.courierCode, s.courierName),
+        trackingNumber: s.trackingNumber,
+        status: s.status,
+        bookedAt: s.bookedAt?.toISOString() ?? null,
+        deliveredOn: s.deliveredOn,
+        deliveryBasis: s.deliveryBasis,
+      })),
       canCancel: o.status === 'PLACED',
     };
   });

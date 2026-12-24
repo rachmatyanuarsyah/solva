@@ -462,3 +462,90 @@ export async function currentShipments(
   );
   return new Map(rows.map((r) => [r.fulfillment_id, toRow(r)]));
 }
+
+export interface DueShipment {
+  readonly id: string;
+  readonly orderId: string;
+  /** Kursor halaman (presisi penuh, tidak lewat `Date`). */
+  readonly bookedAt: string;
+}
+
+/** Shipment di tangan kurir yang resinya dicatat sebelum `before` (`11` §8.4), tertua dulu. */
+export async function listDueShipments(
+  tx: PoolClient,
+  scope: ScopeIds,
+  input: { readonly before: Date; readonly after: DueShipment | null; readonly limit: number },
+): Promise<DueShipment[]> {
+  const { rows } = await tx.query<{ id: string; order_id: string; booked_at: string }>(
+    `SELECT id, order_id, booked_at::text AS booked_at FROM shipments
+      WHERE tenant_id = $1 AND company_id = $2 AND status IN ('BOOKED', 'IN_TRANSIT')
+        AND booked_at < $3
+        AND ($4::timestamptz IS NULL OR (booked_at, id) > ($4::timestamptz, $5::uuid))
+      ORDER BY shipments.booked_at, id LIMIT $6`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      input.before,
+      input.after?.bookedAt ?? null,
+      input.after?.id ?? null,
+      input.limit,
+    ],
+  );
+  return rows.map((r) => ({ id: r.id, orderId: r.order_id, bookedAt: r.booked_at }));
+}
+
+export interface DeliveryDates {
+  /** Tanggal terkirim terakhir; `null` bila ada fulfillment tanpa shipment `DELIVERED`. */
+  readonly lastDeliveredOn: string | null;
+  readonly lastHandedOverOn: string;
+}
+
+/** Tanggal dasar penyelesaian per order dari fulfillment `HANDED_OVER` (`11` §8.6). */
+export async function listFulfilledDeliveryDates(
+  tx: PoolClient,
+  scope: ScopeIds,
+  orderIds: readonly string[],
+): Promise<Map<string, DeliveryDates>> {
+  if (orderIds.length === 0) return new Map();
+  const { rows } = await tx.query<{
+    order_id: string;
+    delivered_on: string | null;
+    handed_over_on: string;
+  }>(
+    // Paling banyak satu shipment DELIVERED per fulfillment (shipments_active_uq).
+    `SELECT f.order_id,
+            CASE WHEN count(*) = count(s.id)
+                 THEN to_char(max(s.delivered_on), 'YYYY-MM-DD') END AS delivered_on,
+            to_char(max((f.handed_over_at AT TIME ZONE c.timezone)::date), 'YYYY-MM-DD')
+              AS handed_over_on
+       FROM fulfillments f
+       JOIN companies c ON c.id = f.company_id
+       LEFT JOIN shipments s ON ${ofFulfillment} AND s.status = 'DELIVERED'
+      WHERE f.tenant_id = $1 AND f.company_id = $2 AND f.order_id = ANY($3::uuid[])
+        AND f.status = 'HANDED_OVER'
+      GROUP BY f.order_id`,
+    [scope.tenantId, scope.companyId, orderIds],
+  );
+  return new Map(
+    rows.map((r) => [
+      r.order_id,
+      { lastDeliveredOn: r.delivered_on, lastHandedOverOn: r.handed_over_on },
+    ]),
+  );
+}
+
+/** Shipment order untuk halaman customer: tanpa `CANCELLED` dan alasan, terlama dulu (`11` §8.8). */
+export async function listCustomerShipments(
+  tx: PoolClient,
+  scope: ScopeIds,
+  orderId: string,
+): Promise<ShipmentRow[]> {
+  const { rows } = await tx.query<DbShipment>(
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.order_id = $3
+        AND s.status NOT IN ('DRAFT', 'CANCELLED')
+      ORDER BY s.booked_at, s.id`,
+    [scope.tenantId, scope.companyId, orderId],
+  );
+  return rows.map(toRow);
+}

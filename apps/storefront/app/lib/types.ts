@@ -196,6 +196,16 @@ export interface GuestOrder {
     readonly latePaymentOpen?: boolean;
     readonly refunds?: readonly { readonly amount: string; readonly reason: string }[];
   } | null;
+  /** Paket yang dikirim (kontrak R1a 11 §8.8). */
+  readonly shipments?: readonly {
+    readonly courier: string;
+    readonly trackingNumber: string | null;
+    readonly status: string;
+    readonly bookedAt: string | null;
+    /** `YYYY-MM-DD`. */
+    readonly deliveredOn: string | null;
+    readonly deliveryBasis: 'ACTUAL' | 'ASSUMED' | string | null;
+  }[];
   /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
   readonly canCancel?: boolean;
 }

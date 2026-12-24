@@ -44,6 +44,18 @@ export function formatDeadline(iso: string | null): string {
   }).format(d)} WIB`;
 }
 
+/** Tanggal kalender tanpa zona waktu: "2026-12-24" → "24 Des 2026". */
+export function formatDay(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'UTC',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(d);
+}
+
 /** Jumlah string desimal (skala ≤ 4) tanpa pembulatan float; hasil skala 4. */
 export function sumDecimals(values: readonly string[]): string {
   let acc = 0n;

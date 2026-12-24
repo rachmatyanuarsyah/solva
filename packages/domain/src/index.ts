@@ -33,6 +33,7 @@ export * from './fulfillment/shipments.js';
 export * from './fulfillment/pass-through.js';
 export * from './order/fulfillment-flow.js';
 export * from './order/shipment-flow.js';
+export * from './order/shipment-jobs.js';
 export * from './order/line-value.js';
 export * from './customer/accounts.js';
 export * from './payment/payments.js';

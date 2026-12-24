@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { classifyResendError, displayName, resendEmailSender } from '../dist/resend.js';
 import { loadEmailSender } from '../dist/email-config.js';
-import { notificationJobs } from '../dist/worker.js';
+import { DEFAULT_SCHEDULED_JOBS, notificationJobs } from '../dist/worker.js';
 
 const MESSAGE = {
   idempotencyKey: '01a2a2b5-6a93-73b7-8943-fb21fb1ef8dc',
@@ -106,4 +106,14 @@ test('job notifikasi terdaftar: kirim 30 detik, pengingat 15 menit', () => {
       ['notification.payment_reminder', 900_000],
     ],
   );
+});
+
+test('job terjadwal default: jadwal sesuai architecture 7.7.4', () => {
+  assert.deepEqual(Object.fromEntries(DEFAULT_SCHEDULED_JOBS.map((j) => [j.name, j.everyMs])), {
+    'payment.expiry': 60_000,
+    'shipment.auto_deliver': 3_600_000,
+    'order.complete': 3_600_000,
+    'storefront.expired_ratio': 3_600_000,
+    'payment.review_sla': 900_000,
+  });
 });

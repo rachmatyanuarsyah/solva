@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
 import { ORDER_COOKIE, readToken } from '../lib/cookies';
-import { formatDeadline, formatPrice } from '../lib/format';
+import { formatDay, formatDeadline, formatPrice } from '../lib/format';
 import type { GuestOrder } from '../lib/types';
 import type { Route } from './+types/order';
 
@@ -168,14 +168,42 @@ const REFUND_LABEL: Record<string, string> = {
   LATE_PAYMENT_UNRESERVABLE: 'stok tidak lagi tersedia',
   LATE_PAYMENT_OUT_OF_WINDOW: 'pembayaran lewat batas waktu',
   ORDER_CANCELLED: 'pesanan dibatalkan',
+  LINE_CANCELLED: 'sebagian barang dibatalkan',
 };
 
 const STATUS_LABEL: Record<string, string> = {
   PLACED: 'Menunggu pembayaran',
   CONFIRMED: 'Pembayaran diterima',
+  IN_FULFILLMENT: 'Sedang disiapkan',
+  COMPLETED: 'Selesai',
   CANCELLED: 'Dibatalkan',
   EXPIRED: 'Kedaluwarsa',
 };
+
+function orderStatusLabel(order: GuestOrder): string {
+  const pickup = order.shipping.methodType === 'PICKUP';
+  if (order.status === 'PARTIALLY_FULFILLED') {
+    return pickup ? 'Sebagian sudah diambil' : 'Sebagian dikirim';
+  }
+  if (order.status === 'FULFILLED') return pickup ? 'Sudah diambil' : 'Dikirim';
+  return STATUS_LABEL[order.status] ?? order.status;
+}
+
+type Shipment = NonNullable<GuestOrder['shipments']>[number];
+
+function shipmentLabel(s: Shipment): string {
+  switch (s.status) {
+    case 'DELIVERED':
+      if (s.deliveryBasis === 'ASSUMED') return 'Diperkirakan sudah sampai';
+      return s.deliveredOn === null ? 'Sudah sampai' : `Sudah sampai ${formatDay(s.deliveredOn)}`;
+    case 'FAILED':
+      return 'Pengiriman gagal';
+    case 'RETURN_TO_SENDER':
+      return 'Kembali ke penjual';
+    default:
+      return 'Dalam pengiriman';
+  }
+}
 
 const PROOF_LABEL: Record<string, string> = {
   SUBMITTED: 'Sedang diperiksa',
@@ -193,7 +221,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
     <section className="order">
       <h1>Pesanan {order.orderNumber}</h1>
       <p>
-        Status: <strong>{STATUS_LABEL[order.status] ?? order.status}</strong>
+        Status: <strong>{orderStatusLabel(order)}</strong>
       </p>
       {pay !== null && pay.status === 'UNDER_REVIEW' && (
         <p className="notice">Bukti transfer Anda sedang diperiksa toko.</p>
@@ -280,6 +308,25 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
             Kirim bukti
           </button>
         </Form>
+      )}
+      {(order.shipments ?? []).length > 0 && (
+        <div className="shipments">
+          <h2>Pengiriman</h2>
+          <ul>
+            {(order.shipments ?? []).map((s, i) => (
+              <li key={i}>
+                {s.courier}
+                {s.trackingNumber !== null && (
+                  <>
+                    {' '}
+                    — resi <strong>{s.trackingNumber}</strong>
+                  </>
+                )}{' '}
+                — {shipmentLabel(s)}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <h2>Rincian</h2>
       <ul className="summary">
