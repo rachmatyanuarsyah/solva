@@ -28,7 +28,7 @@ import type {
   ReviewQueuePage,
 } from '../lib/contracts-payments.js';
 import { isApiError } from '../lib/errors.js';
-import { formatDateTime, formatRupiah, isoToZonedLocal } from '../lib/format.js';
+import { formatDateTime, formatRupiah, isoToZonedLocal, parseRupiahInput } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
@@ -431,7 +431,7 @@ function ReceiptForm({
   const duplicate =
     proof.duplicateOrderNumbers.length > 0 ||
     (isApiError(mutation.error) && mutation.error.details?.['reason'] === 'DUPLICATE_PROOF');
-  const amountDigits = amount.replace(/\./g, '').trim();
+  const amountDigits = parseRupiahInput(amount) ?? '';
   const valid =
     /^[1-9]\d{0,9}$/.test(amountDigits) &&
     BigInt(amountDigits) <= MAX_RECEIPT_RUPIAH &&
@@ -481,7 +481,7 @@ function ReceiptForm({
         <Field
           id="rcpt-amount"
           label="Jumlah diterima (rupiah)"
-          hint="Sesuai mutasi rekening, tanpa sen."
+          hint="Sesuai mutasi rekening, tanpa sen. Titik = ribuan, contoh 150.000."
         >
           <input
             id="rcpt-amount"

@@ -24,7 +24,7 @@
  *
  * PostgreSQL nyata, data sintetis.
  */
-/* global process, URL */
+/* global process, setTimeout, URL */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -254,6 +254,7 @@ async function enrollAndConfirm(userId, email) {
   const secret = TotpSecret.fromBase32(new URL(enrolled.otpauthUri).searchParams.get('secret'));
   // Konfirmasi memakai langkah SEBELUMNYA supaya langkah sekarang tetap bebas
   // untuk login di test (anti-replay hanya menerima langkah yang lebih baru).
+  await awayFromTotpBoundary();
   const prev = Math.floor(Date.now() / 1000) - TOTP_PERIOD_SECONDS;
   await confirmMfaEnrollment(deps(), {
     userId,
@@ -267,6 +268,16 @@ async function challengeFor(email, d = deps()) {
   const r = await login(d, { email, password: PASSWORD, audience: 'STAFF', correlationId: 'c' });
   assert.equal(r.mfaRequired, true);
   return r.challengeToken;
+}
+
+/**
+ * Tunggu bila periode TOTP hampir habis: kode langkah sebelumnya hanya diterima selama periode
+ * sekarang, jadi pergantian periode di antara hitung dan kirim membuat uji gagal acak.
+ */
+async function awayFromTotpBoundary() {
+  const period = TOTP_PERIOD_SECONDS * 1000;
+  const left = period - (Date.now() % period);
+  if (left < 5000) await new Promise((r) => setTimeout(r, left + 50));
 }
 
 const nowCode = (secret) => totpCodeAt(secret, Math.floor(Date.now() / 1000));

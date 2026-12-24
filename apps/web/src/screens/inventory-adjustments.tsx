@@ -28,7 +28,7 @@ import type {
 } from '../lib/contracts-inventory.js';
 import type { Sku } from '../lib/contracts-r1a.js';
 import { formatDateTime, formatDocumentDate, formatQuantity, formatRupiah } from '../lib/format.js';
-import { parseDecimalInput } from '../lib/format.js';
+import { parseQuantityInput } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
@@ -236,8 +236,9 @@ function AdjustmentForm({
           key: `l${(lineSeq += 1)}`,
           sku: { id: l.skuId, label: `${l.skuCode ?? l.skuId.slice(0, 8)} — ${l.skuName ?? ''}` },
           locationId: l.locationId,
-          quantityDelta: l.quantityDelta,
-          fallbackUnitCost: l.fallbackUnitCost ?? '',
+          quantityDelta: formatQuantity(l.quantityDelta),
+          fallbackUnitCost:
+            (l.fallbackUnitCost ?? null) === null ? '' : formatQuantity(l.fallbackUnitCost),
           note: l.note ?? '',
         })),
   );
@@ -272,9 +273,11 @@ function AdjustmentForm({
     const payloadLines: Record<string, unknown>[] = [];
     for (const [i, l] of lines.entries()) {
       if (l.sku === null) return setLocalError(`Baris ${i + 1}: pilih SKU.`);
-      const qty = parseDecimalInput(l.quantityDelta);
+      const qty = parseQuantityInput(l.quantityDelta, { signed: true });
       if (qty === null || Number(qty) === 0) {
-        return setLocalError(`Baris ${i + 1}: delta wajib angka bukan nol (negatif = keluar).`);
+        return setLocalError(
+          `Baris ${i + 1}: delta wajib angka bukan nol (negatif = keluar). Titik = ribuan, koma = desimal.`,
+        );
       }
       const line: Record<string, unknown> = {
         skuId: l.sku.id,
@@ -283,8 +286,11 @@ function AdjustmentForm({
         note: l.note.trim() === '' ? null : l.note.trim(),
       };
       if (canCost && l.fallbackUnitCost.trim() !== '') {
-        const cost = parseDecimalInput(l.fallbackUnitCost, 4);
-        if (cost === null) return setLocalError(`Baris ${i + 1}: biaya satuan tidak valid.`);
+        const cost = parseQuantityInput(l.fallbackUnitCost, { maxFraction: 8 });
+        if (cost === null)
+          return setLocalError(
+            `Baris ${i + 1}: biaya satuan tidak valid. Titik = ribuan, koma = desimal.`,
+          );
         line.fallbackUnitCost = cost;
       }
       payloadLines.push(line);
@@ -428,7 +434,7 @@ function AdjustmentForm({
               <Field
                 id={`adj-line-${l.key}-qty`}
                 label="Delta qty"
-                hint="Positif = masuk, negatif = keluar"
+                hint="Positif = masuk, negatif = keluar. Mis. 1.000 atau -1,5"
                 name={`lines.${i}.quantityDelta`}
                 error={mutation.error}
               >
