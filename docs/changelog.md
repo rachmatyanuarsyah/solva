@@ -278,6 +278,6 @@ Keputusan pemilik produk:
 | `order.cancelLines`: `STALE_ORDER`, alasan riwayat `REMAINING_LINES_CANCELLED`, dan event ikutan (`order.cancelled`/`order.fulfilled`/`refund.requested`) dirinci; email refund menyebut nominal hanya bila payment punya satu refund; `order.get` memuat id line dan qty batal | `11` §6; `10` §7.1; `09` §3.2 |
 | Layar S7a: `order.cancelLinesPreview`; `fulfillment.list` dengan `orderId`, nama gudang, dan invoice; aturan line terlihat untuk scope gudang; letak layar prioritas gudang; qty belum diserahkan di `order.get` | `11` §4.1, §6, §7; `09` §3.2 |
 | Kontrak S7b dirinci: shipment, resi manual, `DELIVERED` `ASSUMED`, `COMPLETED` otomatis, alamat untuk gudang, email pesanan dikirim dan diterima, titipan `COLLECTED` (`REFUNDED` pindah ke S9); DEF-R1A-92–96; AT-SHP-01–09 | `11` §0, §8–§11; `00`; `03`; `09` §3.2; `10` §7.1; 3.1.10.3; api.md 10.5 |
-| Implementasi S7b PR 1: `shipment.recipient` berupa mutation tRPC; potongan SQL metode kirim di `shipment.list`; `0023` dijalankan ulang setelah restart | `11` §8.2, §8.5, §8.7; deployment 13.4 |
+| Implementasi S7b PR 1: `shipment.recipient` berupa mutation tRPC; potongan SQL metode kirim di `shipment.list`; skrip backfill titipan dijalankan setelah restart | `11` §8.2, §8.5, §8.7; deployment 13.4 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
