@@ -285,6 +285,7 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - DEF-R1A-51 ditutup oleh §3 (ketersediaan sesuai prioritas gudang).
 - DEF-R1A-89: porsi ongkir receipt bertahap (`10` §5) diperbaiki supaya sisa deposit barang selalu < Rp1 (§2.6).
 - DEF-R1A-90 (terbuka): lokasi asal stok saat handover; sementara lokasi default gudang.
+- DEF-R1A-91 (terbuka): SKU tanpa stok yang diubah menjadi ber-stok sebelum handover; sementara flag saat order dibuat yang berlaku.
 - `08` §4.3 diperbarui di PR ini.
 - Notifikasi "pesanan dikirim" ikut S7b.
 - api.md 10.5 belum mencantumkan procedure §4.1 dan §6 (lanjutan DEF-R1A-62).
