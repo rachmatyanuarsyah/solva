@@ -19,6 +19,7 @@
 > - DEC-R1A-47: setelah `FAILED` boleh dibuat shipment pengganti; order menunggu pengganti itu terkirim (§8.3, §8.6).
 > - DEC-R1A-48: `RETURN_TO_SENDER` di R1a hanya dicatat; stok dan refund menunggu retur R1b (§8.3).
 > - DEC-R1A-49: operator gudang melihat nama, telepon, dan alamat lengkap untuk order di gudangnya selama proses kirim, dengan audit per pembukaan (§8.5).
+> - DEC-R1A-50: baris S7b di §9 disetujui: daftar kurir, `FAILED → RETURN_TO_SENDER`, `COMPLETED` tidak mundur.
 
 ## 0. Lingkup
 
@@ -383,7 +384,7 @@ Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tid
 - `DELIVERED` `ASSUMED` ditandai "dianggap terkirim" dan masih dapat dikoreksi.
 - **Detail pesanan**: shipment per fulfillment dan riwayatnya.
 
-## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43)
+## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43; baris S7b DEC-R1A-50)
 
 | Konstanta / aturan | Nilai | Alasan |
 |---|---|---|
@@ -393,9 +394,9 @@ Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tid
 | Sisa pembulatan deposit | ke `ROUNDING_DIFFERENCE` di P-02 invoice penutup, atau P-04 refund terakhir (S9) bila ditutup pembatalan (DEF-R1A-74) | Deposit barang order kembali nol |
 | Baris ongkir invoice | invoice pertama order | Satu kali per order, sesuai titipan per order |
 | Pemecahan dari `EXCEPTION` | boleh | Kekurangan barang saat picking ditangani tanpa membatalkan seluruh fulfillment |
-| Kurir (S7b) | `JNE`, `JNT`, `SICEPAT`, `ANTERAJA`, `POS`, `TIKI`, `NINJA`, `LION`, `WAHANA`, `IDEXPRESS`, `GOSEND`, `GRAB`, `SELF` (diantar toko, resi opsional), `OTHER` (nama bebas) | Pilihan tetap mengurangi salah ketik; daftar di kode, bukan CHECK DB (menunggu persetujuan pemilik di PR S7b) |
-| `FAILED → RETURN_TO_SENDER` (S7b) | hanya shipment terakhir yang bukan `CANCELLED` | Paket gagal antar umumnya kembali ke pengirim (menunggu persetujuan pemilik di PR S7b) |
-| `COMPLETED` tidak mundur (S7b) | koreksi shipment `ASSUMED` tetap boleh | 3.1.8.1 tidak punya edge keluar dari `COMPLETED` (menunggu persetujuan pemilik di PR S7b) |
+| Kurir (S7b) | `JNE`, `JNT`, `SICEPAT`, `ANTERAJA`, `POS`, `TIKI`, `NINJA`, `LION`, `WAHANA`, `IDEXPRESS`, `GOSEND`, `GRAB`, `SELF` (diantar toko, resi opsional), `OTHER` (nama bebas) | Pilihan tetap mengurangi salah ketik; daftar di kode, bukan CHECK DB |
+| `FAILED → RETURN_TO_SENDER` (S7b) | hanya shipment terakhir yang bukan `CANCELLED` | Paket gagal antar umumnya kembali ke pengirim |
+| `COMPLETED` tidak mundur (S7b) | koreksi shipment `ASSUMED` tetap boleh | 3.1.8.1 tidak punya edge keluar dari `COMPLETED` |
 | Penomoran | `FUL-` (tahunan), `INV-` (tahunan, seed `INVOICE`) | Pola `ADJ-`/`SO-` |
 
 ## 10. Acceptance test

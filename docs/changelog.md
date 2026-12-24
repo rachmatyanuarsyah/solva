@@ -252,6 +252,7 @@ Keputusan pemilik produk:
 | DEC-R1A-47 | Setelah shipment `FAILED` boleh dibuat shipment pengganti; order `COMPLETED` setelah pengganti terkirim (ditetapkan 2026-12-25) |
 | DEC-R1A-48 | `RETURN_TO_SENDER` di R1a hanya mencatat status dan alasan; order tertahan `FULFILLED`, stok dan refund menunggu retur R1b (ditetapkan 2026-12-25) |
 | DEC-R1A-49 | Operator gudang boleh melihat nama, telepon, dan alamat lengkap customer untuk order di gudangnya sejak fulfillment diproses sampai paket terkirim; setiap pembukaan diaudit (ditetapkan 2026-12-25) |
+| DEC-R1A-50 | Kontrak S7b `11` §9: daftar kurir (12 kurir, `SELF` dengan resi opsional, `OTHER` dengan nama bebas); shipment `FAILED` terakhir boleh menjadi `RETURN_TO_SENDER`; order `COMPLETED` tidak mundur walau shipment `ASSUMED` dikoreksi (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|
