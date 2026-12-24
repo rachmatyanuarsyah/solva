@@ -177,6 +177,10 @@ jobs:
       - name: Gate fulfillment 0021 (S7a) — WAJIB 5/5
         run: node --test packages/db/tests/0021_fulfillment.test.mjs
 
+      # R1a S7b: shipment, titipan COLLECTED, FULFILLED → COMPLETED (kontrak r1a 11 §8).
+      - name: Gate shipment 0023 (S7b) — WAJIB 5/5
+        run: node --test packages/db/tests/0023_shipments.test.mjs
+
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
           set -eu

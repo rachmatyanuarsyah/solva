@@ -25,7 +25,13 @@ export type AuditAction =
   | 'fulfillment.allocated'
   | 'fulfillment.split'
   | 'fulfillment.exception'
-  | 'fulfillment.handed_over';
+  | 'fulfillment.handed_over'
+  | 'shipment.booked'
+  | 'shipment.cancelled'
+  | 'shipment.delivered'
+  | 'shipment.failed'
+  | 'shipment.returned'
+  | 'shipment.recipient_viewed';
 
 export interface AuditEntry {
   readonly tenantId: string;

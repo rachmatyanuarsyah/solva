@@ -10,6 +10,7 @@ import {
   clearReservationExpiry,
   listActiveReservationIdsForSource,
 } from '../inventory/reservations.js';
+import { recordShippingCollected } from '../fulfillment/pass-through.js';
 import { createOrderFulfillmentsInTx } from './fulfillment-flow.js';
 
 export interface OrderForPayment {
@@ -121,6 +122,15 @@ export async function transitionOrder(
       input.actor.type === 'STAFF' ? input.actor.id : null,
     ],
   );
+}
+
+/** Titipan ongkir yang diterima satu receipt (`11` §8.7); Payment tidak memanggil Fulfillment. */
+export async function recordOrderShippingCollected(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+  input: { readonly orderId: string; readonly receiptId: string; readonly amount: string },
+): Promise<void> {
+  await recordShippingCollected(tx, scope, input);
 }
 
 async function orderLineIds(tx: PoolClient, orderId: string): Promise<string[]> {

@@ -84,6 +84,11 @@ export const EVENT_CATALOG = [
   // S7a handover (kontrak r1a 11 §4.1).
   'order.fulfilled',
   'fulfillment.handed_over',
+  // S7b shipment dan penyelesaian order (kontrak r1a 11 §8.3, §8.6).
+  'shipment.booked',
+  'shipment.status_changed',
+  'shipment.delivered_assumed',
+  'order.completed',
   'order.late_payment_restored',
   'payment.expired',
   'refund.requested',
