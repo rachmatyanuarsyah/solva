@@ -116,6 +116,18 @@ export function zonedLocalToIso(local: string, timeZone: string): string | null 
   return isoToZonedLocal(iso, timeZone) === local ? iso : null;
 }
 
+/** Tanggal kalender `YYYY-MM-DD` → `25 Des 2026`, tanpa zona waktu. */
+export function formatDay(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
 /** ISO → nilai `datetime-local` di zona waktu company. */
 export function isoToZonedLocal(iso: string, timeZone: string): string {
   const utc = new Date(iso).getTime();

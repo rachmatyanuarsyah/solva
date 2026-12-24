@@ -12,6 +12,8 @@
  *    filter storefront "Order manual"; detail pesanan memuat unggah bukti oleh staf.
  *  - "Fulfillment" (S7a, kontrak `11` §7, `orders-fulfillment.tsx`): antrean dan aksi gudang.
  *    Detail pesanan memuat fulfillment, invoice, dan batal per qty dengan pratinjau refund.
+ *  - "Pengiriman" (S7b, kontrak `11` §8.9, `orders-shipments.tsx`): resi dan status paket. Detail
+ *    pesanan memuat paket dan riwayatnya.
  *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status, dan
  *    prioritas gudang.
  *
@@ -36,6 +38,7 @@ import type {
 import { formatDateTime, formatQuantity, formatRupiah, parseRupiahInput } from '../lib/format.js';
 import { describeError } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
+import { useDebounced } from '../lib/use-debounced.js';
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
@@ -51,8 +54,8 @@ import {
   QtyInput,
   WarehousePriorityCard,
   readQtyInputs,
-  useDebounced,
 } from './orders-fulfillment.js';
+import { OrderShipments, ShipmentsTab } from './orders-shipments.js';
 import { FULFILLMENT_PROCEDURES } from '../lib/contracts-fulfillment.js';
 import type {
   CancelLineInput,
@@ -62,7 +65,7 @@ import type {
 
 const STOREFRONT_MANAGE = 'storefront.manage';
 
-type Tab = 'orders' | 'manual' | 'payments' | 'fulfillment' | 'shipping';
+type Tab = 'orders' | 'manual' | 'payments' | 'fulfillment' | 'shipments' | 'shipping';
 
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
@@ -78,8 +81,8 @@ export function OrdersScreen(): JSX.Element {
         <div>
           <h1 className="page-title">Pesanan</h1>
           <p className="page-subtitle">
-            Pesanan dari toko online, review bukti transfer, penyerahan barang, dan metode kirim per
-            storefront.
+            Pesanan dari toko online, review bukti transfer, penyerahan barang, pengiriman, dan
+            metode kirim per storefront.
           </p>
         </div>
       </div>
@@ -89,7 +92,12 @@ export function OrdersScreen(): JSX.Element {
             ['orders', 'Pesanan'],
             ...(canManual ? ([['manual', 'Order manual']] as const) : []),
             ...(canReview ? ([['payments', 'Pembayaran']] as const) : []),
-            ...(canFulfill ? ([['fulfillment', 'Fulfillment']] as const) : []),
+            ...(canFulfill
+              ? ([
+                  ['fulfillment', 'Fulfillment'],
+                  ['shipments', 'Pengiriman'],
+                ] as const)
+              : []),
             ['shipping', 'Metode kirim'],
           ] as const
         ).map(([key, label]) => (
@@ -120,6 +128,8 @@ export function OrdersScreen(): JSX.Element {
           <PaymentsTab timeZone={timeZone} />
         ) : tab === 'fulfillment' ? (
           <FulfillmentTab timeZone={timeZone} />
+        ) : tab === 'shipments' ? (
+          <ShipmentsTab timeZone={timeZone} />
         ) : (
           <ShippingTab />
         )}
@@ -520,7 +530,10 @@ function OrderDetailCard({
                   </div>
                 )}
               {!['PLACED', 'EXPIRED', 'DRAFT'].includes(o.status) && (
-                <OrderFulfillments orderId={o.id} version={o.updatedAt} />
+                <>
+                  <OrderFulfillments orderId={o.id} version={o.updatedAt} />
+                  <OrderShipments orderId={o.id} version={o.updatedAt} timeZone={timeZone} />
+                </>
               )}
               <div className="stack-sm">
                 <h3 className="card-title">Riwayat status</h3>

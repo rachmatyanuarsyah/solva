@@ -9,5 +9,5 @@
     "outDir": ".test-dist",
     "types": ["node"]
   },
-  "include": ["src/lib/format.ts", "tests/**/*.ts"]
+  "include": ["src/lib/format.ts", "src/lib/contracts-shipments.ts", "tests/**/*.ts"]
 }
