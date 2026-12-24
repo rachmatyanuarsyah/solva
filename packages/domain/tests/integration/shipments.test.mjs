@@ -30,6 +30,8 @@ import {
   ensureCompanyAccounting,
   ensureCompanyWarehouses,
   getFulfillment,
+  getOrder,
+  listFulfillments,
   getShipment,
   getShipmentRecipient,
   handOverFulfillment,
@@ -632,6 +634,9 @@ describe('S7b shipment', () => {
       ['kunci prototype', { courierCode: 'constructor' }],
       ['OTHER tanpa nama', { courierCode: 'OTHER' }],
       ['nama untuk JNE', { courierName: 'Kurir X' }],
+      ['resi bukan string', { trackingNumber: 1234567 }],
+      ['nama berbaris', { courierCode: 'OTHER', courierName: 'Kargo\nhttp://contoh' }],
+      ['nama NUL', { courierCode: 'OTHER', courierName: 'Kar\u0000go' }],
     ]) {
       await rejectsCode(book(fx, pid, over), 'VALIDATION_FAILED', label);
     }
@@ -762,6 +767,11 @@ describe('S7b shipment', () => {
       'VALIDATION_FAILED',
       'alasan pendek',
     );
+    await rejectsCode(
+      markShipmentFailed(ship(fx), smut(a, { reason: 'gagal\u0000 antar' })),
+      'VALIDATION_FAILED',
+      'alasan NUL',
+    );
     const aFailed = await markShipmentFailed(ship(fx), smut(a, REASON));
     assert.equal(aFailed.statusReason, REASON.reason);
     const b = await book(fx, fid);
@@ -827,6 +837,19 @@ describe('S7b shipment', () => {
     assert.deepEqual(await ids({ status: 'BOOKED' }), [b.orderId]);
     assert.deepEqual(await ids({ status: 'FAILED' }), [c.orderId]);
     assert.deepEqual(await ids({ orderNumber: booked.orderNumber }), [b.orderId]);
+    assert.deepEqual(await ids({ cursor: null, warehouseId: null, orderId: null }), await ids({}));
+    assert.deepEqual(
+      (await listFulfillments(ship(own), { cursor: null, warehouseId: null, orderId: null })).items
+        .length,
+      4,
+    );
+    // Pengganti yang dibatalkan setelah FAILED menjadi shipment berlaku.
+    const retry = await book(own, c.fulfillmentIds[0]);
+    assert.deepEqual(await ids({ status: 'FAILED' }), []);
+    assert.deepEqual(await ids({ status: 'BOOKED' }), [c.orderId, b.orderId]);
+    await cancelShipment(ship(own), smut(retry, REASON));
+    assert.deepEqual(await ids({ status: 'CANCELLED' }), [c.orderId]);
+    assert.deepEqual(await ids({ status: 'FAILED' }), []);
     const p1 = await listShipments(ship(own), { limit: 2 });
     assert.equal(p1.items.length, 2);
     assert.deepEqual(await ids({ limit: 2, cursor: p1.nextCursor }), [a.orderId]);
@@ -885,6 +908,10 @@ describe('S7b shipment', () => {
       'scope company tanpa customer.read',
     );
     await recipient(ship(own));
+    // order.get tanpa customer.read tetap hanya kota dan provinsi (`09` §3.2).
+    const masked = await getOrder(staff(own, ['order.read@COMPANY']), { orderId: o.orderId });
+    assert.equal(JSON.stringify(masked).includes(ADDRESS.line1), false);
+    assert.equal(masked.address.city, ADDRESS.city);
     const viewed = (
       await q(
         `SELECT actor_id, after_snapshot FROM audit_logs
@@ -1024,11 +1051,12 @@ describe('AT-SHP-07: titipan ongkir COLLECTED', () => {
       ).rows;
     const want = await all();
     assert.equal(want.length, 5);
-    const file = readFileSync(
-      new URL('../../../db/migrations/0023_shipments.sql', import.meta.url),
-      'utf8',
-    );
-    const backfill = /INSERT INTO shipping_pass_through_entries[\s\S]*?DO NOTHING;/.exec(file)[0];
+    const statement = (path) =>
+      /INSERT INTO shipping_pass_through_entries[\s\S]*?DO NOTHING;/.exec(
+        readFileSync(new URL(`../../../db/${path}`, import.meta.url), 'utf8'),
+      )[0];
+    const backfill = statement('scripts/backfill-shipping-collected.sql');
+    assert.equal(backfill, statement('migrations/0023_shipments.sql'));
     await force(`DELETE FROM shipping_pass_through_entries WHERE company_id = $1`, [fx.co]);
     await q(backfill);
     await q(backfill);

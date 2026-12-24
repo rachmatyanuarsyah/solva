@@ -60,6 +60,8 @@ const CUSTOMER_READ = 'customer.read';
 const TRACKING_RE = /^[A-Za-z0-9./-]{3,64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NUMBER_RE = /^[A-Z0-9-]{1,32}$/;
+/** Karakter kontrol selain baris baru dan tab (NUL ditolak Postgres). */
+const UNPRINTABLE = /[^\P{Cc}\n\r\t]/u;
 const MAX_ORDER_MATCHES = 500;
 /** Order yang barangnya sudah (sebagian) diserahkan; `COMPLETED` untuk kirim ulang (`11` §8.6). */
 const SHIPPABLE_ORDER = new Set(['PARTIALLY_FULFILLED', 'FULFILLED', 'COMPLETED']);
@@ -169,6 +171,7 @@ async function audit(
 function checkReason(errors: FieldErrors, value: unknown): void {
   const n = typeof value === 'string' ? value.trim().length : 0;
   if (n < 3 || n > 500) errors.add('reason', 'Wajib 3–500 karakter');
+  else if (UNPRINTABLE.test(String(value))) errors.add('reason', 'Memuat karakter tidak sah');
 }
 
 // ---------------------------------------------------------------------------
@@ -206,14 +209,24 @@ export function bookShipment(call: DomainCall, input: BookShipmentInput): Promis
         if (!isCourierCode(input.courierCode)) errors.add('courierCode', 'Kurir tidak dikenal');
         const name = typeof input.courierName === 'string' ? input.courierName.trim() : null;
         if (input.courierCode === 'OTHER') {
-          if (name === null || name.length < 2 || name.length > 60) {
+          // Tampil di email dan halaman customer: satu baris, tanpa karakter kontrol/format.
+          if (
+            name === null ||
+            name.length < 2 ||
+            name.length > 60 ||
+            /[\p{Cc}\p{Cf}]/u.test(name)
+          ) {
             errors.add('courierName', 'Nama kurir wajib 2–60 karakter');
           }
         } else if (input.courierName !== undefined && input.courierName !== null) {
           errors.add('courierName', 'Hanya untuk kurir Lainnya');
         }
         const t = input.trackingNumber ?? null;
-        if (t === null ? input.courierCode !== 'SELF' : !TRACKING_RE.test(String(t).trim())) {
+        if (
+          t === null
+            ? input.courierCode !== 'SELF'
+            : typeof t !== 'string' || !TRACKING_RE.test(t.trim())
+        ) {
           errors.add('trackingNumber', 'Resi 3–64 karakter: huruf, angka, - / .');
         }
         if (input.confirmDuplicate !== undefined && typeof input.confirmDuplicate !== 'boolean') {
@@ -230,7 +243,7 @@ export function bookShipment(call: DomainCall, input: BookShipmentInput): Promis
       const { fulfillments } = await lockOrderFulfillments(tx, order.id);
       const f = fulfillments.find((x) => x.id === input.fulfillmentId.toLowerCase());
       if (f === undefined) throw notFound(cid);
-      const shipments = await lockOrderShipments(tx, order.id);
+      const shipments = await lockOrderShipments(tx, scope, order.id);
       if ((await orderMethodType(tx, order.id)) !== 'FLAT_RATE') {
         throw fail(
           'VALIDATION_FAILED',
@@ -263,7 +276,11 @@ export function bookShipment(call: DomainCall, input: BookShipmentInput): Promis
       const courierName = courierCode === 'OTHER' ? (input.courierName as string).trim() : null;
       const trackingNumber = input.trackingNumber?.trim() ?? null;
       if (trackingNumber !== null && input.confirmDuplicate !== true) {
-        const same = await findSameTracking(tx, { courierCode, courierName, trackingNumber });
+        const same = await findSameTracking(tx, scope, {
+          courierCode,
+          courierName,
+          trackingNumber,
+        });
         if (same.length > 0) {
           // Nomor order gudang lain tidak dibocorkan ke scope gudang (`11` §8.3).
           const visible = same.filter((s) => set === null || set.has(s.warehouseId));
@@ -296,7 +313,7 @@ export function bookShipment(call: DomainCall, input: BookShipmentInput): Promis
         courierCode,
       });
       return {
-        result: await detail(tx, id),
+        result: await detail(tx, scope, id),
         events: [
           {
             eventName: 'shipment.booked',
@@ -413,7 +430,7 @@ function transition(
       const order = await lockOrder(tx, ref.orderId, cid);
       const { fulfillments } = await lockOrderFulfillments(tx, order.id);
       const f = fulfillments.find((x) => x.id === ref.fulfillmentId);
-      const all = (await lockOrderShipments(tx, order.id)).filter(
+      const all = (await lockOrderShipments(tx, scope, order.id)).filter(
         (x) => x.fulfillmentId === ref.fulfillmentId,
       );
       const s = all.find((x) => x.id === input.shipmentId.toLowerCase());
@@ -453,7 +470,7 @@ function transition(
         },
       );
       return {
-        result: await detail(tx, s.id),
+        result: await detail(tx, scope, s.id),
         events: shipmentStatusEvents(s, spec.to, delivery?.basis ?? null),
       };
     },
@@ -652,9 +669,13 @@ export interface ShipmentDetail extends ShipmentView {
   readonly others: readonly ShipmentView[];
 }
 
-async function detail(tx: PoolClient, shipmentId: string): Promise<ShipmentDetail> {
+async function detail(
+  tx: PoolClient,
+  scope: CompanyScope,
+  shipmentId: string,
+): Promise<ShipmentDetail> {
   const ref = (await findShipmentRef(tx, shipmentId)) as { orderId: string; fulfillmentId: string };
-  const all = await listFulfillmentShipments(tx, ref.fulfillmentId);
+  const all = await listFulfillmentShipments(tx, scope, ref.fulfillmentId);
   const s = all.find((x) => x.id === shipmentId) as ShipmentRow;
   const { fulfillments, lines } = await readFulfillments(tx, [ref.fulfillmentId]);
   const f = fulfillments[0] as FulfillmentRow;
@@ -673,7 +694,7 @@ async function detail(tx: PoolClient, shipmentId: string): Promise<ShipmentDetai
   ]);
   const info = new Map(ol.map((r) => [r.id, r]));
   const warehouse = (await warehouseLabels(tx, [f.warehouseId])).get(f.warehouseId);
-  const events = await listShipmentEvents(tx, s.id);
+  const events = await listShipmentEvents(tx, scope, s.id);
   return {
     ...view(s),
     statusReason: s.statusReason,
@@ -733,7 +754,7 @@ export function getShipment(
 ): Promise<ShipmentDetail> {
   return runScoped(call, READ, async (tx, scope, set) => {
     const s = await visibleShipment(tx, scope, set, input.shipmentId);
-    return detail(tx, s.id);
+    return detail(tx, scope, s.id);
   });
 }
 
@@ -781,7 +802,7 @@ export function listShipments(
     }
     errors.throwIfAny(scope.correlationId);
     let warehouseIds: string[] | null = set === null ? null : [...set];
-    if (input.warehouseId !== undefined) {
+    if (typeof input.warehouseId === 'string') {
       const w = input.warehouseId.toLowerCase();
       warehouseIds = warehouseIds === null || warehouseIds.includes(w) ? [w] : [];
     }
@@ -798,20 +819,20 @@ export function listShipments(
       }
       orderIds = rows.map((r) => r.id);
     }
-    if (input.orderId !== undefined) {
+    if (typeof input.orderId === 'string') {
       const id = input.orderId.toLowerCase();
       orderIds = orderIds === null || orderIds.includes(id) ? [id] : [];
     }
     if (warehouseIds?.length === 0 || orderIds?.length === 0) {
       return { items: [], nextCursor: null };
     }
-    const page = await pageShippableFulfillments(tx, {
+    const page = await pageShippableFulfillments(tx, scope, {
       ...(input.needsTracking === undefined ? {} : { needsTracking: input.needsTracking }),
       ...(input.status === undefined ? {} : { status: input.status as ShipmentStatus }),
       warehouseIds,
       orderIds,
       orderFilter: { sql: orderUsesMethodSql, value: await listFlatRateMethodIds(tx) },
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+      ...(typeof input.cursor === 'string' ? { cursor: input.cursor } : {}),
       limit: input.limit ?? 50,
     });
     const { rows: numbers } = await tx.query<{ id: string; order_number: string }>(
@@ -870,7 +891,7 @@ export function getShipmentRecipient(
     }
     const ref = await visibleFulfillment(tx, scope, set, input.fulfillmentId);
     const f = (await readFulfillments(tx, [ref.id])).fulfillments[0] as FulfillmentRow;
-    const current = currentShipment(await listFulfillmentShipments(tx, ref.id));
+    const current = currentShipment(await listFulfillmentShipments(tx, scope, ref.id));
     const { rows } = await tx.query<{
       order_number: string;
       address: CheckoutAddress | null;

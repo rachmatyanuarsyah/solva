@@ -100,6 +100,12 @@ const toRow = (r: DbShipment): ShipmentRow => ({
   updatedAt: r.updated_at,
 });
 
+/**
+ * Tenant/company eksplisit di WHERE: cabang OR pada policy RLS tidak dapat menjadi index
+ * condition, sehingga tanpa ini index komposit tidak terpakai.
+ */
+type ScopeIds = Pick<FulfillmentScope, 'tenantId' | 'companyId'>;
+
 const isActive = (s: ShipmentRow): boolean => s.status !== 'FAILED' && s.status !== 'CANCELLED';
 
 /** Shipment berlaku dari shipment satu fulfillment yang urut terbaru dulu (`11` §8.1). */
@@ -121,21 +127,28 @@ export async function findShipmentRef(
 /** Semua shipment sebuah fulfillment, terbaru dulu. */
 export async function listFulfillmentShipments(
   tx: PoolClient,
+  scope: ScopeIds,
   fulfillmentId: string,
 ): Promise<ShipmentRow[]> {
   const { rows } = await tx.query<DbShipment>(
-    `SELECT ${S_COLUMNS} FROM shipments s WHERE s.fulfillment_id = $1
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.fulfillment_id = $3
       ORDER BY s.created_at DESC, s.id DESC`,
-    [fulfillmentId.toLowerCase()],
+    [scope.tenantId, scope.companyId, fulfillmentId.toLowerCase()],
   );
   return rows.map(toRow);
 }
 
 /** Kunci semua shipment order (urut `id`), terbaru dulu. Order dan fulfillment sudah dikunci. */
-export async function lockOrderShipments(tx: PoolClient, orderId: string): Promise<ShipmentRow[]> {
+export async function lockOrderShipments(
+  tx: PoolClient,
+  scope: ScopeIds,
+  orderId: string,
+): Promise<ShipmentRow[]> {
   const { rows } = await tx.query<DbShipment>(
-    `SELECT ${S_COLUMNS} FROM shipments s WHERE s.order_id = $1 ORDER BY s.id FOR UPDATE`,
-    [orderId],
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.order_id = $3 ORDER BY s.id FOR UPDATE`,
+    [scope.tenantId, scope.companyId, orderId],
   );
   return rows
     .map(toRow)
@@ -254,6 +267,7 @@ export async function changeShipmentStatus(
 /** Fulfillment lain yang shipment non-`CANCELLED`-nya memakai kurir dan resi sama (`11` §8.3). */
 export async function findSameTracking(
   tx: PoolClient,
+  scope: ScopeIds,
   input: {
     readonly courierCode: string;
     readonly courierName: string | null;
@@ -264,11 +278,17 @@ export async function findSameTracking(
     `SELECT DISTINCT s.order_id, f.warehouse_id
        FROM shipments s
        JOIN fulfillments f ON f.id = s.fulfillment_id AND f.company_id = s.company_id
-      WHERE s.courier_code = $1 AND upper(s.tracking_number) = upper($2)
+      WHERE s.tenant_id = $4 AND s.company_id = $5 AND s.courier_code = $1 AND s.tracking_key = $2
         AND lower(btrim(s.courier_name)) IS NOT DISTINCT FROM lower(btrim($3::text))
         AND s.status <> 'CANCELLED'
       LIMIT 20`,
-    [input.courierCode, input.trackingNumber, input.courierName],
+    [
+      input.courierCode,
+      input.trackingNumber.toUpperCase(),
+      input.courierName,
+      scope.tenantId,
+      scope.companyId,
+    ],
   );
   return rows.map((r) => ({ orderId: r.order_id, warehouseId: r.warehouse_id }));
 }
@@ -287,6 +307,7 @@ export interface ShipmentEventRow {
 
 export async function listShipmentEvents(
   tx: PoolClient,
+  scope: ScopeIds,
   shipmentId: string,
 ): Promise<ShipmentEventRow[]> {
   const { rows } = await tx.query<{
@@ -302,8 +323,9 @@ export async function listShipmentEvents(
   }>(
     `SELECT id, shipment_id, from_status, to_status, delivery_basis,
             to_char(delivered_on, 'YYYY-MM-DD') AS delivered_on, reason, actor_type, occurred_at
-       FROM shipment_events WHERE shipment_id = $1 ORDER BY occurred_at, id`,
-    [shipmentId],
+       FROM shipment_events
+      WHERE tenant_id = $1 AND company_id = $2 AND shipment_id = $3 ORDER BY occurred_at, id`,
+    [scope.tenantId, scope.companyId, shipmentId],
   );
   return rows.map((r) => ({
     id: r.id,
@@ -343,12 +365,18 @@ export interface ShippablePageInput {
   readonly limit: number;
 }
 
+const ofFulfillment = `s.tenant_id = f.tenant_id AND s.company_id = f.company_id
+           AND s.fulfillment_id = f.id`;
+const NO_ACTIVE = `NOT EXISTS (SELECT 1 FROM shipments s
+         WHERE ${ofFulfillment} AND s.status NOT IN ('FAILED', 'CANCELLED'))`;
+
 /**
  * Halaman fulfillment `HANDED_OVER` beserta shipment berlakunya, serah terima terbaru dulu;
- * kursor = id fulfillment terakhir.
+ * kursor = id fulfillment terakhir. Shipment dibaca hanya untuk baris halaman itu.
  */
 export async function pageShippableFulfillments(
   tx: PoolClient,
+  scope: ScopeIds,
   input: ShippablePageInput,
 ): Promise<{ rows: ShippableRow[]; nextCursor: string | null }> {
   const params: unknown[] = [];
@@ -357,6 +385,8 @@ export async function pageShippableFulfillments(
     return `$${String(params.length)}`;
   };
   const where = [
+    `f.tenant_id = ${p(scope.tenantId)}`,
+    `f.company_id = ${p(scope.companyId)}`,
     `f.status = 'HANDED_OVER'`,
     input.orderFilter.sql('f.order_id', p(input.orderFilter.value)),
   ];
@@ -364,48 +394,71 @@ export async function pageShippableFulfillments(
     where.push(`f.warehouse_id = ANY(${p(input.warehouseIds)}::uuid[])`);
   }
   if (input.orderIds !== null) where.push(`f.order_id = ANY(${p(input.orderIds)}::uuid[])`);
-  if (input.needsTracking === true) {
-    where.push(`(s.id IS NULL OR s.status IN ('FAILED', 'CANCELLED'))`);
+  if (input.needsTracking === true) where.push(NO_ACTIVE);
+  if (input.status === 'FAILED' || input.status === 'CANCELLED') {
+    // Berlaku hanya bila tidak ada yang aktif dan ia yang terbaru.
+    where.push(
+      NO_ACTIVE,
+      `(SELECT s.status FROM shipments s WHERE ${ofFulfillment}
+          ORDER BY s.created_at DESC, s.id DESC LIMIT 1) = ${p(input.status)}`,
+    );
+  } else if (input.status !== undefined) {
+    // Status aktif: paling banyak satu per fulfillment, jadi pasti yang berlaku.
+    where.push(
+      `EXISTS (SELECT 1 FROM shipments s WHERE ${ofFulfillment} AND s.status = ${p(input.status)})`,
+    );
   }
-  if (input.status !== undefined) where.push(`s.status = ${p(input.status)}`);
   if (input.cursor !== undefined) {
     where.push(
       `(f.handed_over_at, f.id) < (SELECT c.handed_over_at, c.id FROM fulfillments c WHERE c.id = ${p(input.cursor.toLowerCase())})`,
     );
   }
-  const { rows } = await tx.query<
-    {
-      f_id: string;
-      f_number: string;
-      f_order_id: string;
-      f_warehouse_id: string;
-      f_handed_over_at: Date;
-    } & { [K in keyof DbShipment]: DbShipment[K] | null }
-  >(
-    `SELECT f.id AS f_id, f.fulfillment_number AS f_number, f.order_id AS f_order_id,
-            f.warehouse_id AS f_warehouse_id, f.handed_over_at AS f_handed_over_at, s.*
+  const { rows } = await tx.query<{
+    id: string;
+    fulfillment_number: string;
+    order_id: string;
+    warehouse_id: string;
+    handed_over_at: Date;
+  }>(
+    `SELECT f.id, f.fulfillment_number, f.order_id, f.warehouse_id, f.handed_over_at
        FROM fulfillments f
-       LEFT JOIN LATERAL (
-         SELECT ${S_COLUMNS} FROM shipments s
-          WHERE s.fulfillment_id = f.id AND s.company_id = f.company_id AND s.tenant_id = f.tenant_id
-          ORDER BY (s.status NOT IN ('FAILED', 'CANCELLED')) DESC, s.created_at DESC, s.id DESC
-          LIMIT 1
-       ) s ON true
       WHERE ${where.join(' AND ')}
       ORDER BY f.handed_over_at DESC, f.id DESC
       LIMIT ${p(input.limit + 1)}`,
     params,
   );
-  const page = rows.slice(0, input.limit).map((r) => ({
-    fulfillmentId: r.f_id,
-    fulfillmentNumber: r.f_number,
-    orderId: r.f_order_id,
-    warehouseId: r.f_warehouse_id,
-    handedOverAt: r.f_handed_over_at,
-    shipment: r.id === null ? null : toRow(r as DbShipment),
-  }));
+  const page = rows.slice(0, input.limit);
+  const current = await currentShipments(
+    tx,
+    scope,
+    page.map((r) => r.id),
+  );
   return {
-    rows: page,
-    nextCursor: rows.length > input.limit ? (page.at(-1)?.fulfillmentId ?? null) : null,
+    rows: page.map((r) => ({
+      fulfillmentId: r.id,
+      fulfillmentNumber: r.fulfillment_number,
+      orderId: r.order_id,
+      warehouseId: r.warehouse_id,
+      handedOverAt: r.handed_over_at,
+      shipment: current.get(r.id) ?? null,
+    })),
+    nextCursor: rows.length > input.limit ? (page.at(-1)?.id ?? null) : null,
   };
+}
+
+/** Shipment berlaku per fulfillment. */
+export async function currentShipments(
+  tx: PoolClient,
+  scope: ScopeIds,
+  fulfillmentIds: readonly string[],
+): Promise<Map<string, ShipmentRow>> {
+  if (fulfillmentIds.length === 0) return new Map();
+  const { rows } = await tx.query<DbShipment>(
+    `SELECT DISTINCT ON (s.fulfillment_id) ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.fulfillment_id = ANY($3::uuid[])
+      ORDER BY s.fulfillment_id, (s.status NOT IN ('FAILED', 'CANCELLED')) DESC,
+               s.created_at DESC, s.id DESC`,
+    [scope.tenantId, scope.companyId, fulfillmentIds],
+  );
+  return new Map(rows.map((r) => [r.fulfillment_id, toRow(r)]));
 }

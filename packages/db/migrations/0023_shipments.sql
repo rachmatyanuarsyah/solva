@@ -13,8 +13,9 @@
 --   7. RLS FORCE + grant app_rw. Tanpa BYPASSRLS atau SECURITY DEFINER baru.
 --   8. Backfill COLLECTED dari jurnal P-01.
 --
--- Forward-only, idempotent. Jalankan SEKALI LAGI setelah API/worker di-restart: receipt yang
--- dicatat API lama di antara migration dan restart belum punya entri COLLECTED (11 §8.7).
+-- Forward-only, idempotent. Setelah API/worker di-restart, jalankan
+-- packages/db/scripts/backfill-shipping-collected.sql (pernyataan butir 8 saja, tanpa DDL):
+-- receipt yang dicatat API lama di antara migration dan restart belum punya entri COLLECTED.
 
 \set ON_ERROR_STOP on
 
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS shipments (
   courier_code text NOT NULL,
   courier_name text,
   tracking_number text,
+  -- Untuk peringatan resi ganda; upper() di WHERE tidak dapat memakai index di bawah RLS.
+  tracking_key text GENERATED ALWAYS AS (upper(tracking_number)) STORED,
   booked_at timestamptz,
   booked_by uuid REFERENCES users (id),
   delivery_basis text,
@@ -124,8 +127,11 @@ CREATE INDEX IF NOT EXISTS shipments_undelivered_idx
   ON shipments (tenant_id, company_id, booked_at, id) WHERE status IN ('BOOKED', 'IN_TRANSIT');
 -- Peringatan resi ganda (11 §8.3).
 CREATE INDEX IF NOT EXISTS shipments_tracking_idx
-  ON shipments (tenant_id, company_id, courier_code, upper(tracking_number))
-  WHERE tracking_number IS NOT NULL;
+  ON shipments (tenant_id, company_id, courier_code, tracking_key)
+  WHERE tracking_key IS NOT NULL;
+-- Halaman shipment.list: serah terima terbaru dulu (11 §8.3).
+CREATE INDEX IF NOT EXISTS fulfillments_handed_over_idx
+  ON fulfillments (tenant_id, company_id, handed_over_at DESC, id DESC) WHERE status = 'HANDED_OVER';
 
 CREATE OR REPLACE FUNCTION shipments_insert_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -155,7 +161,9 @@ CREATE TRIGGER shipments_insert_guard
 CREATE OR REPLACE FUNCTION shipments_transition() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  mutable text[] := ARRAY['status', 'delivery_basis', 'delivered_on', 'status_reason', 'updated_at'];
+  -- tracking_key: kolom generated belum terisi di trigger BEFORE; sumbernya tetap dijaga.
+  mutable text[] := ARRAY['status', 'delivery_basis', 'delivered_on', 'status_reason', 'updated_at',
+                          'tracking_key'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'shipments: DELETE ditolak'
@@ -243,7 +251,8 @@ CREATE TABLE IF NOT EXISTS shipment_events (
     OR (actor_type = 'SYSTEM' AND actor_id IS NULL)
   ),
   CONSTRAINT shipment_events_reason_ck CHECK (
-    reason IS NULL OR char_length(btrim(reason)) BETWEEN 3 AND 500
+    (to_status IN ('FAILED', 'CANCELLED', 'RETURN_TO_SENDER')) = (reason IS NOT NULL)
+    AND (reason IS NULL OR char_length(btrim(reason)) BETWEEN 3 AND 500)
   )
 );
 
