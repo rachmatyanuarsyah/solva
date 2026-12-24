@@ -59,6 +59,7 @@ Celah yang sama pada tabel R0 (`WITH CHECK` hanya `tenant_id`) dicatat sebagai D
 | ID | Invariant | Alasan tidak di DB |
 |---|---|---|
 | INV-C1 | `track_inventory` tidak dapat diubah setelah SKU punya movement (3.1.4) | Tabel `inventory_movements` baru ada di slice S3. Saat S3, aturan ini **wajib** dipindah ke trigger. |
+| INV-C1 (DEC-R1A-45) | `track_inventory` juga tidak dapat diubah selama SKU ada di order `PLACED`, `CONFIRMED`, `IN_FULFILLMENT`, atau `PARTIALLY_FULFILLED`. `catalog.sku.update` → `CONFLICT`, `details.reason = 'SKU_IN_OPEN_ORDER'` | Trigger database `sku_track_inventory_open_order` (`04` §3), karena Catalog tidak memanggil Order (architecture 7.4). Order `DRAFT` tidak menghalangi (baris ditulis ulang saat `order.place`); `EXPIRED` tidak menghalangi, tetapi late payment-nya diperiksa ulang (`10` §6.2). Checkout (`09` §4.2 butir 11) dan `order.place` (`10` §7.3) mengunci semua SKU order dan membandingkan flag-nya sebelum menulis `order_lines` |
 | INV-C2 | `base_uom_id` tidak dapat diubah setelah SKU punya movement atau dipakai baris PO | Sama dengan INV-C1. |
 | INV-C3 | Perubahan slug produk/kategori membuat redirect 301 `AUTO_SLUG` (FR-131) dan event `product.slug_changed` | Tabel `redirects` milik slice S2 (CMS & SEO). Sampai S2, perubahan slug produk yang `ACTIVE` **ditolak** `INVALID_STATE_TRANSITION`. Sejak S2a: diizinkan, redirect lewat port CMS & SEO ([`08`](08-erd-storefront.md) §2.2). |
 | INV-C4 | Produk `ACTIVE` wajib punya minimal satu SKU `ACTIVE` | Lintas baris; diperiksa saat aktivasi. |

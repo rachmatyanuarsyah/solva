@@ -245,7 +245,8 @@ Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`l
 - **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba reservasi ulang semua line tracked lewat alokasi berprioritas storefront order (`11` §3; daftar gudang efektif saat ini, boleh berbeda dari `order_lines.warehouse_id` yang immutable), dalam transaksi yang sama. Tidak ada gudang sellable atau stok kurang → tidak dapat direservasi (butir berikut).
   - Berhasil → payment `PAID`, order `CONFIRMED` (alasan `LATE_PAYMENT`), event `LATE_PAYMENT_RECOVERED`. Kelebihan bayar → refund `OVERPAYMENT` seperti §5.
   - Gagal untuk satu line → savepoint dibatalkan, order tetap `EXPIRED`, refund `REQUESTED` `LATE_PAYMENT_UNRESERVABLE` sebesar seluruh penerimaan yang belum direfund; payment tertutup.
-  - Order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
+  - Sebelum dipulihkan, semua SKU order (termasuk tanpa stok) dikunci `FOR SHARE` dan `track_inventory`-nya dibandingkan dengan snapshot `order_lines`. Berbeda → dianggap tidak dapat direservasi: refund `LATE_PAYMENT_UNRESERVABLE` (DEC-R1A-45).
+  - Pemeriksaan itu lolos dan order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
   - Berhasil juga memancarkan `order.late_payment_restored`.
 - **Di luar jendela, lunas maupun parsial** (payment yang belum disapu job penutupan) → receipt + P-01, lalu refund `LATE_PAYMENT_OUT_OF_WINDOW` sebesar seluruh penerimaan yang belum direfund (3.1.8.3: "di luar jendela → selalu refund"); payment tertutup.
 - **Parsial** (dalam jendela) → payment tetap `EXPIRED`. Customer boleh mengunggah bukti berikutnya. Bila jendela tutup sebelum lunas, sapuan §6.1 membuat refund.
@@ -316,7 +317,7 @@ Pembatalan per line/qty: `order.cancelLines`, S7a (`11` §6, DEF-R1A-68). Sejak 
 1. Consumer outbox membuat baris `PENDING` dalam transaksi event, tanpa panggilan provider.
 2. Transaksi klaim: baris `PENDING` dengan `next_attempt_at ≤ now()` diambil `FOR UPDATE SKIP LOCKED`; `attempts` naik 1 dan `next_attempt_at` = `now()` + backoff ke-`attempts` (§11), lalu commit. `next_attempt_at` itu menjadi lease: worker lain tidak mengklaim baris sampai lease habis, dan worker yang mati membuat baris diklaim lagi setelahnya. Baris dengan `attempts` sudah 6 saat diklaim → `FAILED` (`MAX_ATTEMPTS`) tanpa kirim. Jadi maksimal 6 percobaan (1 + 5 ulang).
 3. Sebelum kirim, alamat dibaca dari pemiliknya dan di-HMAC ulang. Bila tidak sama dengan `recipient_hash` → `FAILED` (`RECIPIENT_CHANGED`) tanpa kirim; email tidak pernah dikirim ke alamat yang bukan milik baris itu.
-4. Isi email dirender dari snapshot order, baris delivery, dan data payment, tanpa waktu kirim. `payment_proof_rejected` dan `refund_requested` memakai bukti ditolak/refund terbaru, karena delivery tidak menyimpan referensi subjek event; retry yang isinya berubah karena itu berakhir `FAILED` (`invalid_idempotent_request`, DEF-R1A-81). Provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery. Resend menyimpan kunci 24 jam; total backoff ±15 jam < 24 jam, jadi retry tidak mengirim ganda. Worker yang mati lebih dari 24 jam dapat mengirim ganda; ini diterima.
+4. Isi email dirender dari snapshot order, baris delivery, dan data payment, tanpa waktu kirim. `payment_proof_rejected` memakai bukti ditolak terbaru, karena delivery tidak menyimpan referensi subjek event; dengan alasan yang sama `refund_requested` menyebut nominal hanya bila payment punya tepat satu refund (`order.cancelLines` dapat membuat beberapa); retry yang isinya berubah karena itu berakhir `FAILED` (`invalid_idempotent_request`, DEF-R1A-81). Provider dipanggil di luar transaksi dengan header `Idempotency-Key` = id delivery. Resend menyimpan kunci 24 jam; total backoff ±15 jam < 24 jam, jadi retry tidak mengirim ganda. Worker yang mati lebih dari 24 jam dapat mengirim ganda; ini diterima.
 5. Hasil dicatat di transaksi baru:
    - berhasil → `SENT` + `provider_message_id` + `sent_at`;
    - 409 `concurrent_idempotent_requests` → status tetap, dicoba lagi setelah lease;
@@ -407,7 +408,7 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
   1. kunci order `DRAFT` (`FOR UPDATE`); `expectedUpdatedAt` diisi dan berbeda → `CONFLICT STALE_DRAFT` (staf lain mengubah draft yang sedang ditinjau);
   2. reprice di channel `MANUAL`; total berbeda dari `expectedTotal` → `PRICE_CHANGED` dengan rincian baru (draft tidak berubah);
   3. total ≤ 0 → `VALIDATION_FAILED`; rekening transfer kosong → `INTEGRATION_NOT_CONFIGURED`; gerbang kebijakan posting seperti checkout (3.1.15.11);
-  4. tulis ulang baris dengan harga final;
+  4. kunci semua SKU order (termasuk tanpa stok) `FOR SHARE`; `track_inventory` berbeda dari yang dipakai saat harga dihitung → `CONFLICT` (`reason: SKU_CHANGED`) (DEC-R1A-45); tulis ulang baris dengan harga final;
   5. reservasi baris ber-stok (gudang jual default, kedaluwarsa = batas waktu); stok kurang → `INSUFFICIENT_STOCK`;
   6. `DRAFT → PLACED`: `placed_at`, `payment_deadline_at`, snapshot lengkap (pricing channel `MANUAL`, pajak, kebijakan posting), payment `PENDING` (`amount_due` = ceil total, DEC-R1A-33), riwayat status, event `order.placed`.
   - **Tanpa token akses**: storefront Order manual tidak punya domain, jadi email customer dikirim tanpa tautan (`10` §7.2) dan customer tidak punya halaman `/pesanan`.

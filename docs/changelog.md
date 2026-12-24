@@ -246,6 +246,8 @@ Keputusan pemilik produk:
 | DEC-R1A-41 | `PICKING` dan `PACKED` boleh dilewati; handover dari `ALLOCATED`/`PICKING`/`PACKED` (ditetapkan 2026-12-24) |
 | DEC-R1A-42 | Fulfillment dibuat otomatis dalam transaksi konfirmasi order, satu per gudang reservasi (ditetapkan 2026-12-24) |
 | DEC-R1A-43 | Kontrak S7 `11` §9 (prioritas gudang 1–20, urutan pengurangan qty batal, refund `ceil` kumulatif, sisa pembulatan ke `ROUNDING_DIFFERENCE`, baris ongkir di invoice pertama, pecah dari `EXCEPTION`, penomoran `FUL-`/`INV-`), arah modul Order → Fulfillment (architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui (ditetapkan 2026-12-24, review PR #171) |
+| DEC-R1A-44 | Handover mengambil stok dari satu lokasi per baris: lokasi default dulu, lalu lokasi `ACTIVE` lain yang cukup urut kode; tidak ada yang cukup → ditolak `NO_SINGLE_LOCATION` (#178 opsi A, ditetapkan 2026-12-24) |
+| DEC-R1A-45 | `track_inventory` SKU tidak dapat diubah selama SKU ada di order yang belum selesai (#181 opsi A, ditetapkan 2026-12-24) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -267,5 +269,7 @@ Keputusan pemilik produk:
 | Review kode S7a alokasi (#173): prioritas gudang disimpan compare-and-set, daftar kosong sebagai `[]` (bukan hapus baris), set tanpa perubahan tidak menaikkan versi; gudang diperiksa ulang di bawah lock; ketersediaan = ada gudang dengan stok > 0; tanpa gudang sellable → `INTEGRATION_NOT_CONFIGURED`; late payment memakai alokasi berprioritas; `details.skuId` untuk stok kurang | `11` §2.7, §3; `08` §4.3; `10` §6.2 |
 | S7a fulfillment: semua procedure `fulfillment.*` (termasuk bacaan) lewat orkestrator Order karena kunci order wajib lebih dulu (§1.2) dan Fulfillment tidak membaca `orders`; `FULFILLMENT_QTY_MISMATCH` untuk pelanggaran Invariant Q; alasan riwayat `FULFILLMENT_ALLOCATED`; gudang cadangan fisik aktif untuk order tanpa stok saat konfirmasi bila gudang sellable habis (late payment tetap refund) | `11` §1.1, §4.1, §4.2 |
 | Review kode S7a handover (#177): porsi ongkir receipt bertahap minimal `teralokasi − sisa barang` supaya total ongkir tepat (DEF-R1A-89); status reservasi yang habis dilepas = `CLOSED` (bukan `RELEASED`); lokasi asal stok handover (DEF-R1A-90) dan perubahan `track_inventory` sebelum handover (DEF-R1A-91) terbuka; `04`/`05` disesuaikan: `ISSUE` diterima port produksi sejak S7a (P-03) | `10` §5; `11` §6, §11; `03`; `04` §5.6; `05` |
+| DEF-R1A-90 dan DEF-R1A-91 diputuskan (DEC-R1A-44, DEC-R1A-45): pemilihan lokasi `ISSUE_OUT` di mesin posting; `SKU_IN_OPEN_ORDER`; late payment dengan flag SKU berubah → refund; AT-FUL-11, AT-SKU-02 | 3.1.4; `01` INV-C1; `02`; `03`; `04` §3, §5.1, §5.3; `05`; `09` §4.2; `10` §6.2, §7.3; `11` §1.2, §5, §10, §11 |
+| `order.cancelLines`: `STALE_ORDER`, alasan riwayat `REMAINING_LINES_CANCELLED`, dan event ikutan (`order.cancelled`/`order.fulfilled`/`refund.requested`) dirinci; email refund menyebut nominal hanya bila payment punya satu refund; `order.get` memuat id line dan qty batal | `11` §6; `10` §7.1; `09` §3.2 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

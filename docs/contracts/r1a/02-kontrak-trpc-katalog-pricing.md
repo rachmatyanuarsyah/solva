@@ -37,7 +37,7 @@ Tenant dan company diambil dari konteks server (3.1.2.2); input tidak memuat `te
 | `catalog.product.archive` | `catalog.manage` | `{ productId, idempotencyKey }` | `Product` | `ACTIVE → ARCHIVED`; perlakuan URL di S2 (15.1) |
 | `catalog.variant.upsert` | `catalog.manage` | `{ productId, variantId?, name, optionValues, sortOrder? }` | `Variant` | |
 | `catalog.sku.create` | `catalog.manage` | `{ productId, variantId?, skuCode, name, baseUomId, trackInventory?, basePrice?, taxCategory?, weightGrams?, lengthMm?, widthMm?, heightMm?, barcodes?, idempotencyKey }` | `Sku` | `CONFLICT` bila `skuCode`/barcode bentrok |
-| `catalog.sku.update` | `catalog.manage` | `{ skuId, expectedUpdatedAt, …field }` | `Sku` | `skuCode` tidak dapat diubah. `trackInventory`/`baseUomId` tunduk INV-C1/C2 |
+| `catalog.sku.update` | `catalog.manage` | `{ skuId, expectedUpdatedAt, …field }` | `Sku` | `skuCode` tidak dapat diubah. `trackInventory`/`baseUomId` tunduk INV-C1/C2; `trackInventory` selama SKU ada di order yang belum selesai → `CONFLICT` `SKU_IN_OPEN_ORDER` (DEC-R1A-45) |
 | `catalog.sku.setUomConversion` | `catalog.manage` | `{ skuId, uomId, conversionToBase }` | `SkuUomConversion` | `VALIDATION_FAILED` bila ≤ 0 atau = base UOM |
 | `catalog.media.attach` / `.reorder` / `.remove` | `catalog.media.manage` | `{ productId, skuId?, objectKey, altText }` | `ProductMedia` | `objectKey` dari `POST /uploads/sign`; `altText` default `{nama produk} {varian}` (15.3) |
 
