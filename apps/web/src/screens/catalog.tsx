@@ -955,7 +955,7 @@ function UomConversionForm({
         <Field
           id="conv-conversionToBase"
           label={`Isi per 1 ${targetCode} (dalam ${baseCode})`}
-          hint="Contoh: 1 DUS = 12 PCS → isi 12"
+          hint="Contoh: 1 DUS = 12 PCS → isi 12; 1 GR = 0,001 KG → isi 0,001"
           error={mutation.error}
         >
           <input

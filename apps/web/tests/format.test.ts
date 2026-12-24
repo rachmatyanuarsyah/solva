@@ -1,7 +1,7 @@
 /** Isian angka admin: titik = ribuan, koma = desimal, sama dengan tampilannya (#187). */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { formatQuantity, parseQuantityInput } from '../src/lib/format.js';
+import { formatQuantity, parseQuantityInput, parseRupiahInput } from '../src/lib/format.js';
 
 describe('parseQuantityInput', () => {
   it('membaca ribuan dan desimal gaya Indonesia', () => {
@@ -30,6 +30,9 @@ describe('parseQuantityInput', () => {
       '1,0000001',
       '1.0000',
       '-5',
+      '0.500',
+      '0.001',
+      '00.500',
     ])
       assert.equal(parseQuantityInput(raw), null, raw);
   });
@@ -39,8 +42,9 @@ describe('parseQuantityInput', () => {
     assert.equal(parseQuantityInput('-1.000,5', { signed: true }), '-1000.5');
     assert.equal(parseQuantityInput('\u22125', { signed: true }), '-5');
     assert.equal(parseQuantityInput('5', { signed: true }), '5');
-    assert.equal(parseQuantityInput('1,2345', { maxFraction: 4 }), '1.2345');
-    assert.equal(parseQuantityInput('1,23456', { maxFraction: 4 }), null);
+    assert.equal(parseQuantityInput('-0.500', { signed: true }), null);
+    assert.equal(parseQuantityInput('1,23456789', { maxFraction: 8 }), '1.23456789');
+    assert.equal(parseQuantityInput('1,234567891', { maxFraction: 8 }), null);
   });
 
   it('nilai server yang ditampilkan lalu dibaca ulang tidak berubah', () => {
@@ -52,6 +56,22 @@ describe('parseQuantityInput', () => {
       ['11000.0000', '11000'],
     ] as const) {
       assert.equal(parseQuantityInput(formatQuantity(server), { signed: true }), want, server);
+    }
+  });
+});
+
+describe('parseRupiahInput', () => {
+  it('titik hanya sebagai ribuan; bentuk lain ditolak', () => {
+    for (const [raw, want] of [
+      ['150000', '150000'],
+      ['Rp 150.000', '150000'],
+      ['15.000,5', '15000.5'],
+      ['150.00', null],
+      ['1.5', null],
+      ['0.500', null],
+      ['', null],
+    ] as const) {
+      assert.equal(parseRupiahInput(raw), want, raw);
     }
   });
 });

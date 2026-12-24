@@ -448,7 +448,7 @@ function StockCountDetail({
         recount: d.recount || (l.countedBy !== null && l.countedBy !== myId),
       };
       if (canCost && d.fallbackUnitCost.trim() !== '') {
-        const cost = parseQuantityInput(d.fallbackUnitCost, { maxFraction: 4 });
+        const cost = parseQuantityInput(d.fallbackUnitCost, { maxFraction: 8 });
         if (cost === null)
           return setLocalError('Biaya satuan tidak valid. Titik = ribuan, koma = desimal.');
         entry.fallbackUnitCost = cost;
@@ -469,7 +469,7 @@ function StockCountDetail({
         countedQty: qty,
       };
       if (canCost && found.cost.trim() !== '') {
-        const cost = parseQuantityInput(found.cost, { maxFraction: 4 });
+        const cost = parseQuantityInput(found.cost, { maxFraction: 8 });
         if (cost === null)
           return setLocalError(
             'Barang temuan: biaya satuan tidak valid. Titik = ribuan, koma = desimal.',

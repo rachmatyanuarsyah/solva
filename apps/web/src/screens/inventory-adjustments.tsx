@@ -286,7 +286,7 @@ function AdjustmentForm({
         note: l.note.trim() === '' ? null : l.note.trim(),
       };
       if (canCost && l.fallbackUnitCost.trim() !== '') {
-        const cost = parseQuantityInput(l.fallbackUnitCost, { maxFraction: 4 });
+        const cost = parseQuantityInput(l.fallbackUnitCost, { maxFraction: 8 });
         if (cost === null)
           return setLocalError(
             `Baris ${i + 1}: biaya satuan tidak valid. Titik = ribuan, koma = desimal.`,

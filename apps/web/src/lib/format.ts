@@ -30,7 +30,7 @@ export function parseRupiahInput(raw: string): string | null {
     .replace(/^rp\s*/i, '')
     .replace(/\s+/g, '');
   if (cleaned === '') return null;
-  if (!/^\d{1,3}(\.\d{3})*(,\d{1,4})?$|^\d+(,\d{1,4})?$/.test(cleaned)) return null;
+  if (!/^[1-9]\d{0,2}(\.\d{3})+(,\d{1,4})?$|^\d+(,\d{1,4})?$/.test(cleaned)) return null;
   const [whole = '', fraction] = cleaned.split(',');
   const digits = whole.replace(/\./g, '').replace(/^0+(?=\d)/, '');
   if (digits.length > 15) return null;
@@ -40,8 +40,8 @@ export function parseRupiahInput(raw: string): string | null {
 /**
  * Angka gaya Indonesia → string desimal kontrak, atau `null` bila tidak sah. Sama dengan
  * tampilan `formatQuantity`: titik = ribuan, koma = desimal (`1.000` → `1000`, `1,5` → `1.5`).
- * `1.5` ditolak, tidak ditebak. Nilai dari server WAJIB lewat `formatQuantity` sebelum mengisi
- * input. `signed`: boleh negatif (delta stok). `maxFraction`: 6 untuk qty, 4 untuk biaya.
+ * `1.5` dan `0.500` ditolak, tidak ditebak. Nilai dari server WAJIB lewat `formatQuantity` sebelum mengisi
+ * input. `signed`: boleh negatif (delta stok). `maxFraction`: 6 untuk qty, 8 untuk biaya satuan.
  */
 export function parseQuantityInput(
   raw: string,
@@ -49,7 +49,7 @@ export function parseQuantityInput(
 ): string | null {
   const cleaned = raw.trim().replace(/^\u2212/, '-');
   const re = new RegExp(
-    `^(-?)(\\d{1,3}(?:\\.\\d{3}){1,4}|\\d{1,13})(?:,(\\d{1,${String(maxFraction)}}))?$`,
+    `^(-?)([1-9]\\d{0,2}(?:\\.\\d{3}){1,4}|\\d{1,13})(?:,(\\d{1,${String(maxFraction)}}))?$`,
   );
   const m = re.exec(cleaned);
   if (m === null) return null;
