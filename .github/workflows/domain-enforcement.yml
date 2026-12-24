@@ -178,6 +178,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0019_notifications_manual_orders.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0021_fulfillment.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -353,7 +354,7 @@ jobs:
         run: pnpm --filter @solva/domain test:notifications
 
       # R1a S5c: order manual — draft, ubah, buang, tempatkan (kontrak r1a 10 §7.3).
-      - name: Integrasi order manual (S5c) — WAJIB 8/8
+      - name: Integrasi order manual (S5c) — WAJIB 9/9
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -374,7 +375,7 @@ jobs:
         run: pnpm --filter @solva/domain test:fulfillment-flow
 
       # R1a S7a: handover — issue WAC, P-03, snapshot, invoice, P-02 (kontrak r1a 11 §5, US-010 [K]).
-      - name: Integrasi handover + batal per qty (S7a) — WAJIB 22/22
+      - name: Integrasi handover + batal per qty + kunci SKU (S7a) — WAJIB 27/27
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
