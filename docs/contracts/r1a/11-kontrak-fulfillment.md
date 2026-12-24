@@ -166,7 +166,7 @@ RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` unt
 
 | Procedure | Permission | Aturan |
 |---|---|---|
-| `fulfillment.list` | `fulfillment.read` | Filter status, gudang, nomor order; kursor. Scope gudang (`W`) hanya gudangnya |
+| `fulfillment.list` | `fulfillment.read` | Filter status, gudang, awalan nomor order, atau `orderId`; kursor. Scope gudang (`W`) hanya gudangnya. Item memuat kode dan nama gudang serta invoice (nomor; nilai dan ongkir dengan aturan nilai `fulfillment.get`) |
 | `fulfillment.get` | `fulfillment.read` | Header, baris (SKU, qty, qty batal), riwayat, nomor invoice. Nilai invoice dan COGS hanya untuk scope company (`T`/`C`) dan `inventory.cost.read`, sama dengan aturan total `09` §3.2 |
 | `fulfillment.allocate` | `fulfillment.allocate` | `PENDING → ALLOCATED`; order `CONFIRMED → IN_FULFILLMENT` pada fulfillment pertama |
 | `fulfillment.split` | `fulfillment.allocate` | §4.3 |
@@ -177,11 +177,12 @@ RLS company + FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` unt
 | `fulfillment.handOver` | `fulfillment.handOver` | §5 |
 | `fulfillment.warehousePriority.get/set` | `config.read` / `config.manage` | §2.7 |
 | `order.cancelLines` | `order.cancel` | §6 |
+| `order.cancelLinesPreview` | `order.cancel` | §6, bacaan |
 
 - Semua mutation: `idempotencyKey`; mutation fulfillment membawa `expectedUpdatedAt` fulfillment (`CONFLICT`, `details.reason = 'STALE_FULFILLMENT'`); permission sebelum validasi; scope gudang dari gudang fulfillment (P-05; di luar himpunan → `NOT_FOUND`).
 - Status lain → `INVALID_STATE_TRANSITION` `details.reason = 'FULFILLMENT_STATE'`. Pelanggaran Invariant Q setelah mutation → `CONFLICT` `details.reason = 'FULFILLMENT_QTY_MISMATCH'` (transaksi batal). Riwayat order untuk `CONFIRMED → IN_FULFILLMENT` memakai alasan `FULFILLMENT_ALLOCATED`. Order `CANCELLED` → `INVALID_STATE_TRANSITION` `details.reason = 'ORDER_NOT_FULFILLABLE'` (kode api.md 10.3 yang ada).
 - Event outbox (semua sudah ada di katalog 7.7.3, tanpa PII): `fulfillment.handed_over` (`{fulfillmentId, orderId, invoiceId}`), `order.fulfilled`, `order.lines_cancelled`. Alokasi dan pemecahan tidak menerbitkan event.
-- **Scope gudang untuk order** (`09` §3.2): `order.list`/`order.get` untuk `W` mencocokkan `order_lines.warehouse_id` **atau** `fulfillments.warehouse_id` di gudangnya, dan `hiddenLineCount` dihitung dari baris fulfillment gudang lain. Order yang seluruhnya tanpa stok terlihat lewat fulfillment-nya.
+- **Scope gudang untuk order** (`09` §3.2): `order.list`/`order.get` untuk `W` mencocokkan `order_lines.warehouse_id` **atau** `fulfillments.warehouse_id` di gudangnya, dan `hiddenLineCount` dihitung dari baris fulfillment gudang lain. Order yang seluruhnya tanpa stok terlihat lewat fulfillment-nya. Line terlihat bila gudang reservasi pertamanya atau salah satu fulfillment-nya di gudang pemanggil; selebihnya dihitung di `hiddenLineCount`.
 
 ### 4.2 Pembuatan otomatis (DEC-R1A-42)
 
@@ -236,12 +237,14 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - versi order basi → `CONFLICT` `details.reason = 'STALE_ORDER'`; status order lain → `INVALID_STATE_TRANSITION` `ORDER_NOT_CANCELLABLE`; alasan riwayat order `REMAINING_LINES_CANCELLED` bila menjadi `FULFILLED`;
 - audit `order.lines_cancelled`; event `order.lines_cancelled` (`{orderId, lines, orderStatus, refundId}`), ditambah `order.cancelled` atau `order.fulfilled` bila status order berubah, dan `refund.requested` bila ada refund.
 
+`order.cancelLinesPreview({ orderId, lines })` (bacaan, tanpa kunci dan tanpa menulis): `{ orderStatus, refundAmount, refundsShipping }` dihitung dengan fungsi yang sama dengan `order.cancelLines`; validasi qty dan status sama, tanpa `expectedUpdatedAt`. Nilai akhir tetap ditentukan saat `order.cancelLines`.
+
 `order.cancel` penuh (`10` §6.3) untuk order `CONFIRMED`/`IN_FULFILLMENT` tanpa fulfillment `HANDED_OVER`: semua fulfillment → `CANCELLED` (`event_type = 'STATUS'`), reservasi dilepas, refund `ORDER_CANCELLED` termasuk ongkir (aturan `10` §6.3). Ada handover → `ORDER_NOT_CANCELLABLE`; gunakan `order.cancelLines`.
 
 ## 7. Layar dan audit
 
 - **Tab "Fulfillment"** di Pesanan: antrean per status dan gudang; aksi alokasikan, pecah, mulai picking, dikemas, exception, serahkan (konfirmasi dampak: stok berkurang, invoice dibuat, tidak dapat dibatalkan).
-- **Pengaturan storefront → Prioritas gudang** (`config.manage`): daftar urut gudang sellable.
+- **Prioritas gudang** (`config.read`; ubah: `config.manage`): daftar urut gudang sellable per storefront, di tab "Metode kirim" Pesanan sampai layar pengaturan storefront ada.
 - **Detail pesanan**: fulfillment + status, invoice (nomor, nilai, baris ongkir), tombol batal qty (`order.cancelLines`) dengan pratinjau refund.
 - Daftar/ekspor invoice: S10.
 - Audit: `fulfillment.allocated`, `fulfillment.split`, `fulfillment.exception`, `fulfillment.handed_over`, `order.lines_cancelled`, `config.parameter.updated` (before/after tanpa PII).
