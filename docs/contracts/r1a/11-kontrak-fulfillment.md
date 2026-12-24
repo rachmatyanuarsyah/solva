@@ -19,6 +19,7 @@
 > - DEC-R1A-47: setelah `FAILED` boleh dibuat shipment pengganti; order menunggu pengganti itu terkirim (§8.3, §8.6).
 > - DEC-R1A-48: `RETURN_TO_SENDER` di R1a hanya dicatat; stok dan refund menunggu retur R1b (§8.3).
 > - DEC-R1A-49: operator gudang melihat nama, telepon, dan alamat lengkap untuk order di gudangnya selama proses kirim, dengan audit per pembukaan (§8.5).
+> - DEC-R1A-50: baris S7b di §9 disetujui: daftar kurir, `FAILED → RETURN_TO_SENDER`, `COMPLETED` tidak mundur.
 
 ## 0. Lingkup
 
@@ -301,7 +302,7 @@ RLS company dan FK komposit untuk semua tabel. `app_rw`: `SELECT, INSERT` untuk 
 
 ### 8.2 Modul dan urutan lock
 
-Mengikuti §1.1: Order mengorkestrasi dan Fulfillment memiliki `shipments`, `shipment_events`, `shipping_pass_through_entries`. Urutan lock: `orders` → `fulfillments` → `shipments` (`FOR UPDATE`); tidak ada lock payment atau inventory. Mutation shipment tidak menaikkan `orders.updated_at` atau `fulfillments.updated_at`, karena tidak mengubah qty.
+Mengikuti §1.1: Order mengorkestrasi dan Fulfillment memiliki `shipments`, `shipment_events`, `shipping_pass_through_entries`. Urutan lock: `orders` → `fulfillments` → `shipments` (`FOR UPDATE`); tidak ada lock payment atau inventory. `shipment.list` memakai satu potongan SQL milik Order (order ber-metode `FLAT_RATE`) di dalam kueri halaman Fulfillment, supaya paginasi tetap satu kueri; ini pengecualian kedua aturan query antarmodul setelah §4.1. Mutation shipment tidak menaikkan `orders.updated_at` atau `fulfillments.updated_at`, karena tidak mengubah qty.
 
 ### 8.3 Procedure
 
@@ -342,7 +343,7 @@ Job `shipment.auto_deliver` di worker, setiap jam (architecture 7.7.4), per comp
 
 `shipment.recipient({ fulfillmentId })` mengembalikan nama penerima, telepon, dan alamat lengkap beserta catatan dari snapshot order. Email tidak disertakan.
 
-- Bacaan (`runQuery`) tanpa `idempotencyKey`. Hasilnya tidak pernah masuk `idempotency_records`, dan setiap panggilan memeriksa ulang syarat di bawah.
+- Bacaan domain tanpa `idempotencyKey`, tetapi di router tRPC berupa mutation (POST), karena setiap panggilan menulis audit dan tidak boleh di-cache atau diulang otomatis oleh klien. Hasilnya tidak pernah masuk `idempotency_records`, dan setiap panggilan memeriksa ulang syarat di bawah.
 - Pemanggil: pemegang `shipment.book`. Scope `W` hanya fulfillment di gudangnya; scope company wajib juga memegang `customer.read`.
 - Tersedia untuk fulfillment `ALLOCATED`, `PICKING`, `PACKED`, `EXCEPTION`, dan `HANDED_OVER`, sampai shipment berlakunya `DELIVERED` atau `RETURN_TO_SENDER`. Di luar rentang itu, untuk fulfillment `CANCELLED`, dan untuk order `PICKUP` → `INVALID_STATE_TRANSITION` `RECIPIENT_NOT_AVAILABLE`. Setelah `FAILED` atau `CANCELLED` alamat tersedia lagi untuk kirim ulang.
 - Setiap panggilan menulis audit `shipment.recipient_viewed` (`{fulfillmentId, orderId}`, tanpa isi alamat) dalam transaksi yang sama; audit gagal → data tidak dikembalikan. Respons tidak di-cache dan tidak masuk log.
@@ -366,7 +367,7 @@ Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tid
 - Setiap receipt yang jurnal P-01-nya memuat baris `SHIPPING_PASS_THROUGH` menulis satu entri `COLLECTED` bernilai sama, dalam transaksi yang sama (`source_type = 'PAYMENT_RECEIPT'`, `source_id` = receipt). Payment memanggil Order, dan Order meneruskan ke Fulfillment (§1.1).
 - Kolom data-model 9.7: FK komposit `order_id` ke `orders` dan `shipment_id` (NULL untuk `COLLECTED`) ke `shipments`; `amount > 0`; `UNIQUE (tenant_id, company_id, entry_type, source_type, source_id)`.
 - Migration `0023` mengisi `COLLECTED` untuk receipt lama dari `journal_entries` (`source_type = 'PAYMENT_RECEIPT'`, `posting_purpose = 'P-01'`) dan `journal_lines` (`posting_purpose_line = 'SHIPPING_PASS_THROUGH'`, `credit > 0`); `order_id` lewat receipt → payment. Hasilnya Σ `COLLECTED` = Σ kredit GL per company.
-- Backfill idempotent (`ON CONFLICT DO NOTHING`). Karena migration berjalan sebelum layanan di-restart (deployment 13), pernyataan yang sama dijalankan sekali lagi setelah restart untuk receipt yang dicatat API lama di sela itu; langkahnya ditulis di deployment.md bersama PR kode.
+- Backfill idempotent (`ON CONFLICT DO NOTHING`). Karena migration berjalan sebelum layanan di-restart (deployment 13), pernyataan yang sama dijalankan sekali lagi setelah restart untuk receipt yang dicatat API lama di sela itu; lewat `packages/db/scripts/backfill-shipping-collected.sql`, yang tidak memuat DDL dan ikut membandingkan hasilnya dengan GL (deployment 13.4).
 - **`REFUNDED` tidak ditulis di S7b (DEF-R1A-94).** Refund masih `REQUESTED` dan jurnal S-03 baru dibuat saat disetujui di S9. Entri yang ditulis lebih dulu membuat saldo titipan berbeda dari GL, bertentangan dengan 3.1.10.5. S9 menulis `REFUNDED` bersama jurnal P-04. `COURIER_BILLED` dan `SURPLUS_CLOSED` di S8.
 
 ### 8.8 Email dan halaman pesanan customer
@@ -383,7 +384,7 @@ Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tid
 - `DELIVERED` `ASSUMED` ditandai "dianggap terkirim" dan masih dapat dikoreksi.
 - **Detail pesanan**: shipment per fulfillment dan riwayatnya.
 
-## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43)
+## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43; baris S7b DEC-R1A-50)
 
 | Konstanta / aturan | Nilai | Alasan |
 |---|---|---|
@@ -393,9 +394,9 @@ Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tid
 | Sisa pembulatan deposit | ke `ROUNDING_DIFFERENCE` di P-02 invoice penutup, atau P-04 refund terakhir (S9) bila ditutup pembatalan (DEF-R1A-74) | Deposit barang order kembali nol |
 | Baris ongkir invoice | invoice pertama order | Satu kali per order, sesuai titipan per order |
 | Pemecahan dari `EXCEPTION` | boleh | Kekurangan barang saat picking ditangani tanpa membatalkan seluruh fulfillment |
-| Kurir (S7b) | `JNE`, `JNT`, `SICEPAT`, `ANTERAJA`, `POS`, `TIKI`, `NINJA`, `LION`, `WAHANA`, `IDEXPRESS`, `GOSEND`, `GRAB`, `SELF` (diantar toko, resi opsional), `OTHER` (nama bebas) | Pilihan tetap mengurangi salah ketik; daftar di kode, bukan CHECK DB (menunggu persetujuan pemilik di PR S7b) |
-| `FAILED → RETURN_TO_SENDER` (S7b) | hanya shipment terakhir yang bukan `CANCELLED` | Paket gagal antar umumnya kembali ke pengirim (menunggu persetujuan pemilik di PR S7b) |
-| `COMPLETED` tidak mundur (S7b) | koreksi shipment `ASSUMED` tetap boleh | 3.1.8.1 tidak punya edge keluar dari `COMPLETED` (menunggu persetujuan pemilik di PR S7b) |
+| Kurir (S7b) | `JNE`, `JNT`, `SICEPAT`, `ANTERAJA`, `POS`, `TIKI`, `NINJA`, `LION`, `WAHANA`, `IDEXPRESS`, `GOSEND`, `GRAB`, `SELF` (diantar toko, resi opsional), `OTHER` (nama bebas) | Pilihan tetap mengurangi salah ketik; daftar di kode, bukan CHECK DB |
+| `FAILED → RETURN_TO_SENDER` (S7b) | hanya shipment terakhir yang bukan `CANCELLED` | Paket gagal antar umumnya kembali ke pengirim |
+| `COMPLETED` tidak mundur (S7b) | koreksi shipment `ASSUMED` tetap boleh | 3.1.8.1 tidak punya edge keluar dari `COMPLETED` |
 | Penomoran | `FUL-` (tahunan), `INV-` (tahunan, seed `INVOICE`) | Pola `ADJ-`/`SO-` |
 
 ## 10. Acceptance test
