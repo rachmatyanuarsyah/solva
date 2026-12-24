@@ -51,6 +51,7 @@ import {
   QtyInput,
   WarehousePriorityCard,
   readQtyInputs,
+  useDebounced,
 } from './orders-fulfillment.js';
 import { FULFILLMENT_PROCEDURES } from '../lib/contracts-fulfillment.js';
 import type {
@@ -295,7 +296,12 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
         </div>
       </section>
       {selected !== null && (
-        <OrderDetailCard orderId={selected} timeZone={timeZone} onClose={() => setSelected(null)} />
+        <OrderDetailCard
+          key={selected}
+          orderId={selected}
+          timeZone={timeZone}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );
@@ -706,12 +712,16 @@ function CancelLinesPanel({
   const lines =
     readQtyInputs(qty)?.map((l): CancelLineInput => ({ orderLineId: l.id, qty: l.qty })) ?? null;
   const ready = lines !== null && lines.length > 0;
+  // Pratinjau menunggu jeda ketik; konfirmasi hanya untuk isian yang sudah dihitung.
+  const wanted = JSON.stringify(lines ?? []);
+  const settled = useDebounced(wanted);
   const preview = useQueryProcedure<CancelLinesPreview>(
     FULFILLMENT_PROCEDURES.cancelLinesPreview,
-    { orderId: order.id, lines: lines ?? [] },
-    open && ready,
+    { orderId: order.id, lines: JSON.parse(settled) as CancelLineInput[] },
+    open && ready && settled === wanted,
   );
-  if (!hasPermission('order.cancel')) return null;
+  const cancellable = order.lines.filter((l) => /[1-9]/.test(l.qtyOpen));
+  if (!hasPermission('order.cancel') || cancellable.length === 0) return null;
   if (!open) {
     return (
       <div className="row">
@@ -736,7 +746,7 @@ function CancelLinesPanel({
                 Dipesan
               </th>
               <th scope="col" className="num">
-                Sudah batal
+                Dapat dibatalkan
               </th>
               <th scope="col" className="num">
                 Batalkan
@@ -744,13 +754,13 @@ function CancelLinesPanel({
             </tr>
           </thead>
           <tbody>
-            {order.lines.map((l) => (
+            {cancellable.map((l) => (
               <tr key={l.id}>
                 <td>
                   {l.productName} — {l.skuName}
                 </td>
                 <td className="num">{formatQuantity(l.qty)}</td>
-                <td className="num">{formatQuantity(l.qtyCancelled)}</td>
+                <td className="num">{formatQuantity(l.qtyOpen)}</td>
                 <td className="num">
                   <QtyInput
                     id={l.id}
@@ -811,6 +821,10 @@ function CancelLinesPanel({
           }
           tone="danger"
           impact={[
+            ...(lines ?? []).map((l) => {
+              const line = order.lines.find((x) => x.id === l.orderLineId);
+              return `${formatQuantity(l.qty)} × ${line?.productName ?? ''} — ${line?.skuName ?? ''} (${line?.skuCode ?? ''})`;
+            }),
             'Reservasi stok untuk qty ini dilepas.',
             ...(p.refundsShipping ? ['Ongkir ikut direfund.'] : []),
             ...(p.orderStatus === 'CANCELLED'

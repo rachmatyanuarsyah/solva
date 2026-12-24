@@ -9,7 +9,7 @@
  * Izin, scope gudang, status, dan versi ditegakkan server; layar hanya menyembunyikan aksi yang
  * pasti ditolak.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { FULFILLMENT_PROCEDURES, FULFILLMENT_STATUS_LABEL } from '../lib/contracts-fulfillment.js';
 import type {
@@ -21,7 +21,8 @@ import type {
 import { INVENTORY_PROCEDURES } from '../lib/contracts-inventory.js';
 import type { Warehouse } from '../lib/contracts-inventory.js';
 import { ORDER_STATUS_LABEL } from '../lib/contracts-orders.js';
-import { formatDateTime, formatQuantity, formatRupiah, parseDecimalInput } from '../lib/format.js';
+import { formatDateTime, formatQuantity, formatRupiah, parseQuantityInput } from '../lib/format.js';
+import { fieldErrorsOf } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner, Spinner } from '../components/states.js';
@@ -43,6 +44,16 @@ function StatusBadge({ status }: { readonly status: string }): JSX.Element {
   return <Badge tone={statusTone(status)}>{FULFILLMENT_STATUS_LABEL[status] ?? status}</Badge>;
 }
 
+/** Nilai setelah berhenti berubah `ms`; menahan permintaan per ketikan. */
+export function useDebounced(value: string, ms = 300): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return settled;
+}
+
 // ---------------------------------------------------------------------------
 // Tab antrean
 // ---------------------------------------------------------------------------
@@ -51,6 +62,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
   const [status, setStatus] = useState('PENDING');
   const [warehouseId, setWarehouseId] = useState('');
   const [orderNumber, setOrderNumber] = useState('');
+  const orderFilter = useDebounced(orderNumber.trim().toUpperCase());
   const [selected, setSelected] = useState<string | null>(null);
   // Filter gudang hanya tampil bila boleh membaca daftar gudang (inventory.read).
   const warehouses = useQueryProcedure<Warehouse[]>(INVENTORY_PROCEDURES.warehouseList, {
@@ -59,7 +71,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
   const filter = {
     ...(status === '' ? {} : { status }),
     ...(warehouseId === '' ? {} : { warehouseId }),
-    ...(orderNumber.trim() === '' ? {} : { orderNumber: orderNumber.trim().toUpperCase() }),
+    ...(orderFilter === '' ? {} : { orderNumber: orderFilter }),
   };
   const pager = useCursorPager(JSON.stringify(filter));
   const list = useQueryProcedure<FulfillmentListResult>(FULFILLMENT_PROCEDURES.list, {
@@ -68,6 +80,7 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
     limit: 50,
   });
   const items = list.data?.items ?? [];
+  const numberError = fieldErrorsOf(list.error)['orderNumber']?.[0];
   return (
     <div className="stack">
       <section className="card">
@@ -118,10 +131,16 @@ export function FulfillmentTab({ timeZone }: { readonly timeZone: string }): JSX
           </div>
         </div>
         <div className="card-body stack">
+          {numberError !== undefined && (
+            <p className="field-error" role="alert">
+              {numberError}
+            </p>
+          )}
           <AsyncBoundary
             loading={list.loading && list.data === null}
-            error={list.error}
-            isEmpty={items.length === 0}
+            error={numberError === undefined ? list.error : null}
+            // Halaman lanjutan yang habis diproses tetap menampilkan tombol "Sebelumnya".
+            isEmpty={items.length === 0 && pager.page === 1}
             emptyTitle="Tidak ada fulfillment"
             emptyText="Fulfillment dibuat otomatis saat pembayaran pesanan lunas. Ubah filter status untuk melihat yang lain."
             onRetry={list.reload}
@@ -486,7 +505,9 @@ function HandOverPanel({
     <ConfirmBar
       title="Serahkan barang ini?"
       impact={[
-        'Stok berkurang dan harga pokok dibukukan.',
+        ...(f.lines.some((l) => l.tracked && /[1-9]/.test(l.qtyEffective))
+          ? ['Stok berkurang dan harga pokok dibukukan.']
+          : []),
         'Invoice penjualan dibuat dan pendapatan dibukukan.',
         'Tidak dapat dibatalkan. Koreksi hanya lewat retur.',
       ]}
@@ -566,7 +587,7 @@ export function readQtyInputs(
   const out: { id: string; qty: string }[] = [];
   for (const [id, text] of Object.entries(raw)) {
     if (text.trim() === '') continue;
-    const qty = parseDecimalInput(text);
+    const qty = parseQuantityInput(text);
     if (qty === null || !/[1-9]/.test(qty)) return null;
     out.push({ id, qty });
   }
@@ -586,15 +607,24 @@ export function QtyInput({
 }): JSX.Element {
   const invalid = value.trim() !== '' && readQtyInputs({ [id]: value }) === null;
   return (
-    <input
-      className="input num"
-      style={{ width: '7rem' }}
-      inputMode="decimal"
-      aria-label={label}
-      aria-invalid={invalid || undefined}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
+    <>
+      <input
+        id={`qty-${id}`}
+        className="input num"
+        style={{ width: '7rem' }}
+        inputMode="decimal"
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? `qty-${id}-error` : undefined}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {invalid && (
+        <p className="field-error" id={`qty-${id}-error`}>
+          Angka lebih dari 0. Pakai koma untuk desimal, mis. 1,5
+        </p>
+      )}
+    </>
   );
 }
 
@@ -659,7 +689,13 @@ function SplitPanel({
       </div>
       <ConfirmBar
         title="Pecah fulfillment ini?"
-        impact={['Qty yang dipindahkan menjadi fulfillment baru yang menunggu alokasi.']}
+        impact={[
+          ...(lines ?? []).map((l) => {
+            const line = f.lines.find((x) => x.id === l.id);
+            return `${formatQuantity(l.qty)} × ${line?.productName ?? ''} — ${line?.skuName ?? ''} (${line?.skuCode ?? ''})`;
+          }),
+          'Qty yang dipindahkan menjadi fulfillment baru yang menunggu alokasi.',
+        ]}
         confirmLabel="Pecah"
         pendingLabel="Memecah…"
         pending={mutation.pending}
@@ -710,7 +746,7 @@ function OrderFulfillmentList({ orderId }: { readonly orderId: string }): JSX.El
   if (list.loading && list.data === null) body = <p className="small muted">Memuat…</p>;
   else if (list.error !== null) body = <FormError error={list.error} fields={[]} />;
   else if (items.length === 0)
-    body = <p className="small muted">Belum ada. Dibuat otomatis saat pembayaran lunas.</p>;
+    body = <p className="small muted">Pesanan ini tidak punya fulfillment.</p>;
   else
     body = (
       <div className="table-wrap">
@@ -790,6 +826,16 @@ export function WarehousePriorityCard({
     <section className="card">
       <div className="card-head">
         <h2 className="card-title">Prioritas gudang</h2>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => {
+            current.reload();
+            warehouses.reload();
+          }}
+        >
+          Muat ulang
+        </button>
       </div>
       <div className="card-body stack">
         <p className="small muted">
@@ -844,6 +890,7 @@ function PriorityEditor({
   const byId = new Map(warehouses.map((w) => [w.id, w]));
   const usable = (w: Warehouse | undefined): boolean =>
     w !== undefined && w.isSellable && w.status === 'ACTIVE';
+  const skipped = ids.some((id) => !usable(byId.get(id)));
   const addable = warehouses.filter((w) => usable(w) && !ids.includes(w.id));
   const fallback = warehouses.find((w) => w.isDefault);
   const dirty = ids.join() !== current.warehouseIds.join();
@@ -949,12 +996,15 @@ function PriorityEditor({
               </select>
             </div>
           )}
+          {dirty && skipped && (
+            <p className="small">Hapus gudang yang dilewati sebelum menyimpan.</p>
+          )}
           <FormError error={mutation.error} fields={[]} />
           <div className="row">
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={!dirty || mutation.pending}
+              disabled={!dirty || skipped || mutation.pending}
               onClick={() => {
                 void mutation
                   .run({

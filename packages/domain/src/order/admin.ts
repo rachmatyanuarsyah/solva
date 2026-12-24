@@ -11,7 +11,11 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, forbidden, isUuid } from '@solva/shared';
-import { orderInWarehousesSql, orderLineIdsInWarehouses } from '../fulfillment/fulfillments.js';
+import {
+  openQtyByOrderLine,
+  orderInWarehousesSql,
+  orderLineIdsInWarehouses,
+} from '../fulfillment/fulfillments.js';
 import { FieldErrors, iso, mapDatabaseError, requireCompanyScope } from '../catalog/mutation.js';
 import { withResolvedContext } from '../context/resolve.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
@@ -271,6 +275,8 @@ export interface OrderDetailLine {
   readonly qty: string;
   /** Qty yang sudah dibatalkan (`11` §6). */
   readonly qtyCancelled: string;
+  /** Qty yang belum diserahkan dan belum batal; `0` sebelum fulfillment dibuat. */
+  readonly qtyOpen: string;
   readonly unitPrice: string;
   readonly priceSource: string;
   readonly priceListId: string | null;
@@ -400,6 +406,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
           );
     // Scope gudang tanpa line di gudangnya: order tidak terlihat (sama dengan order.list).
     if (wh !== null && visible.length === 0) throw notFound();
+    const openQty = await openQtyByOrderLine(tx, id);
     const cost = await warehouseScope(tx, call.ctx, scope, COST_READ);
     const canSeeCost = (w: string | null): boolean =>
       cost !== undefined && w !== null && (cost === null || cost.has(w));
@@ -465,6 +472,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
         skuName: l.sku_name,
         qty: l.qty,
         qtyCancelled: l.qty_cancelled,
+        qtyOpen: openQty.get(l.id) ?? '0.000000',
         unitPrice: l.unit_price,
         priceSource: l.price_source,
         priceListId: l.price_list_id,

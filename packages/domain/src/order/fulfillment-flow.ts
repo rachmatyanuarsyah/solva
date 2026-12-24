@@ -48,6 +48,7 @@ import type {
 import {
   completeHandover,
   prepareHandover,
+  readHandoverCogs,
   readHandoverInvoices,
 } from '../fulfillment/handover.js';
 import type { HandoverGoodsLine } from '../fulfillment/handover.js';
@@ -57,7 +58,6 @@ import {
   resolveSellableWarehouses,
   warehouseLabels,
 } from '../inventory/reservations.js';
-import { fulfillmentCogs } from '../inventory/cost-snapshots.js';
 import { goodsDeposit } from '../payment/allocation.js';
 import { lockPaymentForOrder } from '../payment/lifecycle.js';
 import { writeAudit } from '../audit/audit.js';
@@ -850,7 +850,7 @@ async function detail(
   const children = await listSplitChildren(tx, f.id);
   const events = await listFulfillmentEvents(tx, f.id);
   const invoice = (await readHandoverInvoices(tx, [f])).get(f.id);
-  const cogs = withValues && invoice !== undefined ? await fulfillmentCogs(tx, f.id) : null;
+  const cogs = withValues && invoice !== undefined ? await readHandoverCogs(tx, f.id) : null;
   const warehouse = (await warehouseLabels(tx, [f.warehouseId])).get(f.warehouseId);
   return {
     id: f.id,

@@ -70,6 +70,8 @@ export interface OrderDetailLine {
   readonly skuName: string;
   readonly qty: string;
   readonly qtyCancelled: string;
+  /** Belum diserahkan dan belum batal. */
+  readonly qtyOpen: string;
   readonly unitPrice: string;
   readonly priceSource: string;
   readonly priceListId: string | null;

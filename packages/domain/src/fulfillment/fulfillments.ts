@@ -200,7 +200,7 @@ export async function orderLineIdsInWarehouses(
     `SELECT DISTINCT l.order_line_id AS id
        FROM fulfillment_lines l
        JOIN fulfillments f ON f.id = l.fulfillment_id AND f.company_id = l.company_id
-      WHERE l.order_id = $1 AND f.warehouse_id = ANY($2::uuid[])`,
+      WHERE f.order_id = $1 AND f.warehouse_id = ANY($2::uuid[])`,
     [orderId, warehouseIds],
   );
   return new Set(rows.map((r) => r.id));
@@ -320,6 +320,22 @@ export async function listSplitChildren(tx: PoolClient, fulfillmentId: string): 
     [fulfillmentId],
   );
   return rows.map((r) => r.id);
+}
+
+/** Qty per order line yang belum diserahkan dan belum batal (batas `order.cancelLines`, `11` §6). */
+export async function openQtyByOrderLine(
+  tx: PoolClient,
+  orderId: string,
+): Promise<Map<string, string>> {
+  const { rows } = await tx.query<{ order_line_id: string; qty: string }>(
+    `SELECT l.order_line_id, sum(l.qty - l.qty_cancelled)::text AS qty
+       FROM fulfillments f
+       JOIN fulfillment_lines l ON l.fulfillment_id = f.id AND l.company_id = f.company_id
+      WHERE f.order_id = $1 AND f.status NOT IN ('HANDED_OVER', 'CANCELLED')
+      GROUP BY l.order_line_id`,
+    [orderId],
+  );
+  return new Map(rows.map((r) => [r.order_line_id, r.qty]));
 }
 
 /** Σ qty efektif per order line dari fulfillment non-`CANCELLED` (Invariant Q, `11` §2.2). */

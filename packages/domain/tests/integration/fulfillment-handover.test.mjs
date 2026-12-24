@@ -680,6 +680,9 @@ const orderLine = async (orderId, skuId) =>
   (await q(`SELECT id FROM order_lines WHERE order_id = $1 AND sku_id = $2`, [orderId, skuId]))
     .rows[0].id;
 
+const hasShipping = async (orderId) =>
+  (await q(`SELECT shipping_amount > 0 AS s FROM orders WHERE id = $1`, [orderId])).rows[0].s;
+
 /**
  * `order.cancelLines` dengan versi order terbaru; `lines` = [[orderLineId, qty]]. Setiap
  * pembatalan yang berhasil dibandingkan dengan pratinjaunya.
@@ -699,6 +702,11 @@ async function cancelLines(fx, orderId, lines, over = {}) {
     [preview?.orderStatus, preview?.refundAmount],
     [r.orderStatus, r.refundAmount],
     'pratinjau = hasil',
+  );
+  assert.equal(
+    preview.refundsShipping,
+    r.orderStatus === 'CANCELLED' && (await hasShipping(orderId)),
+    'ongkir hanya bila seluruh order batal',
   );
   return r;
 }
@@ -1173,7 +1181,7 @@ describe('S7a handover', () => {
     assert.equal(r.orderStatus, 'PARTIALLY_FULFILLED');
     const seen = await getFulfillment(opCall, { fulfillmentId: inW2.id });
     assert.equal(seen.invoiceNumber, r.invoiceNumber);
-    assert.deepEqual([seen.invoiceTotal, seen.cogs], [null, null]);
+    assert.deepEqual([seen.invoiceTotal, seen.invoiceShipping, seen.cogs], [null, null, null]);
     // Hak cost di scope company tidak membuka nilai bila hak fulfillment-nya hanya scope gudang.
     const opCost = staff({ ...fx, userId: op }, ['inventory.cost.read@COMPANY']);
     const partial = await getFulfillment(opCost, { fulfillmentId: inW2.id });
@@ -1382,8 +1390,8 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
     assert.deepEqual(trace.rows[0], { qty_events: 2, released: ['2.000000'] });
     const seen = await getOrder(staff(fx, ['order.read@COMPANY']), { orderId: o.orderId });
     assert.deepEqual(
-      seen.lines.map((l) => [l.id, l.qty, l.qtyCancelled]),
-      [[line, '5.000000', '2.000000']],
+      seen.lines.map((l) => [l.id, l.qty, l.qtyCancelled, l.qtyOpen]),
+      [[line, '5.000000', '2.000000', '3.000000']],
     );
 
     const stale = await rejectsCode(
@@ -1454,6 +1462,14 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
       'sudah batal',
     );
     assert.equal(done.details.reason, 'ORDER_NOT_CANCELLABLE');
+    await rejectsCode(
+      previewCancelOrderLines(staff(fx, CANCEL), {
+        orderId: o.orderId,
+        lines: [{ orderLineId: la, qty: '1' }],
+      }),
+      'INVALID_STATE_TRANSITION',
+      'pratinjau order batal',
+    );
     assert.deepEqual(await traces(fx), NONE);
     const bal = await q(
       `SELECT quantity_reserved::float8 AS r FROM inventory_balances WHERE sku_id = $1`,

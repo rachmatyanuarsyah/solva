@@ -14,7 +14,7 @@ import {
 import type { SalesInvoiceGoodsLine, SalesInvoiceSummary } from '../accounting/invoices.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
-import { recordCostSnapshots } from '../inventory/cost-snapshots.js';
+import { fulfillmentCogs, recordCostSnapshots } from '../inventory/cost-snapshots.js';
 import { formatScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
 import { companyToday } from '../inventory/doc-common.js';
 import { postInventory } from '../inventory/posting.js';
@@ -161,6 +161,11 @@ export async function readHandoverInvoices(
       return v === undefined ? [] : [[f.id, v] as const];
     }),
   );
+}
+
+/** COGS satu fulfillment yang sudah diserahkan (Costing). */
+export async function readHandoverCogs(tx: PoolClient, fulfillmentId: string): Promise<string> {
+  return fulfillmentCogs(tx, fulfillmentId);
 }
 
 /** Σ nilai barang order yang sudah di-invoice (skala 4), untuk nilai batal kumulatif (`11` §6). */
