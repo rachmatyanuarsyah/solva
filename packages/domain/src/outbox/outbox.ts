@@ -80,6 +80,7 @@ export const EVENT_CATALOG = [
   // storefront.expired_ratio_spiked: DEF-R1A-73).
   'order.expired',
   'order.cancelled',
+  'order.lines_cancelled',
   // S7a handover (kontrak r1a 11 §4.1).
   'order.fulfilled',
   'fulfillment.handed_over',

@@ -15,6 +15,7 @@ export type AuditAction =
   | 'payment.proof.viewed'
   | 'payment.proof.duplicate_override'
   | 'order.cancelled'
+  | 'order.lines_cancelled'
   | 'order.access_token_revoked'
   | 'order.manual.created'
   | 'order.manual.updated'

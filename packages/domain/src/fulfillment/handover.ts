@@ -6,17 +6,20 @@
  * Accounting (architecture 7.4) dan tidak membaca tabel order atau payment.
  */
 import type { PoolClient } from 'pg';
-import { AppError } from '@solva/shared';
-import { issueSalesInvoice, readSalesInvoice } from '../accounting/invoices.js';
+import { invoicedGoodsTotal, issueSalesInvoice, readSalesInvoice } from '../accounting/invoices.js';
 import type { SalesInvoiceGoodsLine } from '../accounting/invoices.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
 import { fulfillmentCogs, recordCostSnapshots } from '../inventory/cost-snapshots.js';
-import { formatScaled, parseScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
+import { formatScaled, QTY_SCALE, VALUE_SCALE } from '../inventory/decimal.js';
 import { companyToday } from '../inventory/doc-common.js';
 import { postInventory } from '../inventory/posting.js';
-import { activeReservationRemaining } from '../inventory/reservations.js';
-import { effectiveQty, markHandedOver } from './fulfillments.js';
+import {
+  assertReservationsMatch,
+  effectiveQty,
+  isOpenFulfillment,
+  markHandedOver,
+} from './fulfillments.js';
 import type { FulfillmentLineRow, FulfillmentRow, FulfillmentScope } from './fulfillments.js';
 
 /** Baris barang invoice; nilai dan deskripsi dihitung Order (pemilik `order_lines`). */
@@ -29,9 +32,6 @@ export interface PreparedHandover {
   /** Tidak ada qty order yang masih menunggu setelah handover ini. */
   readonly closesOrder: boolean;
 }
-
-const isOpen = (f: FulfillmentRow): boolean =>
-  f.status !== 'HANDED_OVER' && f.status !== 'CANCELLED';
 
 /** Invariant R (`11` §2.2) untuk reservasi fulfillment ini, sebelum lock stok apa pun. */
 export async function prepareHandover(
@@ -46,28 +46,14 @@ export async function prepareHandover(
 ): Promise<PreparedHandover> {
   const f = input.fulfillment;
   const own = input.lines.filter((x) => x.fulfillmentId === f.id && effectiveQty(x) > 0n);
-  const open = new Set(input.all.filter(isOpen).map((x) => x.id));
   const reservations = [
     ...new Set(own.flatMap((x) => (x.reservationId === null ? [] : [x.reservationId]))),
   ];
-  const remaining = await activeReservationRemaining(tx, reservations);
-  for (const id of reservations) {
-    const sum = input.lines
-      .filter((x) => x.reservationId === id && open.has(x.fulfillmentId))
-      .reduce((a, x) => a + effectiveQty(x), 0n);
-    if (sum !== parseScaled(remaining.get(id) ?? '0', QTY_SCALE)) {
-      throw new AppError(
-        'CONFLICT',
-        'Reservasi tidak sesuai qty fulfillment',
-        scope.correlationId,
-        { reason: 'RESERVATION_MISMATCH' },
-      );
-    }
-  }
+  await assertReservationsMatch(tx, scope, { reservationIds: reservations, ...input });
   return {
     fulfillment: f,
     lines: own,
-    closesOrder: !input.all.some((o) => o.id !== f.id && isOpen(o)),
+    closesOrder: !input.all.some((o) => o.id !== f.id && isOpenFulfillment(o)),
   };
 }
 
@@ -172,4 +158,9 @@ export async function readHandoverValues(
     invoiceTotal: invoice.total,
     cogs: await fulfillmentCogs(tx, f.id),
   };
+}
+
+/** Σ nilai barang order yang sudah di-invoice (skala 4), untuk nilai batal kumulatif (`11` §6). */
+export async function handedOverGoodsValue(tx: PoolClient, orderId: string): Promise<bigint> {
+  return invoicedGoodsTotal(tx, orderId);
 }

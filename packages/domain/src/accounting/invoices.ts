@@ -200,3 +200,12 @@ export async function readSalesInvoice(
   const r = rows[0];
   return r === undefined ? null : { invoiceNumber: r.invoice_number, total: r.total };
 }
+
+/** Σ nilai barang yang sudah di-invoice untuk satu order (skala 4). */
+export async function invoicedGoodsTotal(tx: PoolClient, orderId: string): Promise<bigint> {
+  const { rows } = await tx.query<{ net: string }>(
+    `SELECT coalesce(sum(subtotal_net), 0)::text AS net FROM sales_invoices WHERE order_id = $1`,
+    [orderId],
+  );
+  return v4((rows[0] as { net: string }).net);
+}

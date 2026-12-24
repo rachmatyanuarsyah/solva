@@ -42,7 +42,7 @@
  *   RTR-25  payment.* + POST /uploads/payment-proof (kontrak R1a 10 §4): token salah → 404
  *           JSON no-store; host tak dikenal → 404; batas laju per IP (ADR-0047) + Retry-After.
  *   RTR-27  storefront.order.cancel: token tidak dikenal → 404, 30 / 10 menit per alamat → 429
- *           (ADR-0047); order.cancel admin lewat router (404, 422).
+ *           (ADR-0047); order.cancel dan order.cancelLines lewat router (404, 422).
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -915,6 +915,16 @@ describe('Router tRPC', () => {
     assert.equal(missing.status, 404);
     const bad = await ownA.call('order.cancel', { idempotencyKey: randomUUID() });
     assert.equal(bad.status, 422);
+    const lines = await ownA.call('order.cancelLines', {
+      orderId: randomUUID(),
+      expectedUpdatedAt: new Date().toISOString(),
+      lines: [{ orderLineId: randomUUID(), qty: '1' }],
+      reason: 'uji batal',
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(lines.status, 404);
+    const badLines = await ownA.call('order.cancelLines', { idempotencyKey: randomUUID() });
+    assert.equal(badLines.status, 422);
   });
 
   it('RTR-28: order manual — storefront internal, validasi, draft tidak dikenal', async () => {

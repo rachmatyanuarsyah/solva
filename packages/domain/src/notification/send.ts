@@ -144,9 +144,9 @@ async function prepare(
     const rejected = summary?.proofs
       .filter((p) => p.status === 'REJECTED')
       .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    const refund = summary?.refunds
-      .slice()
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    // Delivery tidak menyimpan referensi refund (DEF-R1A-81): nominal hanya disebut bila payment
+    // punya tepat satu refund, supaya dua email tidak menyebut nominal yang sama.
+    const refund = summary?.refunds.length === 1 ? summary.refunds[0] : undefined;
     const needsAccounts =
       d.template_key === 'order_placed' || d.template_key === 'payment_reminder';
     data = {

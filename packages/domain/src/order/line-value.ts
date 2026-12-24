@@ -15,6 +15,11 @@ export function lineEventValue(input: {
   readonly before: bigint;
   readonly qty: bigint;
 }): string {
-  const portion = (n: bigint): bigint => divRoundHalfUp(input.lineNet * n, input.lineQty);
+  const portion = (n: bigint): bigint => linePortion(input.lineNet, input.lineQty, n);
   return formatScaled(portion(input.before + input.qty) - portion(input.before), VALUE_SCALE);
+}
+
+/** `porsi(n) = ROUND(line_net × n / qty_line, 4)` untuk qty kumulatif `n`. */
+export function linePortion(lineNet: bigint, lineQty: bigint, n: bigint): bigint {
+  return divRoundHalfUp(lineNet * n, lineQty);
 }

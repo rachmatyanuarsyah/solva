@@ -38,6 +38,8 @@ import {
   svixSignature,
   verifySvix,
   uploadGuestProof,
+  cancelOrderLines,
+  recordReceipt,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -655,6 +657,45 @@ describe('S5c notifikasi email (AT-PAY-14)', () => {
     const o3 = await order(fx3);
     await runPaymentReminderJob(pool, { identityKey: SECRETS.identityKey });
     assert.equal((await deliveries(o3.orderId)).length, 0);
+  });
+
+  it('refund: nominal hanya bila payment punya satu refund (DEF-R1A-81)', async () => {
+    const fx = await payCompany();
+    const o = await order(fx, { qty: 3, price: '10000' });
+    const up = await upload(fx, o.orderToken, jpeg());
+    await recordReceipt(staff(fx), {
+      paymentId: o.paymentId,
+      proofId: up.proofId,
+      amount: '30000',
+      cashBankAccountId: fx.bank,
+      transferDate: new Date().toISOString().slice(0, 10),
+      senderName: 'Budi Santoso',
+      checklist: { amount: true, date: true, account: true, sender: true },
+      idempotencyKey: randomUUID(),
+    });
+    const { rows } = await q(`SELECT id FROM order_lines WHERE order_id = $1`, [o.orderId]);
+    const refundEmail = async (qty) => {
+      const v = await q(`SELECT updated_at FROM orders WHERE id = $1`, [o.orderId]);
+      const r = await cancelOrderLines(staff(fx, ['order.cancel@COMPANY']), {
+        orderId: o.orderId,
+        expectedUpdatedAt: v.rows[0].updated_at.toISOString(),
+        lines: [{ orderLineId: rows[0].id, qty }],
+        reason: 'Stok rusak',
+        idempotencyKey: randomUUID(),
+      });
+      await handleNotificationEvent(
+        pool,
+        SECRETS.identityKey,
+        await envelope('refund.requested', r.refundId),
+      );
+      const f = fakeSender();
+      await runNotificationSendJob(pool, sendDeps(f.sender));
+      return f.sent.find(
+        (x) => x.subject.includes('Pengembalian') && x.tags.some((t) => t.value === fx.co),
+      ).text;
+    };
+    assert.match(await refundEmail('1'), /sebesar Rp\s?10\.000/);
+    assert.doesNotMatch(await refundEmail('2'), /sebesar/);
   });
 
   it('webhook Svix: tanda tangan, 503 sebelum SENT, dedup global, pemetaan status', async () => {

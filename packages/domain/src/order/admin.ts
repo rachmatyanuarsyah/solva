@@ -258,12 +258,16 @@ function validateList(input: OrderListInput, cid: string): void {
 // ---------------------------------------------------------------------------
 
 export interface OrderDetailLine {
+  /** Id line, untuk `order.cancelLines`. */
+  readonly id: string;
   readonly lineNo: number;
   readonly skuId: string;
   readonly skuCode: string;
   readonly productName: string;
   readonly skuName: string;
   readonly qty: string;
+  /** Qty yang sudah dibatalkan (`11` §6). */
+  readonly qtyCancelled: string;
   readonly unitPrice: string;
   readonly priceSource: string;
   readonly priceListId: string | null;
@@ -360,12 +364,14 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
     const o = rows[0];
     if (o === undefined) throw notFound();
     const { rows: lines } = await tx.query<{
+      id: string;
       line_no: number;
       sku_id: string;
       sku_code: string;
       product_name: string;
       sku_name: string;
       qty: string;
+      qty_cancelled: string;
       unit_price: string;
       price_source: string;
       price_list_id: string | null;
@@ -375,8 +381,8 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       warehouse_id: string | null;
       estimated_unit_cost: string | null;
     }>(
-      `SELECT line_no, sku_id, sku_code, product_name, sku_name, qty::text, unit_price, price_source,
-              price_list_id, line_gross_amount, tax_amount, line_net_amount, warehouse_id,
+      `SELECT id, line_no, sku_id, sku_code, product_name, sku_name, qty::text,
+              qty_cancelled::text, unit_price, price_source, price_list_id, line_gross_amount, tax_amount, line_net_amount, warehouse_id,
               estimated_unit_cost::text
          FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
       [id],
@@ -442,12 +448,14 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
               pricesIncludeTax: o.prices_include_tax,
             },
       lines: visible.map((l) => ({
+        id: l.id,
         lineNo: l.line_no,
         skuId: l.sku_id,
         skuCode: l.sku_code,
         productName: l.product_name,
         skuName: l.sku_name,
         qty: l.qty,
+        qtyCancelled: l.qty_cancelled,
         unitPrice: l.unit_price,
         priceSource: l.price_source,
         priceListId: l.price_list_id,
