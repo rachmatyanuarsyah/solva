@@ -32,10 +32,45 @@ import { shipmentStatusEvents } from './shipment-flow.js';
 
 const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
 const BATCH = 200;
+/**
+ * Batas hasil per company per putaran: job berbagi loop dengan relay outbox dan expiry, jadi
+ * tumpukan besar dicicil. Yang tertahan atau gagal tidak dihitung, sehingga tidak menghabiskan jatah.
+ */
+const MAX_PER_RUN = 1000;
 
 export interface ShipmentJobOptions {
   readonly onError?: (company: CompanyRef, error: unknown) => void;
   readonly onOrderError?: (company: CompanyRef, orderId: string, error: unknown) => void;
+  /** Ukuran halaman (uji). */
+  readonly batch?: number;
+  readonly maxPerRun?: number;
+}
+
+/** Jalankan per company; `failures` = company gagal + order gagal. */
+async function runPerCompany(
+  pool: Pool,
+  options: ShipmentJobOptions,
+  fn: (
+    c: CompanyRef,
+    attempt: (orderId: string, one: () => Promise<boolean>) => Promise<boolean>,
+  ) => Promise<number>,
+): Promise<JobReport> {
+  let orderFailures = 0;
+  const report = await forEachCompany(
+    pool,
+    (c) =>
+      fn(c, async (orderId, one) => {
+        try {
+          return await one();
+        } catch (error) {
+          orderFailures += 1;
+          options.onOrderError?.(c, orderId, error);
+          return false;
+        }
+      }),
+    options.onError,
+  );
+  return { ...report, failures: report.failures + orderFailures };
 }
 
 /** Hari ini di zona waktu company, dan awal hari (`today − days + 1`) sebagai batas waktu. */
@@ -96,30 +131,25 @@ export function runShipmentAutoDeliverJob(
   pool: Pool,
   options: ShipmentJobOptions = {},
 ): Promise<JobReport> {
-  return forEachCompany(
-    pool,
-    async (c) => {
-      let n = 0;
-      let after: DueShipment | null = null;
-      for (;;) {
-        const page: DueShipment[] = await withTenantContext(pool, c, async (tx) => {
-          const { autoDeliverDays } = await readShippingParameters(tx);
-          const { before } = await companyDay(tx, c, autoDeliverDays);
-          return listDueShipments(tx, c, { before, after, limit: BATCH });
-        });
-        for (const due of page) {
-          try {
-            if (await deliverOne(pool, c, due)) n += 1;
-          } catch (error) {
-            options.onOrderError?.(c, due.orderId, error);
-          }
-        }
-        if (page.length < BATCH) return n;
-        after = page.at(-1) as DueShipment;
+  const limit = options.batch ?? BATCH;
+  const max = options.maxPerRun ?? MAX_PER_RUN;
+  return runPerCompany(pool, options, async (c, attempt) => {
+    let n = 0;
+    let after: DueShipment | null = null;
+    for (;;) {
+      const page: DueShipment[] = await withTenantContext(pool, c, async (tx) => {
+        const { autoDeliverDays } = await readShippingParameters(tx);
+        const { before } = await companyDay(tx, c, autoDeliverDays);
+        return listDueShipments(tx, c, { before, after, limit });
+      });
+      for (const due of page) {
+        if (await attempt(due.orderId, () => deliverOne(pool, c, due))) n += 1;
+        if (n >= max) return n;
       }
-    },
-    options.onError,
-  );
+      if (page.length < limit) return n;
+      after = page.at(-1) as DueShipment;
+    }
+  });
 }
 
 interface FulfilledOrder {
@@ -131,14 +161,15 @@ async function listFulfilledOrders(
   tx: PoolClient,
   c: CompanyRef,
   after: string | null,
+  limit: number,
 ): Promise<FulfilledOrder[]> {
   const flat = new Set(await listFlatRateMethodIds(tx));
   const { rows } = await tx.query<{ id: string; shipping_method_id: string }>(
     `SELECT id, shipping_method_id FROM orders
       WHERE tenant_id = $1 AND company_id = $2 AND status = 'FULFILLED'
         AND ($3::uuid IS NULL OR id > $3)
-      ORDER BY id LIMIT ${String(BATCH)}`,
-    [c.tenantId, c.companyId, after],
+      ORDER BY id LIMIT $4`,
+    [c.tenantId, c.companyId, after, limit],
   );
   return rows.map((r) => ({ id: r.id, flat: flat.has(r.shipping_method_id) }));
 }
@@ -201,29 +232,23 @@ export function runOrderCompletionJob(
   pool: Pool,
   options: ShipmentJobOptions = {},
 ): Promise<JobReport> {
-  return forEachCompany(
-    pool,
-    async (c) => {
-      let n = 0;
-      let after: string | null = null;
-      for (;;) {
-        const { page, ready }: { page: FulfilledOrder[]; ready: Set<string> } =
-          await withTenantContext(pool, c, async (tx) => {
-            const orders = await listFulfilledOrders(tx, c, after);
-            return { page: orders, ready: await completableOrders(tx, c, orders) };
-          });
-        for (const o of page) {
-          if (!ready.has(o.id)) continue;
-          try {
-            if (await completeOne(pool, c, o)) n += 1;
-          } catch (error) {
-            options.onOrderError?.(c, o.id, error);
-          }
-        }
-        if (page.length < BATCH) return n;
-        after = (page.at(-1) as FulfilledOrder).id;
+  const limit = options.batch ?? BATCH;
+  const max = options.maxPerRun ?? MAX_PER_RUN;
+  return runPerCompany(pool, options, async (c, attempt) => {
+    let n = 0;
+    let after: string | null = null;
+    for (;;) {
+      const { page, ready }: { page: FulfilledOrder[]; ready: Set<string> } =
+        await withTenantContext(pool, c, async (tx) => {
+          const orders = await listFulfilledOrders(tx, c, after, limit);
+          return { page: orders, ready: await completableOrders(tx, c, orders) };
+        });
+      for (const o of page) {
+        if (ready.has(o.id) && (await attempt(o.id, () => completeOne(pool, c, o)))) n += 1;
+        if (n >= max) return n;
       }
-    },
-    options.onError,
-  );
+      if (page.length < limit) return n;
+      after = (page.at(-1) as FulfilledOrder).id;
+    }
+  });
 }

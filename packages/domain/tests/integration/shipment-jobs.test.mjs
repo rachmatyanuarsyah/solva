@@ -644,6 +644,154 @@ describe('AT-SHP-04: DELIVERED berbasis asumsi', () => {
   });
 });
 
+/**
+ * Pool yang menjalankan `hook` tepat sebelum job mengunci `orderId` (`SKIP LOCKED`): jendela
+ * antara baca halaman dan kunci menjadi pasti, bukan kebetulan.
+ */
+function racingPool(orderId, hook) {
+  let fired = false;
+  return {
+    fired: () => fired,
+    query: (...a) => pool.query(...a),
+    connect: async () => {
+      const c = await pool.connect();
+      return {
+        release: (...a) => c.release(...a),
+        query: async (sql, params) => {
+          if (!fired && /SKIP LOCKED/.test(sql) && params?.[0] === orderId) {
+            fired = true;
+            await hook();
+          }
+          return c.query(sql, params);
+        },
+      };
+    },
+  };
+}
+
+describe('Job pengiriman: halaman, balapan pasti, laporan', () => {
+  it('kursor: beda mikrodetik, baris gagal dan terkunci di depan, batas per putaran', async () => {
+    const fx = await payCompany();
+    const list = [];
+    for (let i = 0; i < 7; i += 1) {
+      const o = await shippedOrder(fx);
+      const s = await book(fx, o.fulfillmentIds[0]);
+      list.push({ o, s });
+    }
+    for (const [i, { s }] of list.entries()) {
+      await force(
+        `UPDATE shipments SET booked_at = date_trunc('second', now()) - interval '9 days'
+            + make_interval(secs => $2::float8 / 1000000) WHERE id = $1`,
+        [s.id, i + 1],
+      );
+    }
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT 1 FROM orders WHERE id = ANY($1::uuid[]) FOR UPDATE`, [
+        [list[0].o.orderId, list[1].o.orderId, list[2].o.orderId],
+      ]);
+      await runShipmentAutoDeliverJob(pool, { ...opts, batch: 2, maxPerRun: 3 });
+      const st = async () =>
+        (await Promise.all(list.map(({ s }) => row(s.id)))).map((r) => r.status);
+      assert.deepEqual(await st(), [
+        'BOOKED',
+        'BOOKED',
+        'BOOKED',
+        'DELIVERED',
+        'DELIVERED',
+        'DELIVERED',
+        'BOOKED',
+      ]);
+      await runShipmentAutoDeliverJob(pool, { ...opts, batch: 2 });
+      assert.equal((await st())[6], 'DELIVERED');
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
+    await runShipmentAutoDeliverJob(pool, { ...opts, batch: 2 });
+    for (const { s } of list) {
+      const h = (await get(fx, s.id)).history.filter((x) => x.toStatus === 'DELIVERED');
+      assert.equal(h.length, 1);
+    }
+  });
+
+  it('order.complete: halaman penuh order tertahan tidak menghalangi order di belakangnya', async () => {
+    const fx = await payCompany();
+    for (let i = 0; i < 5; i += 1) await shippedOrder(fx);
+    const o = await shippedOrder(fx);
+    await deliver(fx, await book(fx, o.fulfillmentIds[0]));
+    await force(`UPDATE shipments SET delivered_on = delivered_on - 7 WHERE order_id = $1`, [
+      o.orderId,
+    ]);
+    await runOrderCompletionJob(pool, { ...opts, batch: 2 });
+    assert.equal(await orderStatus(o.orderId), 'COMPLETED');
+  });
+
+  it('resi dibatalkan di antara baca halaman dan kunci → job mundur', async () => {
+    const fx = await payCompany();
+    const o = await shippedOrder(fx);
+    const s = await book(fx, o.fulfillmentIds[0]);
+    await bookedAgo(fx, s.id, 9);
+    const p = racingPool(o.orderId, async () => {
+      await cancelShipment(ship(fx), smut(await get(fx, s.id), REASON));
+    });
+    await runShipmentAutoDeliverJob(p, opts);
+    assert.equal(p.fired(), true);
+    assert.equal((await row(s.id)).status, 'CANCELLED');
+    assert.equal(
+      (await eventsOf(s.id)).some((e) => e.event_name === 'shipment.delivered_assumed'),
+      false,
+    );
+  });
+
+  it('koreksi FAILED atau worker lain di antara baca halaman dan kunci → tidak salah selesai', async () => {
+    const fx = await payCompany();
+    const ready = async () => {
+      const o = await shippedOrder(fx);
+      const s = await book(fx, o.fulfillmentIds[0]);
+      await bookedAgo(fx, s.id, 9);
+      await deliverJob();
+      await force(`UPDATE shipments SET delivered_on = delivered_on - 8 WHERE id = $1`, [s.id]);
+      return { o, s };
+    };
+    const a = await ready();
+    const p = racingPool(a.o.orderId, async () => {
+      await markShipmentFailed(ship(fx), smut(await get(fx, a.s.id), REASON));
+    });
+    await runOrderCompletionJob(p, opts);
+    assert.equal(p.fired(), true);
+    assert.equal(await orderStatus(a.o.orderId), 'FULFILLED');
+
+    const b = await ready();
+    const p2 = racingPool(b.o.orderId, completeJob);
+    await runOrderCompletionJob(p2, opts);
+    assert.equal(p2.fired(), true);
+    const done = (await eventsOf(b.o.orderId)).filter((e) => e.event_name === 'order.completed');
+    assert.equal(done.length, 1, 'satu penyelesaian walau dua worker');
+  });
+
+  it('galat per order dihitung di laporan dan tidak menghentikan order lain', async () => {
+    const fx = await payCompany();
+    const [a, b] = [await shippedOrder(fx), await shippedOrder(fx)];
+    const sa = await book(fx, a.fulfillmentIds[0]);
+    const sb = await book(fx, b.fulfillmentIds[0]);
+    await bookedAgo(fx, sa.id, 9);
+    await bookedAgo(fx, sb.id, 8);
+    const seen = [];
+    const report = await runShipmentAutoDeliverJob(
+      racingPool(a.orderId, () => {
+        throw new Error('uji galat');
+      }),
+      { onOrderError: (_c, id) => seen.push(id) },
+    );
+    assert.deepEqual(seen, [a.orderId]);
+    assert.equal(report.failures, 1);
+    assert.equal((await row(sb.id)).status, 'DELIVERED');
+    await deliverJob();
+  });
+});
+
 describe('AT-SHP-05: COMPLETED otomatis', () => {
   it('FLAT_RATE: semua paket terkirim + N hari; paket tertahan menahan order', async () => {
     const fx = await payCompany();
@@ -686,7 +834,18 @@ describe('AT-SHP-05: COMPLETED otomatis', () => {
     const p = await shippedOrder(fx, { flat: false, split: true });
     await completeJob();
     assert.equal(await orderStatus(p.orderId), 'FULFILLED');
-    await handedAgo(p.orderId, 7);
+    // Tanggal handover dihitung di zona company (WIB): 00.01 masih hari sebelumnya di UTC.
+    const handedAt = (days, at) =>
+      force(
+        `UPDATE fulfillments f SET handed_over_at =
+            (((now() AT TIME ZONE c.timezone)::date - $2::int) + $3::time) AT TIME ZONE c.timezone
+           FROM companies c WHERE c.id = f.company_id AND f.order_id = $1`,
+        [p.orderId, days, at],
+      );
+    await handedAt(6, '00:01');
+    await completeJob();
+    assert.equal(await orderStatus(p.orderId), 'FULFILLED', 'baru 6 hari');
+    await handedAt(7, '23:59');
     await completeJob();
     assert.equal(await orderStatus(p.orderId), 'COMPLETED');
 
@@ -887,6 +1046,19 @@ describe('AT-SHP-08: email per paket dan halaman customer', () => {
     );
     assert.equal(JSON.stringify(v).includes(REASON.reason), false);
     await q(`UPDATE orders SET status = 'COMPLETED' WHERE id = $1`, [o.orderId]);
+    await q(
+      `INSERT INTO order_status_history (id, tenant_id, company_id, order_id, from_status, to_status,
+          reason, actor_type) VALUES ($1, $2, $3, $4, 'FULFILLED', 'COMPLETED', 'AUTO_COMPLETED', 'SYSTEM')`,
+      [randomUUID(), fx.tenantId, fx.co, o.orderId],
+    );
     assert.equal((await view()).status, 'COMPLETED');
+    // Tautan customer berhenti 30 hari setelah selesai (`09` §3.3).
+    const at = (days) =>
+      viewGuestOrder(
+        { ...sfCall(fx.site), at: new Date(Date.now() + days * 86_400_000) },
+        { orderToken: o.orderToken },
+      );
+    assert.equal((await at(29.9)).status, 'COMPLETED');
+    await assert.rejects(at(30.1), (e) => e.code === 'NOT_FOUND');
   });
 });

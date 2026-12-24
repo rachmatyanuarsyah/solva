@@ -327,7 +327,7 @@ export function renderNotification(
           { p: greet },
           {
             p: assumed
-              ? `Menurut perkiraan waktu kirim, paket pesanan ${no} seharusnya sudah Anda terima. Bila belum, segera hubungi ${store}.`
+              ? `Menurut perkiraan waktu kirim, paket pesanan ${no} seharusnya sudah Anda terima. Bila belum, ${data.manualCanReply === true ? 'balas email ini' : `segera hubungi ${store}`}.`
               : `Paket pesanan ${no} tercatat sudah diterima${on ? ` pada ${formatDay(on)}` : ''}. Terima kasih sudah berbelanja di ${store}.`,
           },
           ...(data.shipment === undefined ? [] : [{ p: parcelText(data.shipment) }]),
