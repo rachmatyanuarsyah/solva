@@ -102,7 +102,7 @@ RLS: pola company-scoped dengan `WITH CHECK` = `USING` (migration `0008`, gate W
 | `inventory_movements` | — | Satu trigger BEFORE INSERT yang mengambil `FOR SHARE` pada gudang, lokasi, dan SKU (lapisan kedua penutup race, K-S3-6): `inventory_movement_target_active` (gudang dan lokasi wajib `ACTIVE`), `inventory_movement_sku_tracked` (SKU wajib `track_inventory`), `inventory_in_transit_movement` (jenis movement 3.1.12.6 butir 6 untuk `IN_TRANSIT`; `stock_transfer_id` wajib terisi untuk `IN_TRANSIT` dan NULL untuk fisik). Check `inventory_movements_sign_ck`: `*_IN` positif, `*_OUT` negatif, `REVERSAL` bebas |
 | `warehouses` | `SELECT, INSERT, UPDATE` | `warehouse_type_immutable`; `warehouse_in_transit_locked` (hanya `name` boleh berubah); `warehouse_inactive_with_stock` (tolak `INACTIVE` bila ada on-hand > 0 atau reservasi `ACTIVE`); `warehouse_unsellable_with_reservations` (tolak `is_sellable → false` bila ada reservasi `ACTIVE`, 3.1.12.5 butir 8) |
 | `warehouse_locations` | `SELECT, INSERT, UPDATE` | `location_system_locked` (lokasi sistem tidak dapat diubah; `is_system` ⇔ gudang `IN_TRANSIT` saat insert); `location_inactive_with_stock` (tolak `INACTIVE` bila detail on-hand > 0); `location_default_required`: `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` yang saat commit memeriksa setiap gudang yang tersentuh punya **tepat satu** lokasi default `ACTIVE`. Service memindahkan default dengan dua statement (lepas lama, set baru) dalam satu transaksi; partial unique tetap mencegah dua default |
-| `skus` (**INV-C1/INV-C2 → trigger**, DEF-R1A-05) | — | `sku_inventory_fields_locked`: tolak ubah `track_inventory` atau `base_uom_id` bila SKU punya baris `inventory_movements` |
+| `skus` (**INV-C1/INV-C2 → trigger**, DEF-R1A-05) | — | `sku_inventory_fields_locked`: tolak ubah `track_inventory` atau `base_uom_id` bila SKU punya baris `inventory_movements`. Ditambah (DEC-R1A-45): tolak ubah `track_inventory` bila SKU ada di order yang belum selesai (`01` INV-C1) |
 
 Tidak ada `DELETE` untuk `app_rw` pada tabel inventory mana pun, kecuali `inventory_adjustment_lines` (S3b: ganti baris draf, dijaga trigger hanya `DRAFT`); trigger tidak memblokir `DELETE` gudang/lokasi/reservasi untuk role privileged (cleanup uji dan penghapusan company kelak, OD-12), sedangkan ledger tetap append-only untuk semua role. `warehouse_location_required` (deferred, pada `warehouses`) menolak commit gudang baru tanpa lokasi default. Tidak ada `SECURITY DEFINER` atau `BYPASSRLS` baru.
 
@@ -211,7 +211,7 @@ interface InventoryPostingRequest {
   lines: Array<{
     sourceLineId?: string;
     warehouseId: string;
-    locationId?: string;         // default: lokasi default gudang
+    locationId?: string;         // default: lokasi default gudang; ISSUE_OUT: dipilih mesin (DEC-R1A-44)
     skuId: string;
     movementType: 'ADJUSTMENT_IN' | 'ADJUSTMENT_OUT' | 'ISSUE_OUT' | 'RECEIPT_IN' | 'OPENING_IN';
     quantity: string;            // > 0, desimal ≤ 6 digit; arah dari movementType
@@ -224,7 +224,7 @@ interface InventoryPostingRequest {
 }
 ```
 
-- `request_hash` = SHA-256 dari JSON kanonik `{postingType, sourceType, sourceId, documentDate, occurredAt, lines, reversalOfPostingId}`: kunci objek diurutkan, baris diurutkan `(warehouseId, locationId, skuId, movementType, sourceLineId)`, angka desimal dinormalisasi (tanpa nol di belakang koma), `locationId` kosong diisi default sebelum hash.
+- `request_hash` = SHA-256 dari JSON kanonik `{postingType, sourceType, sourceId, documentDate, occurredAt, lines, reversalOfPostingId}`: kunci objek diurutkan, baris diurutkan `(warehouseId, locationId, skuId, movementType, sourceLineId)`, angka desimal dinormalisasi (tanpa nol di belakang koma), `locationId` kosong diisi default sebelum hash, kecuali `ISSUE_OUT`: di-hash sebagai kosong karena lokasinya baru dipilih di bawah lock (DEC-R1A-44).
 - Nilai masuk `ADJUSTMENT_IN` = average cost pool × qty (3.1.14.2); bila `last_cost_ledger_id IS NULL`, `unitCost` wajib (tanpanya `VALIDATION_FAILED`).
 - **S3b:** `fallbackUnitCost` (eksklusif dengan `unitCost`) dipakai hanya bila pool belum pernah punya riwayat biaya (`last_cost_ledger_id IS NULL`, 3.1.14.2 "belum pernah") saat dikunci; bila pool sudah punya riwayat, nilainya diabaikan dan baris dinilai average cost. Dengan begitu dokumen yang disetujui belakangan tidak gagal hanya karena pool sudah terisi (DEF-R1A-42). Ikut `request_hash`.
 - **Reversal** (3.1.14.6): mengembalikan qty dan nilai persis posting asal dengan `reversal_of_id`. Reversal transaksi masuk ditolak `REVERSAL_NOT_ALLOWED` bila sejak posting asal ada movement keluar dari pool yang sama (dibandingkan urutan `inventory_cost_ledger.id`) atau `quantity_available` < qty yang dibalik.
@@ -248,8 +248,8 @@ interface InventoryPostingRequest {
 2. Validasi bentuk request (tanpa query tabel modul lain).
 3. `resolvePostingPeriod` → `effective_period_id`.
 4. Insert header (`ON CONFLICT DO NOTHING` pada unique idempotency); nol baris = request bersamaan menang → ulangi langkah 1.
-5. `FOR SHARE` pada `warehouses`, `warehouse_locations` yang terlibat; baris `skus` dikunci lewat fungsi milik modul katalog `lockSkusForInventory(tx, skuIds)` (mengembalikan `track_inventory`, `base_uom_id`, status) agar inventory tidak meng-query tabel katalog langsung (architecture 7.4). Cek ulang status/`track_inventory` di bawah lock.
-6. Siapkan baris pool `INSERT … ON CONFLICT DO NOTHING`; kunci `FOR UPDATE` urut naik `(warehouse_id, sku_id)`: `inventory_balances` lalu `inventory_cost_balances` (ADR-010).
+5. `FOR SHARE` pada `warehouses`, `warehouse_locations` yang terlibat; baris `skus` dikunci lewat fungsi milik modul katalog `lockSkusForInventory(tx, skuIds)` (mengembalikan `track_inventory`, `base_uom_id`, status) agar inventory tidak meng-query tabel katalog langsung (architecture 7.4). Cek ulang status/`track_inventory` di bawah lock. Untuk `ISSUE_OUT` tanpa `locationId`, semua lokasi `ACTIVE` gudang itu dikunci `FOR SHARE` (urut `id`).
+6. Siapkan baris pool `INSERT … ON CONFLICT DO NOTHING`; kunci `FOR UPDATE` urut naik `(warehouse_id, sku_id)`: `inventory_balances` lalu `inventory_cost_balances` (ADR-010). Setelah pool terkunci, lokasi `ISSUE_OUT` tanpa `locationId` dipilih dari `inventory_balance_details` menurut `11` §5 butir 4 (DEC-R1A-44).
 7. Validasi stok: keluar ≤ `quantity_available` (kecuali konsumsi reservasi sendiri) → selain itu `INSUFFICIENT_STOCK` (FR-096). Quantity hanya dibaca dari `inventory_balances` di bawah lock (AT-INV-02).
 8. Tulis `inventory_movements`, `inventory_cost_ledger` (WAC dan pembulatan 3.1.14.3–3.1.14.4, `decimal.js` `ROUND_HALF_UP`).
 9. Perbarui proyeksi (naikkan `version` `inventory_cost_balances`, `last_cost_ledger_id`), konsumsi reservasi bila ada.
@@ -369,6 +369,7 @@ ID baru kecuali AT-INV. Berkas: `packages/db/tests/0009_inventory_core.test.mjs`
 | AT-RSV-02 | `quantity_reserved > quantity_on_hand`, saldo negatif, `quantity_remaining < 0` ditolak constraint |
 | AT-RSV-03 | Satu reservasi `ACTIVE` per sumber + gudang; setelah `CLOSED`, reservasi baru diterima |
 | AT-SKU-01 | `track_inventory`/`base_uom_id` SKU yang punya movement tidak dapat diubah (trigger, menggantikan INV-C1/C2) |
+| AT-SKU-02 | `track_inventory` SKU di order `PLACED`/`CONFIRMED`/`IN_FULFILLMENT`/`PARTIALLY_FULFILLED` tidak dapat diubah (`SKU_IN_OPEN_ORDER`); setelah semua order itu selesai dapat diubah; checkout atau `order.place` bersamaan dengan perubahan flag tidak pernah menghasilkan order dengan flag lama; late payment atas order `EXPIRED` yang flag-nya sudah berubah → refund (DEC-R1A-45) |
 | AT-MOV-01 | Satu posting dengan SKU sama di dua lokasi, arah sama, diterima (DEF-R1A-16) |
 | AT-MOV-02 | Movement ke gudang/lokasi `INACTIVE`, SKU tanpa tracking, jenis biasa ke `IN_TRANSIT`, arah salah, dan `lot_id` di R1a ditolak |
 | AT-PRJ-01 | Kolom kunci proyeksi tidak dapat diubah (termasuk memindah saldo ber-reserved ke gudang lain); check detail/nilai; `app_rw` tanpa `DELETE` |

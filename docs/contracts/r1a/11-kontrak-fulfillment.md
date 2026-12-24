@@ -10,6 +10,8 @@
 > - DEC-R1A-41: `PICKING` dan `PACKED` boleh dilewati; handover boleh dari `ALLOCATED`, `PICKING`, atau `PACKED` (§2.1).
 > - DEC-R1A-42: fulfillment dibuat otomatis dalam transaksi yang sama saat order `CONFIRMED`, satu per gudang reservasi (§4.2).
 > - DEC-R1A-43: tabel §9, arah modul Order → Fulfillment (perubahan architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui setelah review independen PR #171.
+> - DEC-R1A-44: lokasi asal stok handover: satu lokasi per baris, lokasi default dulu (§5 butir 4, #178).
+> - DEC-R1A-45: `track_inventory` dikunci selama SKU ada di order yang belum selesai (`01` INV-C1, #181).
 
 ## 0. Lingkup
 
@@ -208,6 +210,7 @@ Input: `fulfillmentId`, `expectedUpdatedAt`, `idempotencyKey`. Satu transaksi po
 2. Invariant R untuk reservasi baris fulfillment ini; gagal → `CONFLICT RESERVATION_MISMATCH`.
 3. Periode `CURRENT` (ADR-017) dan `assertPolicyApproved` (3.1.15.11) sebelum lock pool.
 4. Posting inventory `ISSUE` (`sourceType = 'FULFILLMENT'`, `sourceId` = fulfillment, `idempotencyKey = 'FUL_HO:' || id`), satu baris `ISSUE_OUT` per baris ber-stok dengan qty efektif dan `consumeReservationId`; nilai rumus issue 3.1.14.3. Mesin wajib menolak bila qty baris > `quantity_remaining` reservasi (`RESERVATION_MISMATCH`), bukan mengambil sisanya dari stok bebas. Stok fisik kurang → `INSUFFICIENT_STOCK`, seluruh transaksi batal.
+   **Lokasi asal (DEC-R1A-44):** baris dikirim tanpa `locationId`; mesin memilih satu lokasi per baris setelah pool dikunci (`04` §5.3 butir 6). Lokasi default gudang dipakai bila `ACTIVE` dan on-hand-nya ≥ qty baris; selain itu lokasi `ACTIVE` lain di gudang yang sama dengan on-hand ≥ qty baris, urut kode. Stok gudang cukup tetapi tidak ada satu lokasi yang cukup → `INSUFFICIENT_STOCK`, `details.reason = 'NO_SINGLE_LOCATION'`; staf mengonsolidasikan stok lewat adjustment atau memecah fulfillment (§4.3).
 5. Port jurnal inventory (`04` §5.2) menerima `ISSUE`: **satu jurnal P-03 per handover** (sumber `(INVENTORY_POSTING, postingId, P-03)`), baris `COGS` debit dan `INVENTORY` kredit per gudang (dimensi override gudang), nilai = Σ `value_delta`; `inventory_posting_gl_links` seperti P-12/P-13.
 6. `cost_snapshots` `ACTUAL` per baris ber-stok dari movement + cost ledger hasil posting.
 7. Sales invoice §2.6 dan **P-02** (`sourceType = 'SALES_INVOICE'`, `sourceId` = invoice): `CUSTOMER_DEPOSIT` debit, `SALES_REVENUE` kredit sebesar Σ nilai baris barang (pembagian kumulatif); ditambah `rounding_settlement` bila invoice ini menutup order (§2.6). Mode kode unik R1a hanya `NONE`, jadi baris `UNIQUE_CODE_CLEARING`/`PAYMENT_UNIQUE_CODE_INCOME` tidak muncul. Total nol → invoice tetap dibuat, jurnal dilewati (`NO_GL_IMPACT`).
@@ -272,6 +275,7 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 | AT-FUL-05 | Handover: `ISSUE_OUT` nilai WAC (termasuk stok habis = sisa nilai), reservasi dikonsumsi, `cost_snapshots` = nilai movement, satu P-03, invoice + P-02 seimbang, baris ongkir hanya invoice pertama, order `PARTIALLY_FULFILLED`/`FULFILLED`; replay tanpa posting kedua | S7a |
 | AT-FUL-06 | Campuran batal dan handover pada line yang dipecah (mis. 3 unit: batal 1, serahkan 1, serahkan 1): Σ nilai invoice + Σ nilai batal = `line_net_amount` tepat; refund `ceil` kumulatif; sisa deposit < Rp1 (bertanda) ke `ROUNDING_DIFFERENCE` di P-02 penutup | S7a |
 | AT-FUL-07 | Stok kurang saat handover → `INSUFFICIENT_STOCK`; qty baris > sisa reservasi → `RESERVATION_MISMATCH`; tanpa invoice/jurnal/snapshot tertinggal; kebijakan posting belum disahkan → ditolak sebelum lock | S7a |
+| AT-FUL-11 | Lokasi asal (DEC-R1A-44): default cukup → default; default kurang atau tidak `ACTIVE` → lokasi lain yang cukup, urut kode; hanya cukup bila digabung → `NO_SINGLE_LOCATION` tanpa sisa; dua handover bersamaan tidak membuat saldo lokasi negatif; replay mengembalikan hasil asal walau saldo lokasi sudah berubah | S7a |
 | AT-FUL-08 | Batal qty: reservasi dilepas sebagian, refund `LINE_CANCELLED` (≤ diterima, 0 → tanpa refund), ongkir hanya bila seluruh sisa batal tanpa handover; qty sudah handover ditolak; semua batal → `CANCELLED`; handover sesudah refund S9 (`PARTIALLY_REFUNDED`) tetap bisa | S7a |
 | AT-FUL-09 | Permission dan scope gudang (`W` hanya gudangnya; gudang lain → `NOT_FOUND`; nilai invoice/COGS tersembunyi); order tanpa stok terlihat lewat fulfillment; RLS company lain [K] | S7a |
 | AT-FUL-10 | Konkurensi tanpa deadlock dan tanpa issue ganda: handover bersamaan fulfillment sama; dua fulfillment order sama; `cancelLines` vs `handOver` (versi basi → `STALE_FULFILLMENT`) | S7a |
@@ -284,8 +288,8 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - DEF-R1A-88: diagram 3.1.10.1 dan 3.1.8.1 tidak menggambar `CANCELLED` dari `ALLOCATED`/`PICKING`/`PACKED` dan dari `IN_FULFILLMENT`, padahal 3.1.8.2 membolehkan pembatalan qty yang belum handover (§2.1, §2.4).
 - DEF-R1A-51 ditutup oleh §3 (ketersediaan sesuai prioritas gudang).
 - DEF-R1A-89: porsi ongkir receipt bertahap (`10` §5) diperbaiki supaya sisa deposit barang selalu < Rp1 (§2.6).
-- DEF-R1A-90 (terbuka): lokasi asal stok saat handover; sementara lokasi default gudang.
-- DEF-R1A-91 (terbuka): SKU tanpa stok yang diubah menjadi ber-stok sebelum handover; sementara flag saat order dibuat yang berlaku.
+- DEF-R1A-90: lokasi asal stok saat handover diputuskan DEC-R1A-44 (§5 butir 4).
+- DEF-R1A-91: SKU tanpa stok yang diubah menjadi ber-stok sebelum handover dicegah DEC-R1A-45 (`01` INV-C1).
 - `08` §4.3 diperbarui di PR ini.
 - Notifikasi "pesanan dikirim" ikut S7b.
 - api.md 10.5 belum mencantumkan procedure §4.1 dan §6 (lanjutan DEF-R1A-62).

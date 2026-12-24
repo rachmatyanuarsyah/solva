@@ -246,6 +246,7 @@ Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`l
   - Berhasil → payment `PAID`, order `CONFIRMED` (alasan `LATE_PAYMENT`), event `LATE_PAYMENT_RECOVERED`. Kelebihan bayar → refund `OVERPAYMENT` seperti §5.
   - Gagal untuk satu line → savepoint dibatalkan, order tetap `EXPIRED`, refund `REQUESTED` `LATE_PAYMENT_UNRESERVABLE` sebesar seluruh penerimaan yang belum direfund; payment tertutup.
   - Order tanpa line tracked → tidak ada yang direservasi (`reserve` tidak dipanggil), langsung berhasil.
+  - `track_inventory` SKU sudah berbeda dari snapshot `order_lines` (dicek di bawah lock SKU) → dianggap tidak dapat direservasi: refund `LATE_PAYMENT_UNRESERVABLE` (DEC-R1A-45).
   - Berhasil juga memancarkan `order.late_payment_restored`.
 - **Di luar jendela, lunas maupun parsial** (payment yang belum disapu job penutupan) → receipt + P-01, lalu refund `LATE_PAYMENT_OUT_OF_WINDOW` sebesar seluruh penerimaan yang belum direfund (3.1.8.3: "di luar jendela → selalu refund"); payment tertutup.
 - **Parsial** (dalam jendela) → payment tetap `EXPIRED`. Customer boleh mengunggah bukti berikutnya. Bila jendela tutup sebelum lunas, sapuan §6.1 membuat refund.
