@@ -408,7 +408,7 @@ Migration `0019` melonggarkan `orders_immutable` dan `order_lines_immutable` **h
   1. kunci order `DRAFT` (`FOR UPDATE`); `expectedUpdatedAt` diisi dan berbeda → `CONFLICT STALE_DRAFT` (staf lain mengubah draft yang sedang ditinjau);
   2. reprice di channel `MANUAL`; total berbeda dari `expectedTotal` → `PRICE_CHANGED` dengan rincian baru (draft tidak berubah);
   3. total ≤ 0 → `VALIDATION_FAILED`; rekening transfer kosong → `INTEGRATION_NOT_CONFIGURED`; gerbang kebijakan posting seperti checkout (3.1.15.11);
-  4. tulis ulang baris dengan harga final; Lalu semua SKU order (termasuk tanpa stok) dikunci `FOR SHARE`; `track_inventory` berbeda dari yang dipakai saat harga dihitung → `CONFLICT` (`reason: SKU_CHANGED`) (DEC-R1A-45).
+  4. kunci semua SKU order (termasuk tanpa stok) `FOR SHARE`; `track_inventory` berbeda dari yang dipakai saat harga dihitung → `CONFLICT` (`reason: SKU_CHANGED`) (DEC-R1A-45); tulis ulang baris dengan harga final;
   5. reservasi baris ber-stok (gudang jual default, kedaluwarsa = batas waktu); stok kurang → `INSUFFICIENT_STOCK`;
   6. `DRAFT → PLACED`: `placed_at`, `payment_deadline_at`, snapshot lengkap (pricing channel `MANUAL`, pajak, kebijakan posting), payment `PENDING` (`amount_due` = ceil total, DEC-R1A-33), riwayat status, event `order.placed`.
   - **Tanpa token akses**: storefront Order manual tidak punya domain, jadi email customer dikirim tanpa tautan (`10` §7.2) dan customer tidak punya halaman `/pesanan`.
