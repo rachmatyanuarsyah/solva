@@ -13,7 +13,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0021, role app_rw.
  */
-/* global process, Buffer */
+/* global process, Buffer, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -34,6 +34,8 @@ import {
   ensureCompanyWarehouses,
   placeGuestOrder,
   recordReceipt,
+  runPaymentExpiryJob,
+  lockMappingKeyForChange,
   cancelOrder,
   seedRegistry,
   setCartLine,
@@ -423,7 +425,7 @@ const FUL = [
 ];
 
 /** Order (beberapa line) dibuat lalu dibayar lunas → CONFIRMED. */
-async function paidOrder(fx, lines, { flat = false } = {}) {
+async function paidOrder(fx, lines, { flat = false, receipts = null, late = false } = {}) {
   let token;
   for (const [skuId, qty] of lines.map((l) => [l.skuId, l.qty])) {
     ({ cartToken: token } = await setCartLine(sfCall(fx.site), {
@@ -446,15 +448,21 @@ async function paidOrder(fx, lines, { flat = false } = {}) {
   const paymentId = (await q(`SELECT id FROM payments WHERE order_id = $1`, [res.orderId])).rows[0]
     .id;
   const o = { ...res, paymentId };
-  const up = await upload(fx, res.orderToken, jpeg());
   // Tagihan dibulatkan ke atas ke rupiah penuh (DEC-R1A-33).
   const total = Math.ceil(
     Number(lines.reduce((a, l) => a + Number(l.price) * l.qty, flat ? 15000 : 0).toFixed(4)),
   );
-  const r = await recordReceipt(
-    staff(fx),
-    receiptInput(o, up.proofId, fx, { amount: String(total) }),
-  );
+  if (late) {
+    await force(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
+      paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+  }
+  let r;
+  for (const amount of receipts ?? [total]) {
+    const up = await upload(fx, res.orderToken, jpeg());
+    r = await recordReceipt(staff(fx), receiptInput(o, up.proofId, fx, { amount: String(amount) }));
+  }
   assert.equal(r.orderStatus, 'CONFIRMED');
   return o;
 }
@@ -709,13 +717,19 @@ describe('S7a handover', () => {
     assert.equal(line.rows[0].line_net_amount, '50000.0000');
 
     const ev = await q(
-      `SELECT event_type AS event_name FROM outbox_events WHERE company_id = $1
+      `SELECT event_type AS event_name, payload->'payload' AS payload FROM outbox_events WHERE company_id = $1
           AND event_type IN ('fulfillment.handed_over', 'order.fulfilled') ORDER BY event_type`,
       [fx.co],
     );
     assert.deepEqual(
-      ev.rows.map((e) => e.event_name),
-      ['fulfillment.handed_over', 'order.fulfilled'],
+      ev.rows.map((e) => [e.event_name, e.payload]),
+      [
+        [
+          'fulfillment.handed_over',
+          { fulfillmentId: f.id, orderId: o.orderId, invoiceId: r.invoiceId },
+        ],
+        ['order.fulfilled', { orderId: o.orderId }],
+      ],
     );
     assert.equal(await auditCount(f.id, 'fulfillment.handed_over'), 1);
 
@@ -726,7 +740,8 @@ describe('S7a handover', () => {
     assert.equal(again.invoiceNumber, r.invoiceNumber);
     assert.equal(again.invoiceTotal, '50000.0000');
     assert.equal(again.cogs, '22000.0000');
-    await rejectsCode(handOver(fx, again), 'INVALID_STATE_TRANSITION', 'sudah diserahkan');
+    const done = await rejectsCode(handOver(fx, again), 'INVALID_STATE_TRANSITION', 'selesai');
+    assert.equal(done.details.reason, 'ORDER_NOT_FULFILLABLE');
     assert.deepEqual(await traces(fx), before);
     await rejectsCode(
       cancelOrder(staff(fx, [...PERMS, 'order.cancel@COMPANY']), {
@@ -793,7 +808,8 @@ describe('S7a handover', () => {
       mut(f, { lines: [{ fulfillmentLineId: la.id, qty: '1' }] }),
     );
     const child = await get(fx, origin.splitInto[0]);
-    await rejectsCode(handOver(fx, child), 'INVALID_STATE_TRANSITION', 'PENDING');
+    const pending = await rejectsCode(handOver(fx, child), 'INVALID_STATE_TRANSITION', 'PENDING');
+    assert.equal(pending.details.reason, 'FULFILLMENT_STATE');
     const r1 = await handOver(fx, origin);
     assert.equal(r1.orderStatus, 'PARTIALLY_FULFILLED');
     assert.equal(r1.cogs, '6666.6667');
@@ -937,6 +953,63 @@ describe('S7a handover', () => {
     assert.equal(await depositBalance(o.orderId), 3334, 'tinggal refund yang belum diposting (S9)');
   });
 
+  it('AT-FUL-06: receipt bertahap + kelebihan bayar, dan late payment, tetap dapat ditutup', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '2000', qty: '9', cost: '1000' });
+    // Porsi ongkir dua receipt pertama dibulatkan ke bawah; pelunas hanya Rp4 + Rp10 lebih.
+    const o = await paidOrder(fx, [{ skuId: a, qty: 1, price: '2000' }], {
+      flat: true,
+      receipts: [10414, 6582, 14],
+    });
+    const [f] = await allocated(fx, o.orderId);
+    assert.equal((await handOver(fx, f)).orderStatus, 'FULFILLED');
+    assert.equal((await invoicesOf(o.orderId))[0].rounding, '0.0000');
+    assert.equal(await depositBalance(o.orderId), 10, 'tinggal refund OVERPAYMENT');
+    const ship = await q(
+      `SELECT sum(l.credit)::float8 AS v FROM journal_lines l
+         JOIN payment_receipts r ON r.journal_entry_id = l.journal_entry_id
+        WHERE r.payment_id = $1 AND l.posting_purpose_line = 'SHIPPING_PASS_THROUGH'`,
+      [o.paymentId],
+    );
+    assert.equal(ship.rows[0].v, 15000);
+
+    const p = await paidOrder(fx, [{ skuId: a, qty: 2, price: '2000' }], { late: true });
+    const [g] = await allocated(fx, p.orderId);
+    assert.equal((await handOver(fx, g)).orderStatus, 'FULFILLED');
+    assert.equal(await depositBalance(p.orderId), 0);
+  });
+
+  it('AT-FUL-07: Invariant R menghitung semua pecahan; kebijakan ditolak sebelum lock stok', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '10000', qty: '5', cost: '1000' });
+    const o = await paidOrder(fx, [{ skuId: a, qty: 3, price: '10000' }]);
+    const [f] = await allocated(fx, o.orderId);
+    const [, child] = await splitOff(fx, f, '1');
+    // Sisa reservasi 2: cukup untuk pecahan ini (1), tetapi Σ pecahan 3.
+    const released = (n) =>
+      force(
+        `UPDATE inventory_reservations SET quantity_released = $2
+          WHERE source_id IN (SELECT id FROM order_lines WHERE order_id = $1)`,
+        [o.orderId, n],
+      );
+    await released(1);
+    const err = await rejectsCode(handOver(fx, child), 'CONFLICT', 'Σ pecahan > sisa reservasi');
+    assert.equal(err.details.reason, 'RESERVATION_MISMATCH');
+    await released(0);
+
+    await force(`DELETE FROM company_policy_approvals WHERE company_id = $1`, [fx.co]);
+    const holder = await admin.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM inventory_balances WHERE sku_id = $1 FOR UPDATE`, [a]);
+      await rejectsCode(handOver(fx, child), 'POLICY_APPROVAL_REQUIRED', 'tanpa menunggu stok');
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    assert.deepEqual(await traces(fx), NONE);
+  });
+
   it('AT-FUL-07: reservasi tidak cocok, stok kurang, kebijakan belum disahkan → tanpa sisa', async () => {
     const fx = await payCompany();
     const a = await stocked(fx, { price: '10000', qty: '5', cost: '1000' });
@@ -1028,6 +1101,65 @@ describe('S7a handover', () => {
         assert.equal(rows[0].n, 0, `RLS ${t}`);
       }
     });
+  });
+
+  it('AT-FUL-10: menunggu perubahan mapping P-02 tanpa memegang counter jurnal (§1.2 butir 6)', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '10000', qty: '5', cost: '1000' });
+    const o = await paidOrder(fx, [{ skuId: a, qty: 1, price: '10000' }]);
+    const [f] = await allocated(fx, o.orderId);
+    const changer = await admin.connect();
+    let pending;
+    try {
+      await changer.query('BEGIN');
+      await lockMappingKeyForChange(changer, fx.co, { purpose: 'SALES_REVENUE' });
+      const { rows } = await changer.query(`SELECT pg_backend_pid() AS pid`);
+      pending = handOver(fx, f);
+      let blocked = false;
+      for (let i = 0; i < 200 && !blocked; i += 1) {
+        const w = await q(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))`, [
+          rows[0].pid,
+        ]);
+        blocked = w.rowCount > 0;
+        if (!blocked) await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(blocked, 'handover menunggu kunci mapping');
+      await changer.query(
+        `SELECT 1 FROM journal_number_counters WHERE company_id = $1 FOR UPDATE NOWAIT`,
+        [fx.co],
+      );
+    } finally {
+      await changer.query('ROLLBACK');
+      changer.release();
+      await pending?.catch(() => {});
+    }
+    assert.equal((await pending).orderStatus, 'FULFILLED');
+  });
+
+  it('AT-FUL-10: order.cancel vs handover bersamaan — tepat satu menang', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '10000', qty: '20', cost: '1000' });
+    for (let i = 0; i < 4; i += 1) {
+      const o = await paidOrder(fx, [{ skuId: a, qty: 1, price: '10000' }]);
+      const [f] = await allocated(fx, o.orderId);
+      const res = await Promise.allSettled([
+        handOver(fx, f),
+        cancelOrder(staff(fx, [...PERMS, 'order.cancel@COMPANY']), {
+          orderId: o.orderId,
+          reason: 'Batal oleh admin',
+          idempotencyKey: randomUUID(),
+        }),
+      ]);
+      assert.equal(res.filter((x) => x.status === 'fulfilled').length, 1);
+      const won = res[0].status === 'fulfilled';
+      assert.equal(await orderStatus(o.orderId), won ? 'FULFILLED' : 'CANCELLED');
+      assert.equal((await invoicesOf(o.orderId)).length, won ? 1 : 0);
+    }
+    const bal = await q(
+      `SELECT quantity_reserved::float8 AS r FROM inventory_balances WHERE sku_id = $1`,
+      [a],
+    );
+    assert.equal(bal.rows[0].r, 0);
   });
 
   it('AT-FUL-10: handover bersamaan — tanpa issue ganda, dua fulfillment satu order', async () => {

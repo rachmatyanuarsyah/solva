@@ -8,9 +8,11 @@ import type { LockedPaymentRow } from './lifecycle.js';
 const RUPIAH = 10n ** BigInt(VALUE_SCALE);
 
 /**
- * Alokasi receipt (3.1.7.5, R1a tanpa PPN; rupiah bulat, 10 §11). Porsi ongkir receipt
- * non-pelunas = floor(teralokasi × ongkir / tagihan) dalam rupiah; receipt pelunas mengambil
- * sisa ongkir, sehingga total porsi ongkir semua receipt = ongkir tepat.
+ * Alokasi receipt (3.1.7.5, R1a tanpa PPN; rupiah bulat, 10 §5, §11). Porsi ongkir receipt
+ * non-pelunas = floor(teralokasi × ongkir / tagihan) dalam rupiah, minimal kelebihannya atas
+ * sisa barang (DEF-R1A-89: tanpa batas itu receipt pelunas yang kecil tidak cukup untuk sisa
+ * ongkir); receipt pelunas mengambil sisa ongkir. Total porsi ongkir semua receipt = ongkir
+ * tepat, dan total porsi barang = tagihan − ongkir.
  */
 export function allocateReceipt(input: {
   amountDue: bigint;
@@ -20,11 +22,15 @@ export function allocateReceipt(input: {
 }): { goods: bigint; shipping: bigint; excess: bigint; settles: boolean } {
   let received = 0n;
   let shippingSoFar = 0n;
+  let goodsSoFar = 0n;
   const portion = (allocated: bigint, settles: boolean): bigint => {
     if (settles) return input.shippingAmount - shippingSoFar;
     if (input.amountDue === 0n) return 0n;
     const raw = (allocated * input.shippingAmount) / input.amountDue;
-    return (raw / RUPIAH) * RUPIAH;
+    const floor = (raw / RUPIAH) * RUPIAH;
+    const goodsLeft = input.amountDue - input.shippingAmount - goodsSoFar;
+    const min = allocated - goodsLeft;
+    return floor > min ? floor : min;
   };
   // Porsi ongkir tidak pernah melebihi jumlah yang dialokasikan atau negatif.
   const capped = (allocated: bigint, settles: boolean): bigint => {
@@ -35,7 +41,11 @@ export function allocateReceipt(input: {
     const remaining = input.amountDue - received;
     const allocated = prev < remaining ? prev : remaining > 0n ? remaining : 0n;
     const settles = allocated > 0n && allocated === remaining;
-    shippingSoFar += allocated > 0n ? capped(allocated, settles) : 0n;
+    if (allocated > 0n) {
+      const s = capped(allocated, settles);
+      shippingSoFar += s;
+      goodsSoFar += allocated - s;
+    }
     received += prev;
   }
   const remaining = input.amountDue - received;

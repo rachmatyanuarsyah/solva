@@ -776,6 +776,31 @@ describe('S5a bukti transfer dan receipt', () => {
     });
     assert.ok(a.goods >= 0n && a.shipping <= 10_000n * R);
     assert.equal(a.goods + a.shipping + a.excess, 10_000n * R);
+    // Total porsi ongkir = ongkir tepat untuk receipt bertahap apa pun, juga pelunas yang
+    // sangat kecil (DEF-R1A-89).
+    for (const [goods, shipping, amounts] of [
+      [2_000n, 15_000n, [10_414n, 6_582n, 4n]],
+      [10_000n, 15_000n, [24_998n, 1n, 1n]],
+      [1n, 15_000n, [7_000n, 7_000n, 1_000n, 1n]],
+      [50_000n, 0n, [1n, 49_998n, 1n]],
+      [2_000n, 15_000n, [16_999n, 5n]],
+    ]) {
+      const previous = [];
+      const sum = { goods: 0n, shipping: 0n };
+      for (const amount of amounts) {
+        const x = allocateReceipt({
+          amountDue: (goods + shipping) * R,
+          shippingAmount: shipping * R,
+          previous,
+          amount: amount * R,
+        });
+        assert.ok(x.goods >= 0n && x.shipping >= 0n);
+        sum.goods += x.goods;
+        sum.shipping += x.shipping;
+        previous.push(amount * R);
+      }
+      assert.deepEqual(sum, { goods: goods * R, shipping: shipping * R });
+    }
 
     const fx = await payCompany();
     const o = await order(fx, { price: '25000.5000' });

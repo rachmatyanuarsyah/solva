@@ -77,8 +77,8 @@ export async function issueSalesInvoice(
     input.closingGoodsDeposit === null ? 0n : input.closingGoodsDeposit - v4(prior.net) - net;
   if (abs(settlement) >= ONE) {
     throw new AppError('INTERNAL_ERROR', 'Sisa deposit order melebihi pembulatan', cid, {
+      // Tanpa nilai selisih: `details` sampai ke klien, termasuk scope gudang.
       reason: 'ROUNDING_EXCEEDED',
-      difference: money(settlement),
     });
   }
 

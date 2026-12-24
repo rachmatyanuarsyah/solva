@@ -575,10 +575,10 @@ export async function changeFulfillmentStatus(
 }
 
 /**
- * Tutup handover (`11` §5 butir 8): → `HANDED_OVER` dengan posting dan invoice (penjaga DB
+ * Status akhir handover (`11` §5 butir 8): → `HANDED_OVER` dengan posting dan invoice (penjaga DB
  * `fulfillments_transition`, `fulfillments_handover_ck`) + event `STATUS`. Sudah dikunci.
  */
-export async function completeHandover(
+export async function markHandedOver(
   tx: PoolClient,
   scope: FulfillmentScope,
   input: {
