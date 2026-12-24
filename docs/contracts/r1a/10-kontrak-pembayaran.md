@@ -215,10 +215,10 @@ Dalam satu transaksi tulis:
 5. Alokasi (3.1.7.5, R1a tanpa PPN; skala 0 rupiah, §11):
    - `sisa = amount_due − amount_received` (sebelum receipt ini);
    - `teralokasi = MIN(amount, sisa)`, `kelebihan = amount − teralokasi`;
-   - porsi ongkir: bila receipt ini melunasi, sisa ongkir yang belum dialokasikan receipt sebelumnya; selain itu, `floor(teralokasi × shipping_amount / amount_due)`;
+   - porsi ongkir: bila receipt ini melunasi, sisa ongkir yang belum dialokasikan receipt sebelumnya; selain itu, `MAX(floor(teralokasi × shipping_amount / amount_due), teralokasi − sisa barang)`, dengan `sisa barang = amount_due − shipping_amount − Σ porsi barang receipt sebelumnya` (DEF-R1A-89);
    - porsi barang = `teralokasi − porsi ongkir`.
 
-   Total porsi ongkir semua receipt = `shipping_amount` tepat.
+   Total porsi ongkir semua receipt = `shipping_amount` tepat, dan total porsi barang = `amount_due − shipping_amount`.
 
 6. Jurnal P-01 (`postSystemJournal`, `source_type='payment_receipt'`, `source_id` = id receipt): Debit `BANK` (rekening tujuan) `amount`; Kredit `CUSTOMER_DEPOSIT` porsi barang + `kelebihan`; Kredit `SHIPPING_PASS_THROUGH` porsi ongkir (baris dihilangkan bila 0).
 7. Receipt di-insert, bukti → `ACCEPTED`, `amount_received += amount`.

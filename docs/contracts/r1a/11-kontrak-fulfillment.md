@@ -224,7 +224,7 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 
 - qty batal desimal ≤ 6 digit, > 0, ≤ qty efektif line di fulfillment yang belum `HANDED_OVER`; selebihnya → `VALIDATION_FAILED` `details.reason = 'QTY_ALREADY_HANDED_OVER'` (retur, R1b);
 - qty dikurangkan dari fulfillment belum-handover milik line itu, urut gudang prioritas **terakhir** lebih dulu (§9), lalu `fulfillment_number` terbaru; fulfillment yang qty efektifnya habis → `CANCELLED`; setiap fulfillment yang tersentuh naik `updated_at` (handover yang menyiapkan versi lama mendapat `STALE_FULFILLMENT`);
-- reservasi terkait dilepas sebagian lewat `releaseReservationQty(id, qty)` (`UPDATE … SET quantity_released = quantity_released + :qty WHERE status = 'ACTIVE' AND quantity_remaining >= :qty`, status `RELEASED` saat sisa 0; 3.1.12.5 butir 5); Invariant R diperiksa sesudahnya;
+- reservasi terkait dilepas sebagian lewat `releaseReservationQty(id, qty)` (`UPDATE … SET quantity_released = quantity_released + :qty WHERE status = 'ACTIVE' AND quantity_remaining >= :qty`, status `CLOSED` saat sisa 0; 3.1.12.5 butir 5); Invariant R diperiksa sesudahnya;
 - `order_lines.qty_cancelled` naik;
 - **refund** `REQUESTED` alasan `LINE_CANCELLED`: nilai barang = pembagian kumulatif §2.6 untuk qty batal (termasuk PPN bila nanti aktif). Refund = `ceil(Σ nilai barang batal kumulatif order) − Σ refund LINE_CANCELLED sebelumnya`, dibatasi `amount_received − refund aktif`; hasil 0 → tidak ada refund. Idempotensi refund hanya lewat kunci procedure (tanpa indeks unik);
 - **ongkir** ikut direfund hanya bila pembatalan ini membatalkan seluruh sisa order sebelum shipment pertama `BOOKED` (3.1.8.2); di S7a belum ada shipment, jadi syaratnya tidak ada fulfillment `HANDED_OVER`;
@@ -283,6 +283,8 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - DEF-R1A-87: architecture 7.4 tidak membolehkan Order memanggil Fulfillment, padahal konfirmasi, handover, dan pembatalan qty mengubah keduanya. 7.4 diperbarui di PR ini: Order boleh memanggil Fulfillment (§1.1).
 - DEF-R1A-88: diagram 3.1.10.1 dan 3.1.8.1 tidak menggambar `CANCELLED` dari `ALLOCATED`/`PICKING`/`PACKED` dan dari `IN_FULFILLMENT`, padahal 3.1.8.2 membolehkan pembatalan qty yang belum handover (§2.1, §2.4).
 - DEF-R1A-51 ditutup oleh §3 (ketersediaan sesuai prioritas gudang).
+- DEF-R1A-89: porsi ongkir receipt bertahap (`10` §5) diperbaiki supaya sisa deposit barang selalu < Rp1 (§2.6).
+- DEF-R1A-90 (terbuka): lokasi asal stok saat handover; sementara lokasi default gudang.
 - `08` §4.3 diperbarui di PR ini.
 - Notifikasi "pesanan dikirim" ikut S7b.
 - api.md 10.5 belum mencantumkan procedure §4.1 dan §6 (lanjutan DEF-R1A-62).
