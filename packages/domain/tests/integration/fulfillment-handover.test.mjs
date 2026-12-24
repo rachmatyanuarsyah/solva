@@ -23,8 +23,10 @@ import {
   MemoryObjectStore,
   allocateFulfillment,
   getFulfillment,
+  getOrder,
   handOverFulfillment,
   lineEventValue,
+  markException,
   markPacked,
   postInventory,
   splitFulfillmentFlow,
@@ -1345,6 +1347,20 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
       ],
     );
 
+    const trace = await q(
+      `SELECT (SELECT count(*) FROM fulfillment_events WHERE company_id = $1
+                AND event_type = 'QTY_CANCELLED')::int AS qty_events,
+              (SELECT json_agg(payload #>> '{payload,qty}') FROM outbox_events
+                WHERE company_id = $1 AND event_type = 'inventory.reservation_released') AS released`,
+      [fx.co],
+    );
+    assert.deepEqual(trace.rows[0], { qty_events: 2, released: ['2.000000'] });
+    const seen = await getOrder(staff(fx, ['order.read@COMPANY']), { orderId: o.orderId });
+    assert.deepEqual(
+      seen.lines.map((l) => [l.id, l.qty, l.qtyCancelled]),
+      [[line, '5.000000', '2.000000']],
+    );
+
     const stale = await rejectsCode(
       cancelOrderLines(staff(fx, CANCEL), { ...input, idempotencyKey: randomUUID() }),
       'CONFLICT',
@@ -1401,6 +1417,12 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
       [o.orderId],
     );
     assert.deepEqual(hist.rows, [{ reason: 'ALL_LINES_CANCELLED' }]);
+    const ev = await q(
+      `SELECT payload #>> '{payload,refundId}' AS refund FROM outbox_events
+        WHERE company_id = $1 AND event_type = 'order.cancelled'`,
+      [fx.co],
+    );
+    assert.deepEqual(ev.rows, [{ refund: last.refundId }]);
     const done = await rejectsCode(
       cancelLines(fx, o.orderId, [[la, '1']]),
       'INVALID_STATE_TRANSITION',
@@ -1466,6 +1488,44 @@ describe('S7a order.cancelLines (kontrak 11 §6)', () => {
     // Nilai batal: porsi(1) − porsi(0,5) + porsi(1,75) − porsi(1,5).
     assert.equal(net, 20002 - (10001 - 5001) - (17502 - 15002));
     assert.equal(await depositBalance(o.orderId), 1, 'tinggal refund (S9)');
+  });
+
+  it('AT-FUL-08: dari PICKING, PACKED, EXCEPTION; data tidak konsisten → tanpa sisa', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '10000', qty: '30', cost: '1000' });
+    const step = {
+      PICKING: async (f) => startPicking(staff(fx, FUL), mut(f)),
+      PACKED: async (f) => markPacked(staff(fx, FUL), mut(await step.PICKING(f))),
+      EXCEPTION: async (f) =>
+        markException(staff(fx, FUL), mut(await step.PICKING(f), { reason: 'Barang kurang' })),
+    };
+    for (const [status, go] of Object.entries(step)) {
+      const o = await paidOrder(fx, [{ skuId: a, qty: 2, price: '10000' }]);
+      const [f] = await allocated(fx, o.orderId);
+      await go(f);
+      const line = await orderLine(o.orderId, a);
+      await cancelLines(fx, o.orderId, [[line, '1']]);
+      assert.equal((await get(fx, f.id)).status, status);
+      assert.equal((await cancelLines(fx, o.orderId, [[line, '1']])).orderStatus, 'CANCELLED');
+      assert.equal((await get(fx, f.id)).status, 'CANCELLED');
+    }
+
+    const o = await paidOrder(fx, [{ skuId: a, qty: 3, price: '10000' }]);
+    const line = await orderLine(o.orderId, a);
+    const released = (n) =>
+      force(`UPDATE inventory_reservations SET quantity_released = $2 WHERE source_id = $1`, [
+        line,
+        n,
+      ]);
+    await released(1);
+    const r = await rejectsCode(cancelLines(fx, o.orderId, [[line, '1']]), 'CONFLICT', 'R');
+    assert.equal(r.details.reason, 'RESERVATION_MISMATCH');
+    await released(0);
+    await force(`UPDATE order_lines SET qty_cancelled = 1 WHERE id = $1`, [line]);
+    const m = await rejectsCode(cancelLines(fx, o.orderId, [[line, '1']]), 'CONFLICT', 'Q');
+    assert.equal(m.details.reason, 'FULFILLMENT_QTY_MISMATCH');
+    assert.deepEqual(await refundsOf(o.orderId), []);
+    assert.equal(Number((await fulfillmentsOf(o.orderId))[0].lines[0].qty), 3);
   });
 
   it('AT-FUL-09 [K]: permission order.cancel, company lain, baris order lain', async () => {

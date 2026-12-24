@@ -340,7 +340,9 @@ export async function cancellationOutcome(
 ): Promise<{ readonly paymentStatus: string | null; readonly refundId: string | null }> {
   const { rows } = await tx.query<{ status: string; refund_id: string | null }>(
     `SELECT p.status,
-            (SELECT r.id FROM refunds r WHERE r.payment_id = p.id AND r.reason = 'ORDER_CANCELLED')
+            (SELECT r.id FROM refunds r
+              WHERE r.payment_id = p.id AND r.reason IN ('ORDER_CANCELLED', 'LINE_CANCELLED')
+              ORDER BY r.reason = 'ORDER_CANCELLED' DESC, r.created_at DESC, r.id DESC LIMIT 1)
               AS refund_id
        FROM payments p WHERE p.order_id = $1`,
     [orderId],

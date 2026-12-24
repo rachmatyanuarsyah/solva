@@ -374,7 +374,7 @@ jobs:
         run: pnpm --filter @solva/domain test:fulfillment-flow
 
       # R1a S7a: handover — issue WAC, P-03, snapshot, invoice, P-02 (kontrak r1a 11 §5, US-010 [K]).
-      - name: Integrasi handover + batal per qty (S7a) — WAJIB 21/21
+      - name: Integrasi handover + batal per qty (S7a) — WAJIB 22/22
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
