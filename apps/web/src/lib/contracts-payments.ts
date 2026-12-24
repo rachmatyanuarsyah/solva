@@ -171,6 +171,7 @@ export const REFUND_REASON_LABEL: Readonly<Record<string, string>> = {
   LATE_PAYMENT_UNRESERVABLE: 'Late payment, stok tidak tersedia',
   LATE_PAYMENT_OUT_OF_WINDOW: 'Late payment di luar jendela',
   ORDER_CANCELLED: 'Pesanan dibatalkan',
+  LINE_CANCELLED: 'Sebagian barang dibatalkan',
 };
 
 export interface CancelOrderResult {

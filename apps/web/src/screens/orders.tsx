@@ -10,7 +10,10 @@
  *  - "Order manual" (S5c, kontrak `10` §7.3, `order.createManual`): draft, tempatkan, buang
  *    (`orders-manual.tsx`). Order manual yang sudah ditempatkan ada di daftar pesanan dengan
  *    filter storefront "Order manual"; detail pesanan memuat unggah bukti oleh staf.
- *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status.
+ *  - "Fulfillment" (S7a, kontrak `11` §7, `orders-fulfillment.tsx`): antrean dan aksi gudang.
+ *    Detail pesanan memuat fulfillment, invoice, dan batal per qty dengan pratinjau refund.
+ *  - "Metode kirim": per storefront; tambah PICKUP/FLAT_RATE, ubah tarif/catatan/status, dan
+ *    prioritas gudang.
  *
  * Hak akses ditegakkan server: scope gudang hanya melihat order gudangnya, payment butuh
  * `payment.read`, PII asli butuh `customer.read`, cost butuh `inventory.cost.read`. Layar
@@ -31,6 +34,7 @@ import type {
   StorefrontOption,
 } from '../lib/contracts-orders.js';
 import { formatDateTime, formatQuantity, formatRupiah, parseRupiahInput } from '../lib/format.js';
+import { describeError } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
@@ -41,10 +45,24 @@ import { PROOF_STATUS_LABEL, REFUND_REASON_LABEL } from '../lib/contracts-paymen
 import type { CancelOrderResult } from '../lib/contracts-payments.js';
 import { PaymentsTab } from './orders-payments.js';
 import { ManualOrdersTab, StaffProofUpload } from './orders-manual.js';
+import {
+  FulfillmentTab,
+  OrderFulfillments,
+  QtyInput,
+  WarehousePriorityCard,
+  readQtyInputs,
+  useDebounced,
+} from './orders-fulfillment.js';
+import { FULFILLMENT_PROCEDURES } from '../lib/contracts-fulfillment.js';
+import type {
+  CancelLineInput,
+  CancelLinesPreview,
+  CancelLinesResult,
+} from '../lib/contracts-fulfillment.js';
 
 const STOREFRONT_MANAGE = 'storefront.manage';
 
-type Tab = 'orders' | 'manual' | 'payments' | 'shipping';
+type Tab = 'orders' | 'manual' | 'payments' | 'fulfillment' | 'shipping';
 
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
@@ -52,6 +70,7 @@ export function OrdersScreen(): JSX.Element {
   // Antrean butuh payment.proof.review; kartu review memanggil payment.get (payment.read).
   const canReview = hasPermission('payment.proof.review') && hasPermission('payment.read');
   const canManual = hasPermission('order.createManual');
+  const canFulfill = hasPermission('fulfillment.read');
   const timeZone = useCompanyTimeZone();
   return (
     <div className="stack">
@@ -59,8 +78,8 @@ export function OrdersScreen(): JSX.Element {
         <div>
           <h1 className="page-title">Pesanan</h1>
           <p className="page-subtitle">
-            Pesanan dari toko online, review bukti transfer, dan metode kirim per storefront.
-            Pengiriman di S7.
+            Pesanan dari toko online, review bukti transfer, penyerahan barang, dan metode kirim per
+            storefront.
           </p>
         </div>
       </div>
@@ -70,6 +89,7 @@ export function OrdersScreen(): JSX.Element {
             ['orders', 'Pesanan'],
             ...(canManual ? ([['manual', 'Order manual']] as const) : []),
             ...(canReview ? ([['payments', 'Pembayaran']] as const) : []),
+            ...(canFulfill ? ([['fulfillment', 'Fulfillment']] as const) : []),
             ['shipping', 'Metode kirim'],
           ] as const
         ).map(([key, label]) => (
@@ -98,6 +118,8 @@ export function OrdersScreen(): JSX.Element {
           <ManualOrdersTab timeZone={timeZone} />
         ) : tab === 'payments' ? (
           <PaymentsTab timeZone={timeZone} />
+        ) : tab === 'fulfillment' ? (
+          <FulfillmentTab timeZone={timeZone} />
         ) : (
           <ShippingTab />
         )}
@@ -274,7 +296,12 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
         </div>
       </section>
       {selected !== null && (
-        <OrderDetailCard orderId={selected} timeZone={timeZone} onClose={() => setSelected(null)} />
+        <OrderDetailCard
+          key={selected}
+          orderId={selected}
+          timeZone={timeZone}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );
@@ -298,6 +325,7 @@ function OrderDetailCard({
   const o = detail.data;
   // Hasil batal disimpan di sini: setelah reload, status CANCELLED melepas panel batal.
   const [cancelled, setCancelled] = useState<CancelOrderResult | null>(null);
+  const [linesCancelled, setLinesCancelled] = useState<CancelLinesResult | null>(null);
   const [uploaded, setUploaded] = useState(false);
   const showCost = o?.lines.some((l) => 'estimatedUnitCost' in l) ?? false;
   return (
@@ -394,7 +422,17 @@ function OrderDetailCard({
                           <br />
                           <span className="small mono muted">{l.skuCode}</span>
                         </td>
-                        <td className="num">{formatQuantity(l.qty)}</td>
+                        <td className="num">
+                          {formatQuantity(l.qty)}
+                          {/[1-9]/.test(l.qtyCancelled) && (
+                            <>
+                              <br />
+                              <span className="small muted">
+                                batal {formatQuantity(l.qtyCancelled)}
+                              </span>
+                            </>
+                          )}
+                        </td>
                         <td className="num">{formatRupiah(l.unitPrice)}</td>
                         <td className="small">
                           {PRICE_SOURCE_LABEL[l.priceSource] ?? l.priceSource}
@@ -481,6 +519,9 @@ function OrderDetailCard({
                     </p>
                   </div>
                 )}
+              {!['PLACED', 'EXPIRED', 'DRAFT'].includes(o.status) && (
+                <OrderFulfillments orderId={o.id} version={o.updatedAt} />
+              )}
               <div className="stack-sm">
                 <h3 className="card-title">Riwayat status</h3>
                 <ul className="small">
@@ -507,6 +548,15 @@ function OrderDetailCard({
                   </p>
                 </Banner>
               )}
+              {linesCancelled !== null && (
+                <Banner tone="info" title="Barang dibatalkan">
+                  <p>
+                    {linesCancelled.refundAmount === null
+                      ? 'Tidak ada dana yang direfund.'
+                      : `Refund ${formatRupiah(linesCancelled.refundAmount)} diajukan.`}
+                  </p>
+                </Banner>
+              )}
               {uploaded && (
                 <Banner tone="info" title="Bukti terunggah">
                   <p>Bukti masuk antrean review di tab Pembayaran.</p>
@@ -524,7 +574,18 @@ function OrderDetailCard({
                   }}
                 />
               )}
-              {(o.status === 'PLACED' || o.status === 'CONFIRMED') && (
+              {['CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_FULFILLED'].includes(o.status) &&
+                o.hiddenLineCount === 0 && (
+                  <CancelLinesPanel
+                    key={o.updatedAt}
+                    order={o}
+                    onDone={(r) => {
+                      setLinesCancelled(r);
+                      detail.reload();
+                    }}
+                  />
+                )}
+              {['PLACED', 'CONFIRMED', 'IN_FULFILLMENT'].includes(o.status) && (
                 <CancelOrderPanel
                   order={o}
                   onDone={(r) => {
@@ -598,7 +659,7 @@ function CancelOrderPanel({
           'Reservasi stok dilepas.',
           'Bukti transfer yang menunggu review ditolak.',
           // Penerimaan hanya diketahui dengan payment.read; tanpa itu kalimat netral.
-          order.status === 'CONFIRMED'
+          order.status !== 'PLACED'
             ? 'Payment tetap Lunas; sisa dana yang belum diajukan refund diajukan refund.'
             : received === null
               ? 'Payment dibatalkan; dana yang sudah diterima (bila ada) diajukan refund.'
@@ -620,6 +681,181 @@ function CancelOrderPanel({
         }}
         onCancel={() => setOpen(false)}
       />
+    </div>
+  );
+}
+
+/**
+ * Batal per qty (kontrak R1a `11` §6): permission `order.cancel`. Nilai refund dihitung server
+ * lewat `order.cancelLinesPreview`; konfirmasi menunggu pratinjau untuk isian yang sama.
+ */
+function CancelLinesPanel({
+  order,
+  onDone,
+}: {
+  readonly order: OrderDetail;
+  readonly onDone: (r: CancelLinesResult) => void;
+}): JSX.Element | null {
+  const { hasPermission } = useSession();
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState<Readonly<Record<string, string>>>({});
+  const [reason, setReason] = useState('');
+  const mutation = useMutationProcedure<
+    {
+      orderId: string;
+      expectedUpdatedAt: string;
+      lines: readonly CancelLineInput[];
+      reason: string;
+    },
+    CancelLinesResult
+  >(FULFILLMENT_PROCEDURES.cancelLines, { idempotent: true });
+  const lines =
+    readQtyInputs(qty)?.map((l): CancelLineInput => ({ orderLineId: l.id, qty: l.qty })) ?? null;
+  const ready = lines !== null && lines.length > 0;
+  // Pratinjau menunggu jeda ketik; konfirmasi hanya untuk isian yang sudah dihitung.
+  const wanted = JSON.stringify(lines ?? []);
+  const settled = useDebounced(wanted);
+  const preview = useQueryProcedure<CancelLinesPreview>(
+    FULFILLMENT_PROCEDURES.cancelLinesPreview,
+    { orderId: order.id, lines: JSON.parse(settled) as CancelLineInput[] },
+    open && ready && settled === wanted,
+  );
+  const cancellable = order.lines.filter((l) => /[1-9]/.test(l.qtyOpen));
+  if (!hasPermission('order.cancel') || cancellable.length === 0) return null;
+  if (!open) {
+    return (
+      <div className="row">
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
+          Batalkan sebagian barang
+        </button>
+      </div>
+    );
+  }
+  const p = preview.data;
+  const reasonLength = [...reason.trim()].length;
+  return (
+    <div className="stack-sm">
+      <h3 className="card-title">Batalkan sebagian barang</h3>
+      <p className="small muted">Hanya barang yang belum diserahkan yang dapat dibatalkan.</p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Produk</th>
+              <th scope="col" className="num">
+                Dipesan
+              </th>
+              <th scope="col" className="num">
+                Dapat dibatalkan
+              </th>
+              <th scope="col" className="num">
+                Batalkan
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {cancellable.map((l) => (
+              <tr key={l.id}>
+                <td>
+                  {l.productName} — {l.skuName}
+                </td>
+                <td className="num">{formatQuantity(l.qty)}</td>
+                <td className="num">{formatQuantity(l.qtyOpen)}</td>
+                <td className="num">
+                  <QtyInput
+                    id={l.id}
+                    label={`Qty dibatalkan untuk ${l.skuCode}`}
+                    value={qty[l.id] ?? ''}
+                    onChange={(v) => {
+                      mutation.resetKey();
+                      setQty((q) => ({ ...q, [l.id]: v }));
+                    }}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Field
+        id="cancel-lines-reason"
+        label="Alasan pembatalan"
+        hint="3–500 karakter. Tidak ditampilkan ke customer."
+        error={mutation.error}
+      >
+        <textarea
+          id="cancel-lines-reason"
+          className="input"
+          rows={2}
+          maxLength={500}
+          value={reason}
+          onChange={(e) => {
+            mutation.resetKey();
+            setReason(e.target.value);
+          }}
+        />
+      </Field>
+      {ready && preview.error !== null && (
+        <Banner tone="danger" title="Tidak dapat dibatalkan">
+          <p>{describeError(preview.error)}</p>
+        </Banner>
+      )}
+      {ready && preview.error === null && p === null && (
+        <p className="small muted" role="status">
+          Menghitung refund…
+        </p>
+      )}
+      {(!ready || p === null) && (
+        <div className="row">
+          <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
+            Batal
+          </button>
+        </div>
+      )}
+      {ready && p !== null && (
+        <ConfirmBar
+          title={
+            p.refundAmount === null
+              ? 'Batalkan barang ini tanpa refund?'
+              : `Batalkan barang ini dan ajukan refund ${formatRupiah(p.refundAmount)}?`
+          }
+          tone="danger"
+          impact={[
+            ...(lines ?? []).map((l) => {
+              const line = order.lines.find((x) => x.id === l.orderLineId);
+              return `${formatQuantity(l.qty)} × ${line?.productName ?? ''} — ${line?.skuName ?? ''} (${line?.skuCode ?? ''})`;
+            }),
+            'Reservasi stok untuk qty ini dilepas.',
+            ...(p.refundsShipping ? ['Ongkir ikut direfund.'] : []),
+            ...(p.orderStatus === 'CANCELLED'
+              ? ['Seluruh pesanan batal.']
+              : p.orderStatus === 'FULFILLED'
+                ? ['Pesanan selesai diserahkan; tidak ada sisa barang.']
+                : []),
+            'Tidak dapat diurungkan.',
+          ]}
+          confirmLabel="Batalkan barang"
+          pendingLabel="Membatalkan…"
+          pending={mutation.pending}
+          confirmDisabled={reasonLength < 3 || reasonLength > 500}
+          error={mutation.error}
+          fields={['reason']}
+          onConfirm={() => {
+            if (lines === null) return;
+            void mutation
+              .run({
+                orderId: order.id,
+                expectedUpdatedAt: order.updatedAt,
+                lines,
+                reason: reason.trim(),
+              })
+              .then((r) => {
+                if (r !== null) onDone(r);
+              });
+          }}
+          onCancel={() => setOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -669,121 +905,126 @@ function ShippingTab(): JSX.Element {
   const [editing, setEditing] = useState<string | null>(null);
   const items = methods.data ?? [];
   return (
-    <section className="card">
-      <div className="card-head">
-        <h2 className="card-title">Metode kirim</h2>
-        <div className="filter-bar">
-          <label className="small" htmlFor="ship-sf">
-            Storefront
-          </label>
-          <select
-            id="ship-sf"
-            className="input"
-            value={storefrontId ?? ''}
-            onChange={(e) => {
-              setPicked(e.target.value);
-              setEditing(null);
-            }}
-          >
-            {(storefronts.data ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-                {s.status === 'ACTIVE' ? '' : ' (nonaktif)'}
-              </option>
-            ))}
-          </select>
-          <button type="button" className="btn btn-sm" onClick={methods.reload}>
-            Muat ulang
-          </button>
-        </div>
-      </div>
-      <div className="card-body stack">
-        <AsyncBoundary
-          loading={
-            (storefronts.loading && storefronts.data === null) ||
-            (methods.loading && methods.data === null)
-          }
-          error={storefronts.error ?? methods.error}
-          isEmpty={items.length === 0}
-          emptyTitle="Belum ada metode kirim"
-          emptyText="Tanpa metode kirim aktif, pembeli tidak dapat checkout."
-          onRetry={methods.reload}
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Kode</th>
-                  <th scope="col">Nama</th>
-                  <th scope="col">Jenis</th>
-                  <th scope="col" className="num">
-                    Ongkir
-                  </th>
-                  <th scope="col">Status</th>
-                  {canManage && <th scope="col">Aksi</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((m) => (
-                  <tr key={m.id}>
-                    <td className="mono">{m.code}</td>
-                    <td>
-                      {m.name}
-                      {m.pickupNote !== null && (
-                        <>
-                          <br />
-                          <span className="small muted">{m.pickupNote}</span>
-                        </>
-                      )}
-                    </td>
-                    <td className="small">
-                      {m.methodType === 'PICKUP' ? 'Ambil sendiri' : 'Tarif tetap'}
-                    </td>
-                    <td className="num">
-                      {m.methodType === 'PICKUP' ? 'Gratis' : formatRupiah(m.flatFee)}
-                    </td>
-                    <td>
-                      <Badge tone={m.status === 'ACTIVE' ? 'success' : 'neutral'}>
-                        {m.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
-                      </Badge>
-                    </td>
-                    {canManage && (
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setEditing(m.id)}
-                        >
-                          Ubah
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+    <div className="stack">
+      <section className="card">
+        <div className="card-head">
+          <h2 className="card-title">Metode kirim</h2>
+          <div className="filter-bar">
+            <label className="small" htmlFor="ship-sf">
+              Storefront
+            </label>
+            <select
+              id="ship-sf"
+              className="input"
+              value={storefrontId ?? ''}
+              onChange={(e) => {
+                setPicked(e.target.value);
+                setEditing(null);
+              }}
+            >
+              {(storefronts.data ?? []).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                  {s.status === 'ACTIVE' ? '' : ' (nonaktif)'}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn btn-sm" onClick={methods.reload}>
+              Muat ulang
+            </button>
           </div>
-        </AsyncBoundary>
-        {canManage && editing !== null && items.some((m) => m.id === editing) && (
-          <EditMethodForm
-            key={editing}
-            method={items.find((m) => m.id === editing) as ShippingMethod}
-            onDone={() => {
-              setEditing(null);
-              methods.reload();
-            }}
-            onCancel={() => setEditing(null)}
-          />
-        )}
-        {canManage && storefrontId !== null && (
-          <CreateMethodForm
-            key={storefrontId}
-            storefrontId={storefrontId}
-            onDone={methods.reload}
-          />
-        )}
-      </div>
-    </section>
+        </div>
+        <div className="card-body stack">
+          <AsyncBoundary
+            loading={
+              (storefronts.loading && storefronts.data === null) ||
+              (methods.loading && methods.data === null)
+            }
+            error={storefronts.error ?? methods.error}
+            isEmpty={items.length === 0}
+            emptyTitle="Belum ada metode kirim"
+            emptyText="Tanpa metode kirim aktif, pembeli tidak dapat checkout."
+            onRetry={methods.reload}
+          >
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Kode</th>
+                    <th scope="col">Nama</th>
+                    <th scope="col">Jenis</th>
+                    <th scope="col" className="num">
+                      Ongkir
+                    </th>
+                    <th scope="col">Status</th>
+                    {canManage && <th scope="col">Aksi</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((m) => (
+                    <tr key={m.id}>
+                      <td className="mono">{m.code}</td>
+                      <td>
+                        {m.name}
+                        {m.pickupNote !== null && (
+                          <>
+                            <br />
+                            <span className="small muted">{m.pickupNote}</span>
+                          </>
+                        )}
+                      </td>
+                      <td className="small">
+                        {m.methodType === 'PICKUP' ? 'Ambil sendiri' : 'Tarif tetap'}
+                      </td>
+                      <td className="num">
+                        {m.methodType === 'PICKUP' ? 'Gratis' : formatRupiah(m.flatFee)}
+                      </td>
+                      <td>
+                        <Badge tone={m.status === 'ACTIVE' ? 'success' : 'neutral'}>
+                          {m.status === 'ACTIVE' ? 'Aktif' : 'Nonaktif'}
+                        </Badge>
+                      </td>
+                      {canManage && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setEditing(m.id)}
+                          >
+                            Ubah
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </AsyncBoundary>
+          {canManage && editing !== null && items.some((m) => m.id === editing) && (
+            <EditMethodForm
+              key={editing}
+              method={items.find((m) => m.id === editing) as ShippingMethod}
+              onDone={() => {
+                setEditing(null);
+                methods.reload();
+              }}
+              onCancel={() => setEditing(null)}
+            />
+          )}
+          {canManage && storefrontId !== null && (
+            <CreateMethodForm
+              key={storefrontId}
+              storefrontId={storefrontId}
+              onDone={methods.reload}
+            />
+          )}
+        </div>
+      </section>
+      {storefrontId !== null && (
+        <WarehousePriorityCard key={storefrontId} storefrontId={storefrontId} />
+      )}
+    </div>
   );
 }
 

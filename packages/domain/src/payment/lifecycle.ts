@@ -135,10 +135,28 @@ export async function createClosingRefund(
 }
 
 /**
- * Refund `REQUESTED` `LINE_CANCELLED` (`11` §6): `ceil(target) − Σ refund LINE_CANCELLED
+ * Nilai refund `LINE_CANCELLED` (`11` §6): `ceil(target) − Σ refund LINE_CANCELLED
  * sebelumnya`, maksimal penerimaan yang belum direfund. `target` = Σ nilai batal kumulatif order
- * (skala 4), termasuk ongkir bila seluruh order batal. Hasil 0 → `null`. Payment sudah dikunci.
+ * (skala 4), termasuk ongkir bila seluruh order batal. Tanpa kunci: dipakai juga pratinjau.
  */
+export async function lineCancelRefundAmount(
+  tx: PoolClient,
+  input: { readonly paymentId: string; readonly target: bigint },
+): Promise<bigint> {
+  const { rows } = await tx.query<{ prior: string }>(
+    `SELECT coalesce(sum(amount), 0)::text AS prior FROM refunds
+      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED'`,
+    [input.paymentId],
+  );
+  const prior = parseScaled((rows[0] as { prior: string }).prior, VALUE_SCALE) ?? 0n;
+  const rupiah = 10n ** BigInt(VALUE_SCALE);
+  const wanted = ((input.target + rupiah - 1n) / rupiah) * rupiah - prior;
+  const left = await unrefundedAmount(tx, input.paymentId);
+  const amount = wanted < left ? wanted : left;
+  return amount > 0n ? amount : 0n;
+}
+
+/** Tulis refund `LINE_CANCELLED` sebesar `lineCancelRefundAmount`; 0 → `null`. */
 export async function createLineCancelRefund(
   tx: PoolClient,
   input: {
@@ -150,17 +168,8 @@ export async function createLineCancelRefund(
     readonly userId: string;
   },
 ): Promise<{ readonly refundId: string; readonly amount: string } | null> {
-  const { rows } = await tx.query<{ prior: string }>(
-    `SELECT coalesce(sum(amount), 0)::text AS prior FROM refunds
-      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED'`,
-    [input.paymentId],
-  );
-  const prior = parseScaled((rows[0] as { prior: string }).prior, VALUE_SCALE) ?? 0n;
-  const rupiah = 10n ** BigInt(VALUE_SCALE);
-  const wanted = ((input.target + rupiah - 1n) / rupiah) * rupiah - prior;
-  const left = await unrefundedAmount(tx, input.paymentId);
-  const amount = wanted < left ? wanted : left;
-  if (amount <= 0n) return null;
+  const amount = await lineCancelRefundAmount(tx, input);
+  if (amount === 0n) return null;
   const refundId = uuidv7();
   await tx.query(
     `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,

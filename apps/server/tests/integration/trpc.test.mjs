@@ -923,6 +923,11 @@ describe('Router tRPC', () => {
       idempotencyKey: randomUUID(),
     });
     assert.equal(lines.status, 404);
+    const preview = await ownA.call('order.cancelLinesPreview', {
+      orderId: randomUUID(),
+      lines: [{ orderLineId: randomUUID(), qty: '1' }],
+    });
+    assert.equal(preview.status, 404);
     const badLines = await ownA.call('order.cancelLines', { idempotencyKey: randomUUID() });
     assert.equal(badLines.status, 422);
   });

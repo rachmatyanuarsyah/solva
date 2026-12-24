@@ -423,6 +423,19 @@ export async function listActivePhysicalWarehouseIds(tx: PoolClient): Promise<st
   return rows.map((r) => r.id);
 }
 
+/** Kode dan nama gudang untuk ditampilkan modul lain (konteks company, RLS; tanpa permission). */
+export async function warehouseLabels(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, { readonly code: string; readonly name: string }>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; code: string; name: string }>(
+    `SELECT id, code, name FROM warehouses WHERE id = ANY($1::uuid[])`,
+    [[...new Set(ids)]],
+  );
+  return new Map(rows.map((r) => [r.id, { code: r.code, name: r.name }]));
+}
+
 /** Reservasi aktif beserta sisa qty (`quantity_remaining`), untuk pembuatan fulfillment (`11` §4.2). */
 export interface ActiveReservation {
   readonly reservationId: string;

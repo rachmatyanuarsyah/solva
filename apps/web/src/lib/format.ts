@@ -44,6 +44,19 @@ export function parseDecimalInput(raw: string, maxFraction = 6): string | null {
   return re.test(cleaned) ? cleaned : null;
 }
 
+/**
+ * Kuantitas gaya Indonesia → string desimal kontrak, atau `null` bila tidak sah. Sama dengan
+ * tampilan `formatQuantity`: titik = ribuan, koma = desimal (`1.000` → `1000`, `1,5` → `1.5`).
+ * `1.5` ditolak, tidak ditebak.
+ */
+export function parseQuantityInput(raw: string): string | null {
+  const cleaned = raw.trim();
+  if (!/^(\d{1,3}(\.\d{3}){1,4}|\d{1,13})(,\d{1,6})?$/.test(cleaned)) return null;
+  const [whole = '', fraction] = cleaned.split(',');
+  const digits = whole.replace(/\./g, '').replace(/^0+(?=\d)/, '');
+  return fraction === undefined ? digits : `${digits}.${fraction}`;
+}
+
 /** ISO → `18 Des 2026 14.30` di zona waktu company. */
 export function formatDateTime(iso: string | null | undefined, timeZone: string): string {
   if (iso === null || iso === undefined) return '—';

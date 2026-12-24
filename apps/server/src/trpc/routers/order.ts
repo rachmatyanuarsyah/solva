@@ -13,6 +13,7 @@ import {
   getOrder,
   listOrders,
   placeManualOrder,
+  previewCancelOrderLines,
   revokeOrderAccessToken,
   updateManualOrderDraft,
 } from '@solva/domain';
@@ -42,6 +43,9 @@ export const orderRouter = router({
   cancelLines: companyProcedure
     .input(input)
     .mutation(({ ctx, input: i }) => cancelOrderLines(call(ctx), i)),
+  cancelLinesPreview: companyProcedure
+    .input(input)
+    .query(({ ctx, input: i }) => previewCancelOrderLines(call(ctx), i)),
   // Kontrak R1a 10 §7.3: order manual (permission order.createManual, idempotency, audit).
   manualContext: companyProcedure.query(({ ctx }) => getManualOrderContext(call(ctx))),
   createManual: companyProcedure
