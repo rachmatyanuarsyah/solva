@@ -1,6 +1,6 @@
 # Kontrak R1a — 11 Fulfillment, handover, dan pengiriman (S7)
 
-> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.10](../../requirements/10-fulfillment-pengiriman.md), [3.1.8.1–3.1.8.2](../../requirements/08-order.md), [3.1.3](../../requirements/03-storefront-customer.md), [3.1.12.4–3.1.12.5](../../requirements/12-inventory.md), [3.1.14.3, 3.1.14.7](../../requirements/14-costing.md), [3.1.15.4 P-02/P-03, 3.1.15.9](../../requirements/15-akuntansi.md), [3.1.7.6](../../requirements/07-pajak.md), [parameters](../../requirements/parameters.md), [architecture 7.4, 7.7.3](../../architecture.md), [ADR-013](../../adr/README.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`08`](08-erd-storefront.md), [`09`](09-kontrak-checkout.md), [`10`](10-kontrak-pembayaran.md). FR: FR-059 (sisa), FR-074, FR-075, FR-078 (sisa), FR-104–FR-106 (issue), FR-108; garis besar S7b: FR-062, FR-076, FR-077, FR-079 (sebagian). Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
+> Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.10](../../requirements/10-fulfillment-pengiriman.md), [3.1.8.1–3.1.8.2](../../requirements/08-order.md), [3.1.3](../../requirements/03-storefront-customer.md), [3.1.12.4–3.1.12.5](../../requirements/12-inventory.md), [3.1.14.3, 3.1.14.7](../../requirements/14-costing.md), [3.1.15.4 P-02/P-03, 3.1.15.9](../../requirements/15-akuntansi.md), [3.1.7.6](../../requirements/07-pajak.md), [parameters](../../requirements/parameters.md), [architecture 7.4, 7.7.3](../../architecture.md), [ADR-013](../../adr/README.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`08`](08-erd-storefront.md), [`09`](09-kontrak-checkout.md), [`10`](10-kontrak-pembayaran.md). FR: FR-059 (sisa), FR-074, FR-075, FR-078 (sisa), FR-104–FR-106 (issue), FR-108; S7b (§8): FR-062, FR-076, FR-077, FR-079 (sebagian). Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
 > Status: **draf kontrak S7** (PR docs #171). Keputusan pemilik produk 2026-12-24:
 >
@@ -12,6 +12,13 @@
 > - DEC-R1A-43: tabel §9, arah modul Order → Fulfillment (perubahan architecture 7.4, DEF-R1A-87), dan edge `CANCELLED` DEF-R1A-88 disetujui setelah review independen PR #171.
 > - DEC-R1A-44: lokasi asal stok handover: satu lokasi per baris, lokasi default dulu (§5 butir 4, #178).
 > - DEC-R1A-45: `track_inventory` dikunci selama SKU ada di order yang belum selesai (`01` INV-C1, #181).
+>
+> S7b (§8) dirinci 2026-12-25 dengan keputusan pemilik produk:
+>
+> - DEC-R1A-46: satu shipment aktif per fulfillment; beberapa paket = beberapa fulfillment (§8.1).
+> - DEC-R1A-47: setelah `FAILED` boleh dibuat shipment pengganti; order menunggu pengganti itu terkirim (§8.3, §8.6).
+> - DEC-R1A-48: `RETURN_TO_SENDER` di R1a hanya dicatat; stok dan refund menunggu retur R1b (§8.3).
+> - DEC-R1A-49: operator gudang melihat nama, telepon, dan alamat lengkap untuk order di gudangnya selama proses kirim, dengan audit per pembukaan (§8.5).
 
 ## 0. Lingkup
 
@@ -28,7 +35,7 @@
 | Notifikasi customer pesanan dikirim; alamat lengkap untuk scope gudang | | ✔ | |
 | Tagihan kurir, pembayaran, penutupan titipan (S-02, S-05, S-06; P-09, P-15) | | | ✔ |
 
-S7b dirinci di PR docs terpisah sebelum kodenya; §8 hanya memuat garis besarnya supaya bentuk data S7a tidak perlu diubah.
+S7b dirinci di §8.
 
 Di luar R1a: retur (3.1.11, R1b), PPN di invoice (`tax.vat`, R1b, DEF-R1A-66), transfer antar gudang (R1b), RajaOngkir (R3).
 
@@ -249,12 +256,124 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - Daftar/ekspor invoice: S10.
 - Audit: `fulfillment.allocated`, `fulfillment.split`, `fulfillment.exception`, `fulfillment.handed_over`, `order.lines_cancelled`, `config.parameter.updated` (before/after tanpa PII).
 
-## 8. S7b (garis besar, dirinci di PR docs berikutnya)
+## 8. S7b — shipment, `DELIVERED`, dan `COMPLETED`
 
-- `shipments`, `shipment_lines` (fulfillment `HANDED_OVER` metode `FLAT_RATE`), state machine 3.1.10.3, `shipment.book` (kurir + resi → `BOOKED`), `shipment.markDelivered` (`ACTUAL`), job `DELIVERED` `ASSUMED` setelah `shipping.auto_deliver_days_after_booked`.
-- `COMPLETED` otomatis: job harian, `order.completion_days_after_delivery` setelah semua shipment `DELIVERED`; pickup: setelah semua fulfillment `HANDED_OVER`.
-- `shipping_pass_through_entries`: S7b mem-backfill `COLLECTED` dari porsi ongkir P-01 dan `REFUNDED` dari refund ongkir S5/S7a; entri `COURIER_BILLED`/`SURPLUS_CLOSED` di S8.
-- Alamat lengkap untuk scope gudang (`09` §3.2, PII): keputusan pemilik di kontrak S7b.
+Berlaku untuk order bermetode `FLAT_RATE`. Order `PICKUP` tidak punya shipment; penyelesaiannya §8.6.
+
+### 8.1 Data (migration `0023_shipments`)
+
+**`shipments`**
+
+| Kolom | Aturan |
+|---|---|
+| `id`, `tenant_id`, `company_id` | PK + `UNIQUE (tenant_id, company_id, id)` |
+| `order_id`, `fulfillment_id` | FK komposit `(tenant_id, company_id, fulfillment_id, order_id)` ke `fulfillments` |
+| `status` | `DRAFT`, `BOOKED`, `IN_TRANSIT`, `DELIVERED`, `FAILED`, `CANCELLED`, `RETURN_TO_SENDER`. R1a selalu insert `BOOKED`; `DRAFT` dan `IN_TRANSIT` disediakan untuk adapter R3 |
+| `courier_code`, `courier_name` | Kode dari daftar §9; `courier_name` (2–60 karakter) wajib bila `OTHER`, selain itu NULL |
+| `tracking_number` | 3–64 karakter setelah spasi tepi dibuang; wajib, kecuali `SELF` (diantar toko) boleh NULL |
+| `booked_at`, `booked_by` | Diisi saat `BOOKED` |
+| `delivery_basis`, `delivered_on` | `ACTUAL`/`ASSUMED` dan tanggal terkirim (zona waktu company). Keduanya terisi tepat saat status `DELIVERED`; dikosongkan bila `ASSUMED` dikoreksi (riwayatnya tetap di `shipment_events`) |
+| `status_reason` | 3–500 karakter; wajib saat `FAILED`, `CANCELLED`, `RETURN_TO_SENDER`; NULL di status lain |
+| `created_by`, `created_at`, `updated_at` | L-10; `updated_at` naik pada setiap perubahan (`expectedUpdatedAt`) |
+
+- **Satu shipment aktif per fulfillment (DEC-R1A-46):** unik parsial `shipments_active_uq (tenant_id, company_id, fulfillment_id) WHERE status NOT IN ('FAILED', 'CANCELLED')`. `DELIVERED` dan `RETURN_TO_SENDER` tetap menempati slot itu, sehingga tidak ada kirim ulang sesudahnya. Barang yang dikirim dalam beberapa paket dipecah menjadi beberapa fulfillment sebelum handover (§4.3).
+- Trigger insert: fulfillment harus `HANDED_OVER`. Kurir, resi, order, dan fulfillment tidak dapat diubah; resi yang salah diperbaiki dengan membatalkan shipment lalu mencatat yang baru.
+- Isi shipment = baris fulfillment-nya, yang immutable sejak handover. Tabel `shipment_lines` (data-model 9.2) tidak dibuat di R1a karena hanya menyalin data yang sama (DEF-R1A-92).
+
+**Penjaga transisi** (trigger `shipments_transition`, [K]):
+
+| Dari | Ke |
+|---|---|
+| `DRAFT` | `BOOKED` |
+| `BOOKED` | `IN_TRANSIT`, `DELIVERED`, `FAILED`, `CANCELLED`, `RETURN_TO_SENDER` |
+| `IN_TRANSIT` | `DELIVERED`, `FAILED`, `RETURN_TO_SENDER` |
+| `DELIVERED` dengan `ASSUMED` | `FAILED`, `RETURN_TO_SENDER` |
+| `FAILED` | `RETURN_TO_SENDER` (paket gagal antar lalu kembali; ditolak bila fulfillment sudah punya shipment pengganti, lewat `shipments_active_uq`) |
+
+`DELIVERED` dengan `ACTUAL`, `CANCELLED`, dan `RETURN_TO_SENDER` terminal. Edge yang tidak digambar 3.1.10.3 dicatat di DEF-R1A-93.
+
+**`shipment_events`** (append-only): `id`, `tenant_id`, `company_id`, `shipment_id`, `from_status` (NULL saat dibuat), `to_status`, `delivery_basis`, `delivered_on`, `reason`, `actor_type` (`USER`/`SYSTEM`), `actor_id`, `occurred_at`. R3 menambah event provider ke tabel ini.
+
+**`shipping_pass_through_entries`** (data-model 9.7, append-only): §8.7.
+
+RLS company dan FK komposit untuk semua tabel. `app_rw`: `SELECT, INSERT, UPDATE` untuk `shipments`; `SELECT, INSERT` untuk dua tabel append-only. Tanpa `BYPASSRLS` atau `SECURITY DEFINER` baru. `orders_transition` ditambah `FULFILLED → COMPLETED`.
+
+### 8.2 Modul dan urutan lock
+
+Mengikuti §1.1: Order mengorkestrasi dan Fulfillment memiliki `shipments`, `shipment_events`, `shipping_pass_through_entries`. Urutan lock: `orders` → `fulfillments` → `shipments` (`FOR UPDATE`); tidak ada lock payment atau inventory. Mutation shipment tidak menaikkan `orders.updated_at` atau `fulfillments.updated_at`, karena tidak mengubah qty.
+
+### 8.3 Procedure
+
+| Procedure | Permission | Aturan |
+|---|---|---|
+| `shipment.list` | `fulfillment.read` | Fulfillment `HANDED_OVER` milik order `FLAT_RATE` beserta shipment terbarunya. Filter: tanpa shipment aktif (perlu resi), status, gudang, `orderId`, awalan nomor order; kursor |
+| `shipment.get` | `fulfillment.read` | Shipment, baris fulfillment, riwayat, dan shipment lain milik fulfillment yang sama |
+| `shipment.recipient` | `shipment.book` | §8.5 |
+| `shipment.book` | `shipment.book` | Input `fulfillmentId`, `courierCode`, `courierName?`, `trackingNumber?`, `confirmDuplicate?` → `BOOKED` |
+| `shipment.cancel` | `shipment.book` | `BOOKED → CANCELLED` dengan alasan |
+| `shipment.markDelivered` | `shipment.markDelivered` | `BOOKED`/`IN_TRANSIT → DELIVERED` `ACTUAL`; `deliveredOn` antara tanggal `booked_at` dan hari ini |
+| `shipment.markFailed` | `shipment.markDelivered` | → `FAILED` dengan alasan |
+| `shipment.markReturned` | `shipment.markDelivered` | → `RETURN_TO_SENDER` dengan alasan |
+
+- Semua mutation membawa `idempotencyKey`; selain `book` juga `expectedUpdatedAt` (`CONFLICT` `STALE_SHIPMENT`). Permission diperiksa sebelum validasi. Scope `W` mengikuti gudang fulfillment; di luar himpunannya → `NOT_FOUND`.
+- `shipment.book`: order `PICKUP` → `VALIDATION_FAILED` `SHIPMENT_NOT_APPLICABLE`; fulfillment belum `HANDED_OVER` → `INVALID_STATE_TRANSITION` `FULFILLMENT_STATE`; sudah ada shipment aktif → `CONFLICT` `SHIPMENT_EXISTS`.
+- **Resi ganda:** kurir dan resi yang sama (tanpa membedakan huruf besar) sudah dipakai shipment non-`CANCELLED` lain di company → `VALIDATION_FAILED` `DUPLICATE_TRACKING`, dengan nomor order terkait hanya bila gudangnya di dalam scope pemanggil. Boleh dilanjutkan dengan `confirmDuplicate`, karena dua fulfillment dapat dikirim dalam satu paket. Pemeriksaan ini peringatan, bukan invarian DB.
+- Status lain → `INVALID_STATE_TRANSITION` `SHIPMENT_STATE`.
+- Audit: `shipment.booked`, `shipment.cancelled`, `shipment.delivered`, `shipment.failed`, `shipment.returned` (status dan ID; alasan hanya panjangnya).
+- Event outbox (7.7.3): `shipment.booked` (`{shipmentId, orderId, fulfillmentId}`); `shipment.status_changed` (`{shipmentId, orderId, from, to, deliveryBasis}`) untuk setiap transisi sesudah `BOOKED`; `shipment.delivered_assumed` (`{shipmentId, orderId}`) sebagai tambahan bila `ASSUMED`.
+
+**Gagal kirim (DEC-R1A-47):** setelah `FAILED`, staf boleh memanggil `shipment.book` lagi untuk fulfillment yang sama. Stok, invoice, dan jurnal tidak berubah: barangnya sudah keluar saat handover. Ongkir kirim ulang ditanggung penjual (S-08) dan dicatat dari tagihan kurir di S8.
+
+**Kembali ke pengirim (DEC-R1A-48):** S7b hanya mencatat status dan alasan. Order tertahan di `FULFILLED`. Stok yang kembali dan refund-nya diproses sebagai retur `UNDELIVERABLE` di R1b. Sampai saat itu layar menampilkan bahwa stok dan refund belum tercatat, dan staf **tidak** memasukkan stoknya lewat adjustment, supaya retur R1b tidak menghitungnya dua kali.
+
+### 8.4 `DELIVERED` berbasis asumsi (FR-077)
+
+Job `shipment.auto_deliver` di worker, setiap jam (architecture 7.7.4), per company lewat `scheduled_job_companies()`:
+
+- kandidat: `BOOKED` atau `IN_TRANSIT` dengan hari ini ≥ tanggal `booked_at` + `shipping.auto_deliver_days_after_booked` (default 7, 2–30), semua tanggal di zona waktu company;
+- satu transaksi per shipment: kunci sesuai §8.2 dengan order `SKIP LOCKED`, periksa ulang, → `DELIVERED`, `delivery_basis = 'ASSUMED'`, `delivered_on` = hari ini, aktor `SYSTEM`;
+- galat satu shipment dicatat, lalu job lanjut.
+
+### 8.5 Alamat untuk gudang (DEC-R1A-49)
+
+`shipment.recipient({ fulfillmentId })` mengembalikan nama penerima, telepon, dan alamat lengkap beserta catatan dari snapshot order. Email tidak disertakan.
+
+- Pemanggil: pemegang `shipment.book`; scope `W` hanya fulfillment di gudangnya.
+- Tersedia sejak fulfillment `ALLOCATED` sampai shipment-nya `DELIVERED` atau `RETURN_TO_SENDER`. Di luar rentang itu, untuk fulfillment `CANCELLED`, dan untuk order `PICKUP` → `INVALID_STATE_TRANSITION` `RECIPIENT_NOT_AVAILABLE`. Setelah `FAILED` atau `CANCELLED` alamat tersedia lagi untuk kirim ulang.
+- Setiap panggilan menulis audit `shipment.recipient_viewed` (`{fulfillmentId, orderId}`, tanpa isi alamat) dalam transaksi yang sama; audit gagal → data tidak dikembalikan. Respons tidak di-cache dan tidak masuk log.
+- Layar memuatnya hanya setelah staf menekan "Lihat alamat", tidak otomatis bersama daftar.
+- `order.get` tidak berubah: tanpa `customer.read` tetap hanya kota dan provinsi (`09` §3.2).
+
+### 8.6 `COMPLETED` otomatis (FR-062)
+
+Job `order.complete`, setiap jam, per company. Order `FULFILLED` menjadi `COMPLETED` bila hari ini ≥ **tanggal dasar** + `order.completion_days_after_delivery` (default 7, 0–60):
+
+- `FLAT_RATE`: setiap fulfillment `HANDED_OVER` punya shipment `DELIVERED` (`ACTUAL` atau `ASSUMED`); tanggal dasar = `delivered_on` terbaru. Fulfillment tanpa resi, atau yang shipment terbarunya `FAILED`, `CANCELLED`, atau `RETURN_TO_SENDER`, menahan order;
+- `PICKUP`: tanggal dasar = tanggal `handed_over_at` terbaru;
+- `PARTIALLY_FULFILLED` tidak pernah diselesaikan, walau semua paket yang sudah dikirim telah sampai.
+
+Kandidat ditelusuri dengan kursor sampai habis, sehingga order yang tertahan tidak menghalangi order di belakangnya. Setiap order memakai transaksi sendiri: kunci order `SKIP LOCKED`, periksa ulang syarat, `FULFILLED → COMPLETED`, riwayat `SYSTEM` dengan alasan `AUTO_COMPLETED`, event `order.completed` (`{orderId}`). Status refund tidak menahan penyelesaian.
+
+`COMPLETED` tidak mundur. Bila shipment `ASSUMED` dikoreksi menjadi `FAILED` atau `RETURN_TO_SENDER` sesudahnya, koreksi dan kirim ulang tetap boleh, tetapi order tetap `COMPLETED`. Token order guest berlaku sampai `COMPLETED` + 30 hari (`09` §3.3).
+
+### 8.7 Titipan ongkir: `COLLECTED` (FR-079 sebagian)
+
+- Setiap receipt yang jurnal P-01-nya memuat baris `SHIPPING_PASS_THROUGH` menulis satu entri `COLLECTED` bernilai sama, dalam transaksi yang sama (`source_type = 'PAYMENT_RECEIPT'`, `source_id` = receipt). Payment memanggil Order, dan Order meneruskan ke Fulfillment (§1.1).
+- `amount > 0`; `UNIQUE (tenant_id, company_id, entry_type, source_type, source_id)`.
+- Migration `0023` mengisi `COLLECTED` untuk receipt lama dari baris jurnal P-01 tersebut, sehingga Σ `COLLECTED` = Σ kredit GL per company.
+- **`REFUNDED` tidak ditulis di S7b (DEF-R1A-94).** Refund masih `REQUESTED` dan jurnal S-03 baru dibuat saat disetujui di S9. Entri yang ditulis lebih dulu membuat saldo titipan berbeda dari GL, bertentangan dengan 3.1.10.5. S9 menulis `REFUNDED` bersama jurnal P-04. `COURIER_BILLED` dan `SURPLUS_CLOSED` di S8.
+
+### 8.8 Email dan halaman pesanan customer
+
+- `shipment.booked` → `order_shipped` ke customer (`10` §7.1): nomor pesanan, kurir, resi, daftar barang dan qty paket itu, tautan pesanan bila token aktif. Tanpa alamat dan telepon. Kirim ulang mengirim email baru. Bila shipment sudah `CANCELLED` saat email akan dikirim, email dilewati.
+- `DELIVERED`, `FAILED`, `RETURN_TO_SENDER`, dan `COMPLETED` tidak mengirim email.
+- `order.view` ditambah `shipments[]` `{ courier, trackingNumber, status, bookedAt, deliveredOn, deliveryBasis }` tanpa `CANCELLED` dan tanpa alasan. Halaman `/pesanan` menulis `ASSUMED` sebagai "Dianggap terkirim".
+
+### 8.9 Layar (SCR-014)
+
+- **Tab "Pengiriman"** di Pesanan: antrean "Perlu resi" lebih dulu, lalu status lain; aksi catat resi, terkirim, gagal, kembali ke pengirim, batalkan.
+- `DELIVERED` `ASSUMED` ditandai "dianggap terkirim" dan masih dapat dikoreksi.
+- **Detail pesanan**: shipment per fulfillment dan riwayatnya.
 
 ## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-43)
 
@@ -266,6 +385,9 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 | Sisa pembulatan deposit | ke `ROUNDING_DIFFERENCE` di P-02 invoice penutup, atau P-04 refund terakhir (S9) bila ditutup pembatalan (DEF-R1A-74) | Deposit barang order kembali nol |
 | Baris ongkir invoice | invoice pertama order | Satu kali per order, sesuai titipan per order |
 | Pemecahan dari `EXCEPTION` | boleh | Kekurangan barang saat picking ditangani tanpa membatalkan seluruh fulfillment |
+| Kurir (S7b) | `JNE`, `JNT`, `SICEPAT`, `ANTERAJA`, `POS`, `TIKI`, `NINJA`, `LION`, `WAHANA`, `IDEXPRESS`, `GOSEND`, `GRAB`, `SELF` (diantar toko, resi opsional), `OTHER` (nama bebas) | Pilihan tetap mengurangi salah ketik; daftar di kode, bukan CHECK DB (menunggu persetujuan pemilik di PR S7b) |
+| `FAILED → RETURN_TO_SENDER` (S7b) | boleh bila belum ada shipment pengganti | Paket gagal antar umumnya kembali ke pengirim (menunggu persetujuan pemilik di PR S7b) |
+| `COMPLETED` tidak mundur (S7b) | koreksi shipment `ASSUMED` tetap boleh | 3.1.8.1 tidak punya edge keluar dari `COMPLETED` (menunggu persetujuan pemilik di PR S7b) |
 | Penomoran | `FUL-` (tahunan), `INV-` (tahunan, seed `INVOICE`) | Pola `ADJ-`/`SO-` |
 
 ## 10. Acceptance test
@@ -283,6 +405,14 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 | AT-FUL-08 | Batal qty: reservasi dilepas sebagian, refund `LINE_CANCELLED` (≤ diterima, 0 → tanpa refund), ongkir hanya bila seluruh sisa batal tanpa handover; qty sudah handover ditolak; semua batal → `CANCELLED`; handover sesudah refund S9 (`PARTIALLY_REFUNDED`) tetap bisa | S7a |
 | AT-FUL-09 | Permission dan scope gudang (`W` hanya gudangnya; gudang lain → `NOT_FOUND`; nilai invoice/COGS tersembunyi); order tanpa stok terlihat lewat fulfillment; RLS company lain [K] | S7a |
 | AT-FUL-10 | Konkurensi tanpa deadlock dan tanpa issue ganda: handover bersamaan fulfillment sama; dua fulfillment order sama; `cancelLines` vs `handOver` (versi basi → `STALE_FULFILLMENT`) | S7a |
+| AT-SHP-01 | `shipment.book` hanya untuk fulfillment `HANDED_OVER` order `FLAT_RATE`; satu shipment aktif per fulfillment, juga saat dua panggilan bersamaan [K]; resi wajib kecuali `SELF`; resi ganda butuh konfirmasi | S7b |
+| AT-SHP-02 | Penjaga DB menolak setiap edge di luar §8.1, termasuk dari `DELIVERED` `ACTUAL`, serta perubahan kurir/resi [K]; alasan wajib; `STALE_SHIPMENT`; replay tanpa event kedua | S7b |
+| AT-SHP-03 | `FAILED` → shipment pengganti boleh; `FAILED → RETURN_TO_SENDER` ditolak bila pengganti ada; tidak ada movement, invoice, atau jurnal baru | S7b |
+| AT-SHP-04 | Job asumsi: tepat di hari ke-N zona waktu company, tidak sebelumnya; parameter company dipakai; dijalankan dua kali atau bersamaan dengan `markDelivered` → satu transisi | S7b |
+| AT-SHP-05 | `COMPLETED`: `FLAT_RATE` menunggu semua fulfillment terkirim; tanpa resi/`FAILED`/`RETURN_TO_SENDER` menahan; `PICKUP` dari handover terakhir; N = 0; `PARTIALLY_FULFILLED` tidak selesai; order tertahan tidak menghalangi order lain; koreksi `ASSUMED` setelah `COMPLETED` | S7b |
+| AT-SHP-06 | `shipment.recipient`: `W` hanya gudangnya; hanya dalam rentang §8.5; satu audit per panggilan tanpa isi alamat; tanpa `shipment.book` ditolak; `order.get` tetap tersamarkan | S7b |
+| AT-SHP-07 | Titipan: entri `COLLECTED` = baris P-01 untuk receipt tunggal, bertahap, dan late payment; ongkir 0 tanpa entri; backfill = GL; append-only dan RLS company lain [K] | S7b |
+| AT-SHP-08 | Email `order_shipped` sekali per shipment, tanpa alamat/telepon; dilewati bila `CANCELLED`; `order.view` tanpa alasan dan tanpa shipment `CANCELLED` | S7b |
 
 ## 11. Catatan
 
@@ -295,5 +425,5 @@ Gudang yang dinonaktifkan setelah fulfillment dibuat: handover baris ber-stok di
 - DEF-R1A-90: lokasi asal stok saat handover diputuskan DEC-R1A-44 (§5 butir 4).
 - DEF-R1A-91: SKU tanpa stok yang diubah menjadi ber-stok sebelum handover dicegah DEC-R1A-45 (`01` INV-C1).
 - `08` §4.3 diperbarui di PR ini.
-- Notifikasi "pesanan dikirim" ikut S7b.
+- DEF-R1A-92–95: penyesuaian S7b atas data-model, 3.1.10.3, titipan `REFUNDED`, dan akses alamat.
 - api.md 10.5 belum mencantumkan procedure §4.1 dan §6 (lanjutan DEF-R1A-62).
