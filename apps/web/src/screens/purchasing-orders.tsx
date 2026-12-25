@@ -27,7 +27,6 @@ import type {
   PurchaseOrderStatus,
   PurchaseOrderSummary,
   PurchaseOrderWriteResult,
-  SupplierSummary,
 } from '../lib/contracts-purchasing.js';
 import { R1A_PROCEDURES } from '../lib/contracts-r1a.js';
 import type { Uom } from '../lib/contracts-r1a.js';
@@ -48,6 +47,7 @@ import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.j
 import { Pager, useCursorPager } from '../components/pager.js';
 import { SkuPicker } from '../components/sku-picker.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
+import { SupplierPicker } from './purchasing-supplier-picker.js';
 import { ReasonConfirm, documentWarehouses } from './inventory-doc-parts.js';
 import {
   FieldMessages,
@@ -794,7 +794,13 @@ function OrderForm({
             <p>{describeError(loadError)}</p>
           </Banner>
         )}
-        <SupplierPicker value={supplier} onChange={setSupplier} error={save.error} />
+        <SupplierPicker
+          idPrefix="po"
+          supplierType="GOODS"
+          value={supplier}
+          onChange={setSupplier}
+          error={save.error}
+        />
         <div className="grid-2">
           <Field id="po-orderDate" label="Tanggal PO" error={save.error}>
             <input
@@ -910,86 +916,6 @@ function OrderForm({
         </div>
       </form>
     </section>
-  );
-}
-
-function SupplierPicker({
-  value,
-  onChange,
-  error,
-}: {
-  readonly value: { readonly id: string; readonly name: string } | null;
-  readonly onChange: (value: { readonly id: string; readonly name: string } | null) => void;
-  readonly error: unknown;
-}): JSX.Element {
-  const [search, setSearch] = useState('');
-  const term = useDebounced(search.trim());
-  const list = useQueryProcedure<CursorPage<SupplierSummary>>(
-    PURCHASING_PROCEDURES.supplierList,
-    {
-      supplierType: 'GOODS',
-      status: 'ACTIVE',
-      ...(term === '' ? {} : { search: term }),
-      limit: 50,
-    },
-    value === null,
-  );
-  const box = useFocusOnChange<HTMLDivElement>(value?.id ?? null);
-  if (value !== null) {
-    return (
-      <div className="stack-sm" ref={box} tabIndex={-1}>
-        <span className="label">Supplier</span>
-        <div className="row">
-          <strong>{value.name}</strong>
-          <button type="button" className="btn btn-sm" onClick={() => onChange(null)}>
-            Ganti supplier
-          </button>
-        </div>
-        <FieldMessages error={error} name="supplierId" />
-      </div>
-    );
-  }
-  const items = list.data?.items ?? [];
-  return (
-    <div className="grid-2" ref={box} tabIndex={-1}>
-      <Field id="po-supplier-search" label="Cari supplier">
-        <input
-          id="po-supplier-search"
-          className="input"
-          maxLength={60}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </Field>
-      <Field
-        id="po-supplierId"
-        label="Supplier"
-        error={error}
-        {...(list.data !== null && items.length === 0
-          ? { hint: 'Tidak ada supplier barang aktif yang cocok. Tambahkan di tab Supplier.' }
-          : (list.data?.nextCursor ?? null) !== null
-            ? { hint: 'Hanya 50 pertama yang tampil; persempit pencarian.' }
-            : {})}
-      >
-        <select
-          id="po-supplierId"
-          className="select"
-          value=""
-          onChange={(e) => {
-            const s = items.find((x) => x.id === e.target.value);
-            if (s !== undefined) onChange({ id: s.id, name: s.name });
-          }}
-        >
-          <option value="">{list.loading ? 'Memuat…' : '— pilih supplier —'}</option>
-          {items.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-      </Field>
-      {list.error !== null && <p className="field-error">{describeError(list.error)}</p>}
-    </div>
   );
 }
 

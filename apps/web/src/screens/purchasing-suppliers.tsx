@@ -103,7 +103,7 @@ export function SuppliersTab(): JSX.Element {
             error={list.error}
             isEmpty={items.length === 0 && pager.page === 1}
             emptyTitle="Tidak ada supplier"
-            emptyText="Tambahkan supplier barang untuk membuat PO, atau kurir untuk mencatat tagihannya nanti."
+            emptyText="Tambahkan supplier barang untuk membuat PO, atau kurir untuk mencatat tagihannya."
             onRetry={list.reload}
           >
             <div className="table-wrap">

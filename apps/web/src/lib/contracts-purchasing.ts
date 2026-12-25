@@ -1,8 +1,9 @@
 /**
- * Kontrak pembelian S8a — `docs/contracts/r1a/13-kontrak-purchasing.md` §3–§5, §8 (bentuk domain
+ * Kontrak pembelian S8a dan S8b — `docs/contracts/r1a/13-kontrak-purchasing.md` §3–§8 (bentuk domain
  * `packages/domain/src/purchasing`). Qty dan uang adalah STRING desimal (ADR-011); hitungan
  * pratinjau di sini memakai bigint dan rumus server.
  */
+import { parseRupiahInput } from './format.js';
 
 export const PURCHASING_PROCEDURES = {
   supplierList: 'purchasing.supplier.list',
@@ -24,6 +25,20 @@ export const PURCHASING_PROCEDURES = {
   receiptReverse: 'purchasing.receipt.reverse',
   openGrni: 'purchasing.report.openGrni',
   exportOpenGrni: 'purchasing.report.exportOpenGrni',
+  billList: 'purchasing.bill.list',
+  billGet: 'purchasing.bill.get',
+  billMatchShipments: 'purchasing.bill.matchShipments',
+  billPreview: 'purchasing.bill.preview',
+  billSaveDraft: 'purchasing.bill.saveDraft',
+  billPost: 'purchasing.bill.post',
+  billVoid: 'purchasing.bill.void',
+  paymentRecord: 'purchasing.payment.record',
+  paymentReverse: 'purchasing.payment.reverse',
+  waiveBilling: 'purchasing.fulfillment.waiveBilling',
+  openPayables: 'purchasing.report.openPayables',
+  exportOpenPayables: 'purchasing.report.exportOpenPayables',
+  openPassThrough: 'purchasing.report.openPassThrough',
+  exportOpenPassThrough: 'purchasing.report.exportOpenPassThrough',
 } as const;
 
 export interface CursorPage<T> {
@@ -234,6 +249,192 @@ export interface OpenGrniReport {
   readonly total: string;
 }
 
+// ---------------------------------------------------------------------------
+// Tagihan kurir dan pembayaran (S8b, §6)
+// ---------------------------------------------------------------------------
+
+export type SupplierBillStatus = 'DRAFT' | 'POSTED' | 'PARTIALLY_PAID' | 'PAID' | 'VOID';
+export const BILL_STATUS_LABEL: Readonly<Record<SupplierBillStatus, string>> = {
+  DRAFT: 'Draf',
+  POSTED: 'Belum dibayar',
+  PARTIALLY_PAID: 'Dibayar sebagian',
+  PAID: 'Lunas',
+  VOID: 'Dibatalkan',
+};
+
+export type ChargeKind = 'MAIN' | 'CORRECTION' | 'RETURN';
+export const CHARGE_KIND_LABEL: Readonly<Record<ChargeKind, string>> = {
+  MAIN: 'Ongkir utama',
+  CORRECTION: 'Koreksi berat/tarif',
+  RETURN: 'Biaya retur',
+};
+
+export type ChargeProblem =
+  | 'SHIPMENT_NOT_FOUND'
+  | 'SHIPMENT_NOT_BOOKED'
+  | 'SELF_DELIVERY'
+  | 'SHIPMENT_ALREADY_BILLED'
+  | 'MAIN_CHARGE_REQUIRED'
+  | 'PASS_THROUGH_MISMATCH';
+export const CHARGE_PROBLEM_LABEL: Readonly<Record<ChargeProblem, string>> = {
+  SHIPMENT_NOT_FOUND: 'Pengiriman tidak ditemukan',
+  SHIPMENT_NOT_BOOKED: 'Resi belum dicatat',
+  SELF_DELIVERY: 'Diantar toko, tidak ditagih kurir',
+  SHIPMENT_ALREADY_BILLED: 'Ongkir utamanya sudah ditagih',
+  MAIN_CHARGE_REQUIRED: 'Ongkir utamanya belum ditagih',
+  PASS_THROUGH_MISMATCH: 'Titipan order belum lengkap; hubungi pengelola sistem',
+};
+
+export interface SupplierBillSummary {
+  readonly id: string;
+  readonly billType: 'COURIER' | 'OPENING';
+  readonly billNumber: string;
+  readonly supplierId: string;
+  readonly supplierName: string;
+  readonly billDate: string;
+  readonly dueDate: string;
+  readonly total: string;
+  readonly amountPaid: string;
+  readonly status: SupplierBillStatus;
+}
+
+export interface SupplierBillLine {
+  readonly id: string;
+  readonly lineNo: number;
+  readonly shipmentId: string;
+  readonly orderNumber: string;
+  readonly trackingNumber: string | null;
+  readonly courierName: string;
+  readonly chargeKind: ChargeKind;
+  readonly amount: string;
+  readonly passThroughAmount: string | null;
+  readonly sellerAmount: string | null;
+}
+
+export interface SupplierPayment {
+  readonly id: string;
+  readonly paidOn: string;
+  readonly amount: string;
+  readonly reference: string;
+  readonly cashBankAccountName: string;
+  readonly supplierBank: { readonly bankName: string; readonly accountNumberLast4: string } | null;
+  readonly status: 'POSTED' | 'REVERSED';
+  readonly journalNumber: string | null;
+  readonly recorded: PersonAt;
+  readonly reversal:
+    (PersonAt & { readonly reason: string; readonly journalNumber: string | null }) | null;
+  readonly updatedAt: string;
+}
+
+export interface SupplierBill extends SupplierBillSummary {
+  readonly created: PersonAt;
+  readonly posted: PersonAt | null;
+  readonly voided: (PersonAt & { readonly reason: string }) | null;
+  readonly journalNumber: string | null;
+  readonly voidJournalNumber: string | null;
+  readonly updatedAt: string;
+  readonly lines: readonly SupplierBillLine[];
+  readonly payments: readonly SupplierPayment[];
+}
+
+export interface SupplierBillWriteResult {
+  readonly supplierBillId: string;
+  readonly billNumber: string;
+  readonly status: SupplierBillStatus;
+  readonly updatedAt: string;
+}
+
+export interface SaveBillDraftResult extends SupplierBillWriteResult {
+  readonly alsoInDrafts: readonly { readonly shipmentId: string; readonly billNumber: string }[];
+}
+
+export interface BillableShipment {
+  readonly shipmentId: string;
+  readonly orderId: string;
+  readonly orderNumber: string;
+  readonly trackingNumber: string | null;
+  readonly courierName: string;
+  readonly status: string;
+  readonly billedIn: string | null;
+}
+
+export interface MatchedTracking {
+  readonly trackingNumber: string;
+  readonly result: 'MATCHED' | 'UNKNOWN' | 'AMBIGUOUS';
+  readonly repeated: boolean;
+  readonly shipments: readonly BillableShipment[];
+}
+
+export interface BillPreview {
+  readonly lines: readonly {
+    readonly shipmentId: string;
+    readonly chargeKind: ChargeKind;
+    readonly amount: string;
+    readonly orderNumber: string | null;
+    readonly problem: ChargeProblem | null;
+    readonly billedIn: string | null;
+    readonly passThroughAmount: string;
+    readonly sellerAmount: string;
+  }[];
+  readonly lineTotal: string;
+  readonly passThroughTotal: string;
+  readonly sellerTotal: string;
+}
+
+export interface SupplierPaymentWriteResult {
+  readonly supplierPaymentId: string;
+  readonly supplierBillId: string;
+  readonly billStatus: SupplierBillStatus;
+  readonly amountPaid: string;
+  readonly updatedAt: string;
+}
+
+export interface OpenPayablesReport {
+  readonly items: readonly {
+    readonly supplierBillId: string;
+    readonly billNumber: string;
+    readonly supplierName: string;
+    readonly billDate: string;
+    readonly dueDate: string;
+    readonly daysOverdue: number;
+    readonly total: string;
+    readonly remaining: string;
+  }[];
+  readonly nextCursor: string | null;
+  readonly total: string;
+}
+
+export type PassThroughWait = 'TRACKING' | 'DELIVERY' | 'BILL' | 'HANDOVER' | 'REFUND' | 'CLOSING';
+export const PASS_THROUGH_WAIT_LABEL: Readonly<Record<PassThroughWait, string>> = {
+  TRACKING: 'Resi',
+  DELIVERY: 'Pengiriman selesai',
+  BILL: 'Tagihan kurir',
+  HANDOVER: 'Serah terima barang',
+  REFUND: 'Refund',
+  CLOSING: 'Penutupan otomatis',
+};
+
+export interface OpenPassThroughReport {
+  readonly items: readonly {
+    readonly orderId: string;
+    readonly orderNumber: string;
+    readonly collectedOn: string;
+    readonly ageDays: number;
+    readonly collected: string;
+    readonly used: string;
+    readonly balance: string;
+    readonly waitingFor: readonly PassThroughWait[];
+    readonly fulfillments: readonly {
+      readonly fulfillmentId: string;
+      readonly fulfillmentNumber: string;
+      readonly waitingFor: PassThroughWait | null;
+      readonly canWaive: boolean;
+    }[];
+  }[];
+  readonly nextCursor: string | null;
+  readonly total: string;
+}
+
 export interface PurchasingExport {
   readonly filename: string;
   readonly rowCount: number;
@@ -296,6 +497,50 @@ export const sumValues = (values: readonly string[]): string =>
 export function remainingQuantity(ordered: string, received: string): string {
   const left = (scaled(ordered, 6) ?? 0n) - (scaled(received, 6) ?? 0n);
   return unscale(left > 0n ? left : 0n, 6);
+}
+
+/** `a − b` untuk uang; hasil negatif → `0`. */
+export function remainingAmount(a: string, b: string): string {
+  const left = (scaled(a, 4) ?? 0n) - (scaled(b, 4) ?? 0n);
+  return unscale(left > 0n ? left : 0n, 4);
+}
+
+export const sameAmount = (a: string, b: string): boolean => scaled(a, 4) === scaled(b, 4);
+
+export interface PastedCharge {
+  readonly raw: string;
+  readonly trackingNumber: string;
+  /** String kontrak; `null` bila jumlahnya tidak terbaca. */
+  readonly amount: string | null;
+}
+
+/**
+ * Tempelan "resi, lalu jumlah" per baris, dipisah tab, spasi, atau titik koma. Jumlah gaya
+ * Indonesia; `9000.00` dan `9,000` (gaya Inggris) ditolak, tidak ditebak. Baris kosong dilewati.
+ */
+export function parsePastedCharges(pasted: string): PastedCharge[] {
+  return pasted
+    .split(/\r?\n/)
+    .map((raw) => raw.trim())
+    .filter((raw) => raw !== '')
+    .map((raw) => {
+      const m = /^([^\s;]+)[\s;]+(.+)$/.exec(raw);
+      const text = (m?.[2] ?? '').replace(/^rp\s*/i, '');
+      const amount = /^\d{1,3},\d{3}$/.test(text) ? null : parseRupiahInput(text);
+      return {
+        raw,
+        trackingNumber: m?.[1] ?? raw,
+        amount: amount === null || isZero(amount) ? null : amount,
+      };
+    });
+}
+
+/** Nama kurir di baris yang tidak tersirat dari nama supplier (`13` §6.1: peringatan saja). */
+export function otherCouriers(supplierName: string, couriers: readonly string[]): string[] {
+  const name = supplierName.toLowerCase();
+  return [...new Set(couriers)].filter(
+    (c) => c !== '' && !name.includes((c.toLowerCase().split(' ')[0] ?? '').trim()),
+  );
 }
 
 export const isZero = (value: string): boolean => !/[1-9]/.test(value);

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { it } from 'node:test';
 import {
+  BILL_STATUS_LABEL,
+  CHARGE_KIND_LABEL,
+  CHARGE_PROBLEM_LABEL,
+  PASS_THROUGH_WAIT_LABEL,
   PO_STATUS_LABEL,
   PURCHASING_MAX_LINES,
   PURCHASING_PROCEDURES,
@@ -10,7 +14,10 @@ import {
   baseQuantity,
   isZero,
   lineValue,
+  otherCouriers,
   overReceiptLimits,
+  parsePastedCharges,
+  remainingAmount,
   remainingQuantity,
   sumValues,
 } from '../src/lib/contracts-purchasing.js';
@@ -55,4 +62,52 @@ it('batas OVER_RECEIPT dibaca per baris; bentuk lain diabaikan', () => {
     [['a', '2']],
   );
   assert.equal(overReceiptLimits(undefined).size, 0);
+});
+
+it('label tagihan dan titipan mencakup semua kode server', () => {
+  const file = (path: string): string =>
+    readFileSync(`../../packages/domain/src/${path}.ts`, 'utf8');
+  const codes = (text: string, from: RegExp): string[] =>
+    [...(from.exec(text)?.[1] ?? '').matchAll(/'([A-Z_]+)'/g)].map((m) => m[1] ?? '').sort();
+  const billing = file('order/courier-billing');
+  const pairs: readonly (readonly [object, string[]])[] = [
+    [BILL_STATUS_LABEL, codes(file('purchasing/bills'), /SUPPLIER_BILL_STATUSES = \[([^\]]*)\]/)],
+    [CHARGE_KIND_LABEL, codes(file('fulfillment/shipment-billing'), /CHARGE_KINDS = \[([^\]]*)\]/)],
+    [CHARGE_PROBLEM_LABEL, codes(billing, /type ChargeProblem =([^;]*);/)],
+    [
+      PASS_THROUGH_WAIT_LABEL,
+      [
+        ...codes(billing, /type BillingWait =([^;]*);/),
+        ...codes(billing, /waitingFor: readonly \(BillingWait([^)]*)\)/),
+      ].sort(),
+    ],
+  ];
+  for (const [label, expected] of pairs) {
+    assert.ok(expected.length > 2, JSON.stringify(expected));
+    assert.deepEqual(Object.keys(label).sort(), expected);
+  }
+});
+
+it('tempelan resi: tab, spasi, titik koma, Rp; jumlah yang ragu ditolak', () => {
+  assert.deepEqual(
+    parsePastedCharges(
+      'JNE1\t9.000\r\n\n  JP-2/A  Rp 12.500,5 \nX3; 700\nX4 9000.00\nX5\nX6 0\nX7 1,000',
+    ).map((r) => [r.trackingNumber, r.amount]),
+    [
+      ['JNE1', '9000'],
+      ['JP-2/A', '12500.5'],
+      ['X3', '700'],
+      ['X4', null],
+      ['X5', null],
+      ['X6', null],
+      ['X7', null],
+    ],
+  );
+});
+
+it('sisa tagihan dan peringatan kurir berbeda', () => {
+  assert.equal(remainingAmount('18000.0000', '5000.5'), '12999.5000');
+  assert.equal(remainingAmount('1', '2'), '0.0000');
+  assert.deepEqual(otherCouriers('PT JNE Bandung', ['JNE', 'SiCepat', 'SiCepat']), ['SiCepat']);
+  assert.deepEqual(otherCouriers('J&T', ['J&T Express']), []);
 });
