@@ -159,6 +159,121 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
+  /uploads/payment-proof:
+    post:
+      tags: [uploads]
+      operationId: uploadPaymentProof
+      summary: Unggah bukti transfer pembayaran (byte mentah)
+      description: >-
+        Tepat satu dari X-Order-Token (customer) atau X-Order-Id (staf dengan payment.proof.review; Origin wajib sama dengan host). JPG, PNG, atau PDF, maksimal 5 MiB. Kontrak R1a 10 bagian 4.1 dan 7.3.
+      x-fr: [FR-066]
+      security:
+        - {}
+        - staffSession: []
+      parameters:
+        - name: X-Order-Token
+          in: header
+          required: false
+          description: Token akses order customer.
+          schema:
+            type: string
+        - name: X-Order-Id
+          in: header
+          required: false
+          description: Varian staf.
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          image/jpeg: {}
+          image/png: {}
+          application/pdf: {}
+      responses:
+        "200":
+          description: Bukti tersimpan (atau hasil asal untuk kunci yang sama).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proofId]
+                properties:
+                  proofId:
+                    type: string
+                    format: uuid
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+  /uploads/refund-proof:
+    post:
+      tags: [uploads]
+      operationId: uploadRefundProof
+      summary: Unggah bukti transfer refund oleh staf (byte mentah)
+      description: >-
+        Permission refund.markPaid; refund wajib APPROVED; Origin wajib sama dengan host. JPG, PNG, atau PDF, maksimal 5 MiB, maksimal 10 bukti per persetujuan. Kontrak R1a 12 bagian 3.
+      x-fr: [FR-018, FR-082]
+      security:
+        - staffSession: []
+      parameters:
+        - name: X-Refund-Id
+          in: header
+          required: true
+          description: Refund tujuan.
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          image/jpeg: {}
+          image/png: {}
+          application/pdf: {}
+      responses:
+        "200":
+          description: Bukti tersimpan (atau hasil asal untuk kunci yang sama).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proofId]
+                properties:
+                  proofId:
+                    type: string
+                    format: uuid
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /webhooks/{provider}:
     post:
       tags: [integrations]

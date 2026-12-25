@@ -398,7 +398,7 @@ jobs:
         run: pnpm --filter @solva/domain test:shipment-jobs
 
       # R1a S9: persetujuan dan pembayaran refund (kontrak r1a 12, AT-RFD-02..12).
-      - name: Integrasi refund (S9) — WAJIB 32/32
+      - name: Integrasi refund (S9) — WAJIB 33/33
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -425,7 +425,7 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 19/19
+      - name: Integrasi router tRPC (apps/server) — WAJIB 31/31
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

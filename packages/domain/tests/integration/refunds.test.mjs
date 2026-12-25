@@ -1504,13 +1504,42 @@ describe('AT-RFD-12 akses dan daftar', () => {
         assert.equal(`${m.text}${m.html}`.includes(secret), false, secret);
     }
     const bad = await envelope(refundId, 'refund.paid');
-    await assert.rejects(
-      handleNotificationEvent(pool, SECRETS.identityKey, {
-        ...bad,
-        payload: { ...bad.payload, refundId: 'x' },
-      }),
-      /tanpa refundId/,
+    for (const broken of [{ refundId: 'x' }, { orderId: undefined }])
+      await assert.rejects(
+        handleNotificationEvent(pool, SECRETS.identityKey, {
+          ...bad,
+          payload: { ...bad.payload, ...broken },
+        }),
+        /tanpa refundId/,
+      );
+  });
+
+  it('refund_paid: refund belum PAID tidak dikirim; order manual meminta balasan email', async () => {
+    const fx = await refundCompany();
+    const o = await cancelledOrder(fx, outsider(fx));
+    await setDest(fx.a, o.refundId);
+    await approve(fx.b, o.refundId);
+    await handleNotificationEvent(pool, SECRETS.identityKey, {
+      ...(await envelope(o.refundId, 'refund.approved')),
+      event_name: 'refund.paid',
+    });
+    assert.deepEqual(await sendAll(fx), []);
+    const { rows } = await q(
+      `SELECT status, last_error FROM notification_deliveries WHERE refund_id = $1`,
+      [o.refundId],
     );
+    assert.deepEqual(rows, [{ status: 'FAILED', last_error: 'REFUND_MISSING' }]);
+
+    const m = await cancelledOrder(fx, outsider(fx));
+    await force(`UPDATE orders SET created_actor_type = 'STAFF', created_by = $2 WHERE id = $1`, [
+      m.orderId,
+      fx.a.userId,
+    ]);
+    await complete(fx, m.refundId);
+    await consume(m.refundId, 'refund.paid');
+    const [mail] = await sendAll(fx);
+    assert.match(mail.text, /Bila dana belum masuk, balas email ini\./);
+    assert.ok(mail.replyTo);
   });
 
   it('order.view: PROCESSING sampai PAID; tanpa kegagalan, alasan, dan rekening', async () => {

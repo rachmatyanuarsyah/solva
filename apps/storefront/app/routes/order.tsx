@@ -283,7 +283,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
           {pay.partiallyReceived === true && (
             <p>
               Diterima {formatPrice(pay.amountReceived ?? '0')} dari {formatPrice(pay.amountDue)}.
-              Transfer sisanya lalu unggah bukti baru.
+              {pay.canUploadProof === true ? ' Transfer sisanya lalu unggah bukti baru.' : ''}
             </p>
           )}
         </div>

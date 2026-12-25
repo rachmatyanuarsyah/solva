@@ -158,8 +158,8 @@ export async function handleNotificationEvent(
   const rawRefundId = envelope.event_name === 'refund.paid' ? payload['refundId'] : undefined;
   const refundId =
     typeof rawRefundId === 'string' && UUID_RE.test(rawRefundId) ? rawRefundId : undefined;
-  if (envelope.event_name === 'refund.paid' && refundId === undefined) {
-    throw new PoisonEventError(`${envelope.event_name} tanpa refundId`);
+  if (envelope.event_name === 'refund.paid' && (refundId === undefined || orderId === null)) {
+    throw new PoisonEventError(`${envelope.event_name} tanpa refundId atau orderId`);
   }
 
   const created = await withTenantContext(

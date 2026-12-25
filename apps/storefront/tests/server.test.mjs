@@ -1136,6 +1136,9 @@ describe('storefront SSR', () => {
             transferredOn: '2026-12-25',
           },
         ],
+        partiallyReceived: true,
+        amountReceived: '10000.0000',
+        canUploadProof: false,
       },
     };
     const exp = await (await get(h, 'http://a.test/pesanan', { headers: { cookie } })).text();
@@ -1145,6 +1148,7 @@ describe('storefront SSR', () => {
     assert.match(exp, /pembayaran lewat batas waktu/);
     assert.match(exp, /pembayaran lewat batas waktu[^]*?Sedang diproses/);
     assert.match(exp, /kelebihan bayar[^]*?Sudah ditransfer 25 Des 2026/);
+    assert.doesNotMatch(exp, /Transfer sisanya/);
     assert.doesNotMatch(exp, /name="intent" value="cancel"/);
   });
 
