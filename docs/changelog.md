@@ -264,6 +264,13 @@ Keputusan pemilik produk:
 | DEC-R1A-59 | Sisa pembulatan < Rp1 per order tetap di `CUSTOMER_DEPOSIT` bila tidak ada refund yang dapat membawanya (ditetapkan 2026-12-25) |
 | DEC-R1A-60 | Dua CHECK `payments` dilonggarkan khusus `EXPIRED → REFUNDED`; penjaga refund baru menggantikan `refunds_immutable`, jumlah dan penghapusan tetap ditolak (ditetapkan 2026-12-25) |
 | DEC-R1A-61 | `refund.setDestination` tanpa `idempotencyKey`, sebagai pengecualian api.md 10.4 (ditetapkan 2026-12-25) |
+| DEC-R1A-62 | Pembayaran supplier barang selama R1a dicatat dengan jurnal manual ke Uang Muka Pembelian; bill barang tetap R1b (ditetapkan 2026-12-25) |
+| DEC-R1A-63 | Selama R1a harga PO adalah harga yang benar-benar dibayar, termasuk PPN bila ada (ditetapkan 2026-12-25) |
+| DEC-R1A-64 | Pembuat PO boleh menyetujui PO-nya sendiri; tercatat di audit (ditetapkan 2026-12-25) |
+| DEC-R1A-65 | Pengiriman kurir pertama memakai titipan ongkir walau gagal; kirim ulang menjadi beban penjual (ditetapkan 2026-12-25) |
+| DEC-R1A-66 | "Diantar toko" yang sudah terkirim dianggap tanpa tagihan; kurir lain dapat ditandai Finance "tidak akan ditagih" dengan alasan; sisa titipan otomatis menjadi surplus (ditetapkan 2026-12-25) |
+| DEC-R1A-67 | Pembalikan penerimaan barang masuk S8 dengan syarat 3.1.14.6 (ditetapkan 2026-12-25) |
+| DEC-R1A-68 | S8 dipecah S8a dan S8b; operator gudang menerima barang tanpa melihat harga beli; tagihan kurir dapat di-void sebelum ada pembayaran, beserta jurnal dan titipannya (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -293,5 +300,6 @@ Keputusan pemilik produk:
 | Kontrak S9 (`12`): persetujuan dan pembayaran refund, P-04/S-03/P-07, porsi ongkir, sisa pembulatan, rekening tujuan disamarkan dan diaudit; DEF-R1A-97–100; AT-RFD-01–12 | `12`, `00`, `03`, `10` §7.1, api.md 10.5 |
 | Perbaikan kontrak S9 dari review: pengecualian dua orang diperketat, CHECK `payments` untuk `EXPIRED → REFUNDED`, porsi ongkir refund dari kode lama, penjaga kolom refund, akses bukti transfer; DEF-R1A-101–102 | `12` §2–§5, §8–§9, `03`, api.md 10.4–10.5 dan 10.7, data-model 9, deployment 13.4 |
 | Implementasi S9 PR 2: `order.view` mengirim `PROCESSING`/`PAID`, bukan status refund mentah; bucket ADR-0048 `admin.upload.user` dipakai bersama oleh `POST /uploads/refund-proof`; urutan restart rilis S9 (worker lebih dulu); route unggah bukti masuk OpenAPI | `12` §3, §6; deployment 13.4; `api/openapi.yaml` |
+| Kontrak S8 (`13`): supplier, PO, penerimaan dan pembalikan, tagihan kurir, titipan, pembayaran supplier; DEF-R1A-103–112; AT-PUR-01–07, AT-BIL-01–08 | `13`, `00`, `03`, `04` §5.6; 3.1.10.5; 3.1.13; 3.1.14.6; 3.1.15.4 S-08; architecture 7.4, 7.7; api.md 10.5; data-model 9.5, 9.7 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

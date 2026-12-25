@@ -54,7 +54,7 @@ erDiagram
 | Fulfillment | `fulfillments`, `fulfillment_lines`, `shipping_methods`, `shipping_quotes`, `shipments`, `shipment_lines`, `shipment_events`, `shipping_pass_through_entries` | Company |
 | Retur | `return_requests`, `return_lines`, `sales_credit_notes` | Company |
 | Inventory & costing | 9.6, ditambah `warehouse_locations`, `inventory_lots` [R2], `stock_counts`, `stock_count_lines`, `inventory_reservations`, `cost_snapshots`, `landed_costs` [R2], `landed_cost_allocations` [R2] | Company |
-| Purchasing | `suppliers`, `purchase_orders`, `purchase_order_lines`, `goods_receipts`, `goods_receipt_lines`, `supplier_bills`, `supplier_bill_lines`, `supplier_payments`, `supplier_returns`, `supplier_return_lines` | Company |
+| Purchasing | `suppliers`, `purchase_orders`, `purchase_order_lines`, `supplier_bank_accounts`, `goods_receipts`, `goods_receipt_lines`, `supplier_bills`, `supplier_bill_lines`, `supplier_payments`, `supplier_returns`, `supplier_return_lines` | Company |
 | Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions`, `opening_balances`, `opening_balance_lines` | Company |
 | Notifikasi | `notification_templates`, `notification_deliveries` | Company |
 | CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
@@ -117,7 +117,7 @@ Resolver storefront membaca tenant/company dari `storefronts` lewat FK di atas, 
 
 - `skus (tenant_id, company_id, sku_code)`; `orders (tenant_id, company_id, order_number)`.
 - `journal_entries (tenant_id, company_id, journal_number)` dan source posting key (3.1.15.6).
-- `supplier_bills (tenant_id, company_id, supplier_id, bill_number)`.
+- `supplier_bills (tenant_id, company_id, supplier_id, bill_number)`, partial untuk status selain `VOID` (DEF-R1A-110).
 - `customer_accounts (tenant_id, company_id, email_normalized)`.
 - `idempotency_records (tenant_id, operation, idempotency_key)`.
 - `integration_external_ids (tenant_id, company_id, provider, external_object_type, external_id)`.
@@ -297,9 +297,9 @@ bank_statement_lines(id PK, import_id, tenant_id, company_id, cash_bank_account_
 
 shipping_pass_through_entries(
   id PK, tenant_id, company_id, order_id, shipment_id NULL,
-  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED')),
-  amount NUMERIC(19,4) NOT NULL, source_type, source_id, created_at
-)   -- saldo titipan per order = SUM(COLLECTED) − SUM(lainnya) ≥ 0
+  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED','COURIER_BILL_VOIDED','SURPLUS_REOPENED')),
+  amount NUMERIC(19,4) NOT NULL, source_type, source_id, reversal_of_id NULL, created_at
+)   -- saldo titipan per order = SUM(COLLECTED, COURIER_BILL_VOIDED, SURPLUS_REOPENED) − SUM(lainnya) ≥ 0
 
 order_attributions(order_id PK, tenant_id, company_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
   gclid, fbclid, ttclid, fbp, fbc, ttp, landing_path, referrer, consent_state JSONB, client_ip_hash, user_agent)

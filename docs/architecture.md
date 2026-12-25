@@ -112,7 +112,7 @@ flowchart TB
 | Fulfillment | Fulfillment, shipment, titipan ongkir | `fulfillments`, `shipments`, `shipping_pass_through_entries` | Inventory, Costing, Accounting |
 | Returns | Return request, credit note | `return_requests`, `sales_credit_notes` | Inventory, Payment, Accounting |
 | Inventory | Movement, balance, reservasi, transfer, rekonsiliasi | Bagian 9.6 | Costing, Accounting |
-| Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Inventory, Costing, Accounting |
+| Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Catalog, Inventory, Costing, Accounting, Order (kunci order dan titipan ongkir; Order meneruskan ke Fulfillment — kontrak R1a `13` §1) |
 | Costing | Cost pool, cost ledger, snapshot | `inventory_cost_*`, `cost_snapshots` | — |
 | Accounting | COA, mapping, jurnal, periode, saldo awal | `accounts`, `journal_*`, `opening_balances` | — |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
@@ -200,11 +200,11 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Order | `order.placed`, `order.confirmed`, `order.lines_cancelled`, `order.cancelled`, `order.expired`, `order.late_payment_restored`, `order.fulfilled`, `order.completed` |
 | Pembayaran | `payment.proof_uploaded`, `payment.receipt_recorded`, `payment.proof_rejected`, `payment.paid`, `payment.expired`, `payment.review_sla_breached`, `bank_statement.imported` [R1b] |
 | Pajak | `tax.vat_activated`, `tax.vat_deactivated`, `tax.point_recorded` |
-| Fulfillment | `fulfillment.handed_over`, `shipment.booked`, `shipment.status_changed`, `shipment.delivered_assumed`, `shipping_pass_through.closed` [R1b] |
+| Fulfillment | `fulfillment.handed_over`, `shipment.booked`, `shipment.status_changed`, `shipment.delivered_assumed`, `shipping_pass_through.closed` |
 | Retur | `return.requested`, `return.inspected`, `refund.requested` (R1a S5b), `refund.approved`, `refund.paid` |
 | Inventory | 7.7.5, ditambah `inventory.receipt.posted`, `inventory.issue.posted`, `inventory.adjustment.posted`, `inventory.stock_count.posted`, `inventory.reserved`, `inventory.reservation_released` |
 | Costing | `inventory.cost.updated` |
-| Purchasing | `purchase_order.approved`, `goods_receipt.posted`, `supplier_bill.posted`, `supplier_payment.recorded` |
+| Purchasing | `purchase_order.approved`, `goods_receipt.posted`, `goods_receipt.reversed`, `supplier_bill.posted`, `supplier_bill.voided`, `supplier_payment.recorded`, `supplier_payment.reversed` |
 | Akuntansi | `opening_balance.posted`, `journal.posted`, `journal.reversed`, `period.closing_started`, `period.closed`, `period.reopened`, `accounting.sync_succeeded` [R3], `accounting.sync_failed` [R3] |
 | Lainnya | `content.published`, `export.completed`, `notification.sent`, `notification.failed` |
 
@@ -217,6 +217,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Pengingat batas waktu bayar | Setiap 15 menit | 3.1.17 |
 | `DELIVERED` berbasis asumsi | Setiap jam | 3.1.10.3 |
 | Penyelesaian order | Setiap jam | 3.1.8.1 |
+| Penutupan titipan ongkir | Setiap jam | 3.1.10.5 |
 | Rekonsiliasi inventory dan control account | `inventory.reconciliation.schedule` | 3.1.12.10 |
 | Alert transfer menua [R1b] | Harian | 3.1.12.9 |
 | Verifikasi ulang custom domain | Harian | 3.1.3.1 |

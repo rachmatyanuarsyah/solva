@@ -59,10 +59,10 @@ Tarif terpilih disimpan di snapshot order; perubahan tarif provider tidak mengub
 - Ongkir yang ditagihkan ke customer **bukan pendapatan dan bukan beban**. Saat diterima, porsi ongkir dicatat ke `SHIPPING_PASS_THROUGH` (liabilitas titipan) per order.
 - Invoice menampilkan ongkir sebagai baris "Penggantian ongkos kirim" di luar pendapatan.
 - Titipan dipakai saat kurir ditagih. Sejak R1a, tagihan kurir dicatat sebagai supplier bill bertipe `COURIER` dengan baris yang ditautkan ke shipment (3.1.13.3), lalu dibayar lewat pembayaran supplier (3.1.13.2).
-- Setelah semua shipment order tertagih, sisa titipan order ditutup:
+- Setelah semua shipment order tertagih, sisa titipan order ditutup. Pengantaran sendiri (`SELF`) yang sudah terkirim dan shipment yang ditandai Finance "tidak akan ditagih" dengan alasan dianggap selesai tanpa tagihan (DEC-R1A-66):
   - Tagihan kurir > titipan → selisih ke `SHIPPING_EXPENSE_SELLER`.
   - Tagihan kurir < titipan → selisih ke `SHIPPING_PASS_THROUGH_SURPLUS` (pendapatan lain-lain); selisih tidak dikembalikan ke customer.
-- Beban yang ditanggung penjual (`SHIPPING_EXPENSE_SELLER`): refund ongkir setelah barang dikirim, biaya kirim retur/kirim ulang/gagal kirim, dan free shipping [R2].
+- Beban yang ditanggung penjual (`SHIPPING_EXPENSE_SELLER`): refund ongkir setelah barang dikirim, biaya kirim retur dan kirim ulang, dan free shipping [R2]. Ongkir pengiriman kurir pertama yang gagal memakai titipan lebih dulu; hanya kelebihannya yang ditanggung penjual (DEC-R1A-65).
 - `SHIPPING_PASS_THROUGH` adalah control account (3.1.15.5). Rekonsiliasi: saldo GL = jumlah titipan terbuka per order.
 - Jurnal S-01 s.d. S-08: 3.1.15.4.
 
