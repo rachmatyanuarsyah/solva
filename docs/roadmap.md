@@ -73,7 +73,7 @@ Seluruh test dijalankan di CI terhadap PostgreSQL nyata. **[K]** = kritis; rilis
 
 ### 17.4 Acceptance test
 
-Test dijalankan di CI terhadap PostgreSQL nyata (bukan mock). **R1a:** AT-INV-01 s.d. AT-INV-07, AT-INV-24, AT-INV-25 (skenario AT-INV-04 tanpa langkah transfer). **R1b:** seluruh test, termasuk AT-INV-08 s.d. AT-INV-23 dan AT-INV-26.
+Test dijalankan di CI terhadap PostgreSQL nyata (bukan mock). **R1a:** AT-INV-01 s.d. AT-INV-07, AT-INV-24 (skenario AT-INV-04 tanpa langkah transfer). **R1b:** seluruh test, termasuk AT-INV-08 s.d. AT-INV-23, AT-INV-25 (checkpoint dibuat period close, DEC-R1A-82), dan AT-INV-26.
 
 **Satu sumber kebenaran quantity**
 

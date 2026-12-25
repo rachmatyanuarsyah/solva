@@ -250,7 +250,7 @@ Lampiran C.3 (`accounting/posting-signoff-checklist.md`) wajib tereproduksi tepa
 
 | Laporan | Isi |
 |---|---|
-| GRNI terbuka | Penerimaan `POSTED`: supplier, PO, tanggal, nilai, umur hari; total |
+| GRNI terbuka | Penerimaan `POSTED`: supplier, PO, tanggal, nilai, umur hari; total. Sejak S10a juga GRNI saldo awal (`14` §6) |
 | Utang terbuka | Bill `POSTED`/`PARTIALLY_PAID`: supplier, nomor, jatuh tempo, sisa, lewat berapa hari; total |
 | Titipan terbuka | Order dengan saldo > 0: diterima, terpakai, saldo, umur, dan yang ditunggu (resi, tagihan, pengiriman) |
 

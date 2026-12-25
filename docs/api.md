@@ -66,7 +66,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `purchasing.report.*` | Purchasing, Finance | FR-116 |
 | `accounting.journal.createManual` / `.approve` / `.reverse` | Finance | FR-112 |
 | `accounting.period.startClosing` / `.close` / `.reopen` | Finance, Owner | FR-115 |
-| `accounting.openingBalance.import` / `.approve` / `.post` | Finance (maker-checker) | FR-121–FR-123 |
+| `accounting.openingBalance.*` dan `POST /uploads/opening-balance` (kontrak R1a `14` §8) | Finance (maker-checker) | FR-121–FR-123 |
 | `accounting.export.create` | Finance | FR-119 |
 | `notifications.template.*` | Tenant Administrator | FR-125 |
 | `cms.content.*` | Content Editor | FR-129 |

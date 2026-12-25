@@ -174,10 +174,10 @@ Semua state wajib (kosong, memuat, error, tanpa izin) seperti S1. Gudang `IN_TRA
 | AT-CNT-05 | Kekurangan fisik pada stok yang direservasi → `INSUFFICIENT_STOCK` | S3b |
 | AT-CNT-07 | Dua pemegang `approve`, satu pengaju dan satu penghitung: salah satu dapat menyetujui dengan `self_approved = true`; ada pemegang ketiga yang bukan pembuat → keduanya `FORBIDDEN` (DEC-R1A-11) | S3b |
 | AT-INV-24 (S3b) | Kegagalan dipaksa setelah insert jurnal: rollback penuh tanpa movement, jurnal, link, outbox, dan status dokumen tidak berubah | S3b |
-| AT-POST-01b | Port produksi: `RECEIPT`/`OPENING_BALANCE` (dan `ISSUE` sampai S7a, `11` §5) ditolak `ACCOUNT_MAPPING_MISSING` (`POSTING_TYPE_NOT_AVAILABLE`) tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal | S3b |
+| AT-POST-01b | Port produksi: jenis yang belum didukung (sejak S10a: `REVERSAL` atas `ISSUE`) ditolak `ACCOUNT_MAPPING_MISSING` (`POSTING_TYPE_NOT_AVAILABLE`) tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal | S3b |
 | AT-POST-10 | Reversal posting `ADJUSTMENT` lewat port produksi membalik setiap jurnal asal (P-12 dan P-13) dengan `reverseSystemJournal` | S3b |
 
-Ditugaskan ke slice lain: AT-INV-04, AT-INV-05, AT-INV-06 (rekonsiliasi, rebuild) dan AT-INV-25 (checkpoint) → S10; AT-INV-02 bagian R-06 → S10.
+Ditugaskan ke slice lain: AT-INV-04, AT-INV-05, AT-INV-06 (rekonsiliasi, rebuild) dan AT-INV-02 bagian R-06 → S10b; AT-INV-25 (checkpoint) → R1b (DEC-R1A-82).
 
 ## 7. Keputusan terbuka
 

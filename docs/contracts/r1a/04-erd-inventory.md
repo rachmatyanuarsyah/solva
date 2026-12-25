@@ -287,11 +287,12 @@ Mengikuti pemetaan kontrak `06` §5.1. Jenis posting yang belum punya tabel post
 | `REVERSAL` dengan `originPostingType` `ADJUSTMENT`/`STOCK_COUNT` | Sama | Satu `reverseSystemJournal` per `originGlOutcomes` yang punya jurnal (`postingPurpose` = purpose asal, `sourceId` = posting reversal); link asal `NO_GL_IMPACT` → link reversal `NO_GL_IMPACT` dengan purpose yang sama. Tidak ada procedure reversal adjustment/opname di R1a; jalur ini dipakai uji dan slice berikutnya |
 | `ISSUE` (S7a) | Sama dengan `ADJUSTMENT` | Satu jurnal **P-03** per posting (`11` §5 butir 5). Reversal `ISSUE` belum tersedia (retur, R1b) |
 | `RECEIPT` dan `REVERSAL` atasnya (S8a) | Sama dengan `ADJUSTMENT` | Satu jurnal **P-08** per posting; pembalikannya lewat `reverseSystemJournal` (`13` §5) |
-| `OPENING_BALANCE`, `REVERSAL` posting lain | `ACCOUNT_MAPPING_MISSING`, `detail.reason = 'POSTING_TYPE_NOT_AVAILABLE'` (S10 menambahkan `OPENING_BALANCE`) | — |
+| `OPENING_BALANCE` dan `REVERSAL` atasnya (S10a) | `assertPolicyApproved` lalu `resolvePeriod(mode = 'OPENING_BALANCE')` dengan tanggal cut-over | Satu jurnal **P-16** per posting, Debit `INVENTORY` per gudang, Kredit `OPENING_BALANCE_EQUITY`; `accounting_date` cut-over (`14` §5–§6) |
+| `REVERSAL` posting lain | `ACCOUNT_MAPPING_MISSING`, `detail.reason = 'POSTING_TYPE_NOT_AVAILABLE'` | — |
 
 - Mapping hilang → `ACCOUNT_MAPPING_MISSING` dari mesin jurnal (setelah movement ditulis; transaksi batal seluruhnya, AT-INV-24 S3b).
 - Urutan lock tetap kontrak `06` §5.3: periode (`FOR SHARE`) sebelum lock pool; mapping, akun, counter jurnal sesudahnya.
-- AT-POST-01 S3a (port produksi selalu menolak) diganti AT-POST-01b: `OPENING_BALANCE` (dan `ISSUE` sampai S7a, `RECEIPT` sampai S8a) ditolak tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal.
+- AT-POST-01 S3a (port produksi selalu menolak) diganti AT-POST-01b: jenis yang belum didukung (`ISSUE` sampai S7a, `RECEIPT` sampai S8a, `OPENING_BALANCE` sampai S10a; sesudahnya `REVERSAL` atas `ISSUE`) ditolak tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal.
 
 ### 5.7 Urutan lock dokumen S3b
 

@@ -313,5 +313,6 @@ Keputusan pemilik produk:
 | Implementasi S8a PR 2 (layar SCR-023): `catalog.sku.uomConversions` (baca) untuk konversi default di form PO; nomor baris di `receipt.openOrders` | `02`; `13` §3.2, §4 |
 | Implementasi S8b PR 3: `bill.matchShipments` dan `bill.preview` berupa mutation tRPC; ekspor laporan utang dan titipan; `BILLING_NOT_WAIVABLE`; pembalik titipan dijaga FK ke entri asalnya; index saldo titipan menggantikan index order; isi `shipment_charges` dijaga terhadap baris bill-nya; kode `PASS_THROUGH_MISMATCH` juga di pratinjau | `13` §6, §7.2; data-model 9.7 |
 | Implementasi S8b PR 4 (layar SCR-024): tab Tagihan kurir, Utang, dan Titipan ongkir di Pembelian; peringatan kurir berbeda dari nama supplier | `13` §6.1, §9 |
+| Kontrak S10a (`14`): dokumen saldo awal, impor CSV, order saldo awal, posting P-16, pembalikan; S10 dipecah S10a–S10c; AT-INV-25 pindah ke R1b; porsi ongkir pesanan lama masuk titipan; DEC-R1A-77–95, DEF-R1A-116–121; AT-OPB-01–12 | `14`, `00`, `03`, `04` §5.6; 3.1.16; 3.1.15.4 P-16; architecture 7.4, 7.7; api.md 10.5; data-model 9.7; roadmap 17.4 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

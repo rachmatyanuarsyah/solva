@@ -114,7 +114,8 @@ flowchart TB
 | Inventory | Movement, balance, reservasi, transfer, rekonsiliasi | Bagian 9.6 | Costing, Accounting |
 | Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Catalog, Inventory, Costing, Accounting, Order (kunci order dan titipan ongkir; Order meneruskan ke Fulfillment — kontrak R1a `13` §1) |
 | Costing | Cost pool, cost ledger, snapshot | `inventory_cost_*`, `cost_snapshots` | — |
-| Accounting | COA, mapping, jurnal, periode, saldo awal | `accounts`, `journal_*`, `opening_balances` | — |
+| Accounting | COA, mapping, jurnal, periode | `accounts`, `journal_*` | — |
+| Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Inventory, Purchasing, Order, Payment, Accounting (kontrak R1a `14` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
 | Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |

@@ -203,7 +203,7 @@ Dipanggil di transaksi modul pemilik (S3b: `writeInventoryJournal`), tidak lewat
 
 | Port inventory | Memanggil |
 |---|---|
-| `resolvePostingPeriod({ postingType, documentDate })` | `resolvePeriod` dengan `mode = 'OPENING_BALANCE'` untuk `postingType = 'OPENING_BALANCE'` [S10]; selain itu `mode = 'CURRENT'` dengan `postedAt = now()` transaksi (sama dengan `inventory_postings.posted_at`) |
+| `resolvePostingPeriod({ postingType, documentDate })` | `resolvePeriod` dengan `mode = 'OPENING_BALANCE'` untuk `postingType = 'OPENING_BALANCE'` dan `REVERSAL` atasnya [S10a, `14` §6]; selain itu `mode = 'CURRENT'` dengan `postedAt = now()` transaksi (sama dengan `inventory_postings.posted_at`) |
 | `writeInventoryJournal({ postingId, postingType, effectivePeriodId, lines })` | `postSystemJournal` dengan `sourceType = 'INVENTORY_POSTING'`, `sourceId = postingId`, purpose dari tabel posting S3b; hasil `SKIPPED` → `GlOutcome.skipReason = 'NO_GL_IMPACT'`. `postingType = 'REVERSAL'` → satu panggilan `reverseSystemJournal` (§5.4) per link GL posting asal yang punya jurnal, dengan `sourceId` = posting reversal dan `postingPurpose` = purpose jurnal asal (mis. opname dengan P-12 dan P-13 menghasilkan dua jurnal pembalik); link asal `NO_GL_IMPACT` → link reversal `NO_GL_IMPACT` |
 
 ### 5.2 `resolvePeriod(tx, scope, { postedAt, documentDate, mode })`
@@ -226,7 +226,7 @@ Dipanggil di transaksi modul pemilik (S3b: `writeInventoryJournal`), tidak lewat
 7. Nomor jurnal (§1.9), header `POSTED`, baris; kunci tahun buku (§1.4).
 8. Outbox `journal.posted` (reversal: `journal.reversed`), nama dari architecture 7.7.3; aggregate = entry.
 
-`accounting_date` (S6b, §8) jurnal `SYSTEM` = tanggal `posted_at` di zona waktu company untuk `mode = 'CURRENT'`, diisi trigger bila service tidak mengisinya; reversal (§5.4) sama.
+`accounting_date` (S6b, §8) jurnal `SYSTEM` = tanggal `posted_at` di zona waktu company untuk `mode = 'CURRENT'`, diisi trigger bila service tidak mengisinya; reversal (§5.4) sama. Pengecualian: P-16 saldo awal dan pembalikan seluruh dokumennya memakai tanggal cut-over (`14` §5–§6).
 
 **Urutan lock.** Pemanggil dapat memanggil `resolvePeriod` sebelum lock domainnya (S3a langkah 3): itu hanya `FOR SHARE` baris periode, atau advisory lock singkat bila periode baru. Di dalam `postSystemJournal`: mapping → akun (`FOR SHARE`, urut id) → counter (`FOR UPDATE`), selalu setelah lock domain pemanggil. Period close R1b wajib mengambil periode `FOR UPDATE` sebelum lock lain.
 

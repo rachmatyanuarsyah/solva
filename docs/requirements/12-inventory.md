@@ -11,7 +11,7 @@
 | FR-091 | Adjustment dengan alasan dan approval | Must | R1a |
 | FR-092 | Stock opname (count sheet) | Must | R1a |
 | FR-093 | Transfer antar-gudang melalui `IN_TRANSIT` (dispatch, receipt, discrepancy, recall) | Must | R1b |
-| FR-094 | Rekonsiliasi berbasis checkpoint dan rebuild proyeksi terkontrol | Must | R1a |
+| FR-094 | Rekonsiliasi berbasis checkpoint dan rebuild proyeksi terkontrol (R1a: seluruh riwayat; checkpoint R1b, DEC-R1A-82) | Must | R1a |
 | FR-095 | Reservasi order marketplace dan `STOCK_EXCEPTION` | Should | R3 |
 | FR-096 | Larangan stok negatif tanpa pengecualian | Must | R1a |
 | FR-097 | Alert transfer in-transit yang menua | Should | R1b |

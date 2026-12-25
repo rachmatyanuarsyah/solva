@@ -55,7 +55,8 @@ erDiagram
 | Retur | `return_requests`, `return_lines`, `sales_credit_notes` | Company |
 | Inventory & costing | 9.6, ditambah `warehouse_locations`, `inventory_lots` [R2], `stock_counts`, `stock_count_lines`, `inventory_reservations`, `cost_snapshots`, `landed_costs` [R2], `landed_cost_allocations` [R2] | Company |
 | Purchasing | `suppliers`, `purchase_orders`, `purchase_order_lines`, `supplier_bank_accounts`, `goods_receipts`, `goods_receipt_lines`, `supplier_bills`, `supplier_bill_lines`, `supplier_payments`, `supplier_returns`, `supplier_return_lines` | Company |
-| Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions`, `opening_balances`, `opening_balance_lines` | Company |
+| Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions` | Company |
+| Saldo awal | `opening_balances`, `opening_balance_lines` (juga `opening_grni_items` milik Purchasing dan `opening_deposits` milik Payment) | Company |
 | Notifikasi | `notification_templates`, `notification_deliveries` | Company |
 | CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
 | Analytics | `consent_records`, `analytics_deliveries` | Company |
@@ -282,7 +283,7 @@ tax_point_entries(
   vat_rate_applied NUMERIC(12,8), buyer_tax_identity NULL, exported_in_id NULL, created_at
 )
 
-opening_balances(id PK, tenant_id, company_id, cut_over_date DATE, status, approved_by, posted_at, inventory_posting_id, journal_entry_id)
+opening_balances(id PK, tenant_id, company_id, cut_over_date DATE, status, approved_by, posted_at, inventory_posting_id, journal_entry_id)   -- kolom lengkap, opening_grni_items, dan opening_deposits: kontrak R1a 14 §2
 opening_balance_lines(
   id PK, opening_balance_id, line_type CHECK (line_type IN ('STOCK','AP_OPEN','GRNI_OPEN','CUSTOMER_DEPOSIT','CASH_BANK','OTHER')),
   warehouse_id NULL, sku_id NULL, lot_id NULL, qty NULL, unit_cost NULL,
@@ -297,7 +298,7 @@ bank_statement_lines(id PK, import_id, tenant_id, company_id, cash_bank_account_
 
 shipping_pass_through_entries(
   id PK, tenant_id, company_id, order_id, shipment_id NULL,
-  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED','COURIER_BILL_VOIDED','SURPLUS_REOPENED')),
+  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED','COURIER_BILL_VOIDED','SURPLUS_REOPENED','COLLECTION_REVERSED')),
   amount NUMERIC(19,4) NOT NULL, source_type, source_id, reversal_of_id NULL, created_at
 )   -- saldo titipan per order = SUM(COLLECTED, COURIER_BILL_VOIDED, SURPLUS_REOPENED) − SUM(lainnya) ≥ 0
 
