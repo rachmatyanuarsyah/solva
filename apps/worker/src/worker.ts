@@ -11,6 +11,7 @@ import {
   runPaymentReminderJob,
   runExpiredRatioJob,
   runOrderCompletionJob,
+  runPassThroughClosureJob,
   runPaymentExpiryJob,
   runReviewSlaJob,
   runShipmentAutoDeliverJob,
@@ -101,6 +102,16 @@ export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
       runOrderCompletionJob(pool, {
         onError: companyErrorLogger('order.complete', log),
         onOrderError: orderErrorLogger('order.complete', log),
+      }),
+  },
+  // S8b (13 §7.3): sisa titipan ongkir order yang selesai menjadi surplus, setiap jam.
+  {
+    name: 'shipping.closePassThrough',
+    everyMs: 60 * 60_000,
+    run: (pool, log) =>
+      runPassThroughClosureJob(pool, {
+        onError: companyErrorLogger('shipping.closePassThrough', log),
+        onOrderError: orderErrorLogger('shipping.closePassThrough', log),
       }),
   },
   // S5b (10 §6.4): alert rasio order kedaluwarsa setiap jam.

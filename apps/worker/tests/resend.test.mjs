@@ -113,6 +113,7 @@ test('job terjadwal default: jadwal sesuai architecture 7.7.4', () => {
     'payment.expiry': 60_000,
     'shipment.auto_deliver': 3_600_000,
     'order.complete': 3_600_000,
+    'shipping.closePassThrough': 3_600_000,
     'storefront.expired_ratio': 3_600_000,
     'payment.review_sla': 900_000,
   });

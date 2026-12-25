@@ -1874,9 +1874,9 @@ export async function listTransferAccounts(tx: PoolClient): Promise<TransferAcco
 export async function getCashBankAccount(
   tx: PoolClient,
   id: string,
-): Promise<{ id: string; kind: string; status: string } | null> {
-  const { rows } = await tx.query<{ id: string; kind: string; status: string }>(
-    `SELECT id, kind, status FROM cash_bank_accounts
+): Promise<{ id: string; kind: string; status: string; name: string } | null> {
+  const { rows } = await tx.query<{ id: string; kind: string; status: string; name: string }>(
+    `SELECT id, kind, status, name FROM cash_bank_accounts
       WHERE id = $1 AND company_id = nullif(current_setting('app.company_id', true), '')::uuid`,
     [id],
   );

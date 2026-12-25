@@ -1,5 +1,5 @@
 /**
- * `purchasing.*` — kontrak R1a `13` §4 (S8a). Router tipis: permission, scope gudang, validasi, dan
+ * `purchasing.*` — kontrak R1a `13` §4 (S8a) dan §6–§8 (S8b). Router tipis: permission, scope gudang, validasi, dan
  * RLS ada di handler domain (`@solva/domain`).
  */
 import {
@@ -9,19 +9,33 @@ import {
   createPurchaseOrder,
   createSupplier,
   exportOpenGrni,
+  exportOpenPassThrough,
+  exportOpenPayables,
   getGoodsReceipt,
   getPurchaseOrder,
   getSupplier,
+  getSupplierBill,
   listGoodsReceipts,
   listPurchaseOrders,
   listReceivableOrders,
+  listSupplierBills,
   listSuppliers,
+  matchBillShipments,
   openGrniReport,
+  openPassThroughReport,
+  openPayablesReport,
   postGoodsReceipt,
+  postSupplierBill,
+  previewSupplierBill,
+  recordSupplierPayment,
   reverseGoodsReceipt,
+  reverseSupplierPayment,
+  saveSupplierBillDraft,
   setSupplierBankAccount,
   updatePurchaseOrder,
   updateSupplier,
+  voidSupplierBill,
+  waiveBilling,
 } from '@solva/domain';
 import type { DomainCall, RequestContext } from '@solva/domain';
 import { companyProcedure, objectInput, router } from '../trpc.js';
@@ -60,9 +74,30 @@ export const purchasingRouter = router({
     post: p.mutation(({ ctx, input }) => postGoodsReceipt(call(ctx), input)),
     reverse: p.mutation(({ ctx, input }) => reverseGoodsReceipt(call(ctx), input)),
   }),
+  bill: router({
+    list: p.query(({ ctx, input }) => listSupplierBills(call(ctx), input)),
+    get: p.query(({ ctx, input }) => getSupplierBill(call(ctx), input)),
+    // Mutation walau hanya membaca: 200 resi atau baris melebihi panjang URL query.
+    matchShipments: p.mutation(({ ctx, input }) => matchBillShipments(call(ctx), input)),
+    preview: p.mutation(({ ctx, input }) => previewSupplierBill(call(ctx), input)),
+    saveDraft: p.mutation(({ ctx, input }) => saveSupplierBillDraft(call(ctx), input)),
+    post: p.mutation(({ ctx, input }) => postSupplierBill(call(ctx), input)),
+    void: p.mutation(({ ctx, input }) => voidSupplierBill(call(ctx), input)),
+  }),
+  payment: router({
+    record: p.mutation(({ ctx, input }) => recordSupplierPayment(call(ctx), input)),
+    reverse: p.mutation(({ ctx, input }) => reverseSupplierPayment(call(ctx), input)),
+  }),
+  fulfillment: router({
+    waiveBilling: p.mutation(({ ctx, input }) => waiveBilling(call(ctx), input)),
+  }),
   report: router({
     openGrni: p.query(({ ctx, input }) => openGrniReport(call(ctx), input)),
+    openPayables: p.query(({ ctx, input }) => openPayablesReport(call(ctx), input)),
+    openPassThrough: p.query(({ ctx, input }) => openPassThroughReport(call(ctx), input)),
     // Mutation: setiap unduhan diaudit.
     exportOpenGrni: p.mutation(({ ctx }) => exportOpenGrni(call(ctx))),
+    exportOpenPayables: p.mutation(({ ctx }) => exportOpenPayables(call(ctx))),
+    exportOpenPassThrough: p.mutation(({ ctx }) => exportOpenPassThrough(call(ctx))),
   }),
 });

@@ -48,6 +48,8 @@
  *   RTR-32  Alur refund lengkap lewat HTTP: dua orang, unggah, replay, > 5 MiB, bayar.
  *   RTR-33  purchasing.* (kontrak R1a 13 §4): setiap procedure terpasang; dokumen tidak dikenal →
  *           404; supplier, validasi PO, dan ekspor lewat HTTP.
+ *   RTR-34  purchasing.bill/payment/fulfillment dan laporan S8b (kontrak R1a 13 §6–§8): procedure
+ *           terpasang, 200 resi dalam satu panggilan, dokumen tidak dikenal → 404.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -1386,6 +1388,80 @@ describe('Router tRPC', () => {
     assert.equal(bad.status, 422, JSON.stringify(bad.error));
     const csv = await ok('purchasing.report.exportOpenGrni');
     assert.equal(csv.rowCount, 0);
+  });
+
+  it('RTR-34: tagihan kurir dan pembayaran S8b lewat router', async () => {
+    const o = await makeOwner('tagihan');
+    const own = client();
+    const login = await own.call('auth.login', { email: o.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const ok = async (path, input = {}) => {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.error)}`);
+      return r.data;
+    };
+    for (const path of [
+      'purchasing.bill.list',
+      'purchasing.report.openPayables',
+      'purchasing.report.openPassThrough',
+    ])
+      assert.deepEqual((await ok(path)).items, [], path);
+    for (const path of [
+      'purchasing.report.exportOpenPayables',
+      'purchasing.report.exportOpenPassThrough',
+    ])
+      assert.equal((await ok(path)).rowCount, 0, path);
+    // 200 resi panjang tidak boleh terbentur batas URL.
+    const { items } = await ok('purchasing.bill.matchShipments', {
+      trackingNumbers: Array.from({ length: 200 }, (_, i) => `RESI${String(i).padStart(60, '0')}`),
+    });
+    assert.equal(items.length, 200);
+    const shipmentId = randomUUID();
+    const lines = [{ shipmentId, chargeKind: 'MAIN', amount: '9000' }];
+    const preview = await ok('purchasing.bill.preview', { lines });
+    assert.equal(preview.lines[0].problem, 'SHIPMENT_NOT_FOUND');
+    const versioned = {
+      expectedUpdatedAt: new Date().toISOString(),
+      idempotencyKey: randomUUID(),
+      reason: 'uji router',
+    };
+    const supplierBillId = randomUUID();
+    for (const [path, input] of [
+      ['purchasing.bill.get', { supplierBillId }],
+      ['purchasing.bill.post', { ...versioned, supplierBillId }],
+      ['purchasing.bill.void', { ...versioned, supplierBillId }],
+      [
+        'purchasing.payment.record',
+        {
+          ...versioned,
+          supplierBillId,
+          cashBankAccountId: randomUUID(),
+          paidOn: '2026-01-05',
+          amount: '1',
+          reference: 'TRF',
+        },
+      ],
+      ['purchasing.payment.reverse', { ...versioned, supplierPaymentId: randomUUID() }],
+      ['purchasing.fulfillment.waiveBilling', { ...versioned, fulfillmentId: randomUUID() }],
+    ]) {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+    const { supplierId } = await ok('purchasing.supplier.create', {
+      supplierType: 'COURIER',
+      name: 'Kurir Router',
+      idempotencyKey: randomUUID(),
+    });
+    const bad = await own.call('purchasing.bill.saveDraft', {
+      supplierId,
+      billNumber: 'INV-1',
+      billDate: '2026-01-05',
+      total: '9000',
+      lines,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(bad.status, 422, JSON.stringify(bad.error));
+    assert.ok(bad.error.data.details.fieldErrors['lines.0.shipmentId'], JSON.stringify(bad.error));
   });
 
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {

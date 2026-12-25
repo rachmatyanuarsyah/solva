@@ -53,7 +53,7 @@ import {
   mapPurchasingError,
   requireAnyPermission,
 } from './common.js';
-import { requireActiveGoodsSupplier, supplierNames } from './suppliers.js';
+import { requireActiveSupplier, supplierNames } from './suppliers.js';
 
 export const PURCHASE_ORDER_STATUSES = [
   'DRAFT',
@@ -500,7 +500,7 @@ async function checkReferences(
     }[];
   },
 ): Promise<Map<string, string>> {
-  await requireActiveGoodsSupplier(tx, scope, order.supplierId);
+  await requireActiveSupplier(tx, scope, order.supplierId, 'GOODS');
   const errors = new FieldErrors();
   const skus = await lockSkusForInventory(
     tx,

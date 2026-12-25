@@ -7,6 +7,9 @@
  */
 import type { Pool } from 'pg';
 
+/** Aktor baris dan event yang ditulis job. */
+export const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
+
 export interface CompanyRef {
   readonly tenantId: string;
   readonly companyId: string;

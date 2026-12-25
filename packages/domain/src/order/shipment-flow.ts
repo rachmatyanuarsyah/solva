@@ -25,6 +25,7 @@ import {
   lockOrderFulfillments,
   readFulfillments,
 } from '../fulfillment/fulfillments.js';
+import { activeShipmentCharges } from '../fulfillment/shipment-billing.js';
 import type { FulfillmentRow, FulfillmentScope } from '../fulfillment/fulfillments.js';
 import {
   SHIPMENT_STATUSES,
@@ -392,6 +393,8 @@ interface TransitionSpec {
   readonly allowed: (s: ShipmentRow, all: readonly ShipmentRow[]) => boolean;
   readonly validate: (errors: FieldErrors) => void;
   readonly reason?: string;
+  /** Syarat di luar status, di bawah lock order dan shipment. */
+  readonly guard?: (tx: PoolClient, scope: CompanyScope, s: ShipmentRow) => Promise<void>;
   readonly delivery?: (
     tx: PoolClient,
     scope: CompanyScope,
@@ -445,6 +448,7 @@ function transition(
           'SHIPMENT_STATE',
         );
       }
+      await spec.guard?.(tx, scope, s);
       const delivery = await spec.delivery?.(tx, scope, f);
       await changeShipmentStatus(tx, fscope(scope), {
         shipment: s,
@@ -495,6 +499,17 @@ export function cancelShipment(
       to: 'CANCELLED',
       action: 'shipment.cancelled',
       allowed: (s) => s.status === 'BOOKED',
+      // Pembatalan dapat mengubah pengiriman mana yang memakai titipan (`13` §6.1).
+      guard: async (tx, scope, s) => {
+        const [charge] = await activeShipmentCharges(tx, scope, [s.id]);
+        if (charge === undefined) return;
+        throw new AppError(
+          'CONFLICT',
+          `Pengiriman sudah ditagih di ${charge.billNumber}`,
+          scope.correlationId,
+          { reason: 'SHIPMENT_BILLED', billNumber: charge.billNumber },
+        );
+      },
       validate: (errors) => checkReason(errors, input.reason),
       reason: String(input.reason).trim(),
     },

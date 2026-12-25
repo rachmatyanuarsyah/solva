@@ -21,8 +21,11 @@ export type JournalSide = 'DEBIT' | 'CREDIT';
 export interface JournalScope {
   readonly tenantId: string;
   readonly companyId: string;
+  /** `created_by`; untuk job isinya `SYSTEM_ACTOR_ID`. */
   readonly userId: string;
   readonly correlationId: string;
+  /** Default `USER`; job memakai `SYSTEM` (kontrak R1a `13` §7.3). */
+  readonly actorType?: 'USER' | 'SYSTEM';
 }
 
 export interface SystemJournalLine {
@@ -498,7 +501,7 @@ async function insertEntry(
     aggregateType: 'journal_entry',
     aggregateId: e.id,
     correlationId: scope.correlationId,
-    actor: { type: 'USER', id: scope.userId },
+    actor: { type: scope.actorType ?? 'USER', id: scope.userId },
     payload: {
       journalEntryId: e.id,
       journalNumber: e.journalNumber,
@@ -808,6 +811,40 @@ export async function journalNumbersOf(
     [companyId, [...new Set(ids)]],
   );
   return new Map(rows.map((r) => [r.id, r.journal_number]));
+}
+
+/** Id jurnal `SYSTEM` per sumber, untuk pembalikan oleh modul pemiliknya (tanpa pembaliknya). */
+export async function systemJournalIds(
+  tx: PoolClient,
+  scope: Pick<JournalScope, 'tenantId' | 'companyId'>,
+  sourceType: string,
+  sourceIds: readonly string[],
+): Promise<Map<string, string>> {
+  const { rows } = await tx.query<{ source_id: string; id: string }>(
+    `SELECT source_id, id FROM journal_entries
+      WHERE tenant_id = $1 AND company_id = $2 AND source_type = $3
+        AND source_id = ANY($4::uuid[]) AND reversal_of_entry_id IS NULL`,
+    [scope.tenantId, scope.companyId, sourceType, sourceIds],
+  );
+  return new Map(rows.map((r) => [r.source_id, r.id]));
+}
+
+/** Σ (kredit − debit) satu purpose per jurnal (skala 4); jurnal tanpa purpose itu tidak ada. */
+export async function journalPurposeCredits(
+  tx: PoolClient,
+  scope: Pick<JournalScope, 'tenantId' | 'companyId'>,
+  journalEntryIds: readonly string[],
+  purpose: string,
+): Promise<Map<string, bigint>> {
+  if (journalEntryIds.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; s: string }>(
+    `SELECT journal_entry_id AS id, sum(credit - debit)::text AS s FROM journal_lines
+      WHERE tenant_id = $1 AND company_id = $2 AND journal_entry_id = ANY($3::uuid[])
+        AND posting_purpose_line = $4
+      GROUP BY journal_entry_id`,
+    [scope.tenantId, scope.companyId, journalEntryIds, purpose],
+  );
+  return new Map(rows.map((r) => [r.id, parseScaled(r.s, VALUE_SCALE) ?? 0n]));
 }
 
 /** Σ (kredit − debit) satu purpose pada jurnal-jurnal ini (skala 4), dari GL yang terposting. */

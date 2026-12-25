@@ -8,6 +8,7 @@ import { writeAudit } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import type { CompanyScope, FieldErrors, PendingEvent } from '../catalog/mutation.js';
 import type { RequestContext } from '../context/resolve.js';
+import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
 import { DATE_RE, mapDocumentError } from '../inventory/doc-common.js';
 
 export const READ = 'purchasing.read';
@@ -33,6 +34,8 @@ export function requireAnyPermission(
 
 const CONFLICTS: Readonly<Record<string, readonly [message: string, reason: string]>> = {
   suppliers_name_uq: ['Nama supplier sudah dipakai', 'SUPPLIER_NAME_TAKEN'],
+  supplier_bills_number_uq: ['Nomor tagihan supplier ini sudah ada', 'BILL_NUMBER_TAKEN'],
+  shipment_charges_main_uq: ['Pengiriman sudah ditagih', 'SHIPMENT_ALREADY_BILLED'],
 };
 const STATE_GUARDS = new Set([
   'purchase_orders_guard',
@@ -40,6 +43,10 @@ const STATE_GUARDS = new Set([
   'goods_receipts_guard',
   'purchase_order_received_consistent',
   'goods_receipt_lines_total',
+  'supplier_bills_guard',
+  'supplier_bill_lines_guard',
+  'supplier_payments_guard',
+  'supplier_bill_paid_consistent',
 ]);
 
 export function mapPurchasingError(error: unknown, correlationId: string): never {
@@ -60,7 +67,8 @@ export function mapPurchasingError(error: unknown, correlationId: string): never
 export function assertFresh(
   updatedAt: Date,
   expected: string,
-  reason: 'STALE_SUPPLIER' | 'STALE_PURCHASE_ORDER' | 'STALE_RECEIPT',
+  reason:
+    'STALE_SUPPLIER' | 'STALE_PURCHASE_ORDER' | 'STALE_RECEIPT' | 'STALE_BILL' | 'STALE_PAYMENT',
   correlationId: string,
 ): void {
   if (updatedAt.toISOString() !== new Date(expected).toISOString()) {
@@ -104,6 +112,19 @@ export function checkDate(errors: FieldErrors, field: string, value: unknown): s
   }
   errors.add(field, 'Tanggal YYYY-MM-DD');
   return null;
+}
+
+export const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
+export const money = (n: bigint): string => formatScaled(n, VALUE_SCALE);
+
+/** Uang > 0, maksimal 4 desimal, dalam batas `NUMERIC(19,4)` termasuk jumlah 200 baris. */
+export function checkAmount(errors: FieldErrors, field: string, value: unknown): bigint | null {
+  const n = typeof value === 'string' ? parseScaled(value, VALUE_SCALE) : null;
+  if (n === null || n <= 0n || n >= 10n ** 17n) {
+    errors.add(field, 'Desimal > 0, maksimal 4 angka di belakang koma');
+    return null;
+  }
+  return n;
 }
 
 /** Audit tanpa teks bebas dan tanpa nomor rekening (`13` §4). */

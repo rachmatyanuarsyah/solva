@@ -177,14 +177,14 @@ Satu dokumen = satu PO, satu gudang, 1–200 baris, langsung `POSTED`. Satu tran
 | Procedure | Permission | Aturan |
 |---|---|---|
 | `purchasing.bill.list` / `.get` | `purchasing.read` | Filter status, supplier, jatuh tempo |
-| `purchasing.bill.matchShipments` | `purchasing.bill.manage` | Sampai 200 resi → shipment, order, kurir, status, sudah ditagih di bill mana; resi tidak dikenal atau ganda ditandai |
-| `purchasing.bill.saveDraft` | `purchasing.bill.manage` | Buat atau ganti seluruh isi `DRAFT`; 1–200 baris; memperingatkan shipment yang juga ada di draft lain |
-| `purchasing.bill.preview` | `purchasing.bill.manage` | Pembagian §7.1 tanpa menulis |
+| `purchasing.bill.matchShipments` | `purchasing.bill.manage` | Sampai 200 resi → shipment, order, kurir, status, sudah ditagih di bill mana; resi tidak dikenal atau ganda ditandai. `SELF` tidak ikut. Mutation tRPC tanpa `idempotencyKey` walau hanya membaca, karena 200 resi melebihi panjang URL query; sama untuk `preview` |
+| `purchasing.bill.saveDraft` | `purchasing.bill.manage` | Buat atau ganti seluruh isi `DRAFT`; 1–200 baris; memperingatkan shipment yang juga ada di draft lain (`alsoInDrafts`). Jumlah baris boleh belum sama dengan `total` sampai diposting |
+| `purchasing.bill.preview` | `purchasing.bill.manage` | Pembagian §7.1 tanpa menulis; baris bermasalah diberi kode yang sama dengan penolakan `post` |
 | `purchasing.bill.post` | `purchasing.bill.manage` | `DRAFT → POSTED` |
 | `purchasing.bill.void` | `purchasing.bill.manage` | Alasan wajib; `DRAFT` atau `POSTED` tanpa pembayaran |
 | `purchasing.fulfillment.waiveBilling` | `purchasing.payment.record` | §7.2 |
 | `purchasing.payment.record` / `.reverse` | `purchasing.payment.record` | §6.2 |
-| `purchasing.report.openPayables` / `.openPassThrough` | `purchasing.read` | §8 |
+| `purchasing.report.openPayables` / `.openPassThrough` dan `.exportOpenPayables` / `.exportOpenPassThrough` | `purchasing.read` | §8 |
 
 ### 6.1 Posting dan void
 
@@ -224,6 +224,8 @@ Shipment dengan `shipment_charges` yang belum di-void tidak dapat dibatalkan (`s
 - pengiriman pertama yang `DELIVERED`, `FAILED`, atau `RETURN_TO_SENDER`;
 - hanya "Diantar toko" yang `FAILED` atau `RETURN_TO_SENDER`;
 - barang diserahkan tanpa shipment, atau semua shipment-nya `CANCELLED`.
+
+"Diantar toko" yang `DELIVERED` tanpa pengiriman kurir tidak memerlukan tanda (§7.3) dan ditolak. Penolakan memakai `BILLING_NOT_WAIVABLE`; tanda kedua `CONFLICT` `BILLING_ALREADY_WAIVED`.
 
 Tanda itu tidak dapat dicabut. Bila tagihannya ternyata datang, bill tetap dapat diposting: sebelum penutupan ia memakai titipan, sesudahnya menjadi beban penjual dengan laba bersih yang sama. Bila bill itu di-void, tandanya tetap berlaku.
 

@@ -1,6 +1,7 @@
 /**
- * Laporan GRNI terbuka — kontrak R1a `13` §8 (3.1.13.1, DEF-R1A-111). Subledger `GRNI` di R1a =
- * nilai penerimaan `POSTED`; bill barang yang menutupnya baru ada di R1b.
+ * Laporan pembelian — kontrak R1a `13` §8 (3.1.13.1, DEF-R1A-111). Total setiap laporan = saldo GL
+ * akun kontrolnya. Subledger `GRNI` di R1a = nilai penerimaan `POSTED`; bill barang yang menutupnya
+ * baru ada di R1b.
  */
 import type { PoolClient } from 'pg';
 import { AppError, isUuid } from '@solva/shared';
@@ -8,6 +9,8 @@ import { MAX_EXPORT_ROWS, csv, raw, text } from '../accounting/csv.js';
 import { FieldErrors, requirePermission, runQuery } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import { companyToday, pageArgs } from '../inventory/doc-common.js';
+import { openPassThroughRows, orderPassThroughTotal } from '../order/courier-billing.js';
+import type { OpenPassThroughRow } from '../order/courier-billing.js';
 import { READ, audit, checkDate } from './common.js';
 
 export interface OpenGrniRow {
@@ -32,8 +35,7 @@ interface Cursor {
   readonly id: string;
 }
 
-const encode = (r: OpenGrniRow): string =>
-  Buffer.from(`${r.documentDate}|${r.goodsReceiptId}`).toString('base64url');
+const encode = (c: Cursor): string => Buffer.from(`${c.date}|${c.id}`).toString('base64url');
 
 function decode(raw: unknown): Cursor | null {
   if (typeof raw !== 'string' || raw.length > 100) return null;
@@ -101,6 +103,7 @@ export function openGrniReport(
     async (tx, scope) => {
       const rows = await readOpen(tx, scope, cursor, limit + 1);
       const items = rows.slice(0, limit);
+      const last = items.at(-1);
       const { rows: sum } = await tx.query<{ total: string }>(
         `SELECT coalesce(sum(total_value), 0)::numeric(19, 4)::text AS total FROM goods_receipts
           WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED'`,
@@ -108,7 +111,10 @@ export function openGrniReport(
       );
       return {
         items,
-        nextCursor: rows.length > limit ? encode(items.at(-1) as OpenGrniRow) : null,
+        nextCursor:
+          rows.length > limit && last !== undefined
+            ? encode({ date: last.documentDate, id: last.goodsReceiptId })
+            : null,
         total: (sum[0] as { total: string }).total,
       };
     },
@@ -127,37 +133,257 @@ export interface PurchasingExport {
   readonly content: string;
 }
 
-/** `purchasing.report.exportOpenGrni` — CSV; juga butuh `accounting.export.create`, diaudit. */
-export function exportOpenGrni(call: DomainCall): Promise<PurchasingExport> {
+type Sheet = {
+  readonly header: readonly string[];
+  readonly rows: readonly string[][];
+};
+
+/** CSV laporan: juga butuh `accounting.export.create`, dibatasi `MAX_EXPORT_ROWS`, diaudit. */
+function exportReport(
+  call: DomainCall,
+  report: 'OPEN_GRNI' | 'OPEN_PAYABLES' | 'OPEN_PASS_THROUGH',
+  file: string,
+  read: (tx: PoolClient, scope: CompanyScope, limit: number) => Promise<Sheet>,
+): Promise<PurchasingExport> {
   return runQuery(call, READ, async (tx, scope) => {
     requirePermission(call.ctx, 'accounting.export.create');
-    const rows = await readOpen(tx, scope, null, MAX_EXPORT_ROWS + 1);
+    const { header, rows } = await read(tx, scope, MAX_EXPORT_ROWS + 1);
     if (rows.length > MAX_EXPORT_ROWS) {
       throw new AppError('VALIDATION_FAILED', 'Laporan terlalu besar', scope.correlationId, {
         reason: 'EXPORT_TOO_LARGE',
         maxRows: MAX_EXPORT_ROWS,
       });
     }
-    const today = await companyToday(tx, scope);
     await audit(tx, scope, 'report.exported', { type: 'company', id: scope.companyId }, null, {
-      report: 'OPEN_GRNI',
+      report,
       rowCount: rows.length,
     });
     return {
-      filename: `grni-terbuka_${today}.csv`,
+      filename: `${file}_${await companyToday(tx, scope)}.csv`,
       contentType: 'text/csv' as const,
       rowCount: rows.length,
-      content: csv(
-        ['nomor_penerimaan', 'nomor_po', 'supplier', 'tanggal', 'umur_hari', 'nilai'],
-        rows.map((r) => [
-          text(r.receiptNumber),
-          text(r.poNumber),
-          text(r.supplierName),
-          raw(r.documentDate),
-          raw(r.ageDays),
-          raw(r.value),
-        ]),
-      ),
+      content: csv(header, rows),
     };
   });
 }
+
+/** `purchasing.report.exportOpenGrni`. */
+export const exportOpenGrni = (call: DomainCall): Promise<PurchasingExport> =>
+  exportReport(call, 'OPEN_GRNI', 'grni-terbuka', async (tx, scope, limit) => ({
+    header: ['nomor_penerimaan', 'nomor_po', 'supplier', 'tanggal', 'umur_hari', 'nilai'],
+    rows: (await readOpen(tx, scope, null, limit)).map((r) => [
+      text(r.receiptNumber),
+      text(r.poNumber),
+      text(r.supplierName),
+      raw(r.documentDate),
+      raw(r.ageDays),
+      raw(r.value),
+    ]),
+  }));
+
+// ---------------------------------------------------------------------------
+// Utang terbuka
+// ---------------------------------------------------------------------------
+
+export interface OpenPayableRow {
+  readonly supplierBillId: string;
+  readonly billNumber: string;
+  readonly supplierName: string;
+  readonly billDate: string;
+  readonly dueDate: string;
+  /** > 0 bila sudah lewat jatuh tempo. */
+  readonly daysOverdue: number;
+  readonly total: string;
+  readonly remaining: string;
+}
+
+export interface OpenPayablesReport {
+  readonly items: readonly OpenPayableRow[];
+  readonly nextCursor: string | null;
+  /** Seluruh laporan, bukan halaman ini. */
+  readonly total: string;
+}
+
+async function readPayables(
+  tx: PoolClient,
+  scope: CompanyScope,
+  cursor: Cursor | null,
+  limit: number,
+): Promise<OpenPayableRow[]> {
+  const { rows } = await tx.query<{
+    id: string;
+    bill_number: string;
+    supplier_name: string;
+    bill_date: string;
+    due_date: string;
+    overdue: number;
+    total: string;
+    remaining: string;
+  }>(
+    `SELECT b.id, b.bill_number, s.name AS supplier_name,
+            to_char(b.bill_date, 'YYYY-MM-DD') AS bill_date,
+            to_char(b.due_date, 'YYYY-MM-DD') AS due_date,
+            greatest($5::date - b.due_date, 0) AS overdue, b.total::text,
+            (b.total - b.amount_paid)::text AS remaining
+       FROM supplier_bills b
+       JOIN suppliers s ON s.tenant_id = b.tenant_id AND s.company_id = b.company_id
+                       AND s.id = b.supplier_id
+      WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.status IN ('POSTED', 'PARTIALLY_PAID')
+        AND ($3::uuid IS NULL OR (b.due_date, b.id) > ($6::date, $3::uuid))
+      ORDER BY b.due_date, b.id LIMIT $4`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      cursor?.id ?? null,
+      limit,
+      await companyToday(tx, scope),
+      cursor?.date ?? null,
+    ],
+  );
+  return rows.map((r) => ({
+    supplierBillId: r.id,
+    billNumber: r.bill_number,
+    supplierName: r.supplier_name,
+    billDate: r.bill_date,
+    dueDate: r.due_date,
+    daysOverdue: r.overdue,
+    total: r.total,
+    remaining: r.remaining,
+  }));
+}
+
+/** `purchasing.report.openPayables` — jatuh tempo terdekat dulu. */
+export function openPayablesReport(
+  call: DomainCall,
+  input: { readonly cursor?: unknown; readonly limit?: unknown } = {},
+): Promise<OpenPayablesReport> {
+  let limit = 50;
+  const cursor = input.cursor === undefined || input.cursor === null ? null : decode(input.cursor);
+  return runQuery(
+    call,
+    READ,
+    async (tx, scope) => {
+      const rows = await readPayables(tx, scope, cursor, limit + 1);
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      const { rows: sum } = await tx.query<{ total: string }>(
+        `SELECT coalesce(sum(total - amount_paid), 0)::numeric(19, 4)::text AS total
+           FROM supplier_bills
+          WHERE tenant_id = $1 AND company_id = $2 AND status IN ('POSTED', 'PARTIALLY_PAID')`,
+        [scope.tenantId, scope.companyId],
+      );
+      return {
+        items,
+        nextCursor:
+          rows.length > limit && last !== undefined
+            ? encode({ date: last.dueDate, id: last.supplierBillId })
+            : null,
+        total: (sum[0] as { total: string }).total,
+      };
+    },
+    (errors) => {
+      limit = pageArgs(errors, { limit: input.limit }).limit;
+      if (input.cursor !== undefined && input.cursor !== null && cursor === null)
+        errors.add('cursor', 'Cursor tidak sah');
+    },
+  );
+}
+
+/** `purchasing.report.exportOpenPayables`. */
+export const exportOpenPayables = (call: DomainCall): Promise<PurchasingExport> =>
+  exportReport(call, 'OPEN_PAYABLES', 'utang-terbuka', async (tx, scope, limit) => ({
+    header: ['nomor_tagihan', 'supplier', 'tanggal', 'jatuh_tempo', 'lewat_hari', 'total', 'sisa'],
+    rows: (await readPayables(tx, scope, null, limit)).map((r) => [
+      text(r.billNumber),
+      text(r.supplierName),
+      raw(r.billDate),
+      raw(r.dueDate),
+      raw(r.daysOverdue),
+      raw(r.total),
+      raw(r.remaining),
+    ]),
+  }));
+
+// ---------------------------------------------------------------------------
+// Titipan terbuka
+// ---------------------------------------------------------------------------
+
+export interface OpenPassThroughReport {
+  readonly items: readonly (OpenPassThroughRow & { readonly ageDays: number })[];
+  readonly nextCursor: string | null;
+  /** Seluruh laporan, bukan halaman ini. */
+  readonly total: string;
+}
+
+const daysBetween = (from: string, to: string): number =>
+  Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/** `purchasing.report.openPassThrough` — order terlama dulu. */
+export function openPassThroughReport(
+  call: DomainCall,
+  input: { readonly cursor?: unknown; readonly limit?: unknown } = {},
+): Promise<OpenPassThroughReport> {
+  let page = { cursor: null as string | null, limit: 50 };
+  return runQuery(
+    call,
+    READ,
+    async (tx, scope) => {
+      const today = await companyToday(tx, scope);
+      const rows = await openPassThroughRows(tx, scope, {
+        after: page.cursor,
+        limit: page.limit + 1,
+      });
+      const items = rows
+        .slice(0, page.limit)
+        .map((r) => ({ ...r, ageDays: daysBetween(r.collectedOn, today) }));
+      return {
+        items,
+        nextCursor: rows.length > page.limit ? (items.at(-1)?.orderId ?? null) : null,
+        total: await orderPassThroughTotal(tx, scope),
+      };
+    },
+    (errors) => {
+      page = pageArgs(errors, input);
+    },
+  );
+}
+
+const EXPORT_PAGE = 1000;
+
+/** `purchasing.report.exportOpenPassThrough` — tanpa data pribadi customer. */
+export const exportOpenPassThrough = (call: DomainCall): Promise<PurchasingExport> =>
+  exportReport(call, 'OPEN_PASS_THROUGH', 'titipan-terbuka', async (tx, scope, limit) => {
+    const today = await companyToday(tx, scope);
+    const rows: string[][] = [];
+    let after: string | null = null;
+    while (rows.length < limit) {
+      const page: OpenPassThroughRow[] = await openPassThroughRows(tx, scope, {
+        after,
+        limit: EXPORT_PAGE,
+      });
+      for (const r of page)
+        rows.push([
+          text(r.orderNumber),
+          raw(r.collectedOn),
+          raw(daysBetween(r.collectedOn, today)),
+          raw(r.collected),
+          raw(r.used),
+          raw(r.balance),
+          text(r.waitingFor.join(' ')),
+        ]);
+      if (page.length < EXPORT_PAGE) break;
+      after = page.at(-1)?.orderId ?? null;
+    }
+    return {
+      header: [
+        'nomor_order',
+        'diterima_pada',
+        'umur_hari',
+        'diterima',
+        'terpakai',
+        'saldo',
+        'menunggu',
+      ],
+      rows,
+    };
+  });

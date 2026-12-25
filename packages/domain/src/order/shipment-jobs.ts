@@ -22,7 +22,7 @@ import {
 } from '../fulfillment/shipments.js';
 import type { DueShipment } from '../fulfillment/shipments.js';
 import { listFlatRateMethodIds } from '../fulfillment/shipping-methods.js';
-import { forEachCompany } from '../jobs/scheduled.js';
+import { SYSTEM_ACTOR_ID, forEachCompany } from '../jobs/scheduled.js';
 import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
 import { appendEvent } from '../outbox/outbox.js';
 import { readShippingParameters } from '../registry/parameters.js';
@@ -30,13 +30,12 @@ import { lockOrderSkipLocked } from './lifecycle.js';
 import { transitionOrder } from './payment-ops.js';
 import { shipmentStatusEvents } from './shipment-flow.js';
 
-const SYSTEM_ACTOR_ID = '00000000-0000-7000-8000-000000000000';
-const BATCH = 200;
+export const BATCH = 200;
 /**
  * Batas hasil per company per putaran: job berbagi loop dengan relay outbox dan expiry, jadi
  * tumpukan besar dicicil. Yang tertahan atau gagal tidak dihitung, sehingga tidak menghabiskan jatah.
  */
-const MAX_PER_RUN = 1000;
+export const MAX_PER_RUN = 1000;
 
 export interface ShipmentJobOptions {
   readonly onError?: (company: CompanyRef, error: unknown) => void;
@@ -47,7 +46,7 @@ export interface ShipmentJobOptions {
 }
 
 /** Jalankan per company; `failures` = company gagal + order gagal. */
-async function runPerCompany(
+export async function runPerCompany(
   pool: Pool,
   options: ShipmentJobOptions,
   fn: (
@@ -74,7 +73,7 @@ async function runPerCompany(
 }
 
 /** Hari ini di zona waktu company, dan awal hari (`today − days + 1`) sebagai batas waktu. */
-async function companyDay(
+export async function companyDay(
   tx: PoolClient,
   c: CompanyRef,
   days: number,
