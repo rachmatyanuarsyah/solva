@@ -29,7 +29,7 @@ Modul baru **Saldo awal** memiliki `opening_balances` dan `opening_balance_lines
 
 Pada pembalikan, dokumen sumber dikunci sebelum kunci company karena handover, pembayaran, dan pembayaran supplier memakai urutan itu.
 
-## 2. Data (migration `0027_opening_balances`)
+## 2. Data (migration `0027_opening_balances`; bagian order, payment, dan titipan di `0028`)
 
 RLS company `FORCE`, FK komposit, grant minimal per kolom; tanpa `BYPASSRLS`, `SECURITY DEFINER`, atau permission baru.
 
@@ -92,7 +92,7 @@ Dijalankan saat validasi dan diulang di bawah lock saat posting. Kegagalan saat 
 | `CASH_BANK` | `kode_kas_bank`, `saldo` | Kode kas/bank di Solva (mis. `BANK-1`, bukan kode akun COA), `ACTIVE`, satu baris per kode; tidak 0; negatif hanya untuk bank | 50 |
 | `OTHER` | `kode_akun`, `debit`, `kredit` | Kode akun COA; akun detail `ACTIVE` bertipe aset, liabilitas, atau ekuitas; bukan control account, bukan akun kas/bank, bukan Ekuitas Saldo Awal; tepat satu sisi > 0; satu baris per akun | 200 |
 
-- Impor **mengganti semua baris jenis itu** dan bersifat semua-atau-tidak: bila ada galat, tidak ada yang disimpan. Balasan memuat nomor baris berkas, kolom, dan alasan (100 galat pertama dan jumlah seluruhnya).
+- Impor **mengganti semua baris jenis itu** dan bersifat semua-atau-tidak: bila ada galat, tidak ada yang disimpan. Balasan memuat nomor baris berkas (judul = 1), kolom, dan alasan (100 galat pertama dan jumlah seluruhnya). Kolom berjudul lain dan isi di luar kolom berjudul ditolak, supaya desimal koma tanpa tanda kutip tidak menggeser kolom diam-diam.
 - UTF-8 dengan atau tanpa BOM; pemisah koma, titik koma, atau tab dikenali dari baris judul; judul wajib lengkap, urutannya bebas.
 - **Angka** tanpa pemisah ribuan; desimal memakai titik atau koma. Satu pemisah yang diikuti tepat tiga angka, seperti `1.500`, ditolak sebagai ambigu, kecuali bagian depannya `0`; pesannya menunjukkan kedua cara tulis yang diterima (`1500` atau `1.5000`). Tidak ada angka yang ditebak.
 - Tanggal `YYYY-MM-DD` atau `DD/MM/YYYY`.
@@ -128,7 +128,7 @@ Event hanya `order.confirmed`, tanpa `order.placed`, `payment.paid`, atau email 
 Satu transaksi; gerbang kebijakan posting berlaku (`POLICY_APPROVAL_REQUIRED`), dan contoh staging memakai `PRE_SIGNOFF_TEST`.
 
 1. Lock §1, lalu pemeriksaan §3.3 diulang di bawah lock itu. Isi yang berubah sejak validasi tidak mungkin, karena baris dan order terkunci.
-2. `first_period_start` disesuaikan bila perlu.
+2. `first_period_start` disesuaikan bila perlu, dan `companies.cut_over_date` diisi.
 3. Stok: satu `postInventory` `OPENING_BALANCE` dengan `OPENING_IN`; `documentDate` = cut-over, `occurredAt` = akhir hari cut-over atau waktu server bila itu lebih awal. Batas baris mesin dinaikkan ke 1.000 khusus jenis ini. Port produksi menulis jurnal **P-16 stok**: Debit `INVENTORY` per gudang, Kredit `OPENING_BALANCE_EQUITY`.
 4. Jurnal **P-16 lain** (`sourceType = 'OPENING_BALANCE'`); dilewati bila dokumen hanya berisi stok. Isinya satu baris per kas/bank dan per akun `OTHER`, serta total per control account:
 
@@ -230,8 +230,8 @@ Persetujuan **jurnal manual** menampilkan peringatan lain selama nilai itu `true
 
 ## 11. Urutan PR kode
 
-1. Migration `0027`, domain dokumen dan CSV, mesin (`OPENING_BALANCE`, `accounting_date`), stok, utang, GRNI, kas/bank, dan akun lain.
-2. Order saldo awal, deposit, titipan, pembalikan, dan API beserta route unggah.
+1. Migration `0027`, domain dokumen sampai posting dan CSV, mesin (`OPENING_BALANCE`, `accounting_date`), stok, utang, GRNI, kas/bank, dan akun lain.
+2. Migration `0028`, order saldo awal, deposit, titipan, seluruh §6, §7, dan API beserta route unggah.
 3. Layar SCR-025, pilihan di form order manual, dan peringatan §7.
 
 Sampai PR 2 di-merge, dokumen dengan baris `CUSTOMER_DEPOSIT` ditolak dan procedure belum dibuka di router.

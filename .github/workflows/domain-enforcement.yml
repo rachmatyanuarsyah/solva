@@ -183,6 +183,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0026_supplier_bills.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0027_opening_balances.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -419,6 +420,13 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:supplier-bills
+
+      # R1a S10a: dokumen saldo awal, impor CSV, posting P-16 (kontrak r1a 14 §3, §5, AT-OPB).
+      - name: Integrasi saldo awal (S10a) — WAJIB 12/12
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:opening-balance
 
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2

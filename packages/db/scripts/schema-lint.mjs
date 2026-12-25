@@ -188,6 +188,10 @@ const TRANSACTION_TABLES = new Set([
   'supplier_payments',
   'shipment_charges',
   'fulfillment_billing_waivers',
+  // R1a S10a: saldo awal (kontrak r1a 14 §2).
+  'opening_balances',
+  'opening_balance_lines',
+  'opening_grni_items',
 ]);
 
 /**
@@ -255,6 +259,9 @@ const CREATED_BY_REQUIRED = new Set([
   'goods_receipts',
   'supplier_bills',
   'supplier_payments',
+  // R1a S10a (kontrak r1a 14 §2).
+  'opening_balances',
+  'opening_grni_items',
 ]);
 
 /**
@@ -308,6 +315,8 @@ const CREATED_BY_EXEMPT = new Set([
   'supplier_bill_lines',
   'shipment_charges',
   'fulfillment_billing_waivers',
+  // R1a S10a: pembuat di kolom imported_by.
+  'opening_balance_lines',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */

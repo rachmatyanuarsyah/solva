@@ -6,8 +6,8 @@
  * Kerja berjalan lewat koneksi `app_rw` (RLS berlaku) di `runInventoryUnit`.
  * Fixture tenant/company/SKU ditulis koneksi admin.
  *
- *   AT-POST-01  Port produksi: OPENING_BALANCE ditolak ACCOUNT_MAPPING_MISSING (sejak S3b:
- *               POSTING_TYPE_NOT_AVAILABLE; ADJUSTMENT di inventory-gl), nol baris.
+ *   AT-POST-01  Port produksi menolak company tanpa pengesahan kebijakan, nol
+ *               baris. Jenis posting lain diuji di inventory-gl.
  *   AT-INV-07   Receipt 3 unit Rp1.000, issue 1 × 3: qty 0, nilai tepat 0; R-08 tiap langkah.
  *   AT-INV-02*  Quantity dibaca dari inventory_balances di bawah lock (bagian R-06 → S10).
  *   AT-INV-24*  Gagal di port jurnal/periode: rollback penuh; ulang key sama berhasil.
@@ -304,7 +304,7 @@ after(async () => {
 });
 
 describe('S3a mesin posting', () => {
-  it('AT-POST-01: port produksi menolak ACCOUNT_MAPPING_MISSING tanpa baris tertinggal', async () => {
+  it('AT-POST-01: port produksi menolak company tanpa pengesahan kebijakan, tanpa baris tertinggal', async () => {
     const co = await companyFixture();
     await rejectsCode(
       runPost(
@@ -325,7 +325,7 @@ describe('S3a mesin posting', () => {
         ),
         postInventory,
       ),
-      'ACCOUNT_MAPPING_MISSING',
+      'POLICY_APPROVAL_REQUIRED',
       'posting produksi',
     );
     const { rows } = await admin.query(

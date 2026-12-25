@@ -1,7 +1,7 @@
 /**
  * Laporan pembelian — kontrak R1a `13` §8 (3.1.13.1, DEF-R1A-111). Total setiap laporan = saldo GL
- * akun kontrolnya. Subledger `GRNI` di R1a = nilai penerimaan `POSTED`; bill barang yang menutupnya
- * baru ada di R1b.
+ * akun kontrolnya. Subledger `GRNI` di R1a = nilai penerimaan `POSTED` ditambah GRNI saldo awal
+ * (`14` §6); bill barang yang menutupnya baru ada di R1b.
  */
 import type { PoolClient } from 'pg';
 import { AppError, isUuid } from '@solva/shared';
@@ -21,6 +21,8 @@ export interface OpenGrniRow {
   readonly documentDate: string;
   readonly ageDays: number;
   readonly value: string;
+  /** Dari saldo awal: `receiptNumber` = referensi lama dan `poNumber` kosong. */
+  readonly opening: boolean;
 }
 
 export interface OpenGrniReport {
@@ -58,17 +60,25 @@ async function readOpen(
     document_date: string;
     age_days: number;
     total_value: string;
+    opening: boolean;
   }>(
-    `SELECT g.id, g.receipt_number, o.po_number, s.name AS supplier_name,
+    `SELECT g.id, g.receipt_number, g.po_number, s.name AS supplier_name,
             to_char(g.document_date, 'YYYY-MM-DD') AS document_date,
-            $5::date - g.document_date AS age_days, g.total_value::text
-       FROM goods_receipts g
-       JOIN purchase_orders o ON o.tenant_id = g.tenant_id AND o.company_id = g.company_id
-                             AND o.id = g.purchase_order_id
-       JOIN suppliers s ON s.tenant_id = o.tenant_id AND s.company_id = o.company_id
-                       AND s.id = o.supplier_id
-      WHERE g.tenant_id = $1 AND g.company_id = $2 AND g.status = 'POSTED' AND g.total_value > 0
-        AND ($3::uuid IS NULL OR (g.document_date, g.id) > ($6::date, $3::uuid))
+            $5::date - g.document_date AS age_days, g.total_value::text, g.opening
+       FROM (
+         SELECT r.id, r.receipt_number, o.po_number, o.supplier_id, r.document_date, r.total_value,
+                false AS opening
+           FROM goods_receipts r
+           JOIN purchase_orders o ON o.tenant_id = r.tenant_id AND o.company_id = r.company_id
+                                 AND o.id = r.purchase_order_id
+          WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.status = 'POSTED' AND r.total_value > 0
+         UNION ALL
+         SELECT id, reference, '', supplier_id, document_date, value, true
+           FROM opening_grni_items
+          WHERE tenant_id = $1 AND company_id = $2 AND reversed_at IS NULL
+       ) g
+       JOIN suppliers s ON s.tenant_id = $1 AND s.company_id = $2 AND s.id = g.supplier_id
+      WHERE $3::uuid IS NULL OR (g.document_date, g.id) > ($6::date, $3::uuid)
       ORDER BY g.document_date, g.id LIMIT $4`,
     [
       scope.tenantId,
@@ -87,6 +97,7 @@ async function readOpen(
     documentDate: r.document_date,
     ageDays: r.age_days,
     value: r.total_value,
+    opening: r.opening,
   }));
 }
 
@@ -105,8 +116,12 @@ export function openGrniReport(
       const items = rows.slice(0, limit);
       const last = items.at(-1);
       const { rows: sum } = await tx.query<{ total: string }>(
-        `SELECT coalesce(sum(total_value), 0)::numeric(19, 4)::text AS total FROM goods_receipts
-          WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED'`,
+        `SELECT (
+            (SELECT coalesce(sum(total_value), 0) FROM goods_receipts
+              WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED')
+          + (SELECT coalesce(sum(value), 0) FROM opening_grni_items
+              WHERE tenant_id = $1 AND company_id = $2 AND reversed_at IS NULL)
+          )::numeric(19, 4)::text AS total`,
         [scope.tenantId, scope.companyId],
       );
       return {
@@ -195,6 +210,8 @@ export interface OpenPayableRow {
   readonly daysOverdue: number;
   readonly total: string;
   readonly remaining: string;
+  /** Dari saldo awal (`14` §6). */
+  readonly opening: boolean;
 }
 
 export interface OpenPayablesReport {
@@ -219,12 +236,13 @@ async function readPayables(
     overdue: number;
     total: string;
     remaining: string;
+    opening: boolean;
   }>(
     `SELECT b.id, b.bill_number, s.name AS supplier_name,
             to_char(b.bill_date, 'YYYY-MM-DD') AS bill_date,
             to_char(b.due_date, 'YYYY-MM-DD') AS due_date,
             greatest($5::date - b.due_date, 0) AS overdue, b.total::text,
-            (b.total - b.amount_paid)::text AS remaining
+            (b.total - b.amount_paid)::text AS remaining, b.bill_type = 'OPENING' AS opening
        FROM supplier_bills b
        JOIN suppliers s ON s.tenant_id = b.tenant_id AND s.company_id = b.company_id
                        AND s.id = b.supplier_id
@@ -249,6 +267,7 @@ async function readPayables(
     daysOverdue: r.overdue,
     total: r.total,
     remaining: r.remaining,
+    opening: r.opening,
   }));
 }
 
