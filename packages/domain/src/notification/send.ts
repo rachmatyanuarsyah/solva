@@ -19,6 +19,7 @@ import { getShipmentNotificationContext } from '../order/shipment-flow.js';
 import { hashOrderToken, orderAccessToken } from '../order/secrets.js';
 import type { CheckoutSecrets } from '../order/secrets.js';
 import { getPaymentProofSummary, getPaymentsForOrders } from '../payment/payments.js';
+import { getRefundNotificationContext } from '../payment/refunds.js';
 import { getActiveUserEmail } from '../rbac/enforce.js';
 import { getStorefrontMailInfo } from '../storefront/sites.js';
 import { recipientHash } from './deliveries.js';
@@ -64,6 +65,7 @@ interface Claimed {
   recipient_hash: Buffer;
   order_id: string | null;
   shipment_id: string | null;
+  refund_id: string | null;
 }
 
 type Prepared =
@@ -73,7 +75,7 @@ type Prepared =
 async function claim(tx: PoolClient, companyId: string): Promise<Claimed[]> {
   const { rows } = await tx.query<Claimed>(
     `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id,
-            shipment_id
+            shipment_id, refund_id
        FROM notification_deliveries
       WHERE company_id = $1 AND status = 'PENDING' AND next_attempt_at <= now()
       ORDER BY next_attempt_at
@@ -144,6 +146,11 @@ async function prepare(
         return { kind: 'FAIL', code: 'OBSOLETE' };
       }
     }
+    const paidRefund =
+      d.refund_id === null ? null : await getRefundNotificationContext(tx, d.refund_id);
+    if (d.template_key === 'refund_paid' && paidRefund === null) {
+      return { kind: 'FAIL', code: 'REFUND_MISSING' };
+    }
     let orderLink: string | null = null;
     if (deps.includeOrderLink === true && site?.host && order.accessTokenHash !== null) {
       const token = orderAccessToken(deps.secrets, { tenantId: c.tenantId, orderId: order.id });
@@ -160,7 +167,7 @@ async function prepare(
     const rejected = summary?.proofs
       .filter((p) => p.status === 'REJECTED')
       .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    // Delivery tidak menyimpan referensi refund (DEF-R1A-81): nominal hanya disebut bila payment
+    // Delivery `refund_requested` tidak menyimpan referensi refund (DEF-R1A-81): nominal hanya disebut bila payment
     // punya tepat satu refund, supaya dua email tidak menyebut nominal yang sama.
     const refund = summary?.refunds.length === 1 ? summary.refunds[0] : undefined;
     const needsAccounts =
@@ -175,7 +182,8 @@ async function prepare(
         : { amountDue: payment.amountDue, deadlineAt: new Date(payment.deadlineAt) }),
       ...(needsAccounts ? { transferAccounts: await listTransferAccounts(tx) } : {}),
       rejectReason: rejected?.rejectReason ?? null,
-      refundAmount: refund?.amount ?? null,
+      refundAmount: paidRefund?.amount ?? refund?.amount ?? null,
+      ...(paidRefund === null ? {} : { refundTransferredOn: paidRefund.transferredOn }),
       orderLink,
       ...(shipment === null ? {} : { shipment }),
       manualOrder: order.createdActorType === 'STAFF',

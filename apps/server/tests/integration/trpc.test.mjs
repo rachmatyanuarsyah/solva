@@ -43,6 +43,9 @@
  *           JSON no-store; host tak dikenal → 404; batas laju per IP (ADR-0047) + Retry-After.
  *   RTR-27  storefront.order.cancel: token tidak dikenal → 404, 30 / 10 menit per alamat → 429
  *           (ADR-0047); order.cancel dan order.cancelLines lewat router (404, 422).
+ *   RTR-31  refund.* dan POST /uploads/refund-proof (kontrak R1a 12 §3): refund tidak dikenal →
+ *           404, Origin lain → 403, batas laju per pengguna → 429.
+ *   RTR-32  Alur refund lengkap lewat HTTP: dua orang, unggah, replay, > 5 MiB, bayar.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -1139,6 +1142,305 @@ describe('Router tRPC', () => {
       const r = await ownB.call(path, input);
       assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
     }
+  });
+
+  it('RTR-31: refund S9 lewat router dan route unggah bukti', async () => {
+    const c = await makeOwner('refund');
+    const own = client();
+    const login = await own.call('auth.login', { email: c.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const list = await own.call('refund.list', {});
+    assert.equal(list.status, 200, JSON.stringify(list.error));
+    assert.deepEqual(list.data, { items: [], nextCursor: null });
+    const refundId = randomUUID();
+    const base_ = { refundId, expectedUpdatedAt: new Date().toISOString() };
+    const keyed = { ...base_, idempotencyKey: randomUUID() };
+    for (const [path, input] of [
+      ['refund.get', { refundId }],
+      ['refund.destination', { refundId }],
+      [
+        'refund.setDestination',
+        { ...base_, bankName: 'Bank Uji', accountNumber: '1234567', accountHolder: 'Budi' },
+      ],
+      ['refund.approve', { ...keyed, destinationId: randomUUID() }],
+      [
+        'refund.markPaid',
+        {
+          ...keyed,
+          cashBankAccountId: randomUUID(),
+          proofId: randomUUID(),
+          transferredOn: '2026-01-01',
+        },
+      ],
+      ['refund.markFailed', { ...keyed, reason: 'uji router' }],
+      ['refund.proof.viewUrl', { proofId: randomUUID() }],
+    ]) {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+
+    const target = new URL(`${base}/uploads/refund-proof`);
+    const send = (headers, method = 'POST') =>
+      new Promise((resolve, reject) => {
+        const body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method,
+            headers: { host: target.host, 'content-length': body.length, ...headers },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (x) => (raw += x));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const ok = {
+      'x-refund-id': refundId,
+      'idempotency-key': randomUUID(),
+      cookie: own.cookie,
+      origin: `http://${target.host}`,
+    };
+    const cases = [
+      ['GET', ok, 400, 'GET'],
+      ['Origin lain', { ...ok, origin: 'https://toko-lain.test' }, 403],
+      ['tanpa session', { ...ok, cookie: '' }, 401],
+      ['kunci tidak sah', { ...ok, 'idempotency-key': 'x' }, 422],
+      ['tanpa refund', { ...ok, 'x-refund-id': 'x' }, 404],
+      ['refund tidak dikenal', ok, 404],
+    ];
+    for (const [label, headers, status, method] of cases) {
+      const r = await send(headers, method);
+      assert.equal(r.status, status, `${label}: ${JSON.stringify(r.body)}`);
+    }
+    // ADR-0048: bucket per pengguna; hanya panggilan yang lolos validasi header yang dihitung.
+    for (let i = 0; i < 29; i += 1) assert.equal((await send(ok)).status, 404);
+    assert.equal((await send(ok)).status, 429);
+  });
+
+  /** Refund `REQUESTED` Rp25.000 (order pickup dibatalkan) dan anggota Finance kedua. */
+  async function seedRefund(owner) {
+    const ids = Object.fromEntries(
+      ['customer', 'method', 'order', 'payment', 'proof', 'refund', 'finance'].map((k) => [
+        k,
+        randomUUID(),
+      ]),
+    );
+    const { rows: sf } = await admin.query(
+      `SELECT id, channel_id FROM storefronts WHERE company_id = $1 AND kind = 'PUBLIC' LIMIT 1`,
+      [owner.companyId],
+    );
+    const { rows: bank } = await admin.query(
+      `SELECT id FROM cash_bank_accounts WHERE company_id = $1 AND kind = 'BANK' LIMIT 1`,
+      [owner.companyId],
+    );
+    const t = [owner.tenantId, owner.companyId];
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO customer_accounts (id, tenant_id, company_id, email_normalized, email, full_name)
+         VALUES ($1, $2, $3, $4, $4, 'Rina Uji')`,
+        [ids.customer, ...t, `rina-${ids.customer.slice(0, 6)}@contoh.test`],
+      );
+      await c.query(
+        `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
+            customer_account_id, shipping_method_id, status, subtotal_amount, prices_include_tax,
+            total_amount, snapshot, created_actor_type, created_by, placed_at, payment_deadline_at)
+         VALUES ($1, $2, $3, $4, $5, 'SO-2026-000777', $6, $7, 'CANCELLED', 25000, false, 25000,
+            '{}', 'STAFF', $8, now() - interval '2 hours', now())`,
+        [ids.order, ...t, sf[0].id, sf[0].channel_id, ids.customer, ids.method, owner.userId],
+      );
+      await c.query(
+        `INSERT INTO payments (id, tenant_id, company_id, order_id, method, amount_due,
+            unique_code_mode, deadline_at, status, amount_received, paid_at)
+         VALUES ($1, $2, $3, $4, 'MANUAL_TRANSFER', 25000, 'NONE', now(), 'PAID', 25000, now())`,
+        [ids.payment, ...t, ids.order],
+      );
+      await c.query(
+        `INSERT INTO payment_receipts (id, tenant_id, company_id, payment_id, proof_id, amount,
+            cash_bank_account_id, transfer_date, sender_name, checklist, journal_entry_id,
+            recorded_by_user_id)
+         VALUES ($1, $2, $3, $4, $5, 25000, $6, current_date, 'Rina',
+            '{"amount": true, "date": true, "account": true, "sender": true}', $7, $8)`,
+        [randomUUID(), ...t, ids.payment, ids.proof, bank[0].id, randomUUID(), owner.userId],
+      );
+      await c.query(
+        `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
+            created_actor_type, shipping_amount)
+         VALUES ($1, $2, $3, $4, $5, 25000, 'ORDER_CANCELLED', 'SYSTEM', 0)`,
+        [ids.refund, ...t, ids.order, ids.payment],
+      );
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await admin.query(
+      `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id,
+          approval_kind, approved_by, signer_title, build_ref, checklist_ref, created_by)
+       SELECT $1, $2, $3, v.id, 'INTERNAL', $4, 'Direktur', 'test', 'C.1 sintetis', $4
+         FROM posting_policy_versions v WHERE v.effective_from <= now()
+        ORDER BY v.version_no DESC LIMIT 1`,
+      [randomUUID(), ...t, owner.userId],
+    );
+    const email = `fin-${ids.finance.slice(0, 8)}@example.com`;
+    await admin.query(
+      `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'Fina', 'ACTIVE')`,
+      [ids.finance, email],
+    );
+    await admin.query(
+      `INSERT INTO user_credentials (user_id, password_hash, password_updated_at) VALUES ($1, $2, now())`,
+      [ids.finance, await hashPassword(PASSWORD)],
+    );
+    await admin.query(
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, 'ACTIVE', $4)`,
+      [randomUUID(), owner.tenantId, ids.finance, owner.userId],
+    );
+    await admin.query(
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ACTIVE', $5)`,
+      [randomUUID(), ...t, ids.finance, owner.userId],
+    );
+    await admin.query(
+      `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+       SELECT $1, $2, $3, $4, r.id, 'COMPANY', $5 FROM roles r
+        WHERE r.tenant_id = $2 AND r.key = 'FINANCE'`,
+      [randomUUID(), ...t, ids.finance, owner.userId],
+    );
+    return { refundId: ids.refund, bankId: bank[0].id, financeEmail: email };
+  }
+
+  it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
+    const o = await makeOwner('refund2');
+    const { refundId, bankId, financeEmail } = await seedRefund(o);
+    const owner = client();
+    const fin = client();
+    for (const [c, email] of [
+      [owner, o.email],
+      [fin, financeEmail],
+    ]) {
+      const r = await c.call('auth.login', { email, password: PASSWORD });
+      assert.equal(r.status, 200, JSON.stringify(r.error));
+    }
+    const ok = async (c, path, input) => {
+      const r = await c.call(path, input);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.error)}`);
+      return r.data;
+    };
+    const step = async (c) => ({
+      refundId,
+      expectedUpdatedAt: (await ok(c, 'refund.get', { refundId })).updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    const list = await ok(fin, 'refund.list', {});
+    assert.deepEqual(
+      list.items.map((r) => [r.id, r.status, r.hasDestination]),
+      [[refundId, 'REQUESTED', false]],
+    );
+    const { expectedUpdatedAt } = await step(fin);
+    const set = await ok(fin, 'refund.setDestination', {
+      refundId,
+      expectedUpdatedAt,
+      bankName: 'Bank Uji',
+      accountNumber: '7654321098',
+      accountHolder: 'Rina Uji',
+    });
+    assert.deepEqual(set.accountNumberLast4, '1098');
+    const same = await fin.call('refund.approve', {
+      ...(await step(fin)),
+      destinationId: set.destinationId,
+    });
+    assert.equal(same.status, 403);
+    assert.equal(same.error.data.details.reason, 'SAME_PERSON');
+    const full = await ok(owner, 'refund.destination', { refundId });
+    assert.deepEqual(
+      [full.bankName, full.accountNumber, full.accountHolder],
+      ['Bank Uji', '7654321098', 'Rina Uji'],
+    );
+    const approved = await ok(owner, 'refund.approve', {
+      ...(await step(owner)),
+      destinationId: set.destinationId,
+    });
+    assert.equal(approved.status, 'APPROVED');
+
+    const target = new URL(`${base}/uploads/refund-proof`);
+    const upload = (body, key = randomUUID(), declared = body.length) =>
+      new Promise((resolve, reject) => {
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method: 'POST',
+            headers: {
+              host: target.host,
+              origin: `http://${target.host}`,
+              cookie: fin.cookie,
+              'content-length': declared,
+              'x-refund-id': refundId,
+              'idempotency-key': key,
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (x) => (raw += x));
+            res.on('end', () =>
+              resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(raw) }),
+            );
+          },
+        );
+        req.on('error', reject);
+        // Body lebih kecil dari yang dideklarasikan: server harus menjawab tanpa menunggunya.
+        if (declared === body.length) req.end(body);
+        else req.write(body);
+      });
+    const image = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+    const key = randomUUID();
+    const first = await upload(image, key);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.match(first.body.proofId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual((await upload(image, key)).body, first.body, 'replay');
+    const big = await upload(image, randomUUID(), 5 * 1024 * 1024 + 1);
+    assert.equal(big.status, 422);
+    assert.equal(big.body.error.details.reason, 'FILE_SIZE');
+    assert.equal(big.headers.connection, 'close');
+    const wrong = await upload(Buffer.from('bukan gambar'));
+    assert.equal(wrong.body.error.details.reason, 'FILE_TYPE');
+    const link = await ok(owner, 'refund.proof.viewUrl', { proofId: first.body.proofId });
+    assert.match(link.url, new RegExp(`refund-proofs/.*${first.body.proofId}`));
+
+    const { rows } = await admin.query(
+      `SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM-DD') AS d FROM companies WHERE id = $1`,
+      [o.companyId],
+    );
+    const pay = async (c) => ({
+      ...(await step(c)),
+      cashBankAccountId: bankId,
+      proofId: first.body.proofId,
+      transferredOn: rows[0].d,
+    });
+    // Gagal, setujui ulang, lalu bayar dengan bukti baru.
+    const failed = await ok(fin, 'refund.markFailed', { ...(await step(fin)), reason: 'Ditolak' });
+    assert.equal(failed.status, 'FAILED');
+    await ok(owner, 'refund.approve', {
+      ...(await step(owner)),
+      destinationId: set.destinationId,
+    });
+    const second = await upload(image);
+    const self = await owner.call('refund.markPaid', await pay(owner));
+    assert.equal(self.error.data.details.reason, 'SAME_PERSON');
+    const paid = await ok(fin, 'refund.markPaid', {
+      ...(await pay(fin)),
+      proofId: second.body.proofId,
+    });
+    assert.deepEqual([paid.status, paid.paymentStatus], ['PAID', 'REFUNDED']);
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

@@ -1122,7 +1122,23 @@ describe('storefront SSR', () => {
         ...base.payment,
         status: 'EXPIRED',
         latePaymentOpen: true,
-        refunds: [{ amount: '10000.0000', reason: 'LATE_PAYMENT_OUT_OF_WINDOW' }],
+        refunds: [
+          {
+            amount: '10000.0000',
+            reason: 'LATE_PAYMENT_OUT_OF_WINDOW',
+            status: 'PROCESSING',
+            transferredOn: null,
+          },
+          {
+            amount: '5000.0000',
+            reason: 'OVERPAYMENT',
+            status: 'PAID',
+            transferredOn: '2026-12-25',
+          },
+        ],
+        partiallyReceived: true,
+        amountReceived: '10000.0000',
+        canUploadProof: false,
       },
     };
     const exp = await (await get(h, 'http://a.test/pesanan', { headers: { cookie } })).text();
@@ -1130,6 +1146,9 @@ describe('storefront SSR', () => {
     assert.match(exp, /unggah bukti di bawah/);
     assert.match(exp, /Pengembalian dana/);
     assert.match(exp, /pembayaran lewat batas waktu/);
+    assert.match(exp, /pembayaran lewat batas waktu[^]*?Sedang diproses/);
+    assert.match(exp, /kelebihan bayar[^]*?Sudah ditransfer 25 Des 2026/);
+    assert.doesNotMatch(exp, /Transfer sisanya/);
     assert.doesNotMatch(exp, /name="intent" value="cancel"/);
   });
 

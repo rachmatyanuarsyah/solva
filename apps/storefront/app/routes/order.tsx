@@ -240,8 +240,10 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
           <ul>
             {(pay?.refunds ?? []).map((r, i) => (
               <li key={i}>
-                {formatPrice(r.amount)} — {REFUND_LABEL[r.reason] ?? 'pengembalian dana'}. Toko akan
-                menghubungi Anda untuk proses pengembalian.
+                {formatPrice(r.amount)} — {REFUND_LABEL[r.reason] ?? 'pengembalian dana'}.{' '}
+                {r.status === 'PAID'
+                  ? `Sudah ditransfer${r.transferredOn ? ` ${formatDay(r.transferredOn)}` : ''}.`
+                  : 'Sedang diproses. Toko akan menghubungi Anda bila membutuhkan rekening tujuan.'}
               </li>
             ))}
           </ul>
@@ -281,7 +283,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
           {pay.partiallyReceived === true && (
             <p>
               Diterima {formatPrice(pay.amountReceived ?? '0')} dari {formatPrice(pay.amountDue)}.
-              Transfer sisanya lalu unggah bukti baru.
+              {pay.canUploadProof === true ? ' Transfer sisanya lalu unggah bukti baru.' : ''}
             </p>
           )}
         </div>

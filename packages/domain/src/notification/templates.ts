@@ -16,6 +16,7 @@ export const NOTIFICATION_TEMPLATES = [
   'order_expired',
   'late_payment_restored',
   'refund_requested',
+  'refund_paid',
   'order_shipped',
   'order_delivered',
   'review_sla_breached',
@@ -44,6 +45,8 @@ export interface TemplateData {
   readonly transferAccounts?: readonly TransferAccountView[];
   readonly rejectReason?: string | null;
   readonly refundAmount?: string | null;
+  /** Tanggal transfer refund, `YYYY-MM-DD` zona waktu company (`12` §6). */
+  readonly refundTransferredOn?: string;
   /** Tautan `/pesanan/akses/<token>` (`10` §7.2); `null` bila token dicabut/tanpa host. */
   readonly orderLink?: string | null;
   /** Paket yang diberitahukan (`11` §8.8); tanpa alamat dan telepon. */
@@ -302,6 +305,24 @@ export function renderNotification(
             p: `Kami mencatat pengembalian dana untuk pesanan ${no}${
               data.refundAmount ? ` sebesar ${formatRupiah(data.refundAmount)}` : ''
             }. Tim kami akan menghubungi Anda untuk rekening tujuan pengembalian.`,
+          },
+          ...linkBlock(data),
+        ],
+        customerFooter,
+      );
+    case 'refund_paid':
+      return build(
+        `Dana pesanan ${no} sudah dikembalikan`,
+        [
+          { p: greet },
+          {
+            p: `Pengembalian dana untuk pesanan ${no}${
+              data.refundAmount ? ` sebesar ${formatRupiah(data.refundAmount)}` : ''
+            } sudah kami transfer${
+              data.refundTransferredOn ? ` pada ${formatDay(data.refundTransferredOn)}` : ''
+            } ke rekening yang Anda berikan. Bila dana belum masuk, ${
+              data.manualCanReply === true ? 'balas email ini' : `hubungi ${store}`
+            }.`,
           },
           ...linkBlock(data),
         ],

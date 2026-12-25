@@ -1346,3 +1346,13 @@ export function markRefundFailed(
     },
   );
 }
+
+/** Isi email `refund_paid` (`12` §6): tanpa data rekening. `null` bila refund belum `PAID`. */
+export async function getRefundNotificationContext(
+  tx: PoolClient,
+  refundId: string,
+): Promise<{ readonly amount: string; readonly transferredOn: string } | null> {
+  const r = await readRefund(tx, refundId, false);
+  if (r === null || r.status !== 'PAID' || r.transferred_on === null) return null;
+  return { amount: r.amount, transferredOn: r.transferred_on };
+}

@@ -16,6 +16,7 @@ import {
   enforceRateLimit,
   resolveStorefrontHost,
   uploadGuestProof,
+  uploadRefundProof,
   uploadStaffProof,
 } from '@solva/domain';
 import { AppError } from '@solva/shared';
@@ -23,6 +24,7 @@ import { clientAddress } from './trpc/client-ip.js';
 import { resolveRequestContext, type ServerDeps } from './trpc/context.js';
 
 export const PROOF_UPLOAD_PATH = '/uploads/payment-proof';
+export const REFUND_PROOF_UPLOAD_PATH = '/uploads/refund-proof';
 
 function sendJson(
   res: ServerResponse,
@@ -128,6 +130,24 @@ export function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
+function sendFailure(
+  req: IncomingMessage,
+  res: ServerResponse,
+  error: unknown,
+  msg: string,
+  correlationId: string,
+): void {
+  closeAfterResponse(req, res);
+  if (error instanceof AppError) {
+    sendError(res, error);
+    return;
+  }
+  process.stderr.write(
+    `${JSON.stringify({ level: 'error', msg, correlationId, error: error instanceof Error ? error.message : String(error) })}\n`,
+  );
+  sendError(res, new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', correlationId));
+}
+
 async function handleStaffUpload(
   req: IncomingMessage,
   res: ServerResponse,
@@ -202,14 +222,42 @@ export async function handleProofUpload(
     );
     sendJson(res, 200, result);
   } catch (error) {
-    closeAfterResponse(req, res);
-    if (error instanceof AppError) {
-      sendError(res, error);
-      return;
+    sendFailure(req, res, error, 'upload.payment_proof', correlationId);
+  }
+}
+
+/**
+ * `POST /uploads/refund-proof` — bukti transfer refund oleh staf (kontrak R1a `12` §3): session,
+ * `X-Company-Id`, `X-Refund-Id`, `Idempotency-Key`. Origin, batas laju, dan pembacaan body sama
+ * dengan varian staf bukti pembayaran (bucket `admin.upload.user` dipakai bersama).
+ */
+export async function handleRefundProofUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ServerDeps,
+  correlationId: string,
+): Promise<void> {
+  try {
+    if (req.method !== 'POST') {
+      res.setHeader('allow', 'POST');
+      throw new AppError('BAD_REQUEST', 'Gunakan POST', correlationId);
     }
-    process.stderr.write(
-      `${JSON.stringify({ level: 'error', msg: 'upload.payment_proof', correlationId, error: error instanceof Error ? error.message : String(error) })}\n`,
+    if (!sameOrigin(req)) {
+      throw new AppError('FORBIDDEN', 'Origin tidak diizinkan', correlationId);
+    }
+    const request = await resolveRequestContext({ req, res, correlationId, deps }, 'company');
+    const result = await uploadRefundProof(
+      { pool: deps.appPool, ctx: request, store: deps.objectStore },
+      {
+        refundId: req.headers['x-refund-id'],
+        idempotencyKey: req.headers['idempotency-key'],
+        beforeLookup: (userId) =>
+          enforceRateLimit(deps.authDeps.rateLimiter, 'admin.upload.user', userId, correlationId),
+        readBody: () => readLimitedBody(req, PROOF_MAX_BYTES, correlationId),
+      },
     );
-    sendError(res, new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', correlationId));
+    sendJson(res, 200, result);
+  } catch (error) {
+    sendFailure(req, res, error, 'upload.refund_proof', correlationId);
   }
 }

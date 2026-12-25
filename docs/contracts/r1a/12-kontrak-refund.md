@@ -189,7 +189,7 @@ Risiko tersisa: bila role kustom memberi `refund.approve` ke dua orang tetapi `r
 
 - `refund.paid` → `refund_paid` ke customer: nomor pesanan, jumlah, dan tanggal transfer. Tanpa data rekening.
 - `refund.requested` tidak berubah: "tim kami akan menghubungi Anda untuk rekening tujuan".
-- `order.view` `payment.refunds[]` ditambah `status` dan `transferredOn`. Halaman `/pesanan` menampilkan "Sedang diproses" untuk semua status sebelum `PAID` (kegagalan transfer tidak ditampilkan), dan "Sudah ditransfer {tanggal}".
+- `order.view` `payment.refunds[]` ditambah `status` (`PROCESSING` untuk semua status sebelum `PAID`, atau `PAID`) dan `transferredOn`, sehingga kegagalan transfer tidak terbaca dari respons. Halaman `/pesanan` menampilkan "Sedang diproses" untuk semua status sebelum `PAID` (kegagalan transfer tidak ditampilkan), dan "Sudah ditransfer {tanggal}".
 
 ## 7. Layar (SCR-015)
 
