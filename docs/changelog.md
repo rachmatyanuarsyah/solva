@@ -271,6 +271,14 @@ Keputusan pemilik produk:
 | DEC-R1A-66 | "Diantar toko" yang sudah terkirim dianggap tanpa tagihan; kurir lain dapat ditandai Finance "tidak akan ditagih" dengan alasan; sisa titipan otomatis menjadi surplus (ditetapkan 2026-12-25) |
 | DEC-R1A-67 | Pembalikan penerimaan barang masuk S8 dengan syarat 3.1.14.6 (ditetapkan 2026-12-25) |
 | DEC-R1A-68 | S8 dipecah S8a dan S8b; operator gudang menerima barang tanpa melihat harga beli; tagihan kurir dapat di-void sebelum ada pembayaran, beserta jurnal dan titipannya (ditetapkan 2026-12-25) |
+| DEC-R1A-69 | Supplier dikelola pemegang `purchasing.po.manage` atau `purchasing.bill.manage`; rekening supplier hanya diubah pemegang `purchasing.payment.record` (Owner, Finance) (ditetapkan 2026-12-25) |
+| DEC-R1A-70 | Pembalikan penerimaan barang memerlukan `purchasing.po.approve` (ditetapkan 2026-12-25) |
+| DEC-R1A-71 | Pembalikan penerimaan lain tidak menghalangi pembalikan, dan average cost dipulihkan bila pool menjadi kosong (ditetapkan 2026-12-25) |
+| DEC-R1A-72 | Pembayaran supplier dapat dibalik dengan alasan (ditetapkan 2026-12-25) |
+| DEC-R1A-73 | Satu shipment boleh ditagih lagi sebagai koreksi (boleh memakai titipan) atau biaya retur (selalu beban penjual) (ditetapkan 2026-12-25) |
+| DEC-R1A-74 | Satu orang Finance boleh mengisi rekening kurir, memposting tagihan, dan membayarnya; semuanya diaudit (ditetapkan 2026-12-25) |
+| DEC-R1A-75 | Batas 200 baris untuk PO, penerimaan, dan tagihan kurir (ditetapkan 2026-12-25) |
+| DEC-R1A-76 | S-08 dipersempit sesuai DEC-R1A-65 sebagai klarifikasi versi kebijakan posting 1, tanpa ADR, karena belum ada posting nyata (DEF-R1A-113) (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|

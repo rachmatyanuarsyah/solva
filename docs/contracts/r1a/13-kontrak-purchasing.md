@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.13](../../requirements/13-purchasing.md), [3.1.10.5](../../requirements/10-fulfillment-pengiriman.md), [3.1.4](../../requirements/04-katalog-uom.md), [3.1.12.4](../../requirements/12-inventory.md), [3.1.14](../../requirements/14-costing.md), [3.1.15.4 P-08, P-09, P-10, P-15](../../requirements/15-akuntansi.md), matriks R0 [`05`](../r0/05-matriks-permission.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`11`](11-kontrak-fulfillment.md), [`12`](12-kontrak-refund.md). FR: FR-079 (sisa), FR-080, FR-098, FR-099, FR-101. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **menunggu persetujuan pemilik** untuk §10. Keputusan pemilik produk 2026-12-25:
+> Status: **disetujui pemilik** (#200); §10 disetujui sebagai DEC-R1A-69–76. Keputusan pemilik produk 2026-12-25:
 >
 > - DEC-R1A-62: pembayaran supplier barang selama R1a dicatat dengan jurnal manual ke Uang Muka Pembelian; bill barang tetap R1b (§5.4).
 > - DEC-R1A-63: selama R1a harga PO adalah harga yang benar-benar dibayar, termasuk PPN bila ada (§3.2).
@@ -261,7 +261,7 @@ Lampiran C.3 (`accounting/posting-signoff-checklist.md`) wajib tereproduksi tepa
 - **SCR-024 (S8b):** daftar tagihan; input tagihan dengan menempel daftar resi dan jumlah; pratinjau porsi titipan dan beban; pembayaran; tanda "tidak akan ditagih" dari laporan titipan terbuka; laporan utang.
 - Aksi mengikuti permission. Label dan pola konfirmasi mengikuti layar S9.
 
-## 10. Keputusan kontrak (tanpa sumber)
+## 10. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-69–76)
 
 | Aturan | Nilai | Alasan |
 |---|---|---|
@@ -272,7 +272,7 @@ Lampiran C.3 (`accounting/posting-signoff-checklist.md`) wajib tereproduksi tepa
 | Pembayaran supplier dapat dibalik | §6.2 | Utang adalah control account; tanpa ini jumlah atau rekening yang salah tidak punya jalur koreksi |
 | Satu shipment boleh ditagih lagi sebagai koreksi atau biaya retur | §6.1 butir 3, §7.1 | Kurir menagih keduanya menyusul; koreksi boleh memakai titipan, biaya retur selalu beban penjual |
 | Satu orang Finance dapat mengisi rekening kurir, memposting tagihan, dan membayarnya | diizinkan, semuanya diaudit; versi rekening disimpan di pembayaran | Sumber tidak mewajibkan dua orang untuk pembayaran supplier |
-| S-08 dipersempit: gagal kirim memakai titipan bila itu pengiriman pertama | versi kebijakan posting tetap 1 | Akun P-09 tidak berubah dan belum ada posting nyata. Alternatifnya versi baru lewat ADR (3.1.15.4; DEF-R1A-113) |
+| S-08 dipersempit: gagal kirim memakai titipan bila itu pengiriman pertama | versi kebijakan posting tetap 1 | Akun P-09 tidak berubah dan belum ada posting nyata. Diputuskan DEC-R1A-76 (DEF-R1A-113) |
 | Batas | 200 baris PO, penerimaan, dan bill | Transaksi tetap singkat; tagihan kurir yang lebih besar dipecah dengan akhiran nomor |
 
 ## 11. Acceptance test
