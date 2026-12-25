@@ -13,6 +13,7 @@ const reasonOf = (error: unknown): unknown =>
  */
 export const isStale = (error: unknown): boolean =>
   PURCHASING_STALE_REASONS.has(reasonOf(error)) ||
+  reasonOf(error) === 'BILLING_ALREADY_WAIVED' ||
   (isApiError(error) && error.code === 'INVALID_STATE_TRANSITION');
 
 /** Panggil `onStale` sekali untuk setiap galat data basi. */
