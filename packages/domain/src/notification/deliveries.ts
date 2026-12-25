@@ -54,6 +54,8 @@ export const NOTIFICATION_EVENTS: Readonly<Record<string, readonly Target[]>> = 
   'order.expired': [{ template: 'order_expired', to: 'CUSTOMER' }],
   'order.late_payment_restored': [{ template: 'late_payment_restored', to: 'CUSTOMER' }],
   'refund.requested': [{ template: 'refund_requested', to: 'CUSTOMER' }],
+  // S9 (`12` §6): satu email per refund yang dibayar.
+  'refund.paid': [{ template: 'refund_paid', to: 'CUSTOMER' }],
   'payment.review_sla_breached': [{ template: 'review_sla_breached', to: 'ADMIN' }],
   // S7b (`11` §8.8): satu email per paket.
   'shipment.booked': [{ template: 'order_shipped', to: 'CUSTOMER' }],
@@ -74,6 +76,8 @@ export interface NewDelivery {
   readonly orderId: string | null;
   /** Wajib untuk template per paket (`order_shipped`, `order_delivered`). */
   readonly shipmentId?: string;
+  /** Wajib untuk `refund_paid`. */
+  readonly refundId?: string;
 }
 
 /** Sisipkan delivery `PENDING`; idempotent per kunci unik (`10` §7.1). `true` bila baru. */
@@ -85,8 +89,9 @@ export async function insertDelivery(
   const hash = recipientHash(identityKey, d.tenantId, d.email);
   const res = await tx.query(
     `INSERT INTO notification_deliveries (id, tenant_id, company_id, event_id, template_key,
-        recipient_type, recipient_id, recipient_hash, recipient_ref, order_id, shipment_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        recipient_type, recipient_id, recipient_hash, recipient_ref, order_id, shipment_id,
+        refund_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT ON CONSTRAINT notification_deliveries_key_uq DO NOTHING`,
     [
       uuidv7(),
@@ -100,6 +105,7 @@ export async function insertDelivery(
       recipientRef(d.recipientType, d.recipientId, hash),
       d.orderId,
       d.shipmentId ?? null,
+      d.refundId ?? null,
     ],
   );
   return (res.rowCount ?? 0) > 0;
@@ -148,6 +154,13 @@ export async function handleNotificationEvent(
   if (envelope.event_name.startsWith('shipment.') && shipmentId === undefined) {
     throw new PoisonEventError(`${envelope.event_name} tanpa shipmentId`);
   }
+  // `refund_requested` tidak menunjuk refund (CHECK `notification_deliveries_refund_ck`).
+  const rawRefundId = envelope.event_name === 'refund.paid' ? payload['refundId'] : undefined;
+  const refundId =
+    typeof rawRefundId === 'string' && UUID_RE.test(rawRefundId) ? rawRefundId : undefined;
+  if (envelope.event_name === 'refund.paid' && refundId === undefined) {
+    throw new PoisonEventError(`${envelope.event_name} tanpa refundId`);
+  }
 
   const created = await withTenantContext(
     pool,
@@ -175,6 +188,7 @@ export async function handleNotificationEvent(
               email,
               orderId,
               ...(shipmentId === undefined ? {} : { shipmentId }),
+              ...(refundId === undefined ? {} : { refundId }),
             })
           ) {
             n += 1;

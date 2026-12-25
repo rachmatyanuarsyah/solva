@@ -68,8 +68,16 @@ export interface GuestOrderView {
     readonly amountReceived: string;
     /** Payment `EXPIRED` yang masih menerima bukti late payment (10 §6.2). */
     readonly latePaymentOpen: boolean;
-    /** Refund yang diajukan (jumlah + alasan), 10 §8 S5b. */
-    readonly refunds: readonly { readonly amount: string; readonly reason: string }[];
+    /**
+     * Refund order (10 §8 S5b, `12` §6). `PROCESSING` untuk semua status sebelum `PAID`: kegagalan
+     * transfer, alasannya, dan rekening tujuan tidak dikirim ke halaman customer.
+     */
+    readonly refunds: readonly {
+      readonly amount: string;
+      readonly reason: string;
+      readonly status: 'PROCESSING' | 'PAID';
+      readonly transferredOn: string | null;
+    }[];
   } | null;
   /** Paket order (`11` §8.8): tanpa shipment `CANCELLED`, tanpa alasan. */
   readonly shipments: readonly {
@@ -242,6 +250,8 @@ export function viewGuestOrder(
               refunds: (summary?.refunds ?? []).map((r) => ({
                 amount: r.amount,
                 reason: r.reason,
+                status: r.status === 'PAID' ? ('PAID' as const) : ('PROCESSING' as const),
+                transferredOn: r.transferredOn,
               })),
             },
       shipments: shipments.map((s) => ({

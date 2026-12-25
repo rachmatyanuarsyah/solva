@@ -54,6 +54,8 @@ export interface PaymentProofSummary {
     readonly amount: string;
     readonly reason: string;
     readonly status: string;
+    /** Tanggal transfer refund `PAID`, `YYYY-MM-DD` zona waktu company. */
+    readonly transferredOn: string | null;
     readonly createdAt: string;
   }[];
 }
@@ -92,9 +94,11 @@ export async function getPaymentProofSummary(
     amount: string;
     reason: string;
     status: string;
+    transferred_on: string | null;
     created_at: Date;
   }>(
-    `SELECT id, amount::text, reason, status, created_at FROM refunds
+    `SELECT id, amount::text, reason, status,
+            to_char(transferred_on, 'YYYY-MM-DD') AS transferred_on, created_at FROM refunds
       WHERE payment_id = $1 ORDER BY created_at, id`,
     [paymentId],
   );
@@ -106,6 +110,7 @@ export async function getPaymentProofSummary(
       amount: r.amount,
       reason: r.reason,
       status: r.status,
+      transferredOn: r.transferred_on,
       createdAt: r.created_at.toISOString(),
     })),
     partiallyReceived: pay[0]?.partially_received ?? false,

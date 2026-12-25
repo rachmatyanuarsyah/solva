@@ -292,5 +292,6 @@ Keputusan pemilik produk:
 | Implementasi S7b PR 1: `shipment.recipient` berupa mutation tRPC; potongan SQL metode kirim di `shipment.list`; skrip backfill titipan dijalankan setelah restart | `11` §8.2, §8.5, §8.7; deployment 13.4 |
 | Kontrak S9 (`12`): persetujuan dan pembayaran refund, P-04/S-03/P-07, porsi ongkir, sisa pembulatan, rekening tujuan disamarkan dan diaudit; DEF-R1A-97–100; AT-RFD-01–12 | `12`, `00`, `03`, `10` §7.1, api.md 10.5 |
 | Perbaikan kontrak S9 dari review: pengecualian dua orang diperketat, CHECK `payments` untuk `EXPIRED → REFUNDED`, porsi ongkir refund dari kode lama, penjaga kolom refund, akses bukti transfer; DEF-R1A-101–102 | `12` §2–§5, §8–§9, `03`, api.md 10.4–10.5 dan 10.7, data-model 9, deployment 13.4 |
+| Implementasi S9 PR 2: `order.view` mengirim `PROCESSING`/`PAID`, bukan status refund mentah | `12` §6 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

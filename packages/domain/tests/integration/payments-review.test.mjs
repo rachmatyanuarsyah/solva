@@ -1254,7 +1254,14 @@ describe('S5b expiry, late payment, pembatalan', () => {
     const rb = await cancelGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
     assert.equal(rb.paymentStatus, 'CANCELLED');
     const vb2 = await viewGuestOrder(sfCall(fx.site), { orderToken: b.orderToken });
-    assert.deepEqual(vb2.payment.refunds, [{ amount: '10000.0000', reason: 'ORDER_CANCELLED' }]);
+    assert.deepEqual(vb2.payment.refunds, [
+      {
+        amount: '10000.0000',
+        reason: 'ORDER_CANCELLED',
+        status: 'PROCESSING',
+        transferredOn: null,
+      },
+    ]);
     assert.equal(vb2.canCancel, false);
     assert.deepEqual(await refunds(b.paymentId), [
       { reason: 'ORDER_CANCELLED', amount: '10000.0000', status: 'REQUESTED' },

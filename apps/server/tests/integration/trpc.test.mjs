@@ -43,6 +43,8 @@
  *           JSON no-store; host tak dikenal → 404; batas laju per IP (ADR-0047) + Retry-After.
  *   RTR-27  storefront.order.cancel: token tidak dikenal → 404, 30 / 10 menit per alamat → 429
  *           (ADR-0047); order.cancel dan order.cancelLines lewat router (404, 422).
+ *   RTR-31  refund.* dan POST /uploads/refund-proof (kontrak R1a 12 §3): refund tidak dikenal →
+ *           404, Origin lain → 403, batas laju per pengguna → 429.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -1139,6 +1141,85 @@ describe('Router tRPC', () => {
       const r = await ownB.call(path, input);
       assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
     }
+  });
+
+  it('RTR-31: refund S9 lewat router dan route unggah bukti', async () => {
+    const c = await makeOwner('refund');
+    const own = client();
+    const login = await own.call('auth.login', { email: c.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const list = await own.call('refund.list', {});
+    assert.equal(list.status, 200, JSON.stringify(list.error));
+    assert.deepEqual(list.data, { items: [], nextCursor: null });
+    const refundId = randomUUID();
+    const base_ = { refundId, expectedUpdatedAt: new Date().toISOString() };
+    const keyed = { ...base_, idempotencyKey: randomUUID() };
+    for (const [path, input] of [
+      ['refund.get', { refundId }],
+      ['refund.destination', { refundId }],
+      [
+        'refund.setDestination',
+        { ...base_, bankName: 'Bank Uji', accountNumber: '1234567', accountHolder: 'Budi' },
+      ],
+      ['refund.approve', { ...keyed, destinationId: randomUUID() }],
+      [
+        'refund.markPaid',
+        {
+          ...keyed,
+          cashBankAccountId: randomUUID(),
+          proofId: randomUUID(),
+          transferredOn: '2026-01-01',
+        },
+      ],
+      ['refund.markFailed', { ...keyed, reason: 'uji router' }],
+      ['refund.proof.viewUrl', { proofId: randomUUID() }],
+    ]) {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+
+    const target = new URL(`${base}/uploads/refund-proof`);
+    const send = (headers, method = 'POST') =>
+      new Promise((resolve, reject) => {
+        const body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method,
+            headers: { host: target.host, 'content-length': body.length, ...headers },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (x) => (raw += x));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const ok = {
+      'x-refund-id': refundId,
+      'idempotency-key': randomUUID(),
+      cookie: own.cookie,
+      origin: `http://${target.host}`,
+    };
+    const cases = [
+      ['GET', ok, 400, 'GET'],
+      ['Origin lain', { ...ok, origin: 'https://toko-lain.test' }, 403],
+      ['tanpa session', { ...ok, cookie: '' }, 401],
+      ['kunci tidak sah', { ...ok, 'idempotency-key': 'x' }, 422],
+      ['tanpa refund', { ...ok, 'x-refund-id': 'x' }, 404],
+      ['refund tidak dikenal', ok, 404],
+    ];
+    for (const [label, headers, status, method] of cases) {
+      const r = await send(headers, method);
+      assert.equal(r.status, status, `${label}: ${JSON.stringify(r.body)}`);
+    }
+    // ADR-0048: bucket per pengguna; hanya panggilan yang lolos validasi header yang dihitung.
+    for (let i = 0; i < 29; i += 1) assert.equal((await send(ok)).status, 404);
+    assert.equal((await send(ok)).status, 429);
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

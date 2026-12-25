@@ -194,7 +194,13 @@ export interface GuestOrder {
     readonly amountReceived?: string;
     /** Payment kedaluwarsa yang masih menerima bukti (late payment, 10 §6.2). */
     readonly latePaymentOpen?: boolean;
-    readonly refunds?: readonly { readonly amount: string; readonly reason: string }[];
+    /** Refund order (kontrak R1a 12 §6). */
+    readonly refunds?: readonly {
+      readonly amount: string;
+      readonly reason: string;
+      readonly status?: 'PROCESSING' | 'PAID';
+      readonly transferredOn?: string | null;
+    }[];
   } | null;
   /** Paket yang dikirim (kontrak R1a 11 §8.8). */
   readonly shipments?: readonly {
