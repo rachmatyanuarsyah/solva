@@ -47,6 +47,7 @@ const STATE_GUARDS = new Set([
   'supplier_bill_lines_guard',
   'supplier_payments_guard',
   'supplier_bill_paid_consistent',
+  'shipment_charges_match_bill',
 ]);
 
 export function mapPurchasingError(error: unknown, correlationId: string): never {

@@ -48,11 +48,13 @@ export async function mainBillNumbers(
   scope: Tenancy,
   shipmentIds: readonly string[],
 ): Promise<Map<string, string>> {
-  return new Map(
-    (await activeShipmentCharges(tx, scope, shipmentIds))
-      .filter((c) => c.kind === 'MAIN')
-      .map((c) => [c.shipmentId, c.billNumber]),
+  const { rows } = await tx.query<{ shipment_id: string; bill_number: string }>(
+    `SELECT shipment_id, bill_number FROM shipment_charges
+      WHERE tenant_id = $1 AND company_id = $2 AND shipment_id = ANY($3::uuid[])
+        AND charge_kind = 'MAIN' AND voided_at IS NULL`,
+    [scope.tenantId, scope.companyId, shipmentIds],
   );
+  return new Map(rows.map((r) => [r.shipment_id, r.bill_number]));
 }
 
 export interface ShipmentChargeInput {

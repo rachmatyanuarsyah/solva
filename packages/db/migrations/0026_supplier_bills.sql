@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS supplier_bills (
     AND (status = 'VOID') = (void_reason IS NOT NULL)
     AND (void_reason IS NULL OR char_length(btrim(void_reason)) BETWEEN 3 AND 500)
     AND (void_journal_id IS NOT NULL) = (status = 'VOID' AND journal_entry_id IS NOT NULL)
+    AND (void_journal_id IS NULL OR void_journal_id <> journal_entry_id)
   )
 );
 -- Nomor bill unik kecuali VOID (DEF-R1A-110, [K]).
@@ -284,6 +285,7 @@ CREATE TABLE IF NOT EXISTS supplier_payments (
   ),
   CONSTRAINT supplier_payments_reversed_ck CHECK (
     (status = 'REVERSED') = (reversal_journal_id IS NOT NULL)
+    AND (reversal_journal_id IS NULL OR reversal_journal_id <> journal_entry_id)
     AND (status = 'REVERSED') = (reversed_by IS NOT NULL)
     AND (status = 'REVERSED') = (reversed_at IS NOT NULL)
     AND (status = 'REVERSED') = (reversal_reason IS NOT NULL)
@@ -381,8 +383,9 @@ CREATE TABLE IF NOT EXISTS shipment_charges (
 CREATE UNIQUE INDEX IF NOT EXISTS shipment_charges_main_uq
   ON shipment_charges (tenant_id, company_id, shipment_id)
   WHERE charge_kind = 'MAIN' AND voided_at IS NULL;
-CREATE INDEX IF NOT EXISTS shipment_charges_order_idx
-  ON shipment_charges (tenant_id, company_id, order_id) WHERE voided_at IS NULL;
+-- Semua jenis baris aktif satu shipment (status tertagih, shipment.cancel).
+CREATE INDEX IF NOT EXISTS shipment_charges_shipment_idx
+  ON shipment_charges (tenant_id, company_id, shipment_id) WHERE voided_at IS NULL;
 
 CREATE OR REPLACE FUNCTION shipment_charges_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -402,6 +405,52 @@ DROP TRIGGER IF EXISTS shipment_charges_guard ON shipment_charges;
 CREATE TRIGGER shipment_charges_guard
   BEFORE INSERT OR UPDATE OR DELETE ON shipment_charges
   FOR EACH ROW EXECUTE FUNCTION shipment_charges_guard();
+
+-- Baris hanya untuk bill yang diposting, isinya sama dengan baris bill, dan aktif tepat selama
+-- bill-nya tidak VOID (13 §2.3). Tertunda: domain menulis tagihan sebelum status bill.
+CREATE OR REPLACE FUNCTION shipment_charges_match_bill() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  bad boolean;
+BEGIN
+  IF TG_TABLE_NAME = 'supplier_bills' THEN
+    SELECT EXISTS (
+      SELECT 1 FROM supplier_bill_lines l
+        LEFT JOIN shipment_charges c ON c.tenant_id = l.tenant_id AND c.company_id = l.company_id
+                                    AND c.bill_line_id = l.id
+       WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id
+         AND l.supplier_bill_id = NEW.id
+         AND (c.id IS NULL OR (c.voided_at IS NOT NULL) <> (NEW.status = 'VOID'))
+    ) INTO bad;
+  ELSE
+    SELECT NOT EXISTS (
+      SELECT 1 FROM supplier_bill_lines l
+        JOIN supplier_bills b ON b.tenant_id = l.tenant_id AND b.company_id = l.company_id
+                             AND b.id = l.supplier_bill_id
+       WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id
+         AND l.id = NEW.bill_line_id AND b.status <> 'DRAFT' AND b.bill_number = NEW.bill_number
+         AND l.pass_through_amount = NEW.pass_through_amount
+    ) INTO bad;
+  END IF;
+  IF bad THEN
+    RAISE EXCEPTION 'shipment_charges tidak sesuai tagihannya'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'shipment_charges_match_bill';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS shipment_charges_match_bill ON shipment_charges;
+CREATE CONSTRAINT TRIGGER shipment_charges_match_bill
+  AFTER INSERT ON shipment_charges
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION shipment_charges_match_bill();
+-- `posted_at`: VOID dari DRAFT tidak punya tagihan per shipment.
+DROP TRIGGER IF EXISTS supplier_bills_match_charges ON supplier_bills;
+CREATE CONSTRAINT TRIGGER supplier_bills_match_charges
+  AFTER UPDATE OF status ON supplier_bills
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.posted_at IS NOT NULL AND NEW.status IN ('POSTED', 'VOID'))
+  EXECUTE FUNCTION shipment_charges_match_bill();
 
 CREATE TABLE IF NOT EXISTS fulfillment_billing_waivers (
   id uuid PRIMARY KEY,
@@ -485,6 +534,9 @@ LANGUAGE plpgsql AS $$
 DECLARE
   balance numeric;
 BEGIN
+  -- Dua transaksi untuk order yang sama bergiliran sampai commit; tanpa ini keduanya tidak
+  -- melihat entri satu sama lain. Domain sudah mengunci order, jadi di sana tidak pernah menunggu.
+  PERFORM pg_advisory_xact_lock(hashtextextended('pass_through:' || NEW.order_id, 0));
   SELECT sum(CASE WHEN entry_type IN ('COLLECTED', 'COURIER_BILL_VOIDED', 'SURPLUS_REOPENED')
                   THEN amount ELSE -amount END)
     INTO balance FROM shipping_pass_through_entries

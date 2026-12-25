@@ -25,7 +25,6 @@ import {
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import { CHARGE_KINDS } from '../fulfillment/shipment-billing.js';
 import type { ChargeKind } from '../fulfillment/shipment-billing.js';
-import type { ShipmentRow } from '../fulfillment/shipments.js';
 import {
   checkUuidField,
   companyToday,
@@ -35,7 +34,6 @@ import {
 } from '../inventory/doc-common.js';
 import type { Page } from '../inventory/doc-common.js';
 import {
-  assertPassThroughComplete,
   describeShipments,
   evaluateCharges,
   lockChargesForVoid,
@@ -422,6 +420,7 @@ const PROBLEM_TEXT: Readonly<Record<ChargeProblem, string>> = {
   SELF_DELIVERY: 'Diantar toko tidak dapat ditagih kurir',
   SHIPMENT_ALREADY_BILLED: 'Pengiriman sudah ditagih di tagihan lain',
   MAIN_CHARGE_REQUIRED: 'Ongkir utama pengiriman ini belum ditagih',
+  PASS_THROUGH_MISMATCH: 'Titipan ongkir order belum lengkap; jalankan skrip susulan titipan',
 };
 
 // ---------------------------------------------------------------------------
@@ -727,11 +726,6 @@ export function postSupplierBill(
         lineNo: (rows[i] as BillLineRow).line_no,
       }));
       rejectProblems(charges, cid);
-      await assertPassThroughComplete(
-        tx,
-        scope,
-        charges.map((c) => (c.shipment as ShipmentRow).orderId),
-      );
 
       await tx.query(
         `UPDATE supplier_bill_lines l SET pass_through_amount = x.pass, seller_amount = x.seller
@@ -821,7 +815,11 @@ function rejectProblems(
       ...(first === 'SHIPMENT_ALREADY_BILLED' ? { billNumber: c.billedIn } : {}),
     }));
   throw new AppError(
-    first === 'SHIPMENT_ALREADY_BILLED' ? 'CONFLICT' : 'VALIDATION_FAILED',
+    first === 'SHIPMENT_ALREADY_BILLED'
+      ? 'CONFLICT'
+      : first === 'PASS_THROUGH_MISMATCH'
+        ? 'INTERNAL_ERROR'
+        : 'VALIDATION_FAILED',
     PROBLEM_TEXT[first],
     correlationId,
     { reason: first, lines },

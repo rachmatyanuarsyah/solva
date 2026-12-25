@@ -626,6 +626,7 @@ async function postedBill(f, over) {
   b.line = await billLine(b, x);
   b.x = x;
   await split(b.line, '10000', '0');
+  if (over?.charged !== false) b.charge = await charge(b);
   await update('supplier_bills', b.id, await POSTED(f));
   return b;
 }
@@ -768,6 +769,14 @@ test('AT-BIL-01 [K]: transisi bill, isi terkunci setelah DRAFT, nomor unik kecua
       ],
     ])
       await rejects(fn, constraint, label);
+    await rejects(
+      async () => {
+        const v = await VOIDED(f);
+        await update('supplier_bills', b.id, { ...v, void_journal_id: go.journal_entry_id });
+      },
+      'supplier_bills_void_ck',
+      'jurnal pembalik = jurnal asal',
+    );
     await update('supplier_bills', b.id, await VOIDED(f));
     await rejects(
       () => update('supplier_bills', b.id, { status: 'POSTED' }),
@@ -889,8 +898,34 @@ async function charge(b, over = {}) {
 
 test('AT-BIL-01 [K]: satu tagihan utama aktif per shipment; void sekali; tanda append-only', async () => {
   const f = F.A1;
-  await inTx(async () => {
+  const matches = (fn, label) =>
+    inTx(() =>
+      rejects(
+        async () => {
+          await fn();
+          await immediate();
+        },
+        'shipment_charges_match_bill',
+        label,
+      ),
+    );
+  await matches(() => postedBill(f, { charged: false }), 'bill diposting tanpa tagihan shipment');
+  await matches(async () => {
+    const b = await insertBill(f);
+    b.x = await shipmentOf(f);
+    b.line = await billLine(b, b.x);
+    await charge(b);
+  }, 'tagihan shipment untuk draf');
+  await matches(async () => {
+    const b = await postedBill(f, { charged: false });
+    await charge(b, { pass: '1' });
+  }, 'porsi berbeda');
+  await matches(async () => {
     const b = await postedBill(f);
+    await update('supplier_bills', b.id, await VOIDED(f));
+  }, 'bill VOID dengan tagihan aktif');
+  await inTx(async () => {
+    const b = await postedBill(f, { charged: false });
     await rejects(
       () => charge(b, { voidedAt: new Date() }),
       'shipment_charges_guard',
@@ -1020,8 +1055,9 @@ test('AT-BIL-01 [K]: entri titipan: bentuk per tipe, pembalik tepat, saldo ≥ 0
 
 test('AT-BIL-01 [K]: RLS company lain dan grant kolom app_rw', async () => {
   const f = F.A1;
+  await db.query('BEGIN');
   const b = await postedBill(f);
-  await charge(b);
+  await db.query('COMMIT');
   await db.query('BEGIN');
   await payment(b, '10000');
   await update('supplier_bills', b.id, { amount_paid: '10000', status: 'PAID' });
@@ -1063,4 +1099,31 @@ test('AT-BIL-01 [K]: RLS company lain dan grant kolom app_rw', async () => {
       'INSERT lintas company',
     ),
   );
+});
+
+test('AT-BIL-01 [K]: dua transaksi bersamaan tidak membuat saldo titipan negatif', async () => {
+  const f = F.A1;
+  const { o } = await shipmentOf(f, '20000');
+  const two = [new Client({ connectionString: dbUrl }), new Client({ connectionString: dbUrl })];
+  const close = async (c) => {
+    await c.connect();
+    await c.query('BEGIN');
+    await c.query(
+      `INSERT INTO shipping_pass_through_entries (id, tenant_id, company_id, order_id, entry_type,
+          amount, source_type, source_id)
+       VALUES ($1, $2, $3, $4, 'SURPLUS_CLOSED', 20000, 'PASS_THROUGH_CLOSURE', $1)`,
+      [randomUUID(), f.tenant, f.co, o],
+    );
+  };
+  try {
+    for (const c of two) await close(c);
+    const r = await Promise.allSettled(two.map((c) => c.query('COMMIT')));
+    assert.deepEqual(r.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+    assert.equal(
+      r.find((x) => x.status === 'rejected').reason.constraint,
+      'shipping_pass_through_balance',
+    );
+  } finally {
+    for (const c of two) await c.end();
+  }
 });

@@ -403,7 +403,11 @@ async function force(sql, params) {
 }
 
 /** Order (beberapa line) dibuat lalu dibayar lunas → CONFIRMED. */
-async function paidOrder(fx, lines, { flat = false, receipts = null, late = false } = {}) {
+async function paidOrder(
+  fx,
+  lines,
+  { flat = false, receipts = null, late = false, soldOut = null } = {},
+) {
   let token;
   for (const [skuId, qty] of lines.map((l) => [l.skuId, l.qty])) {
     ({ cartToken: token } = await setCartLine(sfCall(fx.site), {
@@ -435,13 +439,14 @@ async function paidOrder(fx, lines, { flat = false, receipts = null, late = fals
       paymentId,
     ]);
     await runPaymentExpiryJob(pool);
+    await soldOut?.();
   }
   let r;
   for (const amount of receipts ?? [total]) {
     const up = await upload(fx, res.orderToken, jpeg());
     r = await recordReceipt(staff(fx), receiptInput(o, up.proofId, fx, { amount: String(amount) }));
   }
-  assert.equal(r.orderStatus, 'CONFIRMED');
+  assert.equal(r.orderStatus, soldOut === null ? 'CONFIRMED' : 'EXPIRED');
   return o;
 }
 
@@ -972,6 +977,8 @@ describe('AT-BIL-03 pembagian titipan', () => {
     ]);
     const d = await draft(fx, [L(o.s, 9000)]);
     await reasonOf(post(fx, d), 'INTERNAL_ERROR', 'PASS_THROUGH_MISMATCH', 'titipan');
+    const p = await previewSupplierBill(fin(fx), { lines: [L(o.s, 9000)] });
+    assert.equal(p.lines[0].problem, 'PASS_THROUGH_MISMATCH', 'pratinjau memperingatkan');
     assert.equal((await getBill(fx, d)).status, 'DRAFT');
     await force(`UPDATE shipping_pass_through_entries SET amount = 20000 WHERE order_id = $1`, [
       o.orderId,
@@ -1018,6 +1025,18 @@ describe('AT-BIL-04 penutupan', () => {
     });
     await closeAll();
     assert.equal(await held(part.orderId), 0);
+  });
+
+  it('order kedaluwarsa yang dibayar telat tanpa stok menunggu refund, bukan serah terima', async () => {
+    const tracked = await sku(fx, { price: '25000', stock: 0 });
+    await receive(fx, tracked, '1', '10000');
+    const lines = [{ skuId: tracked, qty: 1, price: '25000' }];
+    const o = await paidOrder(fx, lines, {
+      flat: true,
+      late: true,
+      soldOut: () => paidOrder(fx, lines),
+    });
+    assert.deepEqual((await waits(o.orderId)).waitingFor, ['REFUND']);
   });
 
   it('"Diantar toko" DELIVERED ditutup tanpa tagihan; P-15 oleh aktor SYSTEM, sekali', async () => {
@@ -1453,6 +1472,36 @@ describe('AT-BIL-08 konkurensi', () => {
     await assertSubledgers(fx, 'konkurensi');
   });
 
+  it('order siap ditutup: job, void, koreksi, bayar, dan mapping akun P-15 → P-15 aktif maksimal satu', async () => {
+    let closed = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const o = await shipped(fx);
+      const b = await bill(fx, [L(o.s, 9000)]);
+      const fix = await draft(fx, [L(o.s, 1000, 'CORRECTION')]);
+      // Separuh putaran sudah ditutup, sehingga void harus membuka penutupan itu.
+      if (i % 2 === 0) await closeAll();
+      await race(
+        () => closeAll(),
+        () => closeAll(),
+        () => voidBill(fx, b),
+        () => post(fx, fix),
+        () => pay(fx, b, 9000),
+        () => swapMapping(fx, 'SHIPPING_PASS_THROUGH_SURPLUS'),
+        () => swapMapping(fx, 'SHIPPING_PASS_THROUGH'),
+      );
+      await closeAll();
+      const types = (await entries(o.orderId)).map(([t]) => t);
+      const n = (t) => types.filter((x) => x === t).length;
+      const active = n('SURPLUS_CLOSED') - n('SURPLUS_REOPENED');
+      assert.ok(active === 0 || active === 1, types.join(', '));
+      const billed = (await getBill(fx, b)).status !== 'VOID';
+      assert.equal(active, billed ? 1 : 0, 'ditutup tepat bila tagihan utamanya berlaku');
+      closed += n('SURPLUS_CLOSED');
+    }
+    assert.ok(closed > 0);
+    await assertSubledgers(fx, 'P-15 bersamaan');
+  });
+
   /** Versi mapping baru ke akun yang sama, dengan urutan lock pengubah mapping (06 §5.3). */
   async function swapMapping(co, purpose) {
     const c = await admin.connect();
@@ -1487,6 +1536,8 @@ describe('AT-BIL-08 konkurensi', () => {
       fx,
       list.map((o) => L(o.s, 9000)),
     );
+    // Statistik seperti setelah autovacuum (lihat purchasing.test.mjs, 200 baris).
+    await q('ANALYZE');
     let at = performance.now();
     const b = await post(fx, d);
     const posted = performance.now() - at;

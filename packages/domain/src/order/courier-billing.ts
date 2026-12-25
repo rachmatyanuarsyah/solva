@@ -167,7 +167,9 @@ export type ChargeProblem =
   | 'SHIPMENT_NOT_BOOKED'
   | 'SELF_DELIVERY'
   | 'SHIPMENT_ALREADY_BILLED'
-  | 'MAIN_CHARGE_REQUIRED';
+  | 'MAIN_CHARGE_REQUIRED'
+  /** Σ `COLLECTED` order ≠ porsi ongkir P-01 (`13` §6.1 butir 4). */
+  | 'PASS_THROUGH_MISMATCH';
 
 export interface ChargeLine {
   readonly shipmentId: string;
@@ -202,6 +204,7 @@ export async function evaluateCharges(
   const orders = await readOrders(tx, scope, orderIds, lock);
   const shipments = await shipmentsByOrder(tx, scope, orderIds, lock);
   const balances = await passThroughBalances(tx, scope, orderIds);
+  const allocated = await shippingAllocatedByOrder(tx, scope, orderIds);
   const billed = await mainBillNumbers(tx, scope, [...refs.keys()]);
   const mainHere = new Set(lines.filter((l) => l.kind === 'MAIN').map((l) => l.shipmentId));
   const left = new Map([...balances].map(([id, b]) => [id, b.balance]));
@@ -210,7 +213,7 @@ export async function evaluateCharges(
     const all = orderId === undefined ? [] : (shipments.get(orderId) ?? []);
     const shipment = all.find((s) => s.id === l.shipmentId) ?? null;
     const billedIn = billed.get(l.shipmentId) ?? null;
-    const problem: ChargeProblem | null =
+    const own: ChargeProblem | null =
       shipment === null
         ? 'SHIPMENT_NOT_FOUND'
         : shipment.courierCode === 'SELF'
@@ -224,6 +227,12 @@ export async function evaluateCharges(
               : billedIn === null && !mainHere.has(l.shipmentId)
                 ? 'MAIN_CHARGE_REQUIRED'
                 : null;
+    const problem =
+      own === null &&
+      shipment !== null &&
+      (balances.get(shipment.orderId)?.collected ?? 0n) !== (allocated.get(shipment.orderId) ?? 0n)
+        ? 'PASS_THROUGH_MISMATCH'
+        : own;
     let passThrough = 0n;
     if (
       problem === null &&
@@ -245,26 +254,6 @@ export async function evaluateCharges(
       seller: problem === null ? l.amount - passThrough : 0n,
     };
   });
-}
-
-/** Σ `COLLECTED` = porsi ongkir P-01 untuk setiap order (`13` §6.1 butir 4). */
-export async function assertPassThroughComplete(
-  tx: PoolClient,
-  scope: CompanyScope,
-  orderIds: readonly string[],
-): Promise<void> {
-  const ids = unique(orderIds);
-  const balances = await passThroughBalances(tx, scope, ids);
-  const allocated = await shippingAllocatedByOrder(tx, scope, ids);
-  const bad = ids.filter((id) => (balances.get(id)?.collected ?? 0n) !== (allocated.get(id) ?? 0n));
-  if (bad.length > 0) {
-    throw new AppError(
-      'INTERNAL_ERROR',
-      'Titipan ongkir order belum lengkap; jalankan skrip susulan titipan',
-      scope.correlationId,
-      { reason: 'PASS_THROUGH_MISMATCH', orderIds: bad },
-    );
-  }
 }
 
 /** Catat baris bill yang diposting: `shipment_charges` dan entri `COURIER_BILLED`. */
@@ -452,7 +441,7 @@ export interface OpenPassThroughRow {
   readonly used: string;
   readonly balance: string;
   /**
-   * `HANDOVER` barang belum semua diserahkan; `REFUND` order batal menunggu refund; `CLOSING`
+   * `HANDOVER` barang belum semua diserahkan; `REFUND` order batal atau kedaluwarsa menunggu refund; `CLOSING`
    * syarat terpenuhi dan menunggu job; selebihnya dari paket-paketnya.
    */
   readonly waitingFor: readonly (BillingWait | 'HANDOVER' | 'REFUND' | 'CLOSING')[];
@@ -477,7 +466,8 @@ export async function openPassThroughRows(
     const order = orders.get(o.orderId);
     const list = billing.get(o.orderId) ?? [];
     const waits = new Set<OpenPassThroughRow['waitingFor'][number]>();
-    if (order?.status === 'CANCELLED') waits.add('REFUND');
+    // EXPIRED: pembayaran telat yang tidak dapat dipenuhi.
+    if (order?.status === 'CANCELLED' || order?.status === 'EXPIRED') waits.add('REFUND');
     else if (!GOODS_DONE.has(order?.status ?? '')) waits.add('HANDOVER');
     for (const f of list) if (f.waitingFor !== null) waits.add(f.waitingFor);
     if (waits.size === 0) waits.add('CLOSING');

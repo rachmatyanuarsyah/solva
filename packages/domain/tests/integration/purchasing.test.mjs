@@ -858,6 +858,9 @@ describe('S8a: penerimaan (AT-PUR-02, AT-PUR-03)', () => {
         po.lineIds.map((id) => [id, '1']),
       );
       times.push(Date.now() - at);
+      // Statistik seperti setelah autovacuum: tanpa ini planner menebak index (tenant, company) dan
+      // lamanya bergantung pada kebetulan autovacuum berjalan atau tidak di tengah uji.
+      if (i === 0) await q('ANALYZE goods_receipts, goods_receipt_lines, purchase_order_lines');
     }
     // Batas longgar untuk CI; pemeriksaan per PO (bukan per baris) memakan 2–4 detik di sini.
     assert.ok(Math.min(...times.slice(-3)) < 1500, `ms: ${times.join(', ')}`);

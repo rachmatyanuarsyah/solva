@@ -199,7 +199,7 @@ jobs:
         run: node --test packages/db/tests/0025_purchasing.test.mjs
 
       # R1a S8b: tagihan kurir, titipan, pembayaran supplier (kontrak r1a 13 §2.2, §2.3).
-      - name: Gate tagihan supplier 0026 (S8b) — WAJIB 6/6
+      - name: Gate tagihan supplier 0026 (S8b) — WAJIB 7/7
         run: node --test packages/db/tests/0026_supplier_bills.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
