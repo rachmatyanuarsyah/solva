@@ -22,6 +22,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 10 | [`10-kontrak-pembayaran.md`](10-kontrak-pembayaran.md) | Kontrak S5: bukti transfer, receipt + P-01, expiry, late payment, pembatalan, notifikasi, order manual, captcha Turnstile, acceptance AT-PAY | DRAFT |
 | 11 | [`11-kontrak-fulfillment.md`](11-kontrak-fulfillment.md) | Kontrak S7: alokasi gudang, fulfillment, handover (issue WAC, cost snapshot, invoice, P-02/P-03), pembatalan per line/qty, shipment dan penyelesaian order S7b, acceptance AT-FUL dan AT-SHP | DRAFT |
 | 12 | [`12-kontrak-refund.md`](12-kontrak-refund.md) | Kontrak S9: rekening tujuan, persetujuan dua orang + P-04/S-03, pembayaran manual + P-07, gagal dan proses ulang, acceptance AT-RFD | DISETUJUI (2026-12-25) |
+| 13 | [`13-kontrak-purchasing.md`](13-kontrak-purchasing.md) | Kontrak S8a/S8b: supplier, PO, penerimaan + P-08, tagihan kurir + P-09, titipan + P-15, pembayaran supplier + P-10, acceptance AT-PUR/AT-BIL | MENUNGGU PERSETUJUAN §10 |
 
 ## Yang dikunci slice 1
 

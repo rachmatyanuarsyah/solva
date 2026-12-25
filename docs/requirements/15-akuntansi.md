@@ -75,7 +75,7 @@ Kebijakan ini berlaku untuk semua company dan tidak dapat diubah lewat konfigura
 | S-05 | Tagihan kurir melebihi titipan | `SHIPPING_EXPENSE_SELLER` | `ACCOUNTS_PAYABLE` (kurir) | P-09 |
 | S-06 | Titipan bersisa setelah semua shipment tertagih | `SHIPPING_PASS_THROUGH` | `SHIPPING_PASS_THROUGH_SURPLUS` | P-15 |
 | S-07 | Penggantian biaya kirim retur ke customer | `SHIPPING_EXPENSE_SELLER` | `REFUND_PAYABLE` | P-05 |
-| S-08 | Ongkir yang ditanggung penjual (retur, kirim ulang, gagal kirim, free shipping R2) | `SHIPPING_EXPENSE_SELLER` | `ACCOUNTS_PAYABLE` (kurir) | P-09 |
+| S-08 | Ongkir yang ditanggung penjual (retur, kirim ulang, free shipping R2; pengiriman pertama yang gagal mengikuti S-02/S-05, DEC-R1A-65) | `SHIPPING_EXPENSE_SELLER` | `ACCOUNTS_PAYABLE` (kurir) | P-09 |
 
 Catatan: semua order v1 prabayar, sehingga P-02 selalu didebit ke `CUSTOMER_DEPOSIT`; `ACCOUNTS_RECEIVABLE` untuk penjualan kredit: R4. Pendapatan diakui bersih setelah diskon.
 

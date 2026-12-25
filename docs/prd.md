@@ -85,7 +85,7 @@ Semua mode memakai satu codebase dan satu migration lineage; fork kode per pelan
 | Inventory | — | Multi-gudang, reservasi, adjustment, stock opname, rekonsiliasi R-01–R-09 dan R-11 | Transfer via `IN_TRANSIT`, R-10 | Reservasi marketplace (R3); WMS lanjutan (R6) | — |
 | Purchasing | — | Supplier, PO, goods receipt | Supplier bill, pembayaran, retur supplier | Approval matrix, reorder point (R4) | — |
 | Costing | — | WAC, cost snapshot, COGS | Posting cut-off periode `CLOSING` | Landed cost (R2); manufaktur (R5) | FIFO/specific identification |
-| Akuntansi | — | COA, jurnal sistem/manual, control account, GL, TB, ekspor ke akuntan | Period close, laporan GRNI/AP/titipan | P&L, neraca, aging (R2); Accurate/Mekari (R3); intercompany, konsolidasi, multi-currency, rekonsiliasi bank otomatis (R6) | Payroll, fixed asset, budgeting |
+| Akuntansi | — | COA, jurnal sistem/manual, control account, GL, TB, ekspor ke akuntan, laporan GRNI/AP/titipan | Period close | P&L, neraca, aging (R2); Accurate/Mekari (R3); intercompany, konsolidasi, multi-currency, rekonsiliasi bank otomatis (R6) | Payroll, fixed asset, budgeting |
 | Saldo awal | — | Dokumen saldo awal + impor CSV | — | — | — |
 | Notifikasi | — | Email transaksional customer & admin | — | WhatsApp (R3) | — |
 | CMS & SEO | — | Halaman, blog dasar, SEO teknis, redirect otomatis, optimasi gambar | — | Workflow CMS, UI redirect (R2); AI customer care (R4) | — |

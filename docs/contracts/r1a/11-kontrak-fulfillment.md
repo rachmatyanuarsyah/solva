@@ -312,7 +312,7 @@ Mengikuti §1.1: Order mengorkestrasi dan Fulfillment memiliki `shipments`, `shi
 | `shipment.get` | `fulfillment.read` | Kolom daftar ditambah baris fulfillment (SKU, qty), alasan, riwayat, dan shipment lain milik fulfillment yang sama. Seperti `shipment.list`, tanpa nama, telepon, email, atau alamat customer |
 | `shipment.recipient` | `shipment.book` | §8.5 |
 | `shipment.book` | `shipment.book` | Input `fulfillmentId`, `courierCode`, `courierName?`, `trackingNumber?`, `confirmDuplicate?` → `BOOKED` |
-| `shipment.cancel` | `shipment.book` | `BOOKED → CANCELLED` dengan alasan |
+| `shipment.cancel` | `shipment.book` | `BOOKED → CANCELLED` dengan alasan; sejak S8b ditolak `CONFLICT` `SHIPMENT_BILLED` bila ada tagihan kurir yang belum di-void (`13` §6.1) |
 | `shipment.markDelivered` | `shipment.markDelivered` | `BOOKED`/`IN_TRANSIT → DELIVERED` `ACTUAL`; `deliveredOn` antara tanggal handover dan hari ini (resi boleh dicatat setelah paket sampai) |
 | `shipment.markFailed` | `shipment.markDelivered` | → `FAILED` dengan alasan |
 | `shipment.markReturned` | `shipment.markDelivered` | → `RETURN_TO_SENDER` dengan alasan |

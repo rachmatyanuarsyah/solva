@@ -68,7 +68,7 @@ Dilarang tanpa pengecualian. Posting keluar yang membuat on-hand < 0 ditolak `IN
 
 - Transaksi posted tidak pernah dihapus atau diedit; koreksi lewat reversal (`reversal_of_id`) atau adjustment baru.
 - Reversal transaksi **keluar** mengembalikan qty dan nilai yang sama persis ke pool asal.
-- Reversal transaksi **masuk** hanya diizinkan bila sejak transaksi itu tidak ada movement keluar dari pool yang sama dan `quantity_available` ≥ qty yang dibalik; selain itu `REVERSAL_NOT_ALLOWED` dan koreksi lewat adjustment.
+- Reversal transaksi **masuk** hanya diizinkan bila sejak transaksi itu tidak ada movement keluar dari pool yang sama dan `quantity_available` ≥ qty yang dibalik; selain itu `REVERSAL_NOT_ALLOWED` dan koreksi lewat adjustment. Movement `REVERSAL` atas transaksi masuk lain tidak dihitung sebagai movement keluar, karena mengeluarkan qty dan nilai persis sebesar yang dimasukkannya. Bila pembalikan mengosongkan pool, average cost dipulihkan ke nilai sebelum transaksi yang dibalik (kontrak R1a `13` §5.3).
 - Reversal goods receipt yang sudah ditagih ditolak; bill harus di-void atau dibuat retur supplier.
 - Dokumen saldo awal hanya dapat dibalik seluruhnya, dan hanya sebelum ada transaksi operasional (3.1.16).
 
