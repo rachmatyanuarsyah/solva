@@ -55,7 +55,8 @@ erDiagram
 | Retur | `return_requests`, `return_lines`, `sales_credit_notes` | Company |
 | Inventory & costing | 9.6, ditambah `warehouse_locations`, `inventory_lots` [R2], `stock_counts`, `stock_count_lines`, `inventory_reservations`, `cost_snapshots`, `landed_costs` [R2], `landed_cost_allocations` [R2] | Company |
 | Purchasing | `suppliers`, `purchase_orders`, `purchase_order_lines`, `supplier_bank_accounts`, `goods_receipts`, `goods_receipt_lines`, `supplier_bills`, `supplier_bill_lines`, `supplier_payments`, `supplier_returns`, `supplier_return_lines` | Company |
-| Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions`, `opening_balances`, `opening_balance_lines` | Company |
+| Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions` | Company |
+| Saldo awal | `opening_balances`, `opening_balance_lines` (juga `opening_grni_items` milik Purchasing dan `opening_deposits` milik Payment) | Company |
 | Notifikasi | `notification_templates`, `notification_deliveries` | Company |
 | CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
 | Analytics | `consent_records`, `analytics_deliveries` | Company |

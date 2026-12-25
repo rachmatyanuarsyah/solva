@@ -115,7 +115,7 @@ flowchart TB
 | Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Catalog, Inventory, Costing, Accounting, Order (kunci order dan titipan ongkir; Order meneruskan ke Fulfillment — kontrak R1a `13` §1) |
 | Costing | Cost pool, cost ledger, snapshot | `inventory_cost_*`, `cost_snapshots` | — |
 | Accounting | COA, mapping, jurnal, periode | `accounts`, `journal_*` | — |
-| Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Inventory, Purchasing, Order, Accounting (kontrak R1a `14` §1) |
+| Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Inventory, Purchasing, Order, Payment, Accounting (kontrak R1a `14` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
 | Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |
@@ -206,7 +206,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Inventory | 7.7.5, ditambah `inventory.receipt.posted`, `inventory.issue.posted`, `inventory.adjustment.posted`, `inventory.stock_count.posted`, `inventory.reserved`, `inventory.reservation_released` |
 | Costing | `inventory.cost.updated` |
 | Purchasing | `purchase_order.approved`, `goods_receipt.posted`, `goods_receipt.reversed`, `supplier_bill.posted`, `supplier_bill.voided`, `supplier_payment.recorded`, `supplier_payment.reversed` |
-| Akuntansi | `opening_balance.posted`, `opening_balance.reversed`, `journal.posted`, `journal.reversed`, `period.closing_started`, `period.closed`, `period.reopened`, `accounting.sync_succeeded` [R3], `accounting.sync_failed` [R3] |
+| Akuntansi | `opening_balance.posted`, `journal.posted`, `journal.reversed`, `period.closing_started`, `period.closed`, `period.reopened`, `accounting.sync_succeeded` [R3], `accounting.sync_failed` [R3] |
 | Lainnya | `content.published`, `export.completed`, `notification.sent`, `notification.failed` |
 
 #### 7.7.4 Job terjadwal
