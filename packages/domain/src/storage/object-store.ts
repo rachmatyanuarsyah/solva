@@ -70,6 +70,16 @@ export function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+/** Kunci bukti transfer refund (kontrak R1a `12` §2.3). */
+export function refundProofObjectKey(parts: {
+  tenantId: string;
+  companyId: string;
+  refundId: string;
+  proofId: string;
+}): string {
+  return `refund-proofs/${parts.tenantId}/${parts.companyId}/${parts.refundId}/${parts.proofId}`;
+}
+
 export function proofObjectKey(parts: {
   tenantId: string;
   companyId: string;

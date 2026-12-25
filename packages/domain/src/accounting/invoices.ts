@@ -228,3 +228,13 @@ export async function invoicedGoodsTotal(tx: PoolClient, orderId: string): Promi
   );
   return v4((rows[0] as { net: string }).net);
 }
+
+/** Σ debit bersih `CUSTOMER_DEPOSIT` P-02 order (skala 4), termasuk sisa pembulatan penutup. */
+export async function invoicedDepositTotal(tx: PoolClient, orderId: string): Promise<bigint> {
+  const { rows } = await tx.query<{ s: string }>(
+    `SELECT coalesce(sum(subtotal_net + rounding_settlement), 0)::text AS s
+       FROM sales_invoices WHERE order_id = $1`,
+    [orderId],
+  );
+  return v4((rows[0] as { s: string }).s);
+}

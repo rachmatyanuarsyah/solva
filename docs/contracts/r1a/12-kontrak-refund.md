@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.11.4](../../requirements/11-retur-refund.md), [3.1.2.4](../../requirements/02-identity-akses.md), [3.1.9.4](../../requirements/09-pembayaran.md), [3.1.15.4 P-04, P-07, S-03](../../requirements/15-akuntansi.md), [3.1.10.5](../../requirements/10-fulfillment-pengiriman.md), [3.1.17](../../requirements/17-notifikasi.md), [security 12.x](../../security.md), matriks R0 [`05`](../r0/05-matriks-permission.md) §5, kontrak [`06`](06-erd-akuntansi.md), [`10`](10-kontrak-pembayaran.md), [`11`](11-kontrak-fulfillment.md). FR: FR-018, FR-082, FR-086. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **draf kontrak S9**. Keputusan pemilik produk 2026-12-25:
+> Status: **disetujui pemilik** (#195, #196). Keputusan pemilik produk 2026-12-25:
 >
 > - DEC-R1A-52: refund selalu melibatkan dua orang. Pembuat tidak boleh menyetujui; bila refund dibuat sistem atau customer, pembayar harus berbeda dari penyetuju. Satu-satunya pemegang hak boleh melakukan keduanya, ditandai `SELF_APPROVED` (§4).
 > - DEC-R1A-53: rekening tujuan customer diisi staf setelah menghubungi customer, sebelum refund disetujui (§3).
@@ -11,6 +11,9 @@
 > - DEC-R1A-56: rekening tujuan diisi pemegang `refund.markPaid` (Owner, Finance).
 > - DEC-R1A-57: setelah transfer gagal, refund wajib disetujui ulang.
 > - DEC-R1A-58: bukti transfer refund hanya dapat dibuka pemegang `refund.markPaid` atau `refund.approve`, sama dengan rekening lengkap.
+> - DEC-R1A-59: sisa pembulatan tanpa refund yang menunggu tetap di `CUSTOMER_DEPOSIT` (DEF-R1A-100).
+> - DEC-R1A-60: dua CHECK `payments` dilonggarkan khusus `EXPIRED → REFUNDED`, dan penjaga baru menggantikan `refunds_immutable` (§2.1, §2.5).
+> - DEC-R1A-61: `refund.setDestination` tanpa `idempotencyKey` (DEF-R1A-102).
 
 ## 0. Lingkup
 
@@ -65,7 +68,7 @@ Urutan lock: `orders` → `payments` → `refunds` → periode dan `assertPolicy
 - FK komposit `(tenant_id, company_id, id, destination_id)` dan `(tenant_id, company_id, id, proof_id)` ke tabel §2.2 dan §2.3, sehingga rekening atau bukti milik refund lain ditolak. FK komposit company juga berlaku untuk `approval_journal_id`, `payment_journal_id`, dan `cash_bank_account_id`; `approved_by` dan `paid_by` ke `users`.
 - `refunds_within_received` menjumlah semua refund non-`CANCELLED`, bukan hanya `REQUESTED`.
 - Dua orang, diperiksa trigger yang sama karena pengisi rekening ada di tabel lain: penyetuju = pembuat atau = pengisi rekening yang disetujui mensyaratkan `approval_flag`; pembayar = penyetuju mensyaratkan `payment_flag` bila refund tidak punya pembuat staf atau penyetuju = pengisi rekening. Jumlah pemegang hak diperiksa domain (§4.1).
-- Bagian AT-PAY-04 [K] yang menguji `refunds_immutable` diganti uji penjaga baru: setiap `UPDATE` jumlah dan setiap `DELETE` tetap ditolak. Penggantian uji [K] ini memerlukan persetujuan pemilik (AGENTS §6); tanpa persetujuan itu, kode S9 tidak dimulai.
+- AT-PAY-04 [K] menguji `refunds_immutable` pada skema sampai `0017` dan tidak berubah. Pada skema `0024`, AT-RFD-01 [K] menguji penjaga baru (DEC-R1A-60): setiap `UPDATE` jumlah dan setiap `DELETE` tetap ditolak.
 
 `refund_events` (append-only): `refund_id`, `event_type` (`DESTINATION_SET`, `STATUS`), `from_status`, `to_status`, `actor_type`, `actor_id`, `reason`, `data` (tanpa nomor rekening), `occurred_at`.
 
@@ -204,8 +207,8 @@ Risiko tersisa: bila role kustom memberi `refund.approve` ke dua orang tetapi `r
 | Izin mengisi rekening (DEC-R1A-56) | `refund.markPaid` (Owner, Finance) | Tidak mengubah matriks permission; Customer Support menghubungi customer, Finance yang mencatat |
 | Persetujuan ulang setelah `FAILED` (DEC-R1A-57) | wajib | Rekening tujuan dapat berubah setelah gagal |
 | Izin membuka bukti transfer (DEC-R1A-58) | `refund.markPaid` atau `refund.approve` | Bukti lazimnya memuat nama dan nomor rekening customer, yang disamarkan untuk peran lain |
-| Sisa pembulatan tanpa refund yang menunggu (DEF-R1A-100) | tetap di `CUSTOMER_DEPOSIT`, < Rp1 per order. **Menunggu persetujuan pemilik di PR ini** | Tidak ada P-04 yang dapat membawanya; jurnal khusus untuk nilai di bawah Rp1 tidak sepadan |
-| Isi rekening tanpa `idempotencyKey` (DEF-R1A-102) | `expectedUpdatedAt` saja. **Menunggu persetujuan pemilik di PR ini** | Nomor rekening dapat ditebak dari hash yang disimpan; versi ganda sudah dicegah |
+| Sisa pembulatan tanpa refund yang menunggu (DEC-R1A-59) | tetap di `CUSTOMER_DEPOSIT`, < Rp1 per order | Tidak ada P-04 yang dapat membawanya; jurnal khusus untuk nilai di bawah Rp1 tidak sepadan |
+| Isi rekening tanpa `idempotencyKey` (DEC-R1A-61) | `expectedUpdatedAt` saja | Nomor rekening dapat ditebak dari hash yang disimpan; versi ganda sudah dicegah |
 | Batas bukti dan panjang isian | 10 bukti; bank 2–60, nomor 5–34 angka, nama 2–120 | Sama dengan bukti pembayaran; mencakup format rekening Indonesia |
 
 ## 9. Acceptance test

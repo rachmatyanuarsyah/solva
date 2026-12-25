@@ -86,10 +86,9 @@ export async function goodsDeposit(
     }).goods;
     previous.push(amount);
   }
-  // Status refund R1a hanya REQUESTED (`refunds_status_ck`); S9 wajib mengecualikan yang ditolak.
   const { rows } = await tx.query<{ refunded: string }>(
     `SELECT coalesce(sum(amount), 0)::text AS refunded FROM refunds
-      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED'`,
+      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED' AND status <> 'CANCELLED'`,
     [input.payment.id],
   );
   return goods - v((rows[0] as { refunded: string }).refunded);

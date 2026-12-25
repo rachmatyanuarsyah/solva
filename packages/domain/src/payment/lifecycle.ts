@@ -2,18 +2,17 @@
  * Siklus payment S5b — kontrak R1a `10` §2.5, §6 (expiry, late payment, pembatalan).
  *
  * Fungsi `*InTx` dipanggil dengan order SUDAH dikunci (`order/`) lalu payment dikunci di sini
- * (urutan lock 10 §1). Refund hanya `REQUESTED` (DEC-R1A-26); jumlah refund baru selalu
+ * (urutan lock 10 §1). Refund dibuat `REQUESTED`; persetujuan dan pembayaran di
+ * `refunds.ts` (S9). Jumlah refund baru selalu
  * `amount_received − SUM(refund aktif)` dan dijaga trigger `refunds_within_received`.
  */
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
 import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
+import { CLOSING_REFUND_REASONS } from './refund-reasons.js';
+import { carriedShippingShare } from './refund-shares.js';
 
-export const CLOSING_REFUND_REASONS = [
-  'LATE_PAYMENT_UNRESERVABLE',
-  'LATE_PAYMENT_OUT_OF_WINDOW',
-  'ORDER_CANCELLED',
-] as const;
+export { CLOSING_REFUND_REASONS };
 export type ClosingRefundReason = (typeof CLOSING_REFUND_REASONS)[number];
 
 export type PaymentActor =
@@ -85,7 +84,8 @@ export async function paymentClosed(tx: PoolClient, paymentId: string): Promise<
 export async function unrefundedAmount(tx: PoolClient, paymentId: string): Promise<bigint> {
   const { rows } = await tx.query<{ received: string; refunded: string }>(
     `SELECT p.amount_received::text AS received,
-            coalesce((SELECT sum(r.amount) FROM refunds r WHERE r.payment_id = p.id), 0)::text
+            coalesce((SELECT sum(r.amount) FROM refunds r
+                       WHERE r.payment_id = p.id AND r.status <> 'CANCELLED'), 0)::text
               AS refunded
        FROM payments p WHERE p.id = $1`,
     [paymentId],
@@ -114,11 +114,12 @@ export async function createClosingRefund(
 ): Promise<{ readonly refundId: string; readonly amount: string } | null> {
   const amount = await unrefundedAmount(tx, input.paymentId);
   if (amount <= 0n) return null;
+  const share = await carriedShippingShare(tx, { ...input, amount });
   const refundId = uuidv7();
   await tx.query(
     `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
-        created_actor_type, created_by_user_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        created_actor_type, created_by_user_id, shipping_amount)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       refundId,
       input.tenantId,
@@ -129,6 +130,7 @@ export async function createClosingRefund(
       input.reason,
       input.actor.type,
       input.actor.type === 'USER' ? input.actor.id : null,
+      share === null ? null : formatScaled(share, VALUE_SCALE),
     ],
   );
   return { refundId, amount: formatScaled(amount, VALUE_SCALE) };
@@ -145,7 +147,7 @@ export async function lineCancelRefundAmount(
 ): Promise<bigint> {
   const { rows } = await tx.query<{ prior: string }>(
     `SELECT coalesce(sum(amount), 0)::text AS prior FROM refunds
-      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED'`,
+      WHERE payment_id = $1 AND reason = 'LINE_CANCELLED' AND status <> 'CANCELLED'`,
     [input.paymentId],
   );
   const prior = parseScaled((rows[0] as { prior: string }).prior, VALUE_SCALE) ?? 0n;
@@ -165,16 +167,19 @@ export async function createLineCancelRefund(
     readonly orderId: string;
     readonly paymentId: string;
     readonly target: bigint;
+    /** Seluruh order batal: refund ini membawa titipan ongkir (`12` §2.4). */
+    readonly allCancelled: boolean;
     readonly userId: string;
   },
 ): Promise<{ readonly refundId: string; readonly amount: string } | null> {
   const amount = await lineCancelRefundAmount(tx, input);
   if (amount === 0n) return null;
+  const share = input.allCancelled ? await carriedShippingShare(tx, { ...input, amount }) : 0n;
   const refundId = uuidv7();
   await tx.query(
     `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
-        created_actor_type, created_by_user_id)
-     VALUES ($1, $2, $3, $4, $5, $6, 'LINE_CANCELLED', 'USER', $7)`,
+        created_actor_type, created_by_user_id, shipping_amount)
+     VALUES ($1, $2, $3, $4, $5, $6, 'LINE_CANCELLED', 'USER', $7, $8)`,
     [
       refundId,
       input.tenantId,
@@ -183,6 +188,7 @@ export async function createLineCancelRefund(
       input.paymentId,
       formatScaled(amount, VALUE_SCALE),
       input.userId,
+      share === null ? null : formatScaled(share, VALUE_SCALE),
     ],
   );
   return { refundId, amount: formatScaled(amount, VALUE_SCALE) };

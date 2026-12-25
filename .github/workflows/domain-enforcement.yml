@@ -180,6 +180,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0021_fulfillment.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0022_sku_track_inventory_lock.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0023_shipments.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -395,6 +396,13 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:shipment-jobs
+
+      # R1a S9: persetujuan dan pembayaran refund (kontrak r1a 12, AT-RFD-02..12).
+      - name: Integrasi refund (S9) — WAJIB 30/30
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:refunds
 
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
