@@ -259,15 +259,15 @@ describe('S3b port produksi P-12/P-13', () => {
           {
             warehouseId: co.w1,
             skuId: co.skus[0],
-            movementType: 'RECEIPT_IN',
+            movementType: 'OPENING_IN',
             quantity: '1',
             inValue: '10',
           },
         ]),
-        postingType: 'RECEIPT',
+        postingType: 'OPENING_BALANCE',
       }),
       'ACCOUNT_MAPPING_MISSING',
-      'RECEIPT',
+      'OPENING_BALANCE',
       { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
     );
     const unapproved = await companyFixture({ approve: false });
@@ -488,7 +488,7 @@ describe('S3b port produksi P-12/P-13', () => {
   it('AT-GL-06: reversal dan jenis posting yang tidak didukung ditolak tanpa baris', async () => {
     const co = await companyFixture();
     await rejectsCode(run(co, reversalOf(randomUUID())), 'NOT_FOUND', 'asal tidak ada');
-    // Posting RECEIPT dibuat lewat port uji (jalur S8 belum ada di produksi).
+    // Posting OPENING_BALANCE dibuat lewat port uji (jalur S10 belum ada di produksi).
     const testPoster = createInventoryPoster({
       resolvePostingPeriod: async (tx, { scope }) =>
         (
@@ -502,29 +502,29 @@ describe('S3b port produksi P-12/P-13', () => {
         { postingPurpose: 'P-12', journalEntryId: null, skipReason: 'NO_GL_IMPACT' },
       ],
     });
-    const receipt = await run(
+    const opening = await run(
       co,
       {
         ...adj([
           {
             warehouseId: co.w1,
             skuId: co.skus[0],
-            movementType: 'RECEIPT_IN',
+            movementType: 'OPENING_IN',
             quantity: '1',
             inValue: '5',
           },
         ]),
-        postingType: 'RECEIPT',
+        postingType: 'OPENING_BALANCE',
       },
       testPoster,
     );
     await rejectsCode(
-      run(co, reversalOf(receipt.postingId)),
+      run(co, reversalOf(opening.postingId)),
       'ACCOUNT_MAPPING_MISSING',
-      'reversal RECEIPT',
+      'reversal OPENING_BALANCE',
       { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
     );
-    const firstRev = await run(co, reversalOf(receipt.postingId), testPoster);
+    const firstRev = await run(co, reversalOf(opening.postingId), testPoster);
     const before = await count('inventory_postings', co.companyId);
     await rejectsCode(
       run(co, reversalOf(firstRev.postingId)),

@@ -125,6 +125,13 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0021_fulfillment.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0022_sku_track_inventory_lock.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
+          # idempotensi 0023–0025: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -184,6 +191,10 @@ jobs:
       # R1a S9: persetujuan, pembayaran, rekening tujuan refund (kontrak r1a 12 §2).
       - name: Gate refund 0024 (S9) — WAJIB 6/6
         run: node --test packages/db/tests/0024_refunds.test.mjs
+
+      # R1a S8a: supplier, PO, penerimaan barang (kontrak r1a 13 §2.1, §3.1, §5).
+      - name: Gate pembelian 0025 (S8a) — WAJIB 6/6
+        run: node --test packages/db/tests/0025_purchasing.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

@@ -175,6 +175,13 @@ const TRANSACTION_TABLES = new Set([
   'refund_destinations',
   'refund_proofs',
   'refund_events',
+  // R1a S8a: supplier, PO, penerimaan barang (kontrak r1a 13 §2.1).
+  'suppliers',
+  'supplier_bank_accounts',
+  'purchase_orders',
+  'purchase_order_lines',
+  'goods_receipts',
+  'goods_receipt_lines',
 ]);
 
 /**
@@ -236,6 +243,10 @@ const CREATED_BY_REQUIRED = new Set([
   // R1a S7a (kontrak r1a 11 §2): dibuat staf atau sistem (aktor sistem untuk pembuatan otomatis).
   'fulfillments',
   'sales_invoices',
+  // R1a S8a (kontrak r1a 13 §2.1).
+  'suppliers',
+  'purchase_orders',
+  'goods_receipts',
 ]);
 
 /**
@@ -281,6 +292,10 @@ const CREATED_BY_EXEMPT = new Set([
   'refund_destinations',
   'refund_proofs',
   'refund_events',
+  // R1a S8a: pembuat di dokumen induk atau kolom set_by.
+  'supplier_bank_accounts',
+  'purchase_order_lines',
+  'goods_receipt_lines',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -318,6 +333,9 @@ const APPEND_ONLY_TABLES = new Set([
   'refund_destinations',
   'refund_proofs',
   'refund_events',
+  // R1a S8a (kontrak r1a 13 §2.1).
+  'supplier_bank_accounts',
+  'goods_receipt_lines',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */

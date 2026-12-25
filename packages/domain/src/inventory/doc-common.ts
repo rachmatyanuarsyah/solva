@@ -245,15 +245,22 @@ export async function warehouseLocations(
   return { defaultId: (def ?? rows[0])?.id ?? '', byId };
 }
 
+const NUMBER_PREFIX = {
+  INV_ADJ: 'ADJ',
+  INV_CNT: 'CNT',
+  PURCHASE_ORDER: 'PO',
+  GOODS_RECEIPT: 'GR',
+} as const;
+
 /** Nomor dokumen `{PREFIX}-{YYYY}-{6 digit}` dari `document_sequences` (kontrak 04 §4.5). */
 export async function allocateNumber(
   tx: PoolClient,
   scope: CompanyScope,
-  docType: 'INV_ADJ' | 'INV_CNT',
+  docType: keyof typeof NUMBER_PREFIX,
   documentDate: string,
 ): Promise<string> {
   const year = documentDate.slice(0, 4);
-  const prefix = `${docType === 'INV_ADJ' ? 'ADJ' : 'CNT'}-${year}-`;
+  const prefix = `${NUMBER_PREFIX[docType]}-${year}-`;
   await ensureDocumentSequence(tx, {
     tenantId: scope.tenantId,
     companyId: scope.companyId,
@@ -294,6 +301,45 @@ export async function poolsWithoutCostHistory(
 
 export async function skuLabels(tx: PoolClient, skuIds: readonly string[]) {
   return skuLabelsForInventory(tx, skuIds);
+}
+
+export interface WarehouseLabel {
+  readonly code: string;
+  readonly name: string;
+  /** Fisik dan aktif: boleh menjadi tujuan penerimaan. */
+  readonly receivable: boolean;
+}
+
+/** Gudang company konteks untuk modul lain (architecture 7.4); id tidak dikenal tidak ada. */
+export async function describeWarehouses(
+  tx: PoolClient,
+  scope: CompanyScope,
+  ids: readonly string[],
+): Promise<Map<string, WarehouseLabel>> {
+  const { rows } = await tx.query<{ id: string; code: string; name: string; ok: boolean }>(
+    `SELECT id, code, name, warehouse_type = 'PHYSICAL' AND status = 'ACTIVE' AS ok
+       FROM warehouses WHERE company_id = $1 AND id = ANY($2::uuid[])`,
+    [scope.companyId, [...new Set(ids)]],
+  );
+  return new Map(rows.map((r) => [r.id, { code: r.code, name: r.name, receivable: r.ok }]));
+}
+
+/** Ada adjustment masuk di pool yang sama setelah posting ini (peringatan pembalikan, `13` §5.3). */
+export async function hasInboundAdjustmentSince(
+  tx: PoolClient,
+  scope: CompanyScope,
+  postingId: string,
+): Promise<boolean> {
+  const { rows } = await tx.query(
+    `SELECT 1 FROM inventory_cost_ledger o
+       JOIN inventory_cost_ledger c
+         ON c.company_id = o.company_id AND c.warehouse_id = o.warehouse_id
+        AND c.sku_id = o.sku_id AND c.id > o.id AND c.quantity_delta > 0
+        AND c.transaction_type IN ('ADJUSTMENT', 'STOCK_COUNT')
+      WHERE o.company_id = $1 AND o.inventory_posting_id = $2 LIMIT 1`,
+    [scope.companyId, postingId],
+  );
+  return rows.length > 0;
 }
 
 /** Nomor jurnal per purpose posting (link GL milik inventory; nomor dari Accounting). */

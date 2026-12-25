@@ -96,6 +96,10 @@ export const EVENT_CATALOG = [
   'refund.approved',
   'refund.paid',
   'storefront.expired_ratio_spiked',
+  // S8a (kontrak r1a 13 §4).
+  'purchase_order.approved',
+  'goods_receipt.posted',
+  'goods_receipt.reversed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];

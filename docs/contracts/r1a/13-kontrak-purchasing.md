@@ -58,8 +58,8 @@ Semua tabel: `tenant_id`, `company_id`, RLS company `FORCE`, FK komposit company
 | `goods_receipt_lines` | Append-only; `purchase_order_line_id` (FK memuat PO dan gudang yang sama), `quantity`, `quantity_base`, `unit_cost_base` `NUMERIC(24,8)`, `value` `NUMERIC(19,4)` |
 
 - Nomor: `PO-YYYY-` dan `GR-YYYY-` dari `document_sequences`.
-- **INV-C2** (`01` §4): `base_uom_id` SKU yang dipakai baris PO tidak dapat diubah; trigger di `skus`, karena Catalog tidak memanggil Purchasing. Membuat, mengubah, dan menyetujui PO mengunci SKU-nya dengan `lockSkusForInventory` (`FOR SHARE`) dan membandingkan base UOM, sehingga perubahan yang bersamaan tidak lolos.
-- Kolom isi PO hanya berubah saat `DRAFT`. Penjaga transisi §3.1 di trigger [K]. `DELETE` ditolak untuk semua tabel, kecuali baris PO dan baris bill saat dokumennya `DRAFT`.
+- **INV-C2** (`01` §4): `base_uom_id` SKU yang dipakai baris PO tidak dapat diubah; dijaga FK baris PO ke `skus (id, base_uom_id)`, sehingga Catalog tidak perlu memanggil Purchasing. Membuat, mengubah, dan menyetujui PO mengunci SKU-nya dengan `lockSkusForInventory` (`FOR SHARE`) dan membandingkan base UOM, sehingga perubahan yang bersamaan tidak lolos.
+- Kolom isi PO hanya berubah saat `DRAFT`. Penjaga transisi §3.1 di trigger [K]. Constraint trigger tertunda memeriksa `quantity_received` = Σ penerimaan `POSTED` dan status PO sesuai qty [K]. Baris penerimaan hanya dapat ditulis di transaksi yang membuat dokumennya, dan jumlahnya = `total_value` [K]. `DELETE` ditolak untuk semua tabel, kecuali baris PO dan baris bill saat dokumennya `DRAFT`.
 
 ### 2.2 S8b (migration `0026_supplier_bills`)
 
@@ -132,7 +132,8 @@ Permission-nya `purchasing.po.approve` (DEF-R1A-103). Pembuat boleh menyetujui (
 | `purchasing.receipt.post` | `purchasing.receipt.post` | §5 |
 | `purchasing.receipt.list` / `.get` | `purchasing.read` atau `purchasing.receipt.post` | Nilai dan biaya hanya untuk pemegang `purchasing.read`; scope `W` hanya melihat gudangnya |
 | `purchasing.receipt.reverse` | `purchasing.po.approve` | §5.3 |
-| `purchasing.report.openGrni` | `purchasing.read` | §8 |
+| `purchasing.report.openGrni` | `purchasing.read` | §8; terlama dulu, dengan total seluruh laporan |
+| `purchasing.report.exportOpenGrni` | `purchasing.read` dan `accounting.export.create` | CSV §8; mutation tRPC tanpa `idempotencyKey`, setiap unduhan menulis audit `report.exported` |
 
 - Mutation selain `setBankAccount` membawa `idempotencyKey`. Mutation atas dokumen yang ada membawa `expectedUpdatedAt` (`CONFLICT` `STALE_PURCHASE_ORDER`, `STALE_RECEIPT`, `STALE_SUPPLIER`; S8b: `STALE_BILL`, `STALE_PAYMENT`).
 - Status lain → `INVALID_STATE_TRANSITION`. Data company lain, atau gudang di luar scope → `NOT_FOUND`. Permission diperiksa sebelum validasi.

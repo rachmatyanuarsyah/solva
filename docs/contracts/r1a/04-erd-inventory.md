@@ -291,7 +291,7 @@ Mengikuti pemetaan kontrak `06` §5.1. Jenis posting yang belum punya tabel post
 
 - Mapping hilang → `ACCOUNT_MAPPING_MISSING` dari mesin jurnal (setelah movement ditulis; transaksi batal seluruhnya, AT-INV-24 S3b).
 - Urutan lock tetap kontrak `06` §5.3: periode (`FOR SHARE`) sebelum lock pool; mapping, akun, counter jurnal sesudahnya.
-- AT-POST-01 S3a (port produksi selalu menolak) diganti AT-POST-01b: `RECEIPT`/`OPENING_BALANCE` (dan `ISSUE` sampai S7a) ditolak tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal.
+- AT-POST-01 S3a (port produksi selalu menolak) diganti AT-POST-01b: `OPENING_BALANCE` (dan `ISSUE` sampai S7a, `RECEIPT` sampai S8a) ditolak tanpa baris tertinggal; `ADJUSTMENT` tanpa pengesahan → `POLICY_APPROVAL_REQUIRED` tanpa baris tertinggal.
 
 ### 5.7 Urutan lock dokumen S3b
 

@@ -80,7 +80,8 @@ export async function claimIdempotencyKey(
 ): Promise<IdempotencyOutcome> {
   // `idempotency_key` bertipe uuid di skema. Kunci non-UUID ditolak di sini
   // dengan kode kontrak, bukan dibiarkan menjadi error 22P02 dari driver.
-  if (!UUID_RE.test(claim.idempotencyKey)) {
+  // typeof: kunci dari klien dapat berupa nilai JSON apa pun.
+  if (typeof claim.idempotencyKey !== 'string' || !UUID_RE.test(claim.idempotencyKey)) {
     throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', correlationId, {
       field: 'Idempotency-Key',
     });

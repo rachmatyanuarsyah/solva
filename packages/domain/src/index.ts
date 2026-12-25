@@ -93,3 +93,7 @@ export * from './inventory/adjustments.js';
 export * from './inventory/stock-counts.js';
 export * from './inventory/warehouses-provision.js';
 export * from './accounting/index.js';
+export * from './purchasing/suppliers.js';
+export * from './purchasing/orders.js';
+export * from './purchasing/receipts.js';
+export * from './purchasing/reports.js';

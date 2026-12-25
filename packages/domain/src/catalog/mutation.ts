@@ -269,10 +269,11 @@ export class FieldErrors {
     return Object.keys(this.errors).length > 0;
   }
 
-  throwIfAny(correlationId: string): void {
+  throwIfAny(correlationId: string, reason?: string): void {
     if (Object.keys(this.errors).length > 0) {
       throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', correlationId, {
         fieldErrors: this.errors,
+        ...(reason === undefined ? {} : { reason }),
       });
     }
   }
