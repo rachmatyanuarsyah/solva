@@ -809,3 +809,20 @@ export async function journalNumbersOf(
   );
   return new Map(rows.map((r) => [r.id, r.journal_number]));
 }
+
+/** Σ (kredit − debit) satu purpose pada jurnal-jurnal ini (skala 4), dari GL yang terposting. */
+export async function journalPurposeCredit(
+  tx: PoolClient,
+  scope: Pick<JournalScope, 'tenantId' | 'companyId'>,
+  journalEntryIds: readonly string[],
+  purpose: string,
+): Promise<bigint> {
+  if (journalEntryIds.length === 0) return 0n;
+  const { rows } = await tx.query<{ s: string }>(
+    `SELECT coalesce(sum(credit - debit), 0)::text AS s FROM journal_lines
+      WHERE tenant_id = $1 AND company_id = $2 AND journal_entry_id = ANY($3::uuid[])
+        AND posting_purpose_line = $4`,
+    [scope.tenantId, scope.companyId, journalEntryIds, purpose],
+  );
+  return parseScaled((rows[0] as { s: string }).s, VALUE_SCALE) ?? 0n;
+}

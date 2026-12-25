@@ -7,49 +7,49 @@
  * lalu dihitung di sini dengan aturan yang sama saat disetujui.
  */
 import type { PoolClient } from 'pg';
+import { journalPurposeCredit } from '../accounting/journal.js';
 import { VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
-import { getOrderRefundState, orderShippingCollected } from '../order/payment-ops.js';
-import { allocateReceipt } from './allocation.js';
+import { orderShippingCollected } from '../order/payment-ops.js';
 import { CLOSING_REFUND_REASONS } from './refund-reasons.js';
 
 const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
 
 const CLOSING: ReadonlySet<string> = new Set(CLOSING_REFUND_REASONS);
 
+interface Tenancy {
+  readonly tenantId: string;
+  readonly companyId: string;
+}
+
 export interface OrderShippingBasis {
   /** Σ titipan `COLLECTED` (Fulfillment, lewat Order). */
   readonly collected: bigint;
-  /** Σ porsi ongkir P-01 semua receipt. */
+  /** Σ kredit `SHIPPING_PASS_THROUGH` jurnal P-01 semua receipt. */
   readonly allocated: bigint;
   readonly received: bigint;
 }
 
-/** Penerimaan order dan porsi ongkirnya, dari dua sumber (payment sudah dikunci pemanggil). */
+/** Penerimaan order dan porsi ongkirnya menurut GL (payment sudah dikunci pemanggil). */
 export async function readShippingBasis(
   tx: PoolClient,
-  input: { readonly orderId: string; readonly paymentId: string; readonly shippingAmount: string },
+  scope: Tenancy,
+  input: { readonly orderId: string; readonly paymentId: string },
 ): Promise<OrderShippingBasis> {
-  const { rows } = await tx.query<{ amount: string; amount_due: string }>(
-    `SELECT r.amount::text, p.amount_due::text FROM payment_receipts r
-       JOIN payments p ON p.id = r.payment_id
-      WHERE r.payment_id = $1 ORDER BY r.recorded_at, r.id`,
+  const { rows } = await tx.query<{ amount: string; journal_entry_id: string }>(
+    `SELECT amount::text, journal_entry_id FROM payment_receipts WHERE payment_id = $1`,
     [input.paymentId],
   );
-  let allocated = 0n;
-  let received = 0n;
-  const previous: bigint[] = [];
-  for (const r of rows) {
-    const amount = v4(r.amount);
-    allocated += allocateReceipt({
-      amountDue: v4(r.amount_due),
-      shippingAmount: v4(input.shippingAmount),
-      previous,
-      amount,
-    }).shipping;
-    received += amount;
-    previous.push(amount);
-  }
-  return { collected: await orderShippingCollected(tx, input.orderId), allocated, received };
+  return {
+    collected: await orderShippingCollected(tx, input.orderId),
+    // Dari jurnal, bukan dihitung ulang: rumus alokasi receipt pernah berubah (DEF-R1A-89).
+    allocated: await journalPurposeCredit(
+      tx,
+      scope,
+      rows.map((r) => r.journal_entry_id),
+      'SHIPPING_PASS_THROUGH',
+    ),
+    received: rows.reduce((a, r) => a + v4(r.amount), 0n),
+  };
 }
 
 /**
@@ -58,11 +58,13 @@ export async function readShippingBasis(
  */
 export async function carriedShippingShare(
   tx: PoolClient,
-  input: { readonly orderId: string; readonly paymentId: string; readonly amount: bigint },
+  input: Tenancy & {
+    readonly orderId: string;
+    readonly paymentId: string;
+    readonly amount: bigint;
+  },
 ): Promise<bigint | null> {
-  const order = await getOrderRefundState(tx, input.orderId);
-  if (order === null) return null;
-  const basis = await readShippingBasis(tx, { ...input, shippingAmount: order.shippingAmount });
+  const basis = await readShippingBasis(tx, input, input);
   if (basis.collected !== basis.allocated) return null;
   const { rows } = await tx.query<{ s: string }>(
     `SELECT coalesce(sum(shipping_amount), 0)::text AS s FROM refunds

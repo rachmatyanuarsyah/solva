@@ -8,6 +8,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
+import { NEXT_VERSION } from '../catalog/mutation.js';
 import { formatScaled, parseScaled, QTY_SCALE } from '../inventory/decimal.js';
 import {
   activeReservationRemaining,
@@ -119,12 +120,6 @@ const toLine = (r: DbLine): FulfillmentLineRow => ({
   qtyCancelled: r.qty_cancelled,
   reservationId: r.reservation_id,
 });
-
-/**
- * Versi baru `updated_at`: jam dinding saat pernyataan (bukan awal transaksi), dan selalu naik
- * minimal 1 ms, karena `expectedUpdatedAt` dibandingkan pada presisi milidetik.
- */
-export const NEXT_VERSION = `greatest(clock_timestamp(), updated_at + interval '1 millisecond')`;
 
 const q6 = (v: string): bigint => parseScaled(v, QTY_SCALE) ?? 0n;
 

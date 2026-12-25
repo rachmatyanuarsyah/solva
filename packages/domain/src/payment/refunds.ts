@@ -17,6 +17,7 @@ import { writeAudit } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import {
   FieldErrors,
+  NEXT_VERSION,
   checkInstant,
   checkUuid,
   mapDatabaseError,
@@ -28,7 +29,6 @@ import {
 import type { CompanyScope, DomainCall, PendingEvent } from '../catalog/mutation.js';
 import { withResolvedContext } from '../context/resolve.js';
 import type { RequestContext } from '../context/resolve.js';
-import { NEXT_VERSION } from '../fulfillment/fulfillments.js';
 import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
 import { companyToday } from '../inventory/doc-common.js';
 import {
@@ -206,13 +206,14 @@ interface ApprovalAmounts {
 /** Nilai P-04 refund ini; dipakai persetujuan (di bawah lock) dan pratinjaunya. */
 async function approvalAmounts(
   tx: PoolClient,
-  input: { readonly refund: RefundRow; readonly order: OrderRefundState; readonly cid: string },
+  scope: CompanyScope,
+  input: { readonly refund: RefundRow; readonly order: OrderRefundState },
 ): Promise<ApprovalAmounts> {
-  const { refund, order, cid } = input;
-  const basis = await readShippingBasis(tx, {
+  const { refund, order } = input;
+  const cid = scope.correlationId;
+  const basis = await readShippingBasis(tx, scope, {
     orderId: refund.order_id,
     paymentId: refund.payment_id,
-    shippingAmount: order.shippingAmount,
   });
   if (basis.collected !== basis.allocated) {
     throw new AppError('INTERNAL_ERROR', 'Titipan ongkir pesanan belum lengkap', cid, {
@@ -416,7 +417,14 @@ export function listRefunds(call: DomainCall, input: RefundListInput): Promise<R
 /** Aksi yang tersedia bagi pemanggil; `reason` untuk teks di layar (`12` §7). */
 export interface RefundActionState {
   readonly allowed: boolean;
-  readonly reason: 'STATE' | 'PERMISSION' | 'DESTINATION_REQUIRED' | 'SAME_PERSON' | null;
+  readonly reason:
+    | 'STATE'
+    | 'PERMISSION'
+    | 'DESTINATION_REQUIRED'
+    | 'SAME_PERSON'
+    /** Titipan ongkir order belum lengkap (`12` §2.4). */
+    | 'PASS_THROUGH_MISMATCH'
+    | null;
   /** Diizinkan sebagai satu-satunya pemegang hak; dicatat `SELF_APPROVED`. */
   readonly selfApproved: boolean;
 }
@@ -574,7 +582,7 @@ async function loadDetail(
   let impact: RefundDetail['approvalImpact'] = null;
   if (r.approval_journal_id === null) {
     try {
-      const a = await approvalAmounts(tx, { refund: r, order, cid });
+      const a = await approvalAmounts(tx, scope, { refund: r, order });
       shipping = money(a.shipping);
       impact = {
         deposit: money(a.amount - a.shipping + a.rounding),
@@ -595,6 +603,8 @@ async function loadDetail(
   if (!beforeApproval) approve = action('STATE');
   else if (!canApprove) approve = action('PERMISSION');
   else if (d === null) approve = action('DESTINATION_REQUIRED');
+  else if (r.approval_journal_id === null && impact === null)
+    approve = action('PASS_THROUGH_MISMATCH');
   else {
     const c = await checkApprover(tx, scope, { createdBy: r.created_by_user_id, setBy: d.set_by });
     approve = action(c === 'SAME_PERSON' ? c : null, c === 'SELF_APPROVED');
@@ -936,10 +946,9 @@ export function approveRefund(
       let journalId = refund.approval_journal_id;
       if (journalId === null) {
         const state = await getOrderRefundState(tx, refund.order_id);
-        const a = await approvalAmounts(tx, {
+        const a = await approvalAmounts(tx, scope, {
           refund,
           order: state as OrderRefundState,
-          cid,
         });
         for (const [id, share] of a.missing) {
           await tx.query(`UPDATE refunds SET shipping_amount = $2 WHERE id = $1`, [
@@ -1145,6 +1154,10 @@ export function markRefundPaid(
           reason: 'PROOF_OUTDATED',
         });
       }
+      // Refund lain dengan berkas yang sama menunggu di sini, lalu melihat pembayaran ini.
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `refund.proof:${scope.companyId}:${proof.sha256}`,
+      ]);
       const { rows: dups } = await tx.query<{ order_id: string }>(
         `SELECT DISTINCT r.order_id FROM refund_proofs x
            JOIN refunds r ON r.tenant_id = x.tenant_id AND r.company_id = x.company_id

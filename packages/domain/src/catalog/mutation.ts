@@ -28,6 +28,12 @@ export interface DomainCall {
   readonly ctx: RequestContext;
 }
 
+/**
+ * Versi baru `updated_at`: jam dinding saat pernyataan (bukan awal transaksi), dan selalu naik
+ * minimal 1 ms, karena `expectedUpdatedAt` dibandingkan pada presisi milidetik.
+ */
+export const NEXT_VERSION = `greatest(clock_timestamp(), updated_at + interval '1 millisecond')`;
+
 /** Konteks companyProcedure yang sudah dipastikan lengkap. */
 export interface CompanyScope {
   readonly tenantId: string;

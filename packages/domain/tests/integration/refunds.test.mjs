@@ -16,10 +16,11 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0024, role app_rw.
  */
-/* global process, Buffer */
+/* global process, Buffer, URL, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
 import {
   MemoryObjectStore,
@@ -753,40 +754,87 @@ describe('AT-RFD-02/05 porsi ongkir dan P-04', () => {
       (await refundsOf(o.orderId)).map((r) => Number(r.shipping_amount)),
       [0, 15000],
     );
+
+    // Batal sebagian pada order yang masih berjalan: titipan tetap untuk pengiriman.
+    const open = await order(fx, { flat: true, qty: 2 });
+    const [first] = await lineOf(open.orderId);
+    const c = await cancelLines(fx, outsider(fx), open.orderId, [[first, '1']]);
+    await force(`UPDATE refunds SET shipping_amount = NULL WHERE id = $1`, [c.refundId]);
+    await setDest(fx.a, c.refundId);
+    await approve(fx.b, c.refundId);
+    assert.equal(Number((await refundRow(c.refundId)).shipping_amount), 0);
+    assert.equal(await heldShipping(open.orderId), 15000);
   });
 
   it('Titipan belum lengkap: pembatalan tetap berhasil, persetujuan ditolak sampai lengkap', async () => {
     const fx = await refundCompany();
     const o = await order(fx, { flat: true });
-    const { rows: entry } = await q(
-      `SELECT * FROM shipping_pass_through_entries WHERE order_id = $1`,
-      [o.orderId],
-    );
     await force(`DELETE FROM shipping_pass_through_entries WHERE order_id = $1`, [o.orderId]);
     const { refundId } = await cancel(fx, outsider(fx), o.orderId);
     assert.equal((await refundRow(refundId)).shipping_amount, null);
     await setDest(fx.a, refundId);
     const d = await getRefund(fx.b.call, { refundId });
     assert.deepEqual([d.shippingAmount, d.approvalImpact], [null, null]);
+    assert.equal(d.actions.approve.reason, 'PASS_THROUGH_MISMATCH');
     await reason(approve(fx.b, refundId), 'INTERNAL_ERROR', 'PASS_THROUGH_MISMATCH');
     assert.equal((await refundRow(refundId)).status, 'REQUESTED');
-    const e = entry[0];
-    await q(
-      `INSERT INTO shipping_pass_through_entries (id, tenant_id, company_id, order_id, entry_type,
-          amount, source_type, source_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        e.id,
-        e.tenant_id,
-        e.company_id,
-        e.order_id,
-        e.entry_type,
-        e.amount,
-        e.source_type,
-        e.source_id,
-      ],
+    // Skrip susulan S7b yang sebenarnya (deployment 13.4).
+    const script = readFileSync(
+      new URL('../../../db/scripts/backfill-shipping-collected.sql', import.meta.url),
+      'utf8',
     );
+    await q(script.replace(/^\\.*$/gm, ''));
     await approve(fx.b, refundId);
     assert.equal(Number((await refundRow(refundId)).shipping_amount), 15000);
+  });
+
+  it('Alokasi receipt lama (sebelum DEF-R1A-89) mengikuti jurnal, bukan rumus sekarang', async () => {
+    const fx = await refundCompany();
+    const o = await order(fx, { flat: true, receipts: [13333, 13333, 13333, 1] });
+    // Receipt ketiga dahulu dialokasikan 4999, bukan 5001: jurnal dan titipan sama-sama 14998.
+    const { rows } = await q(
+      `SELECT r.id, r.journal_entry_id FROM payment_receipts r JOIN payments p ON p.id = r.payment_id
+        WHERE p.order_id = $1 ORDER BY r.recorded_at LIMIT 1 OFFSET 2`,
+      [o.orderId],
+    );
+    await force(
+      `UPDATE journal_lines SET credit = credit + CASE posting_purpose_line
+          WHEN 'SHIPPING_PASS_THROUGH' THEN -2 ELSE 2 END
+        WHERE journal_entry_id = $1 AND credit > 0`,
+      [rows[0].journal_entry_id],
+    );
+    await force(
+      `UPDATE shipping_pass_through_entries SET amount = amount - 2 WHERE source_id = $1`,
+      [rows[0].id],
+    );
+    const { refundId } = await cancel(fx, outsider(fx), o.orderId);
+    await setDest(fx.a, refundId);
+    await approve(fx.b, refundId);
+    assert.equal((await journal(refundId, 'P-04')).SHIPPING_PASS_THROUGH, 14998);
+    assert.equal(await balance(o.orderId, 'CUSTOMER_DEPOSIT'), 0);
+    assert.equal(await heldShipping(o.orderId), 0);
+  });
+
+  it('Late payment dengan ongkir: UNRESERVABLE, dan OUT_OF_WINDOW lunas serta parsial', async () => {
+    const fx = await refundCompany();
+    const cases = [
+      ['LATE_PAYMENT_UNRESERVABLE', '40000', { unreservable: true }],
+      ['LATE_PAYMENT_OUT_OF_WINDOW', '40000', {}],
+      ['LATE_PAYMENT_OUT_OF_WINDOW', '10000', {}],
+      ['LATE_PAYMENT_OUT_OF_WINDOW', '45000', {}],
+    ];
+    for (const [why, amount, opts] of cases) {
+      const o = await lateRefund(fx, amount, { flat: true, ...opts });
+      const [r] = await refundsOf(o.orderId);
+      assert.deepEqual([r.reason, Number(r.amount)], [why, Number(amount)]);
+      assert.equal(Number(r.shipping_amount), await heldShipping(o.orderId));
+      assert.ok(Number(r.shipping_amount) > 0);
+      await complete(fx, r.id);
+      assert.equal(await heldShipping(o.orderId), 0);
+      for (const p of ['CUSTOMER_DEPOSIT', 'SHIPPING_PASS_THROUGH', 'REFUND_PAYABLE'])
+        assert.equal(await balance(o.orderId, p), 0, `${why} ${amount}: ${p}`);
+      assert.equal(await paymentStatus(o.orderId), 'REFUNDED');
+    }
   });
 
   it('Kebijakan belum disahkan → ditolak tanpa sisa', async () => {
@@ -963,6 +1011,11 @@ describe('AT-RFD-04 aturan dua orang [K]', () => {
     const r = await refundRow(o.refundId);
     // Penyetuju = pengisi, jadi pembayarannya juga ditandai.
     assert.deepEqual([r.approval_flag, r.payment_flag], ['SELF_APPROVED', 'SELF_APPROVED']);
+    const { rows } = await q(
+      `SELECT flags FROM audit_logs WHERE resource_id = $1 AND action = 'refund.paid'`,
+      [o.refundId],
+    );
+    assert.deepEqual(rows[0].flags, ['SELF_APPROVED']);
   });
 });
 
@@ -1037,6 +1090,35 @@ describe('AT-RFD-07/08/09 pembayaran', () => {
       expectedUpdatedAt: await version(o.refundId),
       idempotencyKey: randomUUID(),
     };
+    const { rows: cash } = await q(
+      `INSERT INTO cash_bank_accounts (id, tenant_id, company_id, code, kind, name, created_by)
+       VALUES ($1, $2, $3, 'KAS-UJI', 'CASH', 'Kas uji', $4) RETURNING id`,
+      [randomUUID(), fx.tenantId, fx.co, ACTOR],
+    );
+    const tomorrow = new Date(Date.parse(`${await today(fx)}T00:00:00Z`) + 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    for (const [field, over] of [
+      ['cashBankAccountId', { cashBankAccountId: cash[0].id }],
+      ['cashBankAccountId', { cashBankAccountId: randomUUID() }],
+      ['transferredOn', { transferredOn: tomorrow }],
+    ]) {
+      const e = await rejectsCode(
+        markRefundPaid(fx.a.call, { ...input, ...over, idempotencyKey: randomUUID() }),
+        'VALIDATION_FAILED',
+        field,
+      );
+      assert.ok(e.details.fieldErrors[field], field);
+    }
+    await reason(
+      markRefundPaid(fx.a.call, {
+        ...input,
+        expectedUpdatedAt: new Date(0).toISOString(),
+        idempotencyKey: randomUUID(),
+      }),
+      'CONFLICT',
+      'STALE_REFUND',
+    );
     const r1 = await markRefundPaid(fx.a.call, input);
     assert.deepEqual(await markRefundPaid(fx.a.call, input), r1);
     assert.equal(r1.paymentStatus, 'REFUNDED');
@@ -1238,6 +1320,60 @@ describe('AT-RFD-11 konkurensi [K]', () => {
     };
   };
 
+  /** Jumlah deadlock database; `runMutation` mengulang 40P01 sehingga tidak terlihat dari hasil. */
+  const deadlocks = async () =>
+    Number(
+      (await q(`SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`)).rows[0]
+        .deadlocks,
+    );
+
+  it('approve menunggu kunci order lebih dulu (urutan order → payment → refund)', async () => {
+    const fx = await refundCompany();
+    const o = await cancelledOrder(fx, outsider(fx));
+    await setDest(fx.a, o.refundId);
+    const holder = await admin.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM orders WHERE id = $1 FOR UPDATE`, [o.orderId]);
+      const pid = (await holder.query(`SELECT pg_backend_pid() AS pid`)).rows[0].pid;
+      const run = approve(fx.b, o.refundId);
+      let blocked = false;
+      for (let i = 0; i < 300 && !blocked; i += 1) {
+        const w = await q(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))`, [
+          pid,
+        ]);
+        blocked = w.rowCount > 0;
+        if (!blocked) await new Promise((res) => setTimeout(res, 10));
+      }
+      assert.ok(blocked, 'approve tidak menunggu order');
+      // Selama menunggu order, payment dan refund belum dikunci.
+      await holder.query(`SELECT 1 FROM payments WHERE id = $1 FOR UPDATE NOWAIT`, [o.paymentId]);
+      await holder.query(`SELECT 1 FROM refunds WHERE id = $1 FOR UPDATE NOWAIT`, [o.refundId]);
+      await holder.query('COMMIT');
+      await run;
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+  });
+
+  it('Berkas sama untuk dua order dibayar bersamaan: hanya satu tanpa alasan', async () => {
+    const fx = await refundCompany();
+    for (let i = 0; i < 4; i += 1) {
+      const bytes = jpeg();
+      const pair = [];
+      for (let k = 0; k < 2; k += 1) {
+        const o = await cancelledOrder(fx, outsider(fx));
+        await setDest(fx.a, o.refundId);
+        await approve(fx.b, o.refundId);
+        pair.push([o.refundId, await proofFor(fx.a, o.refundId, bytes)]);
+      }
+      const r = await settled(pair.map(([id, proofId]) => markPaid(fx, fx.a, id, { proofId })));
+      assert.equal(r.ok, 1);
+      assert.equal(r.errors[0].details.reason, 'DUPLICATE_PROOF');
+    }
+  });
+
   it('Dua approve, dua markPaid, markPaid vs markFailed: tepat satu berhasil', async () => {
     const fx = await refundCompany(3);
     const o = await cancelledOrder(fx, outsider(fx), { flat: true });
@@ -1283,6 +1419,12 @@ describe('AT-RFD-11 konkurensi [K]', () => {
   it('markPaid vs batal qty, approve vs handover penutup, unggah vs markFailed: tanpa deadlock', async () => {
     const fx = await refundCompany();
     const known = new Set(['REFUND_STATE', 'STALE_REFUND']);
+    // Pool sendiri: statistik deadlock dikirim backend paling lambat saat koneksinya ditutup.
+    const own = new Pool({ connectionString: APP_URL, max: 4 });
+    const before = await deadlocks();
+    const via = (p) => ({ ...p, call: { ...p.call, pool: own } });
+    fx.a = via(fx.a);
+    fx.b = via(fx.b);
     for (let i = 0; i < 3; i += 1) {
       const o = await order(fx, { price: '3333.3333', qty: 2, receipts: [7000] });
       const [over] = await refundsOf(o.orderId);
@@ -1308,6 +1450,8 @@ describe('AT-RFD-11 konkurensi [K]', () => {
       for (const e of three.errors) assert.ok(known.has(e.details?.reason), e.message);
       assert.equal((await refundRow(r.id)).status, 'FAILED');
     }
+    await own.end();
+    assert.equal(await deadlocks(), before, 'deadlock');
   });
 });
 
@@ -1317,15 +1461,23 @@ describe('AT-RFD-12 akses dan daftar', () => {
     const other = await refundCompany();
     const o = await cancelledOrder(fx, outsider(fx));
     const o2 = await cancelledOrder(fx, outsider(fx));
+    const o3 = await cancelledOrder(fx, outsider(fx));
     await setDest(fx.a, o.refundId);
+    await setDest(fx.a, o3.refundId);
+    await approve(fx.b, o3.refundId);
+    const seenProof = await proofFor(fx.a, o3.refundId);
     for (const [label, run] of [
       ['get', () => getRefund(other.a.call, { refundId: o.refundId })],
       ['destination', () => refundDestination(other.a.call, { refundId: o.refundId })],
       ['setDestination', () => setDest(other.a, o.refundId)],
       ['approve', () => approve(other.b, o.refundId)],
       ['bukti', () => proofFor(other.a, o.refundId)],
+      ['markPaid', () => markPaid(other, other.a, o3.refundId, { proofId: seenProof })],
+      ['markFailed', () => fail(other.a, o3.refundId)],
+      ['viewUrl', () => refundProofViewUrl(other.a.call, { proofId: seenProof })],
     ])
       await rejectsCode(run(), 'NOT_FOUND', label);
+    await markPaid(fx, fx.a, o3.refundId, { proofId: seenProof });
     const none = await person(fx, ['order.read@COMPANY']);
     await rejectsCode(listRefunds(none.call, { status: 'X' }), 'FORBIDDEN', 'daftar');
     await rejectsCode(
@@ -1339,7 +1491,7 @@ describe('AT-RFD-12 akses dan daftar', () => {
     assert.deepEqual(await ids({ limit: 1, cursor: p1.nextCursor }), [o2.refundId]);
     await complete(fx, o2.refundId);
     assert.deepEqual(await ids({}), [o.refundId]);
-    assert.deepEqual(await ids({ status: 'PAID' }), [o2.refundId]);
+    assert.deepEqual(await ids({ status: 'PAID' }), [o3.refundId, o2.refundId], 'terbaru dulu');
     assert.deepEqual(await ids({ status: 'ALL', orderId: o2.orderId }), [o2.refundId]);
     assert.deepEqual(await ids({ status: 'ALL', orderNumber: p1.items[0].orderNumber }), [
       o.refundId,
@@ -1353,13 +1505,14 @@ describe('AT-RFD-12 akses dan daftar', () => {
   });
 });
 
-async function unpaidOrder(fx) {
-  const skuId = await noStock(fx);
-  const { cartToken } = await setCartLine(sfCall(fx.site), { skuId, qty: 1 });
+async function unpaidOrder(fx, { flat = false, skuId } = {}) {
+  const id = skuId ?? (await noStock(fx));
+  const { cartToken } = await setCartLine(sfCall(fx.site), { skuId: id, qty: 1 });
   const res = await placeGuestOrder(
     coCall(fx.site),
-    checkoutInput(cartToken, [{ skuId, unitPrice: '25000', qty: 1 }], {
-      shippingMethodId: fx.pickup,
+    checkoutInput(cartToken, [{ skuId: id, unitPrice: '25000', qty: 1 }], {
+      shippingMethodId: flat ? fx.flat : fx.pickup,
+      ...(flat ? { shippingAmount: '15000', extra: { address: ADDRESS } } : {}),
     }),
   );
   const { rows } = await q(`SELECT id FROM payments WHERE order_id = $1`, [res.orderId]);
@@ -1372,17 +1525,23 @@ async function receive(fx, o, amount, beforeReceipt) {
   return recordReceipt(staff(fx), receiptInput(o, up.proofId, fx, { amount }));
 }
 
-/** Pembayaran yang dicatat setelah jendela late payment tutup. */
-async function lateRefund(fx, amount) {
-  const o = await unpaidOrder(fx);
+/**
+ * Pembayaran yang dicatat setelah order kedaluwarsa: jendela sudah tutup, atau (`unreservable`)
+ * masih terbuka tetapi stoknya habis.
+ */
+async function lateRefund(fx, amount, { flat = false, unreservable = false } = {}) {
+  const skuId = unreservable ? await sku(fx, { price: '25000', stock: 1 }) : undefined;
+  const o = await unpaidOrder(fx, { flat, skuId });
   await force(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
     o.paymentId,
   ]);
   await runPaymentExpiryJob(pool);
   await receive(fx, o, amount, () =>
-    force(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
-      o.paymentId,
-    ]),
+    unreservable
+      ? force(`UPDATE inventory_balances SET quantity_on_hand = 0 WHERE sku_id = $1`, [skuId])
+      : force(`UPDATE payments SET expired_at = now() - interval '8 days' WHERE id = $1`, [
+          o.paymentId,
+        ]),
   );
   return o;
 }

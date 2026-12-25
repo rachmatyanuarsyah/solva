@@ -10,8 +10,8 @@
 --   4. refunds: kolom persetujuan/pembayaran, CHECK, dan penjaga transisi (12 §2.1).
 --      refunds_immutable (S5) diganti refunds_guard.
 --   5. Titipan REFUNDED dan notification_deliveries.refund_id (12 §2.6).
---   6. Index job order.complete (catatan S7b).
---   7. RLS FORCE + grant app_rw. Tanpa BYPASSRLS atau SECURITY DEFINER baru.
+--   6. RLS FORCE + grant app_rw. Tanpa BYPASSRLS atau SECURITY DEFINER baru.
+--   7. Index job order.complete (catatan S7b), di transaksi sendiri.
 --
 -- Forward-only, idempotent. Tanpa backfill: porsi ongkir refund lama (shipping_amount NULL)
 -- dihitung domain saat disetujui (12 §2.4).
@@ -458,13 +458,7 @@ ALTER TABLE notification_deliveries ADD CONSTRAINT notification_deliveries_refun
 );
 
 -- ---------------------------------------------------------------------------
--- 6. Job order.complete (11 §8.6): kandidat FULFILLED per company, urut id.
--- ---------------------------------------------------------------------------
-CREATE INDEX IF NOT EXISTS orders_fulfilled_idx
-  ON orders (tenant_id, company_id, id) WHERE status = 'FULFILLED';
-
--- ---------------------------------------------------------------------------
--- 7. RLS (ADR-0029, WITH CHECK = USING) dan grant
+-- 6. RLS (ADR-0029, WITH CHECK = USING) dan grant
 -- ---------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -492,4 +486,14 @@ BEGIN
 END;
 $$;
 
+COMMIT;
+
+-- ---------------------------------------------------------------------------
+-- 7. Job order.complete (11 §8.6): kandidat FULFILLED per company, urut id.
+--    Transaksi sendiri: aplikasi mengunci orders lalu payments, kebalikan dari urutan di atas.
+-- ---------------------------------------------------------------------------
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+CREATE INDEX IF NOT EXISTS orders_fulfilled_idx
+  ON orders (tenant_id, company_id, id) WHERE status = 'FULFILLED';
 COMMIT;
