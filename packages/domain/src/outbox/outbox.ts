@@ -100,6 +100,12 @@ export const EVENT_CATALOG = [
   'purchase_order.approved',
   'goods_receipt.posted',
   'goods_receipt.reversed',
+  // S8b (kontrak r1a 13 §6.2, §7.3).
+  'supplier_bill.posted',
+  'supplier_bill.voided',
+  'supplier_payment.recorded',
+  'supplier_payment.reversed',
+  'shipping_pass_through.closed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];

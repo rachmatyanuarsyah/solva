@@ -48,6 +48,13 @@ export type AuditAction =
   | 'purchase_order.closed'
   | 'goods_receipt.posted'
   | 'goods_receipt.reversed'
+  | 'supplier_bill.created'
+  | 'supplier_bill.updated'
+  | 'supplier_bill.posted'
+  | 'supplier_bill.voided'
+  | 'supplier_payment.recorded'
+  | 'supplier_payment.reversed'
+  | 'fulfillment.billing_waived'
   | 'report.exported';
 
 export interface AuditEntry {

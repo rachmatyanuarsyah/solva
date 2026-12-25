@@ -75,7 +75,7 @@ Semua tabel: `tenant_id`, `company_id`, RLS company `FORCE`, FK komposit company
 
 ### 2.3 Titipan (Fulfillment, migration `0026`)
 
-- `shipment_charges`: satu baris per baris bill yang **diposting**: `shipment_id`, `order_id`, `bill_line_id`, `bill_number`, `charge_kind`, `pass_through_amount`, `voided_at` (NULL → waktu, sekali). Unik parsial `(shipment_id) WHERE charge_kind = 'MAIN' AND voided_at IS NULL` [K]. Bill `DRAFT` tidak menulis apa pun di sini, sehingga draft yang ditinggalkan tidak memengaruhi penagihan atau penutupan.
+- `shipment_charges`: satu baris per baris bill yang **diposting**: `shipment_id`, `order_id`, `bill_line_id`, `bill_number`, `charge_kind`, `pass_through_amount`, `voided_at` (NULL → waktu, sekali). Unik parsial `(shipment_id) WHERE charge_kind = 'MAIN' AND voided_at IS NULL` [K]. Bill `DRAFT` tidak menulis apa pun di sini, sehingga draft yang ditinggalkan tidak memengaruhi penagihan atau penutupan. Constraint trigger tertunda menjaga isinya sama dengan baris bill dan aktif tepat selama bill tidak `VOID`.
 - Shipment **tertagih** = punya baris `MAIN` yang `voided_at`-nya NULL.
 - `fulfillment_billing_waivers` (append-only, unik per fulfillment): `fulfillment_id`, `order_id`, `reason`, `waived_by`, `created_at`.
 - `shipments` dan `fulfillments` tidak berubah, sehingga penjaga kolomnya (`0021`, `0023`) dan `expectedUpdatedAt` layar gudang tidak terpengaruh.
@@ -177,18 +177,18 @@ Satu dokumen = satu PO, satu gudang, 1–200 baris, langsung `POSTED`. Satu tran
 | Procedure | Permission | Aturan |
 |---|---|---|
 | `purchasing.bill.list` / `.get` | `purchasing.read` | Filter status, supplier, jatuh tempo |
-| `purchasing.bill.matchShipments` | `purchasing.bill.manage` | Sampai 200 resi → shipment, order, kurir, status, sudah ditagih di bill mana; resi tidak dikenal atau ganda ditandai |
-| `purchasing.bill.saveDraft` | `purchasing.bill.manage` | Buat atau ganti seluruh isi `DRAFT`; 1–200 baris; memperingatkan shipment yang juga ada di draft lain |
-| `purchasing.bill.preview` | `purchasing.bill.manage` | Pembagian §7.1 tanpa menulis |
+| `purchasing.bill.matchShipments` | `purchasing.bill.manage` | Sampai 200 resi → shipment, order, kurir, status, sudah ditagih di bill mana; resi tidak dikenal atau ganda ditandai. `SELF` tidak ikut. Mutation tRPC tanpa `idempotencyKey` walau hanya membaca, karena 200 resi melebihi panjang URL query; sama untuk `preview` |
+| `purchasing.bill.saveDraft` | `purchasing.bill.manage` | Buat atau ganti seluruh isi `DRAFT`; 1–200 baris; memperingatkan shipment yang juga ada di draft lain (`alsoInDrafts`). Jumlah baris boleh belum sama dengan `total` sampai diposting |
+| `purchasing.bill.preview` | `purchasing.bill.manage` | Pembagian §7.1 tanpa menulis; baris bermasalah diberi kode yang sama dengan penolakan `post` |
 | `purchasing.bill.post` | `purchasing.bill.manage` | `DRAFT → POSTED` |
 | `purchasing.bill.void` | `purchasing.bill.manage` | Alasan wajib; `DRAFT` atau `POSTED` tanpa pembayaran |
 | `purchasing.fulfillment.waiveBilling` | `purchasing.payment.record` | §7.2 |
 | `purchasing.payment.record` / `.reverse` | `purchasing.payment.record` | §6.2 |
-| `purchasing.report.openPayables` / `.openPassThrough` | `purchasing.read` | §8 |
+| `purchasing.report.openPayables` / `.openPassThrough` dan `.exportOpenPayables` / `.exportOpenPassThrough` | `purchasing.read` | §8 |
 
 ### 6.1 Posting dan void
 
-1. Supplier `COURIER` `ACTIVE` (kurir shipment yang berbeda hanya diperingatkan, karena satu tagihan dapat berasal dari agregator); Σ baris = `total`, selain itu `VALIDATION_FAILED` `TOTAL_MISMATCH`. `bill_date` ≤ hari ini. `due_date` default `bill_date` + termin supplier. Jumlah adalah yang benar-benar ditagih, termasuk PPN bila ada.
+1. Supplier `COURIER` `ACTIVE` (kurir shipment yang berbeda hanya diperingatkan, karena satu tagihan dapat berasal dari agregator; supplier tidak menyimpan kode kurir, jadi peringatannya di layar SCR-024 dari nama kurir setiap baris); Σ baris = `total`, selain itu `VALIDATION_FAILED` `TOTAL_MISMATCH`. `bill_date` ≤ hari ini. `due_date` default `bill_date` + termin supplier. Jumlah adalah yang benar-benar ditagih, termasuk PPN bila ada.
 2. Setiap shipment sudah pernah `BOOKED`; `SELF` ditolak. Status apa pun boleh, termasuk `CANCELLED`, karena kurir tetap dapat menagihnya.
 3. Baris `MAIN` untuk shipment yang sudah tertagih → `CONFLICT` `SHIPMENT_ALREADY_BILLED` dengan nomor bill-nya. `CORRECTION` dan `RETURN` mensyaratkan shipment itu tertagih, di bill lain atau di bill yang sama; selain itu `VALIDATION_FAILED` `MAIN_CHARGE_REQUIRED`.
 4. Order dikunci dan pembagian §7.1 dihitung ulang di bawah lock. Σ `COLLECTED` order harus sama dengan porsi ongkir P-01; bila tidak, `INTERNAL_ERROR` `PASS_THROUGH_MISMATCH` (`12` §2.4).
@@ -224,6 +224,8 @@ Shipment dengan `shipment_charges` yang belum di-void tidak dapat dibatalkan (`s
 - pengiriman pertama yang `DELIVERED`, `FAILED`, atau `RETURN_TO_SENDER`;
 - hanya "Diantar toko" yang `FAILED` atau `RETURN_TO_SENDER`;
 - barang diserahkan tanpa shipment, atau semua shipment-nya `CANCELLED`.
+
+"Diantar toko" yang `DELIVERED` tanpa pengiriman kurir tidak memerlukan tanda (§7.3) dan ditolak. Penolakan memakai `BILLING_NOT_WAIVABLE`; tanda kedua `CONFLICT` `BILLING_ALREADY_WAIVED`.
 
 Tanda itu tidak dapat dicabut. Bila tagihannya ternyata datang, bill tetap dapat diposting: sebelum penutupan ia memakai titipan, sesudahnya menjadi beban penjual dengan laba bersih yang sama. Bila bill itu di-void, tandanya tetap berlaku.
 

@@ -7,7 +7,7 @@
  * lalu dihitung di sini dengan aturan yang sama saat disetujui.
  */
 import type { PoolClient } from 'pg';
-import { journalPurposeCredit } from '../accounting/journal.js';
+import { journalPurposeCredit, journalPurposeCredits } from '../accounting/journal.js';
 import { VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
 import { orderShippingCollected } from '../order/payment-ops.js';
 import { CLOSING_REFUND_REASONS } from './refund-reasons.js';
@@ -50,6 +50,32 @@ export async function readShippingBasis(
     ),
     received: rows.reduce((a, r) => a + v4(r.amount), 0n),
   };
+}
+
+/** Porsi ongkir P-01 per order menurut GL; dipakai tagihan kurir (`13` §6.1 butir 4). */
+export async function shippingAllocatedByOrder(
+  tx: PoolClient,
+  scope: Tenancy,
+  orderIds: readonly string[],
+): Promise<Map<string, bigint>> {
+  const { rows } = await tx.query<{ order_id: string; journal_entry_id: string }>(
+    `SELECT p.order_id, r.journal_entry_id
+       FROM payment_receipts r
+       JOIN payments p ON p.tenant_id = r.tenant_id AND p.company_id = r.company_id
+                      AND p.id = r.payment_id
+      WHERE p.tenant_id = $1 AND p.company_id = $2 AND p.order_id = ANY($3::uuid[])`,
+    [scope.tenantId, scope.companyId, orderIds],
+  );
+  const credits = await journalPurposeCredits(
+    tx,
+    scope,
+    rows.map((r) => r.journal_entry_id),
+    'SHIPPING_PASS_THROUGH',
+  );
+  const out = new Map<string, bigint>();
+  for (const r of rows)
+    out.set(r.order_id, (out.get(r.order_id) ?? 0n) + (credits.get(r.journal_entry_id) ?? 0n));
+  return out;
 }
 
 /**

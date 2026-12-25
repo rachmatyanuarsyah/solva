@@ -182,6 +182,12 @@ const TRANSACTION_TABLES = new Set([
   'purchase_order_lines',
   'goods_receipts',
   'goods_receipt_lines',
+  // R1a S8b: tagihan supplier, pembayaran, tagihan per shipment (kontrak r1a 13 §2.2, §2.3).
+  'supplier_bills',
+  'supplier_bill_lines',
+  'supplier_payments',
+  'shipment_charges',
+  'fulfillment_billing_waivers',
 ]);
 
 /**
@@ -247,6 +253,8 @@ const CREATED_BY_REQUIRED = new Set([
   'suppliers',
   'purchase_orders',
   'goods_receipts',
+  'supplier_bills',
+  'supplier_payments',
 ]);
 
 /**
@@ -296,6 +304,10 @@ const CREATED_BY_EXEMPT = new Set([
   'supplier_bank_accounts',
   'purchase_order_lines',
   'goods_receipt_lines',
+  // R1a S8b: pembuat di dokumen induk atau kolom waived_by.
+  'supplier_bill_lines',
+  'shipment_charges',
+  'fulfillment_billing_waivers',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -336,6 +348,8 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S8a (kontrak r1a 13 §2.1).
   'supplier_bank_accounts',
   'goods_receipt_lines',
+  // R1a S8b (kontrak r1a 13 §2.3).
+  'fulfillment_billing_waivers',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */

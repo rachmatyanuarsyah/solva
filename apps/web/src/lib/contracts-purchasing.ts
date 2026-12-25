@@ -245,6 +245,8 @@ export const PURCHASING_STALE_REASONS: ReadonlySet<unknown> = new Set([
   'STALE_SUPPLIER',
   'STALE_PURCHASE_ORDER',
   'STALE_RECEIPT',
+  'STALE_BILL',
+  'STALE_PAYMENT',
 ]);
 
 /** Batas server (DEC-R1A-75). */

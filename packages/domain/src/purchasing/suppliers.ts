@@ -105,21 +105,41 @@ async function readSupplier(
   return rows[0];
 }
 
-/** Supplier barang aktif, dikunci `FOR SHARE` selama PO ditulis (`13` §3.2). */
-export async function requireActiveGoodsSupplier(
+/** Supplier aktif bertipe ini, dikunci `FOR SHARE` selama dokumennya ditulis (`13` §3.2, §6.1). */
+export async function requireActiveSupplier(
   tx: PoolClient,
   scope: CompanyScope,
   supplierId: string,
-): Promise<void> {
-  const { rows } = await tx.query<{ status: string }>(
-    `SELECT status FROM suppliers
-      WHERE tenant_id = $1 AND company_id = $2 AND id = $3 AND supplier_type = 'GOODS' FOR SHARE`,
-    [scope.tenantId, scope.companyId, supplierId],
+  type: SupplierType,
+): Promise<{ readonly paymentTermDays: number }> {
+  const { rows } = await tx.query<{ status: string; payment_term_days: number }>(
+    `SELECT status, payment_term_days FROM suppliers
+      WHERE tenant_id = $1 AND company_id = $2 AND id = $3 AND supplier_type = $4 FOR SHARE`,
+    [scope.tenantId, scope.companyId, supplierId, type],
   );
   const errors = new FieldErrors();
-  if (rows[0] === undefined) errors.add('supplierId', 'Supplier barang tidak ditemukan');
+  if (rows[0] === undefined)
+    errors.add(
+      'supplierId',
+      type === 'GOODS' ? 'Supplier barang tidak ditemukan' : 'Kurir tidak ditemukan',
+    );
   else if (rows[0].status !== 'ACTIVE') errors.add('supplierId', 'Supplier tidak aktif');
   errors.throwIfAny(scope.correlationId);
+  return { paymentTermDays: rows[0]?.payment_term_days ?? 0 };
+}
+
+/** Versi rekening terbaru supplier; disimpan di pembayaran (`13` §2.2). */
+export async function latestSupplierBankAccountId(
+  tx: PoolClient,
+  scope: CompanyScope,
+  supplierId: string,
+): Promise<string | null> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM supplier_bank_accounts
+      WHERE tenant_id = $1 AND company_id = $2 AND supplier_id = $3 ORDER BY version DESC LIMIT 1`,
+    [scope.tenantId, scope.companyId, supplierId],
+  );
+  return rows[0]?.id ?? null;
 }
 
 export async function supplierNames(

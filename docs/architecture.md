@@ -109,7 +109,7 @@ flowchart TB
 | Storefront & Customer | Resolver domain, cart, akun customer, batas checkout | `storefronts`, `customer_accounts`, `carts` | Catalog, Pricing, Inventory, Order |
 | Order | Order, state machine, expiry, late payment | `orders`, `order_lines` | Pricing, Tax, Inventory, Payment, Fulfillment (Order mengorkestrasi use case yang mengubah status order dan fulfillment; Fulfillment tidak memanggil Order — kontrak R1a `11` §1.1) |
 | Payment | Payment, receipt, bukti, impor mutasi, refund | `payments`, `refunds`, `bank_statement_*` | Order, Tax, Accounting |
-| Fulfillment | Fulfillment, shipment, titipan ongkir | `fulfillments`, `shipments`, `shipping_pass_through_entries` | Inventory, Costing, Accounting |
+| Fulfillment | Fulfillment, shipment, titipan ongkir | `fulfillments`, `shipments`, `shipping_pass_through_entries`, `shipment_charges` | Inventory, Costing, Accounting |
 | Returns | Return request, credit note | `return_requests`, `sales_credit_notes` | Inventory, Payment, Accounting |
 | Inventory | Movement, balance, reservasi, transfer, rekonsiliasi | Bagian 9.6 | Costing, Accounting |
 | Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Catalog, Inventory, Costing, Accounting, Order (kunci order dan titipan ongkir; Order meneruskan ke Fulfillment — kontrak R1a `13` §1) |

@@ -311,5 +311,6 @@ Keputusan pemilik produk:
 | Kontrak S8 (`13`): supplier, PO, penerimaan dan pembalikan, tagihan kurir, titipan, pembayaran supplier; DEF-R1A-103–115; AT-PUR-01–07, AT-BIL-01–08 | `13`, `00`, `03`, `04` §5.6; 3.1.10.5; 3.1.13; 3.1.14.6; 3.1.15.4 S-08; architecture 7.4, 7.7; api.md 10.5; data-model 9.5, 9.7 |
 | Implementasi S8a PR 1: `purchasing.report.exportOpenGrni`; INV-C2 dijaga FK baris PO; constraint trigger qty dan status PO; AT-POST-01 memakai `OPENING_BALANCE` karena `RECEIPT` kini didukung | `13` §2.1, §4; `04` §5.6 |
 | Implementasi S8a PR 2 (layar SCR-023): `catalog.sku.uomConversions` (baca) untuk konversi default di form PO; nomor baris di `receipt.openOrders` | `02`; `13` §3.2, §4 |
+| Implementasi S8b PR 3: `bill.matchShipments` dan `bill.preview` berupa mutation tRPC; ekspor laporan utang dan titipan; `BILLING_NOT_WAIVABLE`; pembalik titipan dijaga FK ke entri asalnya; index saldo titipan menggantikan index order; isi `shipment_charges` dijaga terhadap baris bill-nya; kode `PASS_THROUGH_MISMATCH` juga di pratinjau | `13` §6, §7.2; data-model 9.7 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

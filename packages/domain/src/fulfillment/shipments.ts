@@ -155,6 +155,71 @@ export async function lockOrderShipments(
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
 }
 
+/**
+ * Semua shipment beberapa order menurut order, terlama dulu; dengan `lock` dikunci urut `id`
+ * (order sudah dikunci). Pengiriman pertama = `firstCourierShipment`.
+ */
+export async function shipmentsByOrder(
+  tx: PoolClient,
+  scope: ScopeIds,
+  orderIds: readonly string[],
+  lock: boolean,
+): Promise<Map<string, ShipmentRow[]>> {
+  const { rows } = await tx.query<DbShipment>(
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.order_id = ANY($3::uuid[])
+      ORDER BY s.id${lock ? ' FOR UPDATE' : ''}`,
+    [scope.tenantId, scope.companyId, orderIds],
+  );
+  const out = new Map<string, ShipmentRow[]>();
+  for (const s of rows
+    .map(toRow)
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))) {
+    const list = out.get(s.orderId) ?? [];
+    list.push(s);
+    out.set(s.orderId, list);
+  }
+  return out;
+}
+
+/** Pengiriman pertama satu fulfillment (`13` §7.1); `oldestFirst` boleh memuat fulfillment lain. */
+export const firstCourierShipment = (
+  oldestFirst: readonly ShipmentRow[],
+  fulfillmentId: string,
+): ShipmentRow | null =>
+  oldestFirst.find(
+    (s) =>
+      s.fulfillmentId === fulfillmentId && s.status !== 'CANCELLED' && s.courierCode !== 'SELF',
+  ) ?? null;
+
+export async function readShipments(
+  tx: PoolClient,
+  scope: ScopeIds,
+  ids: readonly string[],
+): Promise<Map<string, ShipmentRow>> {
+  const { rows } = await tx.query<DbShipment>(
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.id = ANY($3::uuid[])`,
+    [scope.tenantId, scope.companyId, ids],
+  );
+  return new Map(rows.map((r) => [r.id, toRow(r)]));
+}
+
+/** Shipment per resi (huruf besar) lintas kurir, termasuk `CANCELLED` (`13` §6). */
+export async function findShipmentsByTracking(
+  tx: PoolClient,
+  scope: ScopeIds,
+  trackingKeys: readonly string[],
+): Promise<ShipmentRow[]> {
+  const { rows } = await tx.query<DbShipment>(
+    `SELECT ${S_COLUMNS} FROM shipments s
+      WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.tracking_key = ANY($3::text[])
+      ORDER BY s.id DESC`,
+    [scope.tenantId, scope.companyId, trackingKeys],
+  );
+  return rows.map(toRow);
+}
+
 async function appendEvent(
   tx: PoolClient,
   scope: FulfillmentScope,

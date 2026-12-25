@@ -182,6 +182,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0025_purchasing.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0026_supplier_bills.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -412,6 +413,13 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:purchasing
 
+      # R1a S8b: tagihan kurir, titipan, pembayaran supplier (kontrak r1a 13 §6–§8, AT-BIL-02..08).
+      - name: Integrasi tagihan supplier (S8b) — WAJIB 28/28
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:supplier-bills
+
       # R1a S4a: order admin (kontrak r1a 09 §3.2, AT-CHK-10).
       - name: Integrasi order admin (S4a) — WAJIB 2/2
         env:
@@ -433,7 +441,7 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 32/32
+      - name: Integrasi router tRPC (apps/server) — WAJIB 33/33
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
