@@ -254,7 +254,7 @@ bukan `/api/health`.
 - CI (mis. GitHub Actions): lint, typecheck, unit test, integration test dengan PostgreSQL nyata, schema lint (9.8), build image, push ke container registry.
 - Deploy: tarik image di droplet, jalankan migration (forward-only, expand/contract), restart layanan dengan health check; rollback = deploy image sebelumnya + forward-fix bila migration sudah berjalan.
 - **Khusus rilis S7b (`0023_shipments.sql`):** setelah layanan di-restart, jalankan `packages/db/scripts/backfill-shipping-collected.sql` dengan role migrator. Skrip ini mengisi titipan ongkir untuk receipt yang dicatat API lama di antara migration dan restart, tanpa mengunci tabel. Ulangi sampai exit 0 dan tabel selisih di akhir keluarannya kosong (kontrak R1a `11` §8.7).
-- **Khusus rilis S9 (`0024_refunds.sql`):** skrip S7b di atas wajib selesai sebelum refund pertama disetujui, karena porsi ongkir refund dihitung dari titipan `COLLECTED` (kontrak R1a `12` §2.4).
+- **Khusus rilis S9 (`0024_refunds.sql`):** skrip S7b di atas wajib selesai sebelum refund disetujui, karena porsi ongkir refund dihitung dari titipan `COLLECTED`. Refund yang dibuat sebelum skrip selesai tetap tercatat, dan persetujuannya ditolak sampai skrip selesai (kontrak R1a `12` §2.4).
 - Checklist rilis dan approval manusia untuk production; agen AI tidak men-deploy production (12.7).
 
 ### 13.5 Backup dan DR

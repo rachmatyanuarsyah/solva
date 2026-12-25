@@ -29,7 +29,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 
 ### 10.4 Idempotency
 
-- Setiap mutation yang menyentuh uang, stok, jurnal, atau status dokumen wajib membawa `idempotencyKey` (UUID dari klien). Key sama + payload sama → hasil asal; key sama + payload berbeda → `IDEMPOTENCY_CONFLICT`.
+- Setiap mutation yang menyentuh uang, stok, jurnal, atau status dokumen wajib membawa `idempotencyKey` (UUID dari klien). Key sama + payload sama → hasil asal; key sama + payload berbeda → `IDEMPOTENCY_CONFLICT`. Pengecualian: `refund.setDestination` memakai `expectedUpdatedAt` saja, supaya hash nomor rekening customer tidak tersimpan (kontrak R1a `12` §3).
 - Checkout memakai key per sesi checkout.
 
 ### 10.5 Procedure utama per modul
@@ -59,7 +59,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `fulfillment.allocate` / `.pack` / `.handOver` | Warehouse Operator | FR-074 |
 | `shipment.book` / `.cancel` / `.recipient` / `.markDelivered` / `.markFailed` / `.markReturned` (+ bacaan `.list`/`.get`; kontrak R1a `11` §8.3) | Warehouse Operator, Support | FR-076, FR-077 |
 | `returns.request` / `.approve` / `.receive` / `.inspect` | Customer, Support | FR-083 |
-| `refund.setDestination` / `.approve` / `.markPaid` / `.markFailed` / `.destination` (+ bacaan `.list`/`.get`; kontrak R1a `12` §3) | Finance | FR-082, FR-086 |
+| `refund.setDestination` / `.approve` / `.markPaid` / `.markFailed` / `.destination` / `.proof.viewUrl` (+ bacaan `.list`/`.get`; kontrak R1a `12` §3) | Finance | FR-082, FR-086 |
 | `purchasing.po.*`, `purchasing.receipt.post` | Purchasing | FR-099 |
 | `purchasing.bill.*`, `purchasing.bill.approveVariance`, `purchasing.payment.record` | Finance | FR-100, FR-101 |
 | `accounting.journal.createManual` / `.approve` / `.reverse` | Finance | FR-112 |
@@ -100,6 +100,7 @@ Seluruh mutation di atas wajib membawa `idempotencyKey` (UUID dari klien) kecual
 | Route | Fungsi | Validasi |
 |---|---|---|
 | `GET /internal/tls/ask?domain=` | Izin penerbitan sertifikat Caddy | Hanya domain `VERIFIED`/`ACTIVE`; hanya dari jaringan internal |
+| `POST /uploads/refund-proof` | Bukti transfer refund (R1a S9, kontrak R1a `12` §3) | Session staf, permission `refund.markPaid`, Origin, isi dan ukuran file |
 | `POST /webhooks/<provider>` [R3] | Webhook gateway, marketplace, kurir | Signature, replay protection, idempotent per ID event provider |
 | `GET /oauth/<provider>/callback` [R3] | OAuth Accurate/Mekari/marketplace | `state` + PKCE |
 | `GET /healthz`, `GET /readyz` | Health check | Tanpa data tenant |

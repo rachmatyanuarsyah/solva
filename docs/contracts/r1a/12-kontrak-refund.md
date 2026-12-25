@@ -38,7 +38,7 @@ Urutan lock: `orders` → `payments` → `refunds` → periode dan `assertPolicy
 
 | Kolom | Aturan |
 |---|---|
-| `shipping_amount` | `NUMERIC(19,4)` ≥ 0 dan ≤ `amount`; porsi ongkir (S-03). NULL hanya untuk refund yang dibuat sebelum kode S9 berjalan. NULL → nilai boleh sekali; setelah itu tidak berubah (§2.4) |
+| `shipping_amount` | `NUMERIC(19,4)` ≥ 0 dan ≤ `amount`; porsi ongkir (S-03). NULL untuk refund dari kode lama, atau bila titipan `COLLECTED` order belum lengkap saat refund dibuat. NULL → nilai boleh sekali; setelah itu tidak berubah (§2.4) |
 | `destination_id` | Rekening tujuan yang **disetujui** (§2.2). NULL sampai persetujuan pertama; hanya berubah pada transisi ke `APPROVED` |
 | `approved_by`, `approved_at`, `approval_flag` | Persetujuan terakhir; `approval_flag` NULL atau `SELF_APPROVED` |
 | `approval_journal_id` | Jurnal P-04; diisi sekali pada persetujuan pertama |
@@ -62,10 +62,10 @@ Urutan lock: `orders` → `payments` → `refunds` → periode dan `assertPolicy
 - Tanpa perubahan status, hanya `updated_at` dan `shipping_amount` (NULL → nilai) yang boleh berubah.
 - Kolom persetujuan dan `destination_id` hanya berubah pada transisi ke `APPROVED`. `approval_journal_id` diisi pada persetujuan pertama dan tidak berubah lagi. Kolom pembayaran hanya diisi pada transisi ke `PAID`. Baris `PAID` tidak dapat diubah.
 - Transisi ke `APPROVED` mensyaratkan `shipping_amount`, `destination_id`, dan `approval_journal_id` terisi.
-- FK komposit `(tenant_id, company_id, id, destination_id)` dan `(tenant_id, company_id, id, proof_id)` ke tabel §2.2 dan §2.3, sehingga rekening atau bukti milik refund lain ditolak.
+- FK komposit `(tenant_id, company_id, id, destination_id)` dan `(tenant_id, company_id, id, proof_id)` ke tabel §2.2 dan §2.3, sehingga rekening atau bukti milik refund lain ditolak. FK komposit company juga berlaku untuk `approval_journal_id`, `payment_journal_id`, dan `cash_bank_account_id`; `approved_by` dan `paid_by` ke `users`.
 - `refunds_within_received` menjumlah semua refund non-`CANCELLED`, bukan hanya `REQUESTED`.
 - Dua orang, diperiksa trigger yang sama karena pengisi rekening ada di tabel lain: penyetuju = pembuat atau = pengisi rekening yang disetujui mensyaratkan `approval_flag`; pembayar = penyetuju mensyaratkan `payment_flag` bila refund tidak punya pembuat staf atau penyetuju = pengisi rekening. Jumlah pemegang hak diperiksa domain (§4.1).
-- Bagian AT-PAY-04 [K] yang menguji `refunds_immutable` diganti uji penjaga baru: setiap `UPDATE` jumlah dan setiap `DELETE` tetap ditolak.
+- Bagian AT-PAY-04 [K] yang menguji `refunds_immutable` diganti uji penjaga baru: setiap `UPDATE` jumlah dan setiap `DELETE` tetap ditolak. Penggantian uji [K] ini memerlukan persetujuan pemilik (AGENTS §6); tanpa persetujuan itu, kode S9 tidak dimulai.
 
 `refund_events` (append-only): `refund_id`, `event_type` (`DESTINATION_SET`, `STATUS`), `from_status`, `to_status`, `actor_type`, `actor_id`, `reason`, `data` (tanpa nomor rekening), `occurred_at`.
 
@@ -75,15 +75,15 @@ Urutan lock: `orders` → `payments` → `refunds` → periode dan `assertPolicy
 
 ### 2.3 `refund_proofs` (append-only)
 
-`id`, `refund_id`, `object_key` (`refund-proofs/<tenant>/<company>/<refund>/<id>`), `sha256`, `content_type`, `size_bytes`, `uploaded_by`, `created_at`. Aturan isi, ukuran, dan penyimpanan sama dengan bukti pembayaran (`10` §3, §4.1). Maksimal 10 bukti per refund.
+`id`, `refund_id`, `object_key` (`refund-proofs/<tenant>/<company>/<refund>/<id>`), `sha256`, `content_type`, `size_bytes`, `uploaded_by`, `created_at`. Aturan isi, ukuran, dan penyimpanan sama dengan bukti pembayaran (`10` §3, §4.1). Maksimal 10 bukti sejak persetujuan terakhir, sehingga percobaan yang gagal tidak menghabiskan jatah percobaan berikutnya.
 
 ### 2.4 Porsi ongkir
 
 - `OVERPAYMENT`: 0.
 - Refund penutup (`ORDER_CANCELLED`, `LATE_PAYMENT_*`): seluruh titipan order yang masih terbuka, yaitu Σ `COLLECTED` − Σ `shipping_amount` refund order lainnya.
 - `LINE_CANCELLED`: sama dengan refund penutup bila pembatalan itu membuat order `CANCELLED` (`11` §6); selain itu 0.
-- **Refund tanpa porsi (NULL):** refund yang dibuat kode lama, termasuk di antara migration dan restart. Satu fungsi domain menghitung porsinya dengan aturan di atas: `LINE_CANCELLED` mendapat porsi ongkir hanya bila ia refund `LINE_CANCELLED` terakhir dari order yang `CANCELLED` dengan alasan `ALL_LINES_CANCELLED`. `refund.approve` menyimpan hasilnya untuk semua refund NULL milik order itu sebelum jurnal; bacaan memakai fungsi yang sama tanpa menulis. Migration tidak mengisi nilai ini.
-- Porsi dihitung dari titipan `COLLECTED`, sehingga skrip susulan S7b (deployment 13.4) wajib selesai sebelum refund pertama disetujui. Σ `COLLECTED` order yang tidak sama dengan porsi ongkir P-01 → `INTERNAL_ERROR` `PASS_THROUGH_MISMATCH`, tanpa perubahan.
+- **Refund tanpa porsi (NULL):** refund yang dibuat kode lama, termasuk di antara migration dan restart. Satu fungsi domain menghitung porsinya dengan aturan di atas: `LINE_CANCELLED` mendapat porsi ongkir hanya bila ia refund `LINE_CANCELLED` terakhir (urut `created_at`, `id`) dari order yang `CANCELLED` dengan alasan `ALL_LINES_CANCELLED`. `refund.approve` menyimpan hasilnya untuk semua refund NULL milik order itu sebelum jurnal; bacaan memakai fungsi yang sama tanpa menulis. Migration tidak mengisi nilai ini.
+- Porsi dihitung dari titipan `COLLECTED`, sehingga skrip susulan S7b (deployment 13.4) wajib selesai sebelum refund disetujui. Bila Σ `COLLECTED` order tidak sama dengan porsi ongkir P-01: pembuatan refund tetap berhasil dengan porsi NULL (pembatalan dan job kedaluwarsa tidak boleh gagal), dan `refund.approve` ditolak `INTERNAL_ERROR` `PASS_THROUGH_MISMATCH` tanpa perubahan sampai skrip selesai.
 
 ### 2.5 `payments`
 
@@ -104,7 +104,7 @@ Dua CHECK dari `0017` menolak `EXPIRED → REFUNDED`, karena payment itu tidak p
 
 ### 2.6 Keamanan
 
-RLS company dan FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` untuk tabel append-only, dan `UPDATE` per kolom untuk `refunds`. `notification_deliveries.refund_id` memakai FK `(tenant_id, company_id, refund_id, order_id)` (unik pasangannya ditambahkan di `refunds`) dengan CHECK `(template_key = 'refund_paid') = (refund_id IS NOT NULL)`. Titipan `REFUNDED` mendapat CHECK `source_type = 'REFUND'` dan `shipment_id IS NULL`, setara dengan `COLLECTED`. Tanpa `BYPASSRLS`, `SECURITY DEFINER`, atau permission baru.
+RLS company dan FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` untuk tabel append-only, dan `UPDATE` per kolom untuk `refunds`. `notification_deliveries.refund_id` memakai FK `(tenant_id, company_id, refund_id, order_id)` (unik pasangannya ditambahkan di `refunds`) dengan CHECK `(template_key = 'refund_paid') = (refund_id IS NOT NULL)` dan `refund_id` terisi mensyaratkan `order_id` terisi (tanpa itu FK komposit tidak diperiksa). Titipan `REFUNDED` mendapat CHECK `source_type = 'REFUND'` dan `shipment_id IS NULL`, setara dengan `COLLECTED`. Tanpa `BYPASSRLS`, `SECURITY DEFINER`, atau permission baru.
 
 ## 3. Procedure
 
@@ -120,7 +120,7 @@ RLS company dan FK komposit untuk semua tabel baru. `app_rw`: `SELECT, INSERT` u
 | `refund.proof.viewUrl` | `refund.markPaid` atau `refund.approve` (DEC-R1A-58) | Signed GET 5 menit; audit `refund.proof_viewed` |
 
 - **`POST /uploads/refund-proof`**: sesi staf dengan `refund.markPaid`, header `X-Refund-Id` dan `Idempotency-Key`. Pemeriksaan Origin, pembacaan body, magic bytes, dan bucket `admin.upload.user` (ADR-0048) sama dengan unggah bukti oleh staf (`10` §7.3). Hanya saat `APPROVED`.
-- `refund.approve`, `.markPaid`, dan `.markFailed` membawa `idempotencyKey` dan `expectedUpdatedAt` (`CONFLICT` `STALE_REFUND`). `refund.setDestination` hanya membawa `expectedUpdatedAt`: `idempotency_records.request_hash` adalah hash payload tanpa kunci, sehingga nomor rekening dapat ditebak darinya. Pengiriman ulang ditolak `STALE_REFUND` dan tidak menulis versi kedua. Permission diperiksa sebelum validasi. Refund company lain → `NOT_FOUND`.
+- `refund.approve`, `.markPaid`, dan `.markFailed` membawa `idempotencyKey` dan `expectedUpdatedAt` (`CONFLICT` `STALE_REFUND`). `refund.setDestination` hanya membawa `expectedUpdatedAt`: `idempotency_records.request_hash` adalah hash payload tanpa kunci, sehingga nomor rekening dapat ditebak darinya. Pengiriman ulang ditolak `STALE_REFUND` dan tidak menulis versi kedua, karena `updated_at` selalu naik minimal 1 ms (DEF-R1A-102). Permission diperiksa sebelum validasi. Refund company lain → `NOT_FOUND`.
 - Status lain → `INVALID_STATE_TRANSITION` `REFUND_STATE`.
 - Permission refund hanya berlaku pada scope company ke atas (matriks R0 `05`).
 - Audit: `refund.destination_set`, `refund.approved`, `refund.paid`, `refund.failed` (status, jumlah, ID; tanpa rekening dan teks alasan). `flags` memuat `SELF_APPROVED` dan `DUPLICATE_PROOF` bila berlaku.
@@ -169,11 +169,13 @@ Contoh company dengan dua pemegang, A dan B:
 
 Setelah `FAILED`, aturan dihitung ulang terhadap rekening terbaru, sehingga satu orang tidak dapat mengganti rekening, menyetujui, lalu membayar selama ada pemegang lain.
 
+Risiko tersisa: bila role kustom memberi `refund.approve` ke dua orang tetapi `refund.markPaid` hanya ke satu orang, orang itu dapat mengisi, menyetujui, dan membayar refund buatan yang lain, dengan dua tanda `SELF_APPROVED`. Role bawaan memberi kedua permission itu bersamaan.
+
 ## 5. Pembayaran (`refund.markPaid`, `refund.markFailed`)
 
 1. Refund `APPROVED`, versi cocok.
 2. **Dua orang:** aturan pembayar §4.1. Pelanggaran → `FORBIDDEN` `SAME_PERSON`.
-3. `cashBankAccountId`: rekening `BANK` `ACTIVE` company. `transferredOn` antara tanggal persetujuan **pertama** dan hari ini (zona waktu company), supaya transfer yang keliru ditandai gagal tetap dapat dicatat dengan tanggal sebenarnya.
+3. `cashBankAccountId`: rekening `BANK` `ACTIVE` company. `transferredOn` antara tanggal persetujuan **pertama** (`refund_events` paling awal dengan `to_status = 'APPROVED'`) dan hari ini (zona waktu company), supaya transfer yang keliru ditandai gagal tetap dapat dicatat dengan tanggal sebenarnya.
 4. `proofId` milik refund ini dan diunggah setelah persetujuan terakhir; bukti dari percobaan sebelumnya → `VALIDATION_FAILED` `PROOF_OUTDATED`. Berkas dengan `sha256` sama sudah dipakai refund `PAID` lain → `VALIDATION_FAILED` `DUPLICATE_PROOF` dengan nomor order terkait; boleh dilanjutkan dengan `duplicateReason` (3–500 karakter, disimpan di refund), karena satu transfer dapat melunasi beberapa refund.
 5. Jurnal **P-07**: Debit `REFUND_PAYABLE`, Kredit `BANK` (rekening sumber) sebesar `amount`, periode `CURRENT`, tanggal dokumen hari ini seperti P-01.
 6. Refund → `PAID`; status payment dan `payment_events` `REFUND_PAID` §2.5; event `refund.paid`.
@@ -203,6 +205,7 @@ Setelah `FAILED`, aturan dihitung ulang terhadap rekening terbaru, sehingga satu
 | Persetujuan ulang setelah `FAILED` (DEC-R1A-57) | wajib | Rekening tujuan dapat berubah setelah gagal |
 | Izin membuka bukti transfer (DEC-R1A-58) | `refund.markPaid` atau `refund.approve` | Bukti lazimnya memuat nama dan nomor rekening customer, yang disamarkan untuk peran lain |
 | Sisa pembulatan tanpa refund yang menunggu (DEF-R1A-100) | tetap di `CUSTOMER_DEPOSIT`, < Rp1 per order. **Menunggu persetujuan pemilik di PR ini** | Tidak ada P-04 yang dapat membawanya; jurnal khusus untuk nilai di bawah Rp1 tidak sepadan |
+| Isi rekening tanpa `idempotencyKey` (DEF-R1A-102) | `expectedUpdatedAt` saja. **Menunggu persetujuan pemilik di PR ini** | Nomor rekening dapat ditebak dari hash yang disimpan; versi ganda sudah dicegah |
 | Batas bukti dan panjang isian | 10 bukti; bank 2–60, nomor 5–34 angka, nama 2–120 | Sama dengan bukti pembayaran; mencakup format rekening Indonesia |
 
 ## 9. Acceptance test
@@ -210,7 +213,7 @@ Setelah `FAILED`, aturan dihitung ulang terhadap rekening terbaru, sehingga satu
 | ID | Isi |
 |---|---|
 | AT-RFD-01 | Penjaga DB: hanya transisi §2.1; `CANCELLED`, `DELETE`, perubahan jumlah ditolak; porsi ongkir hanya NULL → nilai; rekening, persetujuan, dan pembayaran terkunci di luar transisinya; rekening atau bukti refund lain ditolak; `INSERT` selain `REQUESTED` ditolak; dua orang termasuk pengisi rekening; Σ refund ≤ diterima dengan semua status aktif [K] |
-| AT-RFD-02 | Porsi ongkir: setiap alasan, penerimaan sebagian, qty bertahap lalu semua batal; refund berporsi NULL dari kode lama menghasilkan porsi yang sama dengan kode baru; `COLLECTED` belum lengkap → ditolak tanpa sisa |
+| AT-RFD-02 | Porsi ongkir: setiap alasan, penerimaan sebagian, qty bertahap lalu semua batal; refund berporsi NULL dari kode lama menghasilkan porsi yang sama dengan kode baru; `COLLECTED` belum lengkap → pembatalan tetap berhasil dengan porsi NULL, persetujuan ditolak, lalu berhasil setelah skrip S7b |
 | AT-RFD-03 | Rekening: disamarkan di `list`/`get`/respons; `refund.destination` satu audit per panggilan; nomor tidak ada di `audit_logs`, `outbox_events`, `refund_events`, dan `setDestination` tidak menulis `idempotency_records`; kiriman ulang → `STALE_REFUND` tanpa versi kedua; diganti setelah dilihat → `DESTINATION_CHANGED`; bukti hanya dapat dibuka pemegang hak §3, dengan audit |
 | AT-RFD-04 | Dua orang: setiap baris §4.1 dengan satu, dua, dan tiga pemegang, termasuk ketiga contoh A/B; `FAILED` → pengisi mengganti rekening, menyetujui, lalu ditolak membayar; `SELF_APPROVED` di refund dan audit; pengguna dan membership nonaktif tidak dihitung |
 | AT-RFD-05 | P-04 seimbang untuk setiap alasan; S-03 dan titipan `REFUNDED` sama; Σ titipan terbuka = GL [K]; kebijakan belum disahkan → ditolak tanpa sisa |
@@ -218,7 +221,7 @@ Setelah `FAILED`, aturan dihitung ulang terhadap rekening terbaru, sehingga satu
 | AT-RFD-07 | P-07, `REFUND_PAYABLE` order 0 setelah semua `PAID`; status payment §2.5 termasuk `EXPIRED` parsial, `EXPIRED` lunas di luar jendela, `CANCELLED`, dan kelebihan bayar pada order berjalan |
 | AT-RFD-08 | `FAILED` → rekening baru → setujui ulang → `PAID`: satu P-04, satu titipan, satu P-07; bukti percobaan pertama → `PROOF_OUTDATED`; tanggal transfer sebelum persetujuan ulang diterima |
 | AT-RFD-09 | Setelah `PARTIALLY_REFUNDED`: batal qty, batal order, dan handover tetap berjalan dengan refund yang benar |
-| AT-RFD-10 | Bukti: isi/ukuran salah, refund lain, belum `APPROVED`, Origin salah, duplikat dengan dan tanpa alasan |
+| AT-RFD-10 | Bukti: isi/ukuran salah, refund lain, belum `APPROVED`, Origin salah, duplikat dengan dan tanpa alasan; bukti ke-11 ditolak, tetapi diterima setelah `FAILED` dan persetujuan ulang |
 | AT-RFD-11 | Konkurensi: dua `approve`, dua `markPaid`, `approve` bersamaan dengan `setDestination`, `markPaid` bersamaan dengan `markFailed` dan dengan `cancelLines`, `approve` bersamaan dengan handover penutup, unggah bukti bersamaan dengan `markFailed` → tanpa jurnal ganda dan tanpa deadlock; replay sama |
 | AT-RFD-12 | Email `refund_paid` sekali per refund dengan jumlah refund itu; `order.view` tanpa alasan gagal dan tanpa rekening; RLS company lain [K] |
 
@@ -228,4 +231,5 @@ Setelah `FAILED`, aturan dihitung ulang terhadap rekening terbaru, sehingga satu
 - DEF-R1A-98: transfer kembali setelah `PAID`.
 - DEF-R1A-99: 3.1.2.4 hanya mengatur approver ≠ pembuat, padahal banyak refund dibuat sistem atau customer.
 - DEF-R1A-100: sisa pembulatan tanpa refund yang menunggu.
-- DEF-R1A-101: 3.1.11.4 dan api.md 10.5 menulis `refunds.approve`/`refunds.markPaid`; matriks R0 `05` dan katalog permission memakai `refund.approve`/`refund.markPaid`, dan itulah yang dipakai.
+- DEF-R1A-102: `refund.setDestination` tanpa `idempotencyKey`.
+- DEF-R1A-101: 3.1.11.4 menulis `refunds.approve`/`refunds.markPaid`; matriks R0 `05` dan katalog permission memakai `refund.approve`/`refund.markPaid`, dan itulah yang dipakai.
