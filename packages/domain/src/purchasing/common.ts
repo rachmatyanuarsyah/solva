@@ -39,6 +39,7 @@ const STATE_GUARDS = new Set([
   'purchase_order_lines_guard',
   'goods_receipts_guard',
   'purchase_order_received_consistent',
+  'goods_receipt_lines_total',
 ]);
 
 export function mapPurchasingError(error: unknown, correlationId: string): never {
@@ -68,6 +69,9 @@ export function assertFresh(
     });
   }
 }
+
+/** Qty × konversi tidak tepat 6 desimal (`13` §3.2). */
+export const QUANTITY_PRECISION = 'QUANTITY_PRECISION';
 
 const CONTROL_RE = /\p{Cc}/u;
 

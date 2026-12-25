@@ -12,7 +12,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0025, role app_rw.
  */
-/* global process */
+/* global process, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -563,6 +563,89 @@ describe('S8a: PO (AT-PUR-01)', () => {
     await q(`UPDATE skus SET base_uom_id = $2 WHERE id = $1`, [co.skus[1], co.dus]);
   });
 
+  it('izin dan versi: baca-saja tidak menulis; STALE_*; rujukan nonaktif diperiksa ulang', async () => {
+    const co = await setup();
+    const RO = ['purchasing.read@COMPANY'];
+    const ro = call(co, await member(co, RO), RO);
+    const fields = { supplierId: co.supplier, orderDate: TODAY(), lines: [line(co)] };
+    const d = await draft(co, [line(co)]);
+    for (const [label, go] of [
+      ['create', () => createPurchaseOrder(ro, { ...fields, idempotencyKey: key() })],
+      ['update', () => updatePurchaseOrder(ro, { ...act(d), ...fields })],
+      ['approve', () => approvePurchaseOrder(ro, act(d))],
+      ['cancel', () => cancelPurchaseOrder(ro, act(d))],
+      ['close', () => closePurchaseOrder(ro, act(d))],
+    ])
+      await rejectsCode(go(), 'FORBIDDEN', label);
+    await rejectsCode(
+      createPurchaseOrder(co.as, { ...fields, idempotencyKey: { toString: 1 } }),
+      'VALIDATION_FAILED',
+      'kunci bukan string',
+    );
+
+    const s = await getSupplier(co.as, { supplierId: co.supplier });
+    const old = new Date(Date.parse(s.updatedAt) - 1000).toISOString();
+    const e = await rejectsCode(
+      updateSupplier(co.as, {
+        supplierId: s.id,
+        name: s.name,
+        status: 'ACTIVE',
+        expectedUpdatedAt: old,
+        idempotencyKey: key(),
+      }),
+      'CONFLICT',
+      'supplier basi',
+    );
+    assert.equal(e.details.reason, 'STALE_SUPPLIER');
+
+    for (const [sql, id] of [
+      [`UPDATE skus SET status = $2 WHERE id = $1`, co.skus[0]],
+      [`UPDATE uoms SET status = $2 WHERE id = $1`, co.pcs],
+    ]) {
+      await q(sql, [id, 'INACTIVE']);
+      await rejectsCode(draft(co, [line(co)]), 'VALIDATION_FAILED', 'buat dengan rujukan nonaktif');
+      await rejectsCode(approvePurchaseOrder(co.as, act(d)), 'VALIDATION_FAILED', 'setujui');
+      await q(sql, [id, 'ACTIVE']);
+    }
+
+    // Persetujuan menunggu perubahan supplier yang sedang berjalan, lalu melihat hasilnya.
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`UPDATE suppliers SET status = 'INACTIVE' WHERE id = $1`, [co.supplier]);
+      const pending = approvePurchaseOrder(co.as, act(d)).then(
+        () => 'OK',
+        (err) => err.code,
+      );
+      assert.equal(
+        await Promise.race([pending, new Promise((res) => setTimeout(res, 200, 'menunggu'))]),
+        'menunggu',
+      );
+      await c.query('COMMIT');
+      assert.equal(await pending, 'VALIDATION_FAILED');
+    } finally {
+      c.release();
+    }
+  });
+
+  it('PO yang mustahil diterima ditolak saat dibuat; presisi memakai QUANTITY_PRECISION', async () => {
+    const co = await setup();
+    const tiny = { purchaseUomId: co.dus, conversionToBase: '0.000001', unitPrice: '100000000000' };
+    await rejectsCode(draft(co, [line(co, tiny)]), 'VALIDATION_FAILED', 'biaya satuan');
+    const big = Array.from({ length: 200 }, () =>
+      line(co, { quantity: '1', unitPrice: '9999999999999' }),
+    );
+    await rejectsCode(draft(co, big), 'VALIDATION_FAILED', 'total');
+    const e = await rejectsCode(
+      draft(co, [
+        line(co, { purchaseUomId: co.dus, conversionToBase: '0.333333', quantity: '0.1' }),
+      ]),
+      'VALIDATION_FAILED',
+      'presisi',
+    );
+    assert.equal(e.details.reason, 'QUANTITY_PRECISION');
+  });
+
   it('daftar: filter dan kursor; company lain → NOT_FOUND', async () => {
     const co = await setup();
     const ids = [];
@@ -674,12 +757,22 @@ describe('S8a: penerimaan (AT-PUR-02, AT-PUR-03)', () => {
     const po = await approved(co, [line(co), line(co, { warehouseId: co.w2 })]);
     const other = await approved(co, [line(co)]);
     const r = await receive(co, po, [[po.lineIds[0], '2', co.w1Rak]]);
+    await q(`UPDATE warehouse_locations SET status = 'INACTIVE' WHERE id = $1`, [
+      (
+        await q(
+          `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+           VALUES ($1, $2, $3, $4, 'OFF', 'Off', $5) RETURNING id`,
+          [(co.off = randomUUID()), co.tenantId, co.companyId, co.w1, co.owner],
+        )
+      ).rows[0].id,
+    ]);
     const d = await getGoodsReceipt(co.as, { goodsReceiptId: r.goodsReceiptId });
     assert.equal(d.lines[0].locationCode, 'RAK-2');
     for (const [items, field, extra] of [
       [[[po.lineIds[1], '1']], 'lines.0.purchaseOrderLineId'],
       [[[other.lineIds[0], '1']], 'lines.0.purchaseOrderLineId'],
       [[[po.lineIds[1], '1', co.w1Main]], 'lines.0.locationId', { warehouseId: co.w2 }],
+      [[[po.lineIds[0], '1', co.off]], 'lines.0.locationId'],
       [[[po.lineIds[0], '1']], 'documentDate', { documentDate: '2020-01-01' }],
       [[[po.lineIds[0], '1']], 'documentDate', { documentDate: '2099-01-01' }],
       [
@@ -747,6 +840,28 @@ describe('S8a: penerimaan (AT-PUR-02, AT-PUR-03)', () => {
       'presisi',
     );
     assert.ok(e.details.fieldErrors['lines.0.quantity']);
+    assert.equal(e.details.reason, 'QUANTITY_PRECISION');
+  });
+
+  it('200 baris diterima 10 kali: waktu tidak tumbuh dengan isi PO', async () => {
+    const co = await setup();
+    const po = await approved(
+      co,
+      Array.from({ length: 200 }, () => line(co)),
+    );
+    const times = [];
+    for (let i = 0; i < 10; i += 1) {
+      const at = Date.now();
+      await receive(
+        co,
+        po,
+        po.lineIds.map((id) => [id, '1']),
+      );
+      times.push(Date.now() - at);
+    }
+    // Batas longgar untuk CI; pemeriksaan per PO (bukan per baris) memakan 2–4 detik di sini.
+    assert.ok(Math.min(...times.slice(-3)) < 1500, `ms: ${times.join(', ')}`);
+    assert.equal((await stock(co)).qty, 2000);
   });
 });
 
@@ -782,6 +897,13 @@ describe('S8a: pembalikan (AT-PUR-04)', () => {
     const co2 = await setup();
     const po2 = await approved(co2, [line(co2)]);
     const r2 = await receive(co2, po2, [[po2.lineIds[0], '10']]);
+    const old = new Date(Date.parse(r2.updatedAt) - 1000).toISOString();
+    const stale = await rejectsCode(
+      reverse(co2, r2, { expectedUpdatedAt: old }),
+      'CONFLICT',
+      'penerimaan basi',
+    );
+    assert.equal(stale.details.reason, 'STALE_RECEIPT');
     await q(`UPDATE inventory_balances SET quantity_reserved = 1 WHERE company_id = $1`, [
       co2.companyId,
     ]);
@@ -949,6 +1071,24 @@ describe('S8a: GRNI dan rekening (AT-PUR-06, AT-PUR-07)', () => {
     assert.deepEqual(rows[0].after_snapshot, { report: 'OPEN_GRNI', rowCount: 2 });
     const buyer = call(co, await member(co, BUYER), BUYER);
     await rejectsCode(exportOpenGrni(buyer), 'FORBIDDEN', 'ekspor tanpa hak');
+  });
+
+  it('GRNI terbuka: tanggal dokumen terlama dulu, juga antarhalaman; kursor rusak ditolak', async () => {
+    const co = await setup();
+    const day = (n) => new Date(Date.parse(TODAY()) - n * 86_400_000).toISOString().slice(0, 10);
+    const po = await approved(co, [line(co)], { orderDate: day(30) });
+    for (const n of [0, 20, 5])
+      await receive(co, po, [[po.lineIds[0], '1']], { documentDate: day(n) });
+    const seen = [];
+    let cursor;
+    do {
+      const p = await openGrniReport(co.as, { limit: 1, cursor });
+      seen.push(...p.items.map((x) => x.ageDays));
+      assert.equal(p.total, '3000.0000');
+      cursor = p.nextCursor;
+    } while (cursor !== null);
+    assert.deepEqual(seen, [20, 5, 0]);
+    await rejectsCode(openGrniReport(co.as, { cursor: 'abc' }), 'VALIDATION_FAILED', 'kursor');
   });
 
   it('kebijakan belum disahkan atau akuntansi belum ada → ditolak tanpa sisa', async () => {

@@ -8,7 +8,7 @@
 --   2. suppliers dan supplier_bank_accounts (append-only).
 --   3. purchase_orders, purchase_order_lines, dan penjaganya (13 §3.1).
 --   4. goods_receipts, goods_receipt_lines, dan penjaganya (13 §5).
---   5. Qty diterima dan status PO = penerimaan POSTED (constraint trigger tertunda).
+--   5. Qty diterima, status PO, dan total penerimaan konsisten (13 §2.1).
 --   6. inventory_posting_gl_links_purpose_ck + P-08.
 --   7. RLS FORCE + grant app_rw. Tanpa BYPASSRLS atau SECURITY DEFINER baru.
 --
@@ -443,9 +443,40 @@ CREATE TRIGGER suppliers_guard
   FOR EACH ROW EXECUTE FUNCTION suppliers_guard();
 
 -- ---------------------------------------------------------------------------
--- 5. Konsistensi saat commit: quantity_received = Σ penerimaan POSTED, total_value = Σ baris,
---    dan status PO sesuai qty (13 §3.1, [K]).
+-- 5. Konsistensi (13 §2.1, §3.1, [K]). Setiap pemeriksaan hanya membaca baris yang berubah:
+--    trigger tertunda berjalan saat COMMIT, ketika counter jurnal company masih terkunci.
+--      a. per baris PO     : quantity_received = Σ penerimaan POSTED baris itu (tertunda);
+--      b. per penerimaan   : semua barisnya memenuhi (a), dan status PO sesuai qty (tertunda);
+--      c. per INSERT baris : hanya di transaksi yang membuat penerimaannya, satu pernyataan, dan
+--                            total_value = Σ baris.
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION purchase_order_line_received() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  line uuid;
+BEGIN
+  IF TG_TABLE_NAME = 'purchase_order_lines' THEN
+    line := NEW.id;
+  ELSE
+    line := NEW.purchase_order_line_id;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM purchase_order_lines l
+     WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id AND l.id = line
+       AND l.quantity_received <> (
+         SELECT coalesce(sum(gl.quantity), 0) FROM goods_receipt_lines gl
+           JOIN goods_receipts g ON g.tenant_id = gl.tenant_id AND g.company_id = gl.company_id
+                                AND g.id = gl.goods_receipt_id AND g.status = 'POSTED'
+          WHERE gl.tenant_id = l.tenant_id AND gl.company_id = l.company_id
+            AND gl.purchase_order_line_id = l.id)
+  ) THEN
+    RAISE EXCEPTION 'purchase_order_lines %: quantity_received tidak sama dengan penerimaan', line
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'purchase_order_received_consistent';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION purchase_order_received_consistent() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -459,26 +490,29 @@ BEGIN
     po := NEW.id;
   ELSE
     po := NEW.purchase_order_id;
+    IF EXISTS (
+      SELECT 1 FROM goods_receipt_lines own
+        JOIN purchase_order_lines l ON l.tenant_id = own.tenant_id
+                                   AND l.company_id = own.company_id
+                                   AND l.id = own.purchase_order_line_id
+       WHERE own.tenant_id = NEW.tenant_id AND own.company_id = NEW.company_id
+         AND own.goods_receipt_id = NEW.id
+         AND l.quantity_received <> (
+           SELECT coalesce(sum(gl.quantity), 0) FROM goods_receipt_lines gl
+             JOIN goods_receipts g ON g.tenant_id = gl.tenant_id AND g.company_id = gl.company_id
+                                  AND g.id = gl.goods_receipt_id AND g.status = 'POSTED'
+            WHERE gl.tenant_id = l.tenant_id AND gl.company_id = l.company_id
+              AND gl.purchase_order_line_id = l.id)
+    ) OR NOT EXISTS (
+      SELECT 1 FROM goods_receipt_lines
+       WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND goods_receipt_id = NEW.id
+    ) THEN
+      RAISE EXCEPTION 'goods_receipts %: qty tidak sama dengan quantity_received PO', NEW.id
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'purchase_order_received_consistent';
+    END IF;
   END IF;
   SELECT status INTO st FROM purchase_orders
    WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id AND id = po;
-  IF EXISTS (
-    SELECT 1 FROM purchase_order_lines l
-      LEFT JOIN (
-        SELECT gl.purchase_order_line_id AS line_id, sum(gl.quantity) AS q
-          FROM goods_receipt_lines gl
-          JOIN goods_receipts g ON g.tenant_id = gl.tenant_id AND g.company_id = gl.company_id
-                               AND g.id = gl.goods_receipt_id AND g.status = 'POSTED'
-         WHERE gl.tenant_id = NEW.tenant_id AND gl.company_id = NEW.company_id
-           AND g.purchase_order_id = po
-         GROUP BY gl.purchase_order_line_id
-      ) r ON r.line_id = l.id
-     WHERE l.tenant_id = NEW.tenant_id AND l.company_id = NEW.company_id
-       AND l.purchase_order_id = po AND l.quantity_received <> coalesce(r.q, 0)
-  ) THEN
-    RAISE EXCEPTION 'purchase_orders %: quantity_received tidak sama dengan penerimaan', po
-      USING ERRCODE = 'check_violation', CONSTRAINT = 'purchase_order_received_consistent';
-  END IF;
   SELECT coalesce(bool_or(quantity_received > 0), false),
          coalesce(bool_and(quantity_received >= quantity), false)
     INTO any_received, all_received FROM purchase_order_lines
@@ -492,27 +526,33 @@ BEGIN
     RAISE EXCEPTION 'purchase_orders %: status % tidak sesuai qty diterima', po, st
       USING ERRCODE = 'check_violation', CONSTRAINT = 'purchase_order_received_consistent';
   END IF;
-  IF TG_TABLE_NAME = 'goods_receipts' THEN
-    IF NEW.total_value IS DISTINCT FROM (
-      SELECT sum(value) FROM goods_receipt_lines
-       WHERE tenant_id = NEW.tenant_id AND company_id = NEW.company_id
-         AND goods_receipt_id = NEW.id
-    ) THEN
-      RAISE EXCEPTION 'goods_receipts %: total_value tidak sama dengan baris', NEW.id
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'purchase_order_received_consistent';
-    END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION goods_receipt_lines_total() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM (SELECT DISTINCT tenant_id, company_id, goods_receipt_id FROM inserted) i
+      JOIN goods_receipts g ON g.tenant_id = i.tenant_id AND g.company_id = i.company_id
+                           AND g.id = i.goods_receipt_id
+     -- created_at = now(): penerimaan dibuat di transaksi ini; dokumen lama tidak dapat ditambah.
+     WHERE g.created_at <> now() OR g.total_value <> (
+       SELECT sum(l.value) FROM goods_receipt_lines l
+        WHERE l.tenant_id = g.tenant_id AND l.company_id = g.company_id
+          AND l.goods_receipt_id = g.id)
+  ) THEN
+    RAISE EXCEPTION 'goods_receipts: baris hanya ditulis bersama dokumennya dan berjumlah total_value'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'goods_receipt_lines_total';
   END IF;
   RETURN NULL;
 END;
 $$;
+
 DROP TRIGGER IF EXISTS purchase_orders_received_consistent ON purchase_orders;
 CREATE CONSTRAINT TRIGGER purchase_orders_received_consistent
   AFTER UPDATE OF status ON purchase_orders
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION purchase_order_received_consistent();
-DROP TRIGGER IF EXISTS purchase_order_lines_received_consistent ON purchase_order_lines;
-CREATE CONSTRAINT TRIGGER purchase_order_lines_received_consistent
-  AFTER UPDATE OF quantity_received ON purchase_order_lines
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION purchase_order_received_consistent();
 DROP TRIGGER IF EXISTS goods_receipts_received_consistent ON goods_receipts;
@@ -520,6 +560,21 @@ CREATE CONSTRAINT TRIGGER goods_receipts_received_consistent
   AFTER INSERT OR UPDATE OF status ON goods_receipts
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION purchase_order_received_consistent();
+DROP TRIGGER IF EXISTS purchase_order_lines_received_consistent ON purchase_order_lines;
+CREATE CONSTRAINT TRIGGER purchase_order_lines_received_consistent
+  AFTER UPDATE OF quantity_received ON purchase_order_lines
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION purchase_order_line_received();
+DROP TRIGGER IF EXISTS goods_receipt_lines_received_consistent ON goods_receipt_lines;
+CREATE CONSTRAINT TRIGGER goods_receipt_lines_received_consistent
+  AFTER INSERT ON goods_receipt_lines
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION purchase_order_line_received();
+DROP TRIGGER IF EXISTS goods_receipt_lines_total ON goods_receipt_lines;
+CREATE TRIGGER goods_receipt_lines_total
+  AFTER INSERT ON goods_receipt_lines
+  REFERENCING NEW TABLE AS inserted
+  FOR EACH STATEMENT EXECUTE FUNCTION goods_receipt_lines_total();
 
 -- ---------------------------------------------------------------------------
 -- 6. P-08 di inventory_posting_gl_links (13 §5.1 butir 5)

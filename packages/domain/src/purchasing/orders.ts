@@ -22,6 +22,7 @@ import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import {
   QTY_SCALE,
   VALUE_SCALE,
+  averageOf,
   divRoundHalfUp,
   formatScaled,
   parseScaled,
@@ -42,6 +43,7 @@ import {
   MAX_LINES,
   PO_APPROVE,
   PO_MANAGE,
+  QUANTITY_PRECISION,
   READ,
   assertFresh,
   audit,
@@ -400,6 +402,8 @@ interface NormalOrder {
   expectedDate: string | null;
   note: string | null;
   lines: PurchaseOrderLineInput[];
+  /** Ada baris yang qty base-nya tidak tepat 6 desimal. */
+  imprecise?: boolean;
 }
 
 const EMPTY: NormalOrder = {
@@ -427,6 +431,8 @@ function normalize(errors: FieldErrors, input: PurchaseOrderFields): NormalOrder
     errors.add('expectedDate', 'Tidak boleh sebelum tanggal PO');
   const note = checkText(errors, 'note', input.note, { max: 500 });
   const lines: PurchaseOrderLineInput[] = [];
+  let imprecise = false;
+  let sum = 0n;
   if (!Array.isArray(input.lines) || input.lines.length < 1 || input.lines.length > MAX_LINES) {
     errors.add('lines', `1–${String(MAX_LINES)} baris`);
     return { ...EMPTY };
@@ -447,11 +453,17 @@ function normalize(errors: FieldErrors, input: PurchaseOrderFields): NormalOrder
       errors.add(f('unitPrice'), 'Desimal ≥ 0, maksimal 4 angka di belakang koma');
     if (conversionToBase !== null && quantity !== null) {
       const base = purchaseBaseQuantity(quantity, conversionToBase);
-      if (base === null)
+      if (base === null) {
+        imprecise = true;
         errors.add(f('quantity'), 'Qty × konversi melebihi 6 angka di belakang koma');
-      else if (base >= 10n ** 20n) errors.add(f('quantity'), 'Qty terlalu besar');
-      if (unitPrice !== null && purchaseLineValue(quantity, unitPrice) >= 10n ** 17n)
-        errors.add(f('unitPrice'), 'Nilai baris terlalu besar');
+      } else if (base >= 10n ** 20n) errors.add(f('quantity'), 'Qty terlalu besar');
+      if (unitPrice !== null) {
+        const value = purchaseLineValue(quantity, unitPrice);
+        sum += value;
+        // Batas kolom biaya NUMERIC(24,8): PO yang disetujui harus dapat diterima.
+        if (value >= 10n ** 17n || averageOf(v4(unitPrice), q6(conversionToBase)) >= 10n ** 24n)
+          errors.add(f('unitPrice'), 'Harga atau nilai baris terlalu besar');
+      }
     }
     if (
       skuId !== null &&
@@ -463,7 +475,9 @@ function normalize(errors: FieldErrors, input: PurchaseOrderFields): NormalOrder
     )
       lines.push({ skuId, warehouseId, purchaseUomId, conversionToBase, quantity, unitPrice });
   });
+  if (sum >= 10n ** 18n) errors.add('lines', 'Total PO terlalu besar');
   return {
+    imprecise,
     supplierId: supplierId ?? '',
     orderDate: orderDate ?? '',
     expectedDate,
@@ -593,6 +607,7 @@ export function createPurchaseOrder(
       mapError: mapPurchasingError,
       validate: (errors) => {
         o = normalize(errors, input);
+        if (o.imprecise === true) errors.throwIfAny(call.ctx.correlationId, QUANTITY_PRECISION);
       },
     },
     async (tx, scope) => {
@@ -676,6 +691,7 @@ export function updatePurchaseOrder(
       validate: (errors) => {
         checkAction(errors, input);
         o = normalize(errors, input);
+        if (o.imprecise === true) errors.throwIfAny(call.ctx.correlationId, QUANTITY_PRECISION);
       },
     },
     async (tx, scope) => {

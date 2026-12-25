@@ -406,7 +406,7 @@ jobs:
         run: pnpm --filter @solva/domain test:refunds
 
       # R1a S8a: supplier, PO, penerimaan barang (kontrak r1a 13, AT-PUR-01..07).
-      - name: Integrasi pembelian (S8a) — WAJIB 25/25
+      - name: Integrasi pembelian (S8a) — WAJIB 29/29
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

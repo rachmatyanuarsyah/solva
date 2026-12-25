@@ -47,6 +47,7 @@ import { readOverReceiptTolerance } from '../registry/parameters.js';
 import {
   MAX_LINES,
   PO_APPROVE,
+  QUANTITY_PRECISION,
   READ,
   RECEIPT_POST,
   assertFresh,
@@ -361,7 +362,7 @@ export function postGoodsReceipt(
             'Qty × konversi melebihi 6 angka di belakang koma',
           );
       });
-      errors.throwIfAny(cid);
+      errors.throwIfAny(cid, QUANTITY_PRECISION);
 
       // Satu movement per (lokasi, SKU): mesin menolak movement ganda (`13` §5.1 butir 4).
       const pools = new Map<

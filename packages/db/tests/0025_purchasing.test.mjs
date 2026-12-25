@@ -362,6 +362,18 @@ async function posting(f, reversalOf = null) {
   return id;
 }
 
+async function receiptLine(po, id, { line, wh, qty, value }) {
+  const f = po.f;
+  await db.query(
+    `INSERT INTO goods_receipt_lines (id, tenant_id, company_id, goods_receipt_id, purchase_order_id,
+        purchase_order_line_id, warehouse_id, location_id, line_no, quantity, quantity_base,
+        unit_cost_base, value)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+        (SELECT coalesce(max(line_no), 0) + 1 FROM goods_receipt_lines WHERE goods_receipt_id = $4), $9, $9, 1000, $10)`,
+    [randomUUID(), f.tenant, f.co, id, po.id, line ?? po.line, wh ?? f.wh, f.loc, qty, value],
+  );
+}
+
 async function receipt(po, { qty = '4', value = '4000', total = value, line, wh, status } = {}) {
   const f = po.f;
   seq += 1;
@@ -384,13 +396,7 @@ async function receipt(po, { qty = '4', value = '4000', total = value, line, wh,
       ACTOR,
     ],
   );
-  await db.query(
-    `INSERT INTO goods_receipt_lines (id, tenant_id, company_id, goods_receipt_id, purchase_order_id,
-        purchase_order_line_id, warehouse_id, location_id, line_no, quantity, quantity_base,
-        unit_cost_base, value)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $9, 1000, $10)`,
-    [randomUUID(), f.tenant, f.co, id, po.id, line ?? po.line, wh ?? f.wh, f.loc, qty, value],
-  );
+  await receiptLine(po, id, { line, wh, qty, value });
   return { id, post };
 }
 
@@ -402,6 +408,19 @@ async function received(f, qty) {
   po.receipt = await receipt(po, { qty, value: '1000' });
   await update('purchase_order_lines', po.line, { quantity_received: qty });
   await move(po, Number(qty) >= 10 ? 'RECEIVED' : 'PARTIALLY_RECEIVED');
+  await db.query('COMMIT');
+  return po;
+}
+
+/** PO dua baris dengan penerimaan baris pertama saja. */
+async function addLineTo(f) {
+  const po = await order(f);
+  po.line2 = await addLine(f, po.id);
+  await move(po, 'APPROVED');
+  await db.query('BEGIN');
+  po.receipt = await receipt(po, { qty: '4', value: '1000' });
+  await update('purchase_order_lines', po.line, { quantity_received: '4' });
+  await move(po, 'PARTIALLY_RECEIVED');
   await db.query('COMMIT');
   return po;
 }
@@ -579,14 +598,6 @@ test('AT-PUR-03 [K]: qty diterima = Σ penerimaan POSTED, nilai = Σ baris, stat
         await move(po, 'RECEIVED');
       },
     ],
-    [
-      'total ≠ baris',
-      async (po) => {
-        await receipt(po, { total: '4001' });
-        await update('purchase_order_lines', po.line, { quantity_received: '4' });
-        await move(po, 'PARTIALLY_RECEIVED');
-      },
-    ],
   ];
   for (const [label, fn] of cases) {
     await inTx(async () => {
@@ -604,7 +615,35 @@ test('AT-PUR-03 [K]: qty diterima = Σ penerimaan POSTED, nilai = Σ baris, stat
       );
     });
   }
+  await inTx(async () => {
+    const po = await order(f);
+    await move(po, 'APPROVED');
+    await rejects(
+      () => receipt(po, { total: '4001' }),
+      'goods_receipt_lines_total',
+      'total ≠ baris',
+    );
+  });
   const po = await received(f, '4');
+  // Sebagai app_rw: baris tambahan di penerimaan lama ditolak, walau nilainya 0 dan qty PO ikut.
+  const extra = await addLineTo(f);
+  await asApp(f, async () => {
+    await rejects(
+      () => receiptLine(extra, extra.receipt.id, { line: extra.line2, qty: '5', value: '0' }),
+      'goods_receipt_lines_total',
+      'baris susulan',
+    );
+  });
+  await inTx(async () => {
+    await rejects(
+      async () => {
+        await receipt(extra, { line: extra.line2, value: '4000' });
+        await immediate();
+      },
+      'purchase_order_received_consistent',
+      'penerimaan baris lain tanpa qty',
+    );
+  });
   await inTx(async () => {
     await rejects(
       async () => {

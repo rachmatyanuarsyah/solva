@@ -3,12 +3,12 @@
  * nilai penerimaan `POSTED`; bill barang yang menutupnya baru ada di R1b.
  */
 import type { PoolClient } from 'pg';
-import { AppError } from '@solva/shared';
+import { AppError, isUuid } from '@solva/shared';
 import { MAX_EXPORT_ROWS, csv, raw, text } from '../accounting/csv.js';
-import { requirePermission, runQuery } from '../catalog/mutation.js';
+import { FieldErrors, requirePermission, runQuery } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import { companyToday, pageArgs } from '../inventory/doc-common.js';
-import { READ, audit } from './common.js';
+import { READ, audit, checkDate } from './common.js';
 
 export interface OpenGrniRow {
   readonly goodsReceiptId: string;
@@ -27,10 +27,25 @@ export interface OpenGrniReport {
   readonly total: string;
 }
 
+interface Cursor {
+  readonly date: string;
+  readonly id: string;
+}
+
+const encode = (r: OpenGrniRow): string =>
+  Buffer.from(`${r.documentDate}|${r.goodsReceiptId}`).toString('base64url');
+
+function decode(raw: unknown): Cursor | null {
+  if (typeof raw !== 'string' || raw.length > 100) return null;
+  const [date, id, ...rest] = Buffer.from(raw, 'base64url').toString('utf8').split('|');
+  if (date === undefined || id === undefined || rest.length > 0 || !isUuid(id)) return null;
+  return checkDate(new FieldErrors(), 'cursor', date) === null ? null : { date, id };
+}
+
 async function readOpen(
   tx: PoolClient,
   scope: CompanyScope,
-  cursor: string | null,
+  cursor: Cursor | null,
   limit: number,
 ): Promise<OpenGrniRow[]> {
   const { rows } = await tx.query<{
@@ -51,9 +66,16 @@ async function readOpen(
        JOIN suppliers s ON s.tenant_id = o.tenant_id AND s.company_id = o.company_id
                        AND s.id = o.supplier_id
       WHERE g.tenant_id = $1 AND g.company_id = $2 AND g.status = 'POSTED' AND g.total_value > 0
-        AND ($3::uuid IS NULL OR g.id > $3)
-      ORDER BY g.id LIMIT $4`,
-    [scope.tenantId, scope.companyId, cursor, limit, await companyToday(tx, scope)],
+        AND ($3::uuid IS NULL OR (g.document_date, g.id) > ($6::date, $3::uuid))
+      ORDER BY g.document_date, g.id LIMIT $4`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      cursor?.id ?? null,
+      limit,
+      await companyToday(tx, scope),
+      cursor?.date ?? null,
+    ],
   );
   return rows.map((r) => ({
     goodsReceiptId: r.id,
@@ -71,13 +93,14 @@ export function openGrniReport(
   call: DomainCall,
   input: { readonly cursor?: unknown; readonly limit?: unknown } = {},
 ): Promise<OpenGrniReport> {
-  let page = { cursor: null as string | null, limit: 50 };
+  let limit = 50;
+  const cursor = input.cursor === undefined || input.cursor === null ? null : decode(input.cursor);
   return runQuery(
     call,
     READ,
     async (tx, scope) => {
-      const rows = await readOpen(tx, scope, page.cursor, page.limit + 1);
-      const items = rows.slice(0, page.limit);
+      const rows = await readOpen(tx, scope, cursor, limit + 1);
+      const items = rows.slice(0, limit);
       const { rows: sum } = await tx.query<{ total: string }>(
         `SELECT coalesce(sum(total_value), 0)::numeric(19, 4)::text AS total FROM goods_receipts
           WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED'`,
@@ -85,12 +108,14 @@ export function openGrniReport(
       );
       return {
         items,
-        nextCursor: rows.length > page.limit ? (items.at(-1)?.goodsReceiptId ?? null) : null,
+        nextCursor: rows.length > limit ? encode(items.at(-1) as OpenGrniRow) : null,
         total: (sum[0] as { total: string }).total,
       };
     },
     (errors) => {
-      page = pageArgs(errors, input);
+      limit = pageArgs(errors, { limit: input.limit }).limit;
+      if (input.cursor !== undefined && input.cursor !== null && cursor === null)
+        errors.add('cursor', 'Cursor tidak sah');
     },
   );
 }

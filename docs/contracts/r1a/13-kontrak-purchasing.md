@@ -59,7 +59,7 @@ Semua tabel: `tenant_id`, `company_id`, RLS company `FORCE`, FK komposit company
 
 - Nomor: `PO-YYYY-` dan `GR-YYYY-` dari `document_sequences`.
 - **INV-C2** (`01` §4): `base_uom_id` SKU yang dipakai baris PO tidak dapat diubah; dijaga FK baris PO ke `skus (id, base_uom_id)`, sehingga Catalog tidak perlu memanggil Purchasing. Membuat, mengubah, dan menyetujui PO mengunci SKU-nya dengan `lockSkusForInventory` (`FOR SHARE`) dan membandingkan base UOM, sehingga perubahan yang bersamaan tidak lolos.
-- Kolom isi PO hanya berubah saat `DRAFT`. Penjaga transisi §3.1 di trigger [K]. Constraint trigger tertunda memeriksa `quantity_received` = Σ penerimaan `POSTED`, `total_value` = Σ baris, dan status PO sesuai qty [K]. `DELETE` ditolak untuk semua tabel, kecuali baris PO dan baris bill saat dokumennya `DRAFT`.
+- Kolom isi PO hanya berubah saat `DRAFT`. Penjaga transisi §3.1 di trigger [K]. Constraint trigger tertunda memeriksa `quantity_received` = Σ penerimaan `POSTED` dan status PO sesuai qty [K]. Baris penerimaan hanya dapat ditulis di transaksi yang membuat dokumennya, dan jumlahnya = `total_value` [K]. `DELETE` ditolak untuk semua tabel, kecuali baris PO dan baris bill saat dokumennya `DRAFT`.
 
 ### 2.2 S8b (migration `0026_supplier_bills`)
 
