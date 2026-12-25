@@ -18,6 +18,7 @@ import type {
   TrialBalance,
 } from '../lib/contracts-accounting.js';
 import { formatDocumentDate, formatRupiah } from '../lib/format.js';
+import { download } from '../lib/download.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
@@ -362,19 +363,6 @@ function TrialBalanceReport({ timeZone }: { readonly timeZone: string }): JSX.El
       </div>
     </section>
   );
-}
-
-function download(result: ExportResult): void {
-  const blob = new Blob([result.content], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = result.filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Ditunda: sebagian browser membatalkan unduhan bila URL dicabut segera.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function ExportCard({ timeZone }: { readonly timeZone: string }): JSX.Element {

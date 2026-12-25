@@ -543,6 +543,8 @@ a:hover {
 /* ---------- Tabel data ---------- */
 
 .table-wrap {
+  /* Teks sr-only di dalam tabel ikut tergulung, tidak melebarkan halaman. */
+  position: relative;
   overflow-x: auto;
   border-radius: var(--radius);
 }

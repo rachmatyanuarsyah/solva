@@ -26,6 +26,7 @@ import {
   moveCategory,
   resolvePrices,
   setPriceListItems,
+  listUomConversions,
   setUomConversion,
   updateProduct,
   updateSku,
@@ -83,6 +84,9 @@ export const catalogRouter = router({
   sku: router({
     create: companyProcedure.input(input).mutation(({ ctx, input: i }) => createSku(call(ctx), i)),
     update: companyProcedure.input(input).mutation(({ ctx, input: i }) => updateSku(call(ctx), i)),
+    uomConversions: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => listUomConversions(call(ctx), i)),
     setUomConversion: companyProcedure
       .input(input)
       .mutation(({ ctx, input: i }) => setUomConversion(call(ctx), i)),
