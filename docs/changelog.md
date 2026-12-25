@@ -300,6 +300,6 @@ Keputusan pemilik produk:
 | Kontrak S9 (`12`): persetujuan dan pembayaran refund, P-04/S-03/P-07, porsi ongkir, sisa pembulatan, rekening tujuan disamarkan dan diaudit; DEF-R1A-97–100; AT-RFD-01–12 | `12`, `00`, `03`, `10` §7.1, api.md 10.5 |
 | Perbaikan kontrak S9 dari review: pengecualian dua orang diperketat, CHECK `payments` untuk `EXPIRED → REFUNDED`, porsi ongkir refund dari kode lama, penjaga kolom refund, akses bukti transfer; DEF-R1A-101–102 | `12` §2–§5, §8–§9, `03`, api.md 10.4–10.5 dan 10.7, data-model 9, deployment 13.4 |
 | Implementasi S9 PR 2: `order.view` mengirim `PROCESSING`/`PAID`, bukan status refund mentah; bucket ADR-0048 `admin.upload.user` dipakai bersama oleh `POST /uploads/refund-proof`; urutan restart rilis S9 (worker lebih dulu); route unggah bukti masuk OpenAPI | `12` §3, §6; deployment 13.4; `api/openapi.yaml` |
-| Kontrak S8 (`13`): supplier, PO, penerimaan dan pembalikan, tagihan kurir, titipan, pembayaran supplier; DEF-R1A-103–112; AT-PUR-01–07, AT-BIL-01–08 | `13`, `00`, `03`, `04` §5.6; 3.1.10.5; 3.1.13; 3.1.14.6; 3.1.15.4 S-08; architecture 7.4, 7.7; api.md 10.5; data-model 9.5, 9.7 |
+| Kontrak S8 (`13`): supplier, PO, penerimaan dan pembalikan, tagihan kurir, titipan, pembayaran supplier; DEF-R1A-103–115; AT-PUR-01–07, AT-BIL-01–08 | `13`, `00`, `03`, `04` §5.6; 3.1.10.5; 3.1.13; 3.1.14.6; 3.1.15.4 S-08; architecture 7.4, 7.7; api.md 10.5; data-model 9.5, 9.7 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

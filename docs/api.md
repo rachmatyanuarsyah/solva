@@ -29,7 +29,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 
 ### 10.4 Idempotency
 
-- Setiap mutation yang menyentuh uang, stok, jurnal, atau status dokumen wajib membawa `idempotencyKey` (UUID dari klien). Key sama + payload sama → hasil asal; key sama + payload berbeda → `IDEMPOTENCY_CONFLICT`. Pengecualian: `refund.setDestination` memakai `expectedUpdatedAt` saja, supaya hash nomor rekening customer tidak tersimpan (kontrak R1a `12` §3).
+- Setiap mutation yang menyentuh uang, stok, jurnal, atau status dokumen wajib membawa `idempotencyKey` (UUID dari klien). Key sama + payload sama → hasil asal; key sama + payload berbeda → `IDEMPOTENCY_CONFLICT`. Pengecualian: `refund.setDestination` dan `purchasing.supplier.setBankAccount` memakai `expectedUpdatedAt` saja, supaya hash nomor rekening tidak tersimpan (kontrak R1a `12` §3, `13` §4).
 - Checkout memakai key per sesi checkout.
 
 ### 10.5 Procedure utama per modul
@@ -61,8 +61,8 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `returns.request` / `.approve` / `.receive` / `.inspect` | Customer, Support | FR-083 |
 | `refund.setDestination` / `.approve` / `.markPaid` / `.markFailed` / `.destination` / `.proof.viewUrl` (+ bacaan `.list`/`.get`; kontrak R1a `12` §3) | Finance | FR-082, FR-086 |
 | `purchasing.supplier.*` | Purchasing, Finance (rekening: Finance) | FR-098 |
-| `purchasing.po.*`, `purchasing.receipt.*` (kontrak R1a `13` §4) | Purchasing, Inventory Manager, Warehouse Operator (penerimaan) | FR-099 |
-| `purchasing.bill.*`, `purchasing.payment.record` / `.reverse`, `purchasing.shipment.waiveBilling` (kontrak R1a `13` §6), `purchasing.bill.approveVariance` [R1b] | Finance | FR-080, FR-100, FR-101 |
+| `purchasing.po.*`, `purchasing.receipt.*` (kontrak R1a `13` §4) | Purchasing, Inventory Manager, Finance (setujui, tutup, balik penerimaan), Warehouse Operator (penerimaan) | FR-099 |
+| `purchasing.bill.*`, `purchasing.payment.record` / `.reverse`, `purchasing.fulfillment.waiveBilling` (kontrak R1a `13` §6), `purchasing.bill.approveVariance` [R1b] | Finance; Purchasing hanya `purchasing.bill.*` tanpa varians | FR-080, FR-100, FR-101 |
 | `purchasing.report.*` | Purchasing, Finance | FR-116 |
 | `accounting.journal.createManual` / `.approve` / `.reverse` | Finance | FR-112 |
 | `accounting.period.startClosing` / `.close` / `.reopen` | Finance, Owner | FR-115 |

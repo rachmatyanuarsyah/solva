@@ -51,7 +51,7 @@ erDiagram
 | Customer | `customer_accounts`, `customer_credentials`, `customer_addresses`, `carts`, `cart_lines`, `checkout_identity_counters`, `data_subject_requests` | Company |
 | Order | `orders`, `order_lines`, `order_status_history`, `order_promotions`, `order_attributions` | Company |
 | Pembayaran | `payments`, `payment_receipts`, `payment_proofs`, `payment_events`, `bank_statement_imports`, `bank_statement_lines`, `refunds`, `refund_destinations`, `refund_proofs`, `refund_events` | Company |
-| Fulfillment | `fulfillments`, `fulfillment_lines`, `shipping_methods`, `shipping_quotes`, `shipments`, `shipment_lines`, `shipment_events`, `shipping_pass_through_entries` | Company |
+| Fulfillment | `fulfillments`, `fulfillment_lines`, `shipping_methods`, `shipping_quotes`, `shipments`, `shipment_lines`, `shipment_events`, `shipping_pass_through_entries`, `shipment_charges`, `fulfillment_billing_waivers` | Company |
 | Retur | `return_requests`, `return_lines`, `sales_credit_notes` | Company |
 | Inventory & costing | 9.6, ditambah `warehouse_locations`, `inventory_lots` [R2], `stock_counts`, `stock_count_lines`, `inventory_reservations`, `cost_snapshots`, `landed_costs` [R2], `landed_cost_allocations` [R2] | Company |
 | Purchasing | `suppliers`, `purchase_orders`, `purchase_order_lines`, `supplier_bank_accounts`, `goods_receipts`, `goods_receipt_lines`, `supplier_bills`, `supplier_bill_lines`, `supplier_payments`, `supplier_returns`, `supplier_return_lines` | Company |
