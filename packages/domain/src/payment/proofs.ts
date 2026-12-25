@@ -246,7 +246,7 @@ export async function uploadStaffProof(
   });
 }
 
-function parseIdempotencyKey(value: unknown, cid: string): string {
+export function parseIdempotencyKey(value: unknown, cid: string): string {
   if (typeof value !== 'string' || !isUuid(value)) {
     throw new AppError('VALIDATION_FAILED', 'Idempotency-Key harus berupa UUID', cid, {
       field: 'Idempotency-Key',
@@ -428,7 +428,7 @@ async function uploadProof(plan: UploadPlan): Promise<ProofUploadResult> {
   }
 }
 
-async function deleteQuietly(store: ObjectStore, key: string, cid: string): Promise<void> {
+export async function deleteQuietly(store: ObjectStore, key: string, cid: string): Promise<void> {
   try {
     await store.delete(key);
   } catch {

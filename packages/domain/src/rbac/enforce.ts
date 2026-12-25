@@ -295,12 +295,15 @@ export async function loadActorWarehouseScopes(
  * `app.company_id` terisi (review #115 B1). Query ini membaca di konteks TENANT saja —
  * `app.company_id` dikosongkan sementara di transaksi yang sama lalu dikembalikan; filter
  * tenant tetap berlaku dan hasilnya hanya sebuah angka.
+ *
+ * `excludeUserIds`: hitung pemegang selain orang-orang ini (aturan dua orang refund, `12` §4.1).
  */
 export async function countActivePermissionHolders(
   tx: PoolClient,
   tenantId: string,
   companyId: string,
   permission: string,
+  excludeUserIds: readonly string[] = [],
 ): Promise<number> {
   const { rows: saved } = await tx.query<{ v: string | null }>(
     `SELECT current_setting('app.company_id', true) AS v`,
@@ -321,8 +324,9 @@ export async function countActivePermissionHolders(
           AND cm.status = 'ACTIVE'
         WHERE ra.tenant_id = $1 AND ra.revoked_at IS NULL
           AND rp.permission_key = $3 AND rp.scope IN ('TENANT', 'COMPANY')
-          AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))`,
-      [tenantId, companyId, permission],
+          AND (ra.scope_type = 'TENANT' OR (ra.scope_type = 'COMPANY' AND ra.company_id = $2))
+          AND ra.user_id <> ALL($4::uuid[])`,
+      [tenantId, companyId, permission, [...excludeUserIds]],
     );
     await tx.query(`SELECT set_config('app.company_id', $1, true)`, [saved[0]?.v ?? '']);
     return rows[0]?.n ?? 0;

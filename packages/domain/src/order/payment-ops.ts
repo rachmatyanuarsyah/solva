@@ -10,7 +10,13 @@ import {
   clearReservationExpiry,
   listActiveReservationIdsForSource,
 } from '../inventory/reservations.js';
-import { recordShippingCollected } from '../fulfillment/pass-through.js';
+import { effectiveQty, readOrderFulfillments } from '../fulfillment/fulfillments.js';
+import {
+  recordShippingCollected,
+  recordShippingRefunded,
+  shippingCollectedTotal,
+} from '../fulfillment/pass-through.js';
+import { QTY_SCALE, VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
 import { createOrderFulfillmentsInTx } from './fulfillment-flow.js';
 
 export interface OrderForPayment {
@@ -131,6 +137,90 @@ export async function recordOrderShippingCollected(
   input: { readonly orderId: string; readonly receiptId: string; readonly amount: string },
 ): Promise<void> {
   await recordShippingCollected(tx, scope, input);
+}
+
+/** Σ titipan ongkir `COLLECTED` order (skala 4), untuk porsi ongkir refund (`12` §2.4). */
+export async function orderShippingCollected(tx: PoolClient, orderId: string): Promise<bigint> {
+  return parseScaled(await shippingCollectedTotal(tx, orderId), VALUE_SCALE) ?? 0n;
+}
+
+/** Titipan ongkir yang dikembalikan bersama P-04 (`12` §4). */
+export async function recordOrderShippingRefunded(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+  input: { readonly orderId: string; readonly refundId: string; readonly amount: string },
+): Promise<void> {
+  await recordShippingRefunded(tx, scope, input);
+}
+
+export interface OrderRefundState {
+  readonly status: string;
+  readonly shippingAmount: string;
+  /** `CANCELLED` karena semua qty dibatalkan per line (`11` §6). */
+  readonly allLinesCancelled: boolean;
+  /** Setiap order line sudah diserahkan atau dibatalkan seluruhnya, atau order `CANCELLED`. */
+  readonly goodsClosed: boolean;
+}
+
+/** Keadaan order yang menentukan porsi ongkir dan sisa pembulatan refund (`12` §2.4, §4). */
+export async function getOrderRefundState(
+  tx: PoolClient,
+  orderId: string,
+): Promise<OrderRefundState | null> {
+  const { rows } = await tx.query<{ status: string; shipping: string; all_lines: boolean }>(
+    `SELECT o.status, o.shipping_amount::text AS shipping,
+            (o.status = 'CANCELLED' AND EXISTS (
+              SELECT 1 FROM order_status_history h
+               WHERE h.order_id = o.id AND h.to_status = 'CANCELLED'
+                 AND h.reason = 'ALL_LINES_CANCELLED')) AS all_lines
+       FROM orders o WHERE o.id = $1`,
+    [orderId],
+  );
+  const o = rows[0];
+  if (o === undefined) return null;
+  return {
+    status: o.status,
+    shippingAmount: o.shipping,
+    allLinesCancelled: o.all_lines,
+    goodsClosed: o.status === 'CANCELLED' || (await allLinesDone(tx, orderId)),
+  };
+}
+
+async function allLinesDone(tx: PoolClient, orderId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ id: string; open: string }>(
+    `SELECT id, (qty - qty_cancelled)::text AS open FROM order_lines WHERE order_id = $1`,
+    [orderId],
+  );
+  const { fulfillments, lines } = await readOrderFulfillments(tx, orderId);
+  const handedOver = new Set(
+    fulfillments.filter((f) => f.status === 'HANDED_OVER').map((f) => f.id),
+  );
+  return rows.every(
+    (r) =>
+      lines
+        .filter((l) => l.orderLineId === r.id && handedOver.has(l.fulfillmentId))
+        .reduce((a, l) => a + effectiveQty(l), 0n) === (parseScaled(r.open, QTY_SCALE) ?? 0n),
+  );
+}
+
+const MAX_ORDER_MATCHES = 500;
+
+/** Id order dengan awalan nomor tertentu; terlalu banyak cocok → `VALIDATION_FAILED`. */
+export async function findOrderIdsByNumberPrefix(
+  tx: PoolClient,
+  prefix: string,
+  correlationId: string,
+): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM orders WHERE order_number LIKE $1 || '%' ORDER BY id LIMIT $2`,
+    [prefix, MAX_ORDER_MATCHES + 1],
+  );
+  if (rows.length > MAX_ORDER_MATCHES) {
+    throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', correlationId, {
+      fieldErrors: { orderNumber: ['Awalan terlalu umum; ketik nomor order lebih lengkap'] },
+    });
+  }
+  return rows.map((r) => r.id);
 }
 
 async function orderLineIds(tx: PoolClient, orderId: string): Promise<string[]> {

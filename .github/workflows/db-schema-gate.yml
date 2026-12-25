@@ -181,6 +181,10 @@ jobs:
       - name: Gate shipment 0023 (S7b) — WAJIB 5/5
         run: node --test packages/db/tests/0023_shipments.test.mjs
 
+      # R1a S9: persetujuan, pembayaran, rekening tujuan refund (kontrak r1a 12 §2).
+      - name: Gate refund 0024 (S9) — WAJIB 6/6
+        run: node --test packages/db/tests/0024_refunds.test.mjs
+
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |
           set -eu

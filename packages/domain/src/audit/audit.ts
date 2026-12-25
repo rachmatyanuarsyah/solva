@@ -31,7 +31,13 @@ export type AuditAction =
   | 'shipment.delivered'
   | 'shipment.failed'
   | 'shipment.returned'
-  | 'shipment.recipient_viewed';
+  | 'shipment.recipient_viewed'
+  | 'refund.destination_set'
+  | 'refund.destination_viewed'
+  | 'refund.proof_viewed'
+  | 'refund.approved'
+  | 'refund.paid'
+  | 'refund.failed';
 
 export interface AuditEntry {
   readonly tenantId: string;

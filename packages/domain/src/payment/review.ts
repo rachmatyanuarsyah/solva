@@ -754,8 +754,8 @@ async function settleLatePayment(
     refundId = uuidv7();
     await tx.query(
       `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
-          source_receipt_id, created_actor_type, created_by_user_id)
-       VALUES ($1, $2, $3, $4, $5, $6, 'OVERPAYMENT', $7, 'USER', $8)`,
+          source_receipt_id, created_actor_type, created_by_user_id, shipping_amount)
+       VALUES ($1, $2, $3, $4, $5, $6, 'OVERPAYMENT', $7, 'USER', $8, 0)`,
       [
         refundId,
         scope.tenantId,
@@ -1076,8 +1076,8 @@ export function recordReceipt(
           refundId = uuidv7();
           await tx.query(
             `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
-                source_receipt_id, created_actor_type, created_by_user_id)
-             VALUES ($1, $2, $3, $4, $5, $6, 'OVERPAYMENT', $7, 'USER', $8)`,
+                source_receipt_id, created_actor_type, created_by_user_id, shipping_amount)
+             VALUES ($1, $2, $3, $4, $5, $6, 'OVERPAYMENT', $7, 'USER', $8, 0)`,
             [
               refundId,
               scope.tenantId,
@@ -1279,7 +1279,7 @@ function hasCompanyWide(call: DomainCall, key: string): boolean {
   return call.ctx.permissions.has(`${key}@TENANT`) || call.ctx.permissions.has(`${key}@COMPANY`);
 }
 
-function maskSenderName(name: string): string {
+export function maskSenderName(name: string): string {
   return name
     .split(/\s+/)
     .filter((p) => p !== '')

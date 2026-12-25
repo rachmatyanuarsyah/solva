@@ -171,6 +171,10 @@ const TRANSACTION_TABLES = new Set([
   'shipments',
   'shipment_events',
   'shipping_pass_through_entries',
+  // R1a S9: rekening, bukti, dan riwayat refund (kontrak r1a 12 §2).
+  'refund_destinations',
+  'refund_proofs',
+  'refund_events',
 ]);
 
 /**
@@ -273,6 +277,10 @@ const CREATED_BY_EXEMPT = new Set([
   // R1a S7b: riwayat memakai actor_type/actor_id; titipan memakai source_type/source_id.
   'shipment_events',
   'shipping_pass_through_entries',
+  // R1a S9: pembuat di kolom set_by, uploaded_by, dan actor_type/actor_id.
+  'refund_destinations',
+  'refund_proofs',
+  'refund_events',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
@@ -306,6 +314,10 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S7b (kontrak r1a 11 §8.1, §8.7).
   'shipment_events',
   'shipping_pass_through_entries',
+  // R1a S9: rekening, bukti, dan riwayat refund (kontrak r1a 12 §2).
+  'refund_destinations',
+  'refund_proofs',
+  'refund_events',
 ]);
 
 /** Kolom uang: presisi wajib NUMERIC. */

@@ -51,7 +51,7 @@ import { formatScaled, QTY_SCALE } from '../inventory/decimal.js';
 import { warehouseLabels } from '../inventory/reservations.js';
 import { loadActorWarehouseScopes } from '../rbac/enforce.js';
 import type { CheckoutAddress } from './checkout.js';
-import { lockOrder } from './payment-ops.js';
+import { findOrderIdsByNumberPrefix, lockOrder } from './payment-ops.js';
 
 const READ = 'fulfillment.read';
 const BOOK = 'shipment.book';
@@ -62,7 +62,6 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NUMBER_RE = /^[A-Z0-9-]{1,32}$/;
 /** Karakter kontrol selain baris baru dan tab (NUL ditolak Postgres). */
 const UNPRINTABLE = /[^\P{Cc}\n\r\t]/u;
-const MAX_ORDER_MATCHES = 500;
 /** Order yang barangnya sudah (sebagian) diserahkan; `COMPLETED` untuk kirim ulang (`11` §8.6). */
 const SHIPPABLE_ORDER = new Set(['PARTIALLY_FULFILLED', 'FULFILLED', 'COMPLETED']);
 const RECIPIENT_STATUSES = new Set(['ALLOCATED', 'PICKING', 'PACKED', 'EXCEPTION', 'HANDED_OVER']);
@@ -808,16 +807,7 @@ export function listShipments(
     }
     let orderIds: string[] | null = null;
     if (input.orderNumber !== undefined) {
-      const { rows } = await tx.query<{ id: string }>(
-        `SELECT id FROM orders WHERE order_number LIKE $1 || '%' ORDER BY id LIMIT $2`,
-        [input.orderNumber, MAX_ORDER_MATCHES + 1],
-      );
-      if (rows.length > MAX_ORDER_MATCHES) {
-        throw new AppError('VALIDATION_FAILED', 'Input tidak lolos validasi', scope.correlationId, {
-          fieldErrors: { orderNumber: ['Awalan terlalu umum; ketik nomor order lebih lengkap'] },
-        });
-      }
-      orderIds = rows.map((r) => r.id);
+      orderIds = await findOrderIdsByNumberPrefix(tx, input.orderNumber, scope.correlationId);
     }
     if (typeof input.orderId === 'string') {
       const id = input.orderId.toLowerCase();

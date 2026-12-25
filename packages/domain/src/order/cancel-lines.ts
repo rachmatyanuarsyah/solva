@@ -295,6 +295,7 @@ export function cancelOrderLines(
               orderId: order.id,
               paymentId: payment.id,
               target: plan.target,
+              allCancelled,
               userId: scope.userId,
             });
 

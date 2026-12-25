@@ -261,6 +261,9 @@ Keputusan pemilik produk:
 | DEC-R1A-56 | Rekening tujuan refund hanya diisi Owner dan Finance (`refund.markPaid`) (ditetapkan 2026-12-25) |
 | DEC-R1A-57 | Setelah transfer gagal, refund wajib disetujui ulang (ditetapkan 2026-12-25) |
 | DEC-R1A-58 | Bukti transfer refund hanya dibuka pemegang `refund.markPaid` atau `refund.approve` (Owner, Finance) (ditetapkan 2026-12-25) |
+| DEC-R1A-59 | Sisa pembulatan < Rp1 per order tetap di `CUSTOMER_DEPOSIT` bila tidak ada refund yang dapat membawanya (ditetapkan 2026-12-25) |
+| DEC-R1A-60 | Dua CHECK `payments` dilonggarkan khusus `EXPIRED → REFUNDED`; penjaga refund baru menggantikan `refunds_immutable`, jumlah dan penghapusan tetap ditolak (ditetapkan 2026-12-25) |
+| DEC-R1A-61 | `refund.setDestination` tanpa `idempotencyKey`, sebagai pengecualian api.md 10.4 (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|

@@ -92,6 +92,9 @@ export const EVENT_CATALOG = [
   'order.late_payment_restored',
   'payment.expired',
   'refund.requested',
+  // S9 (kontrak r1a 12 §3).
+  'refund.approved',
+  'refund.paid',
   'storefront.expired_ratio_spiked',
 ] as const;
 
