@@ -59,7 +59,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `fulfillment.allocate` / `.pack` / `.handOver` | Warehouse Operator | FR-074 |
 | `shipment.book` / `.cancel` / `.recipient` / `.markDelivered` / `.markFailed` / `.markReturned` (+ bacaan `.list`/`.get`; kontrak R1a `11` §8.3) | Warehouse Operator, Support | FR-076, FR-077 |
 | `returns.request` / `.approve` / `.receive` / `.inspect` | Customer, Support | FR-083 |
-| `refunds.approve` / `.markPaid` | Finance | FR-082, FR-086 |
+| `refund.setDestination` / `.approve` / `.markPaid` / `.markFailed` / `.destination` (+ bacaan `.list`/`.get`; kontrak R1a `12` §3) | Finance | FR-082, FR-086 |
 | `purchasing.po.*`, `purchasing.receipt.post` | Purchasing | FR-099 |
 | `purchasing.bill.*`, `purchasing.bill.approveVariance`, `purchasing.payment.record` | Finance | FR-100, FR-101 |
 | `accounting.journal.createManual` / `.approve` / `.reverse` | Finance | FR-112 |

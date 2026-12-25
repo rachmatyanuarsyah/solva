@@ -254,6 +254,9 @@ Keputusan pemilik produk:
 | DEC-R1A-49 | Operator gudang boleh melihat nama, telepon, dan alamat lengkap customer untuk order di gudangnya sejak fulfillment diproses sampai paket terkirim; setiap pembukaan diaudit (ditetapkan 2026-12-25) |
 | DEC-R1A-50 | Kontrak S7b `11` §9: daftar kurir (12 kurir, `SELF` dengan resi opsional, `OTHER` dengan nama bebas); shipment `FAILED` terakhir boleh menjadi `RETURN_TO_SENDER`; order `COMPLETED` tidak mundur walau shipment `ASSUMED` dikoreksi (ditetapkan 2026-12-25) |
 | DEC-R1A-51 | Urutan slice setelah S7b: S9 (refund sebelum handover) dulu, lalu S8 (purchasing dasar) (ditetapkan 2026-12-25) |
+| DEC-R1A-52 | Refund selalu melibatkan dua orang: pembuat tidak boleh menyetujui; untuk refund buatan sistem/customer, pembayar ≠ penyetuju; satu-satunya pemegang hak boleh keduanya dengan tanda `SELF_APPROVED` (ditetapkan 2026-12-25) |
+| DEC-R1A-53 | Rekening tujuan refund diisi staf setelah menghubungi customer, sebelum persetujuan (ditetapkan 2026-12-25) |
+| DEC-R1A-54 | Permintaan refund tidak dapat dibatalkan di R1a; transfer gagal → `FAILED` lalu diproses ulang (ditetapkan 2026-12-25) |
 
 | Perubahan | Bagian |
 |---|---|
@@ -280,5 +283,6 @@ Keputusan pemilik produk:
 | Layar S7a: `order.cancelLinesPreview`; `fulfillment.list` dengan `orderId`, nama gudang, dan invoice; aturan line terlihat untuk scope gudang; letak layar prioritas gudang; qty belum diserahkan di `order.get` | `11` §4.1, §6, §7; `09` §3.2 |
 | Kontrak S7b dirinci: shipment, resi manual, `DELIVERED` `ASSUMED`, `COMPLETED` otomatis, alamat untuk gudang, email pesanan dikirim dan diterima, titipan `COLLECTED` (`REFUNDED` pindah ke S9); DEF-R1A-92–96; AT-SHP-01–09 | `11` §0, §8–§11; `00`; `03`; `09` §3.2; `10` §7.1; 3.1.10.3; api.md 10.5 |
 | Implementasi S7b PR 1: `shipment.recipient` berupa mutation tRPC; potongan SQL metode kirim di `shipment.list`; skrip backfill titipan dijalankan setelah restart | `11` §8.2, §8.5, §8.7; deployment 13.4 |
+| Kontrak S9 (`12`): persetujuan dan pembayaran refund, P-04/S-03/P-07, porsi ongkir, sisa pembulatan, rekening tujuan disamarkan dan diaudit; DEF-R1A-97–100; AT-RFD-01–12 | `12`, `00`, `03`, `10` §7.1, api.md 10.5 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
