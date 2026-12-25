@@ -282,7 +282,7 @@ tax_point_entries(
   vat_rate_applied NUMERIC(12,8), buyer_tax_identity NULL, exported_in_id NULL, created_at
 )
 
-opening_balances(id PK, tenant_id, company_id, cut_over_date DATE, status, approved_by, posted_at, inventory_posting_id, journal_entry_id)
+opening_balances(id PK, tenant_id, company_id, cut_over_date DATE, status, approved_by, posted_at, inventory_posting_id, journal_entry_id)   -- kolom lengkap, opening_grni_items, dan opening_deposits: kontrak R1a 14 §2
 opening_balance_lines(
   id PK, opening_balance_id, line_type CHECK (line_type IN ('STOCK','AP_OPEN','GRNI_OPEN','CUSTOMER_DEPOSIT','CASH_BANK','OTHER')),
   warehouse_id NULL, sku_id NULL, lot_id NULL, qty NULL, unit_cost NULL,
@@ -297,7 +297,7 @@ bank_statement_lines(id PK, import_id, tenant_id, company_id, cash_bank_account_
 
 shipping_pass_through_entries(
   id PK, tenant_id, company_id, order_id, shipment_id NULL,
-  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED','COURIER_BILL_VOIDED','SURPLUS_REOPENED')),
+  entry_type CHECK (entry_type IN ('COLLECTED','COURIER_BILLED','REFUNDED','SURPLUS_CLOSED','COURIER_BILL_VOIDED','SURPLUS_REOPENED','COLLECTION_REVERSED')),
   amount NUMERIC(19,4) NOT NULL, source_type, source_id, reversal_of_id NULL, created_at
 )   -- saldo titipan per order = SUM(COLLECTED, COURIER_BILL_VOIDED, SURPLUS_REOPENED) − SUM(lainnya) ≥ 0
 

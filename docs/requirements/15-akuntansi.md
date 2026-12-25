@@ -59,7 +59,7 @@ Kebijakan ini berlaku untuk semua company dan tidak dapat diubah lewat konfigura
 | P-13 | Adjustment/opname keluar | `INVENTORY_ADJUSTMENT` | `INVENTORY` | R1a |
 | P-14 | Transfer antar-gudang | 3.1.12.8 | | R1b |
 | P-15 | Penutupan titipan ongkir order dengan surplus (S-06) | `SHIPPING_PASS_THROUGH` | `SHIPPING_PASS_THROUGH_SURPLUS` | R1a |
-| P-16 | Saldo awal (3.1.16) | Per baris (mis. `INVENTORY`, `BANK`) | Per baris (mis. `ACCOUNTS_PAYABLE`, `CUSTOMER_DEPOSIT`, `GRNI`); selisih ke `OPENING_BALANCE_EQUITY` | R1a |
+| P-16 | Saldo awal (3.1.16) | Per baris (mis. `INVENTORY`, `BANK`) | Per baris (mis. `ACCOUNTS_PAYABLE`, `CUSTOMER_DEPOSIT`, `SHIPPING_PASS_THROUGH`, `GRNI`); selisih ke `OPENING_BALANCE_EQUITY` | R1a |
 | P-17 | Landed cost | `INVENTORY` (bagian persediaan); `COGS_LANDED_COST_ADJUSTMENT` | `LANDED_COST_ACCRUAL` atau `ACCOUNTS_PAYABLE` | R2 |
 | P-18 | Settlement marketplace | `BANK`; `MARKETPLACE_FEES` | `MARKETPLACE_CLEARING` | R3 |
 | P-19 | Payment gateway | `PAYMENT_CLEARING` saat `PAID`; `BANK` saat settlement | Komponen P-01 saat `PAID`; `PAYMENT_CLEARING` saat settlement | R3 |
