@@ -141,3 +141,31 @@ export interface RefundDestinationFull {
   readonly accountNumber: string;
   readonly accountHolder: string;
 }
+
+/** Alasan server yang berarti data di layar basi: muat ulang, lalu minta diperiksa lagi. */
+export const REFUND_STALE_REASONS: ReadonlySet<unknown> = new Set([
+  'STALE_REFUND',
+  'DESTINATION_CHANGED',
+  'REFUND_STATE',
+]);
+
+/** Batas server: bukti sejak persetujuan terakhir (`12` §2.3). */
+export const REFUND_PROOF_LIMIT = 10;
+
+type RefusalReason = Exclude<RefundActionReason, 'STATE'>;
+
+/** Teks saat aksi tidak tersedia; `STATE` tidak ditampilkan (bagiannya disembunyikan). */
+export const APPROVE_REFUSAL: Readonly<Record<RefusalReason, string>> = {
+  PERMISSION: 'Refund disetujui oleh Owner atau Finance.',
+  DESTINATION_REQUIRED: 'Refund dapat disetujui setelah rekening customer diisi.',
+  SAME_PERSON:
+    'Anda membuat refund ini atau mengisi rekeningnya, jadi orang lain yang harus menyetujui.',
+  PASS_THROUGH_MISMATCH:
+    'Titipan ongkir pesanan ini belum lengkap, jadi refund belum dapat disetujui. Hubungi pengelola sistem.',
+};
+export const PAY_REFUSAL: Readonly<
+  Record<Extract<RefusalReason, 'PERMISSION' | 'SAME_PERSON'>, string>
+> = {
+  PERMISSION: 'Refund dibayar oleh Owner atau Finance.',
+  SAME_PERSON: 'Anda yang menyetujui refund ini, jadi orang lain yang harus menandai dibayar.',
+};

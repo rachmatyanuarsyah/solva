@@ -9,10 +9,14 @@
  * setiap aksi (`actions`); layar menampilkan alasannya bila aksi tidak tersedia.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import { REFUND_REASON_LABEL } from '../lib/contracts-payments.js';
 import {
+  APPROVE_REFUSAL,
+  PAY_REFUSAL,
   REFUND_PROCEDURES,
+  REFUND_PROOF_LIMIT,
+  REFUND_STALE_REASONS,
   REFUND_STATUS_LABEL,
   refundNextStep,
 } from '../lib/contracts-refunds.js';
@@ -21,6 +25,7 @@ import type {
   RefundDestinationFull,
   RefundDetail,
   RefundListResult,
+  RefundProofItem,
   RefundStatus,
 } from '../lib/contracts-refunds.js';
 import { fieldErrorsOf, isApiError } from '../lib/errors.js';
@@ -193,19 +198,31 @@ interface StepProps {
   readonly onStale: () => void;
 }
 
-const STALE: ReadonlySet<unknown> = new Set([
-  'STALE_REFUND',
-  'DESTINATION_CHANGED',
-  'REFUND_STATE',
-]);
-
 /** Panggil `onStale` sekali untuk setiap galat versi/status. */
 function useStale(error: unknown, onStale: () => void): void {
   const latest = useRef(onStale);
   latest.current = onStale;
   useEffect(() => {
-    if (STALE.has(reasonOf(error))) latest.current();
+    if (REFUND_STALE_REASONS.has(reasonOf(error))) latest.current();
   }, [error]);
+}
+
+/**
+ * Fokus saat panel dibuka lalu ditutup: tombol pembuka hilang dari DOM, jadi tanpa ini fokus
+ * keyboard jatuh ke awal halaman. `opened` boleh kosong bila panel mengatur fokusnya sendiri.
+ */
+function usePanelFocus<C extends HTMLElement, O extends HTMLElement = HTMLElement>(
+  open: boolean,
+): { readonly closed: RefObject<C>; readonly opened: RefObject<O> } {
+  const closed = useRef<C>(null);
+  const opened = useRef<O>(null);
+  const before = useRef(open);
+  useEffect(() => {
+    if (before.current === open) return;
+    before.current = open;
+    (open ? opened : closed).current?.focus();
+  }, [open]);
+  return { closed, opened };
 }
 
 function RefundCard({
@@ -221,6 +238,8 @@ function RefundCard({
 }): JSX.Element {
   const detail = useQueryProcedure<RefundDetail>(REFUND_PROCEDURES.get, { refundId });
   const [notice, setNotice] = useState('');
+  // Versi yang baru saja diubah dari sini: aksinya mati sampai versi baru dimuat.
+  const [saved, setSaved] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   // Kartu muncul di bawah tabel: pindahkan fokus supaya terlihat dan terbaca pembaca layar.
   useEffect(() => heading.current?.focus(), []);
@@ -232,7 +251,10 @@ function RefundCard({
     onChanged();
   };
   const step = {
-    onDone: refresh,
+    onDone: (message: string) => {
+      setSaved(r?.updatedAt ?? null);
+      refresh(message);
+    },
     onStale: () => refresh('Refund ini sudah berubah. Data terbaru dimuat; periksa ulang.'),
   };
   return (
@@ -272,21 +294,36 @@ function RefundCard({
           {r !== null && (
             <>
               <RefundSummary r={r} timeZone={timeZone} />
-              {/* `key` = versi: isian dan kunci idempotency dibuang saat refund berubah. */}
-              <DestinationSection key={`dst:${r.updatedAt}`} r={r} {...step} timeZone={timeZone} />
-              {(r.status === 'REQUESTED' || r.status === 'FAILED') && (
-                <ApproveSection key={`apr:${r.updatedAt}`} r={r} {...step} />
-              )}
-              {(r.proofs.length > 0 || r.status === 'APPROVED') && (
-                <ProofSection
+              <fieldset
+                className="stack"
+                disabled={saved === r.updatedAt}
+                style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
+              >
+                {/* `key` = versi: isian dan kunci idempotency dibuang saat refund berubah. */}
+                <DestinationSection
+                  key={`dst:${r.updatedAt}`}
                   r={r}
+                  {...step}
                   timeZone={timeZone}
-                  onUploaded={() => refresh('Bukti terunggah.')}
                 />
-              )}
-              {r.status === 'APPROVED' && (
-                <PaySection key={`pay:${r.updatedAt}`} r={r} {...step} timeZone={timeZone} />
-              )}
+                {(r.status === 'REQUESTED' || r.status === 'FAILED') && (
+                  <ApproveSection key={`apr:${r.updatedAt}`} r={r} {...step} />
+                )}
+                {(r.proofs.length > 0 || r.status === 'APPROVED') && (
+                  <ProofSection
+                    r={r}
+                    timeZone={timeZone}
+                    onUploaded={() => refresh('Bukti terunggah.')}
+                    onError={(e) => {
+                      setNotice('');
+                      if (REFUND_STALE_REASONS.has(reasonOf(e))) step.onStale();
+                    }}
+                  />
+                )}
+                {r.status === 'APPROVED' && (
+                  <PaySection key={`pay:${r.updatedAt}`} r={r} {...step} timeZone={timeZone} />
+                )}
+              </fieldset>
               <RefundHistory r={r} timeZone={timeZone} />
             </>
           )}
@@ -368,9 +405,12 @@ function DestinationSection({
   const d = r.destination;
   const editable = r.actions.setDestination.allowed;
   const [editing, setEditing] = useState(false);
+  const focus = usePanelFocus<HTMLHeadingElement>(editing);
   return (
     <div className="stack-sm">
-      <h3 className="card-title">Rekening customer</h3>
+      <h3 className="card-title" ref={focus.closed} tabIndex={-1}>
+        Rekening customer
+      </h3>
       {d === null ? (
         <p className="small">
           Belum diisi. Hubungi customer untuk meminta rekening tujuan pengembalian dana.
@@ -385,7 +425,9 @@ function DestinationSection({
               Diisi {d.setByName}, {formatDateTime(d.setAt, timeZone)}
             </span>
           </p>
-          {r.actions.viewSensitive && <FullDestination key={d.id} refundId={r.id} />}
+          {r.actions.viewSensitive && (
+            <FullDestination key={d.id} refundId={r.id} shownId={d.id} onStale={onStale} />
+          )}
         </>
       )}
       {!editable && d === null && r.actions.setDestination.reason === 'PERMISSION' && (
@@ -411,15 +453,25 @@ function DestinationSection({
 }
 
 /** Tidak pernah dimuat otomatis: setiap pembukaan menulis audit di server (`12` §3). */
-function FullDestination({ refundId }: { readonly refundId: string }): JSX.Element {
+function FullDestination({
+  refundId,
+  shownId,
+  onStale,
+}: {
+  readonly refundId: string;
+  /** Rekening yang sedang ditampilkan tersamar. */
+  readonly shownId: string;
+  readonly onStale: () => void;
+}): JSX.Element {
   const [full, setFull] = useState<RefundDestinationFull | null>(null);
   const open = useMutationProcedure<{ refundId: string }, RefundDestinationFull>(
     REFUND_PROCEDURES.destination,
     { idempotent: false },
   );
+  const focus = usePanelFocus<HTMLButtonElement, HTMLDivElement>(full !== null);
   if (full !== null) {
     return (
-      <div className="stack-sm">
+      <div className="stack-sm" ref={focus.opened} tabIndex={-1}>
         <dl className="kv" aria-label="Rekening lengkap">
           <dt>Bank</dt>
           <dd>{full.bankName}</dd>
@@ -443,11 +495,15 @@ function FullDestination({ refundId }: { readonly refundId: string }): JSX.Eleme
       <div className="row">
         <button
           type="button"
+          ref={focus.closed}
           className="btn btn-sm"
           disabled={open.pending}
           onClick={() => {
             void open.run({ refundId }).then((x) => {
-              if (x !== null) setFull(x);
+              if (x === null) return;
+              // Rekening diganti setelah halaman dimuat: jangan campur dengan samaran lama.
+              if (x.destinationId === shownId) setFull(x);
+              else onStale();
             });
           }}
         >
@@ -470,6 +526,12 @@ function DestinationForm({
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
+  const first = useRef<HTMLInputElement>(null);
+  // Dibuka lewat "Ganti rekening": tombolnya baru saja hilang.
+  const replacing = onCancel !== undefined;
+  useEffect(() => {
+    if (replacing) first.current?.focus();
+  }, [replacing]);
   const save = useMutationProcedure<
     {
       refundId: string;
@@ -509,6 +571,7 @@ function DestinationForm({
         <Field id="rfd-bankName" label="Bank" error={save.error}>
           <input
             id="rfd-bankName"
+            ref={first}
             className="input"
             autoComplete="off"
             maxLength={60}
@@ -574,19 +637,6 @@ function DestinationForm({
 // Persetujuan
 // ---------------------------------------------------------------------------
 
-const APPROVE_REFUSAL: Readonly<Record<string, string>> = {
-  PERMISSION: 'Refund disetujui oleh Owner atau Finance.',
-  DESTINATION_REQUIRED: 'Refund dapat disetujui setelah rekening customer diisi.',
-  SAME_PERSON:
-    'Anda membuat refund ini atau mengisi rekeningnya, jadi orang lain yang harus menyetujui.',
-  PASS_THROUGH_MISMATCH:
-    'Titipan ongkir pesanan ini belum lengkap, jadi refund belum dapat disetujui. Hubungi pengelola sistem.',
-};
-const PAY_REFUSAL: Readonly<Record<string, string>> = {
-  PERMISSION: 'Refund dibayar oleh Owner atau Finance.',
-  SAME_PERSON: 'Anda yang menyetujui refund ini, jadi orang lain yang harus menandai dibayar.',
-};
-
 const SELF_NOTE =
   'Anda satu-satunya yang dapat melakukan langkah ini, jadi audit menandainya sebagai persetujuan sendiri.';
 
@@ -608,12 +658,15 @@ function ApproveSection({ r, onDone, onStale }: StepProps): JSX.Element {
     unknown
   >(REFUND_PROCEDURES.approve, { idempotent: true });
   useStale(approve.error, onStale);
+  const focus = usePanelFocus<HTMLHeadingElement>(open);
   const state = r.actions.approve;
   const d = r.destination;
   const i = r.approvalImpact;
   return (
     <div className="stack-sm">
-      <h3 className="card-title">Persetujuan</h3>
+      <h3 className="card-title" ref={focus.closed} tabIndex={-1}>
+        Persetujuan
+      </h3>
       {!state.allowed || d === null ? (
         <Refusal state={state} texts={APPROVE_REFUSAL} />
       ) : !open ? (
@@ -641,6 +694,7 @@ function ApproveSection({ r, onDone, onStale }: StepProps): JSX.Element {
             'Persetujuan tidak dapat dibatalkan. Dana baru keluar saat ditransfer.',
             ...(state.selfApproved ? [SELF_NOTE] : []),
           ]}
+          focusOnMount
           confirmLabel="Setujui"
           pendingLabel="Menyetujui…"
           pending={approve.pending}
@@ -664,16 +718,22 @@ function ApproveSection({ r, onDone, onStale }: StepProps): JSX.Element {
 // Bukti dan pembayaran
 // ---------------------------------------------------------------------------
 
+const proofKind = (p: RefundProofItem): string =>
+  p.contentType === 'application/pdf' ? 'PDF' : 'Gambar';
+
 function ProofSection({
   r,
   timeZone,
   onUploaded,
+  onError,
 }: {
   readonly r: RefundDetail;
   readonly timeZone: string;
   readonly onUploaded: () => void;
+  readonly onError: (error: unknown) => void;
 }): JSX.Element {
   const viewer = useProofViewer(REFUND_PROCEDURES.proofViewUrl);
+  const full = r.proofs.filter((p) => p.current).length >= REFUND_PROOF_LIMIT;
   return (
     <div className="stack-sm">
       {r.proofs.length > 0 && (
@@ -681,21 +741,24 @@ function ProofSection({
           <h3 className="card-title">Bukti transfer</h3>
           {viewer.notice}
           <ul className="stack-sm">
-            {r.proofs.map((p) => (
+            {r.proofs.map((p, n) => (
               <li key={p.id} className="row">
-                <span>{formatDateTime(p.uploadedAt, timeZone)}</span>
+                <span>
+                  Bukti {n + 1} · {formatDateTime(p.uploadedAt, timeZone)}
+                </span>
                 <span className="small">
-                  {p.contentType === 'application/pdf' ? 'PDF' : 'Gambar'} ·{' '}
-                  {Math.ceil(p.sizeBytes / 1024)} KB
+                  {proofKind(p)} · {Math.ceil(p.sizeBytes / 1024)} KB
                 </span>
                 {p.used && <Badge tone="success">Dipakai</Badge>}
-                {!p.current && !p.used && <Badge tone="neutral">Percobaan sebelumnya</Badge>}
+                {!p.used && (!p.current || r.status === 'FAILED') && (
+                  <Badge tone="neutral">Percobaan sebelumnya</Badge>
+                )}
                 {r.actions.viewSensitive && (
                   <button
                     type="button"
                     className="btn btn-sm"
                     disabled={viewer.pending}
-                    aria-label={`Lihat bukti ${formatDateTime(p.uploadedAt, timeZone)}`}
+                    aria-label={`Lihat bukti ${String(n + 1)}`}
                     onClick={() => viewer.open(p.id)}
                   >
                     Lihat bukti
@@ -709,13 +772,20 @@ function ProofSection({
           )}
         </>
       )}
-      {r.actions.markPaid.allowed && (
+      {r.actions.markPaid.allowed && full && (
+        <p className="small muted">
+          Sudah {REFUND_PROOF_LIMIT} bukti sejak persetujuan terakhir. Pakai salah satunya untuk
+          menandai dibayar.
+        </p>
+      )}
+      {r.actions.markPaid.allowed && !full && (
         <ProofUploadForm
           id="rfd-proof-file"
           title={r.proofs.some((p) => p.current) ? 'Unggah bukti lain' : 'Unggah bukti transfer'}
           hint="Transfer dulu ke rekening customer, lalu unggah bukti dari bank Anda."
           upload={(file, key) => uploadRefundProof(r.id, file, key)}
           onUploaded={onUploaded}
+          onError={onError}
         />
       )}
     </div>
@@ -729,22 +799,37 @@ function PaySection({
   onStale,
 }: StepProps & { readonly timeZone: string }): JSX.Element {
   const [failing, setFailing] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const focus = usePanelFocus<HTMLHeadingElement>(failing);
   const canFail = r.actions.markFailed.allowed;
   return (
     <div className="stack-sm">
-      <h3 className="card-title">Pembayaran</h3>
+      <h3 className="card-title" ref={focus.closed} tabIndex={-1}>
+        Pembayaran
+      </h3>
       {failing ? (
         <FailForm r={r} onDone={onDone} onStale={onStale} onCancel={() => setFailing(false)} />
       ) : (
         <>
           {r.actions.markPaid.allowed ? (
-            <PayForm r={r} timeZone={timeZone} onDone={onDone} onStale={onStale} />
+            <PayForm
+              r={r}
+              timeZone={timeZone}
+              onDone={onDone}
+              onStale={onStale}
+              onPending={setPaying}
+            />
           ) : (
             <Refusal state={r.actions.markPaid} texts={PAY_REFUSAL} />
           )}
           {canFail && (
             <div className="row">
-              <button type="button" className="btn btn-sm" onClick={() => setFailing(true)}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={paying}
+                onClick={() => setFailing(true)}
+              >
                 Transfer gagal
               </button>
             </div>
@@ -769,15 +854,21 @@ function PayForm({
   timeZone,
   onDone,
   onStale,
-}: StepProps & { readonly timeZone: string }): JSX.Element {
+  onPending,
+}: StepProps & {
+  readonly timeZone: string;
+  readonly onPending: (pending: boolean) => void;
+}): JSX.Element {
   const today = isoToZonedLocal(new Date().toISOString(), timeZone).slice(0, 10);
   const accounts = r.bankAccounts;
-  const proofs = r.proofs.filter((p) => p.current);
+  const proofs = r.proofs.map((p, n) => ({ ...p, n: n + 1 })).filter((p) => p.current);
   const [accountId, setAccountId] = useState(accounts.length === 1 ? (accounts[0]?.id ?? '') : '');
   const [transferredOn, setTransferredOn] = useState(today);
   // Tanpa pilihan: bukti terbaru, termasuk yang baru diunggah.
   const [picked, setPicked] = useState<string | null>(null);
-  const proofId = picked ?? proofs.at(-1)?.id ?? '';
+  const newest = proofs.at(-1)?.id ?? '';
+  useEffect(() => setPicked(null), [newest]);
+  const proofId = picked ?? newest;
   const [duplicateOf, setDuplicateOf] = useState<readonly string[] | null>(null);
   const [duplicateReason, setDuplicateReason] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -785,7 +876,10 @@ function PayForm({
     idempotent: true,
   });
   useStale(pay.error, onStale);
-  const { error, resetKey, clearError } = pay;
+  const { error, pending, resetKey, clearError } = pay;
+  useEffect(() => onPending(pending), [pending, onPending]);
+  const form = useRef<HTMLFormElement>(null);
+  const reasonField = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (reasonOf(error) === 'DUPLICATE_PROOF' && isApiError(error)) {
       const numbers = error.details?.['orderNumbers'];
@@ -793,6 +887,9 @@ function PayForm({
       setConfirming(false);
     }
   }, [error]);
+  useEffect(() => {
+    if (duplicateOf !== null) reasonField.current?.focus();
+  }, [duplicateOf]);
   // Bukti berganti (dipilih atau baru diunggah): peringatan duplikat dan kunci lama tidak berlaku.
   useEffect(() => {
     setDuplicateOf(null);
@@ -836,6 +933,9 @@ function PayForm({
   return (
     <form
       className="stack-sm"
+      ref={form}
+      tabIndex={-1}
+      aria-label="Tandai refund dibayar"
       noValidate
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
@@ -884,7 +984,7 @@ function PayForm({
             >
               {proofs.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {formatDateTime(p.uploadedAt, timeZone)}
+                  Bukti {p.n} · {formatDateTime(p.uploadedAt, timeZone)} · {proofKind(p)}
                 </option>
               ))}
             </select>
@@ -900,6 +1000,7 @@ function PayForm({
         >
           <textarea
             id="rfd-duplicateReason"
+            ref={reasonField}
             className="input"
             rows={2}
             maxLength={500}
@@ -919,6 +1020,7 @@ function PayForm({
             'Tidak dapat diurungkan, termasuk bila bank mengembalikan dananya nanti.',
             ...(r.actions.markPaid.selfApproved ? [SELF_NOTE] : []),
           ]}
+          focusOnMount
           confirmLabel="Tandai dibayar"
           pendingLabel="Menyimpan…"
           pending={pay.pending}
@@ -926,7 +1028,10 @@ function PayForm({
           error={pay.error}
           fields={['cashBankAccountId', 'transferredOn', 'duplicateReason']}
           onConfirm={submit}
-          onCancel={() => setConfirming(false)}
+          onCancel={() => {
+            setConfirming(false);
+            form.current?.focus();
+          }}
         />
       ) : (
         <>

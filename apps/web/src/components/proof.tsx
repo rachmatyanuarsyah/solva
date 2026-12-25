@@ -18,12 +18,15 @@ export function ProofUploadForm({
   hint,
   upload,
   onUploaded,
+  onError,
 }: {
   readonly id: string;
   readonly title: string;
   readonly hint: string;
   readonly upload: (file: File, idempotencyKey: string) => Promise<unknown>;
   readonly onUploaded: () => void;
+  /** Dipanggil bersama tampilnya galat, mis. untuk memuat ulang data yang basi. */
+  readonly onError?: (error: unknown) => void;
 }): JSX.Element {
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState(() => newIdempotencyKey());
@@ -52,6 +55,7 @@ export function ProofUploadForm({
       onUploaded();
     } catch (caught) {
       setError(caught);
+      onError?.(caught);
     } finally {
       setPending(false);
     }
