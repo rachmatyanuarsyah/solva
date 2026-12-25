@@ -222,7 +222,9 @@ function validateShape(req: InventoryPostingRequest, correlationId: string): voi
   }
   if (req.reversalOfPostingId !== undefined) e.add('reversalOfPostingId', 'Hanya untuk REVERSAL');
   if (!Array.isArray(req.lines) || req.lines.length === 0) e.add('lines', 'Minimal satu baris');
-  if (req.lines.length > 500) e.add('lines', 'Maksimal 500 baris');
+  // Saldo awal adalah satu dokumen sekali per company (`14` §3.4).
+  const maxLines = req.postingType === 'OPENING_BALANCE' ? 1000 : 500;
+  if (req.lines.length > maxLines) e.add('lines', `Maksimal ${String(maxLines)} baris`);
   req.lines.forEach((l, i) => {
     const f = (name: string): string => `lines.${i}.${name}`;
     if (!UUID_RE.test(l.warehouseId)) e.add(f('warehouseId'), 'UUID tidak sah');

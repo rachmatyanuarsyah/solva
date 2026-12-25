@@ -14,6 +14,7 @@ import type { PoolClient } from 'pg';
 import { AppError, requestHash, uuidv7 } from '@solva/shared';
 import { appendEvent } from '../outbox/outbox.js';
 import { formatScaled, normalizeDecimal, parseScaled, VALUE_SCALE } from '../inventory/decimal.js';
+import { openingAccounts } from './opening.js';
 import { assertPolicyApproved } from './policy.js';
 
 export type JournalSide = 'DEBIT' | 'CREDIT';
@@ -36,7 +37,16 @@ export interface SystemJournalLine {
   readonly warehouseId?: string;
   readonly cashBankAccountId?: string;
   readonly description?: string;
+  /** Wajib tepat untuk `OPENING_OTHER_PURPOSE`: akun langsung, tanpa mapping. */
+  readonly accountId?: string;
 }
+
+/**
+ * Baris akun neraca lain saldo awal (kontrak R1a `14` §5): akunnya dipilih di dokumen, bukan dari
+ * mapping. Hanya untuk jurnal `OPENING_BALANCE`.
+ */
+export const OPENING_OTHER_PURPOSE = 'OPENING_OTHER';
+export const OPENING_BALANCE_SOURCE = 'OPENING_BALANCE';
 
 export interface PostSystemJournalInput {
   readonly sourceType: string;
@@ -52,6 +62,8 @@ export interface PostSystemJournalInput {
   readonly documentTotal: string;
   readonly anchorSide: JournalSide;
   readonly lines: readonly SystemJournalLine[];
+  /** Default tanggal posting; hanya saldo awal yang mengisinya (ADR-017, `14` §5). */
+  readonly accountingDate?: string;
 }
 
 export type PostSystemJournalResult =
@@ -70,6 +82,8 @@ export interface ReverseSystemJournalInput {
   readonly documentDate: string;
   readonly effectivePeriodId: string;
   readonly description: string;
+  /** Hanya pembalikan dokumen saldo awal (`14` §6). */
+  readonly accountingDate?: string;
 }
 
 export interface ReverseSystemJournalResult {
@@ -131,12 +145,18 @@ interface ParsedLine {
   readonly warehouseId: string | null;
   readonly cashBankAccountId: string | null;
   readonly description: string | null;
+  readonly directAccountId: string | null;
 }
 
-function parseLines(correlationId: string, lines: readonly SystemJournalLine[]): ParsedLine[] {
+function parseLines(
+  correlationId: string,
+  lines: readonly SystemJournalLine[],
+  sourceType: string,
+): ParsedLine[] {
   if (lines.length === 0) throw bug(correlationId, 'Jurnal tanpa baris');
   return lines.map((l, i) => {
-    if (!PURPOSE_SET.has(l.purpose))
+    const direct = l.purpose === OPENING_OTHER_PURPOSE && sourceType === OPENING_BALANCE_SOURCE;
+    if (!PURPOSE_SET.has(l.purpose) && !direct)
       throw bug(correlationId, `Purpose tidak dikenal di baris ${i + 1}`);
     if (l.side !== 'DEBIT' && l.side !== 'CREDIT')
       throw bug(correlationId, `Sisi salah di baris ${i + 1}`);
@@ -150,6 +170,9 @@ function parseLines(correlationId: string, lines: readonly SystemJournalLine[]):
     if (cashBankAccountId !== null && !UUID_RE.test(cashBankAccountId)) {
       throw bug(correlationId, `cashBankAccountId baris ${i + 1}`);
     }
+    const directAccountId = l.accountId?.toLowerCase() ?? null;
+    if (direct !== (directAccountId !== null) || (direct && !UUID_RE.test(directAccountId ?? '')))
+      throw bug(correlationId, `accountId baris ${i + 1}`);
     if (l.purpose === 'INVENTORY' && warehouseId === null) {
       throw bug(correlationId, `Baris ${i + 1}: warehouseId wajib untuk purpose INVENTORY`);
     }
@@ -166,6 +189,7 @@ function parseLines(correlationId: string, lines: readonly SystemJournalLine[]):
       warehouseId,
       cashBankAccountId,
       description: l.description ?? null,
+      directAccountId,
     };
   });
 }
@@ -303,6 +327,7 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
     { purpose: string; warehouseId: string | null; cashBankAccountId: string | null }
   >();
   for (const l of lines) {
+    if (l.directAccountId !== null) continue;
     const wh = l.purpose === 'INVENTORY' ? l.warehouseId : null;
     keys.set(`${l.purpose}|${wh ?? ''}|${l.cashBankAccountId ?? ''}`, {
       purpose: l.purpose,
@@ -349,13 +374,26 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
     resolved.set(key, accountId);
   }
   // Akun dikunci FOR SHARE urut id: nonaktivasi paralel menunggu commit posting.
-  const ids = [...new Set(resolved.values())].sort();
+  const direct = new Set(lines.flatMap((l) => l.directAccountId ?? []));
+  const ids = [...new Set([...resolved.values(), ...direct])].sort();
   const { rows: acc } = await tx.query<{ id: string; ok: boolean }>(
     `SELECT id, (status = 'ACTIVE' AND NOT is_header) AS ok FROM accounts
       WHERE tenant_id = $1 AND company_id = $2 AND id = ANY ($3::uuid[])
       ORDER BY id FOR SHARE`,
     [scope.tenantId, scope.companyId, ids],
   );
+  if (direct.size > 0) {
+    const facts = await openingAccounts(tx, scope, { ids: [...direct] });
+    for (const id of direct) {
+      if (facts.find((a) => a.id === id)?.openingOther !== true)
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Akun saldo awal berubah menjadi akun yang diisi dari dokumen lain; validasi ulang',
+          scope.correlationId,
+          { reason: 'OPENING_ACCOUNT_CHANGED', accountId: id },
+        );
+    }
+  }
   for (const a of acc) {
     if (!a.ok)
       throw bug(scope.correlationId, 'Akun hasil mapping tidak dapat diposting', {
@@ -366,7 +404,9 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
     const wh = l.purpose === 'INVENTORY' ? l.warehouseId : null;
     return {
       ...l,
-      accountId: resolved.get(`${l.purpose}|${wh ?? ''}|${l.cashBankAccountId ?? ''}`) as string,
+      accountId:
+        l.directAccountId ??
+        (resolved.get(`${l.purpose}|${wh ?? ''}|${l.cashBankAccountId ?? ''}`) as string),
     };
   });
 }
@@ -387,6 +427,8 @@ export async function lockJournalMappings(
     purpose: string;
     warehouseId?: string | null;
     cashBankAccountId?: string | null;
+    /** Akun langsung (`OPENING_OTHER_PURPOSE`). */
+    accountId?: string | null;
   }[],
 ): Promise<void> {
   if (keys.length === 0) return;
@@ -400,6 +442,7 @@ export async function lockJournalMappings(
       warehouseId: k.warehouseId?.toLowerCase() ?? null,
       cashBankAccountId: k.cashBankAccountId?.toLowerCase() ?? null,
       description: null,
+      directAccountId: k.accountId?.toLowerCase() ?? null,
     })),
   );
 }
@@ -440,6 +483,7 @@ async function insertEntry(
     policyVersionId: string;
     requestHash: string;
     reversalOfEntryId: string | null;
+    accountingDate: string | null;
   },
   lines: readonly ResolvedLine[],
 ): Promise<void> {
@@ -447,9 +491,9 @@ async function insertEntry(
     `INSERT INTO journal_entries (id, tenant_id, company_id, journal_number, entry_type, status,
        effective_period_id, document_date, posted_at, description, source_type, source_id,
        source_version, posting_purpose, policy_version_id, request_hash, reversal_of_entry_id,
-       correlation_id, created_by)
+       correlation_id, created_by, accounting_date)
      VALUES ($1, $2, $3, $4, 'SYSTEM', 'POSTED', $5, $6::date, now(), $7, $8, $9, $10, $11, $12, $13, $14,
-             $15, $16)`,
+             $15, $16, $17::date)`,
     [
       e.id,
       scope.tenantId,
@@ -467,6 +511,7 @@ async function insertEntry(
       e.reversalOfEntryId,
       scope.correlationId,
       scope.userId,
+      e.accountingDate,
     ],
   );
   let n = 1;
@@ -535,7 +580,7 @@ export async function postSystemJournal(
   ) {
     throw bug(cid, 'sourceVersion tidak sah');
   }
-  const lines = parseLines(cid, input.lines);
+  const lines = parseLines(cid, input.lines, input.sourceType);
 
   const hash = requestHash({
     sourceType: input.sourceType,
@@ -553,6 +598,7 @@ export async function postSystemJournal(
         warehouseId: l.warehouseId,
         cashBankAccountId: l.cashBankAccountId,
         amount: normalizeDecimal(formatScaled(l.amount, VALUE_SCALE), VALUE_SCALE),
+        ...(l.directAccountId === null ? {} : { accountId: l.directAccountId }),
       }))
       .sort((a, b) => {
         const ka = [
@@ -561,6 +607,7 @@ export async function postSystemJournal(
           a.warehouseId ?? '',
           a.cashBankAccountId ?? '',
           a.amount,
+          ...(a.accountId === undefined ? [] : [a.accountId]),
         ].join('|');
         const kb = [
           b.purpose,
@@ -568,6 +615,7 @@ export async function postSystemJournal(
           b.warehouseId ?? '',
           b.cashBankAccountId ?? '',
           b.amount,
+          ...(b.accountId === undefined ? [] : [b.accountId]),
         ].join('|');
         return ka < kb ? -1 : ka > kb ? 1 : 0;
       }),
@@ -636,6 +684,7 @@ export async function postSystemJournal(
         warehouseId: null,
         cashBankAccountId: null,
         description: 'Selisih pembulatan',
+        directAccountId: null,
       },
     ]);
     merged = [...merged, rounding as ResolvedLine];
@@ -661,6 +710,7 @@ export async function postSystemJournal(
       policyVersionId: policy.id,
       requestHash: hash,
       reversalOfEntryId: null,
+      accountingDate: input.accountingDate ?? null,
     },
     merged,
   );
@@ -771,6 +821,7 @@ export async function reverseSystemJournal(
       warehouseId: l.warehouse_id,
       cashBankAccountId: l.cash_bank_account_id,
       description: l.description,
+      directAccountId: null,
     };
   });
 
@@ -793,6 +844,7 @@ export async function reverseSystemJournal(
       policyVersionId: policy.id,
       requestHash: hash,
       reversalOfEntryId: originalId,
+      accountingDate: input.accountingDate ?? null,
     },
     reversed,
   );

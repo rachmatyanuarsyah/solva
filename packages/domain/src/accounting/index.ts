@@ -1,6 +1,7 @@
 export * from './policy.js';
 export * from './periods.js';
 export * from './journal.js';
+export * from './opening.js';
 export * from './provision.js';
 export * from './errors.js';
 export * from './admin.js';
