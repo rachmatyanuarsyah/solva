@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.16](../../requirements/16-saldo-awal.md), [3.1.14.6 dan 3.1.14.8](../../requirements/14-costing.md), [3.1.15.4 P-16, 3.1.15.5, 3.1.15.7](../../requirements/15-akuntansi.md), [3.1.2.4](../../requirements/02-identity-akses.md), ADR-017, matriks R0 [`05`](../r0/05-matriks-permission.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`10`](10-kontrak-pembayaran.md), [`11`](11-kontrak-fulfillment.md), [`12`](12-kontrak-refund.md), [`13`](13-kontrak-purchasing.md). FR: FR-121–FR-124. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **menunggu persetujuan pemilik** untuk §9. Keputusan pemilik produk 2026-12-25:
+> Status: **disetujui pemilik** (#206); §9 disetujui sebagai DEC-R1A-84–95, berurutan dengan nomor barisnya. Keputusan pemilik produk 2026-12-25:
 >
 > - DEC-R1A-77: S10 dipecah S10a (saldo awal), S10b (rekonsiliasi, rebuild proyeksi, laporan deposit customer), S10c (audit log dan ekspor data).
 > - DEC-R1A-78: pesanan lama yang sudah dibayar diketik lewat form order manual dengan harga lama; CSV saldo awal hanya memuat nomor order dan jumlah (§4).
@@ -194,7 +194,7 @@ Persetujuan **jurnal manual** menampilkan peringatan lain selama nilai itu `true
 - **SCR-025** di Akuntansi → Saldo awal: langkah per jenis dengan template, unggah, dan daftar galat per baris; pratinjau; pengajuan, persetujuan, dan posting dengan ringkasan dampak; laporan setelah posting; pembalikan. Bila saldo awal tidak mungkin lagi, layar menyebut transaksi yang menutupnya.
 - Order saldo awal bertanda di daftar dan detail order; detailnya menampilkan deposit sebagai pengganti receipt.
 
-## 9. Keputusan kontrak (tanpa sumber, menunggu persetujuan pemilik)
+## 9. Keputusan kontrak (tanpa sumber, disetujui pemilik DEC-R1A-84–95)
 
 | # | Aturan | Nilai | Alasan |
 |---|---|---|---|
