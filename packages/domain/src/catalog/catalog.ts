@@ -936,6 +936,28 @@ export function updateSku(
   );
 }
 
+/** `catalog.sku.uomConversions`: konversi default SKU, dipakai form PO (`13` §3.2). */
+export function listUomConversions(
+  call: DomainCall,
+  input: { skuId: string },
+): Promise<{ uomId: string; conversionToBase: string }[]> {
+  return runQuery(
+    call,
+    'catalog.read',
+    async (tx, scope) => {
+      if ((await loadSku(tx, input.skuId)) === null) throw notFound(scope.correlationId, 'SKU');
+      const { rows } = await tx.query<{ uomId: string; conversionToBase: string }>(
+        `SELECT uom_id AS "uomId", conversion_to_base::text AS "conversionToBase"
+           FROM sku_uom_conversions
+          WHERE tenant_id = $1 AND company_id = $2 AND sku_id = $3 ORDER BY uom_id`,
+        [scope.tenantId, scope.companyId, input.skuId],
+      );
+      return rows;
+    },
+    (errors) => checkUuid(errors, 'skuId', input.skuId),
+  );
+}
+
 /** Konversi UOM pembelian default (FR-038, K-5). Upsert per (SKU, UOM). */
 export function setUomConversion(
   call: DomainCall,

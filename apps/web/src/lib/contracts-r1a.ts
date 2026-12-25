@@ -127,6 +127,7 @@ export const R1A_PROCEDURES = {
   productActivate: 'catalog.product.activate',
   productArchive: 'catalog.product.archive',
   skuCreate: 'catalog.sku.create',
+  skuUomConversions: 'catalog.sku.uomConversions',
   skuSetUomConversion: 'catalog.sku.setUomConversion',
   priceListList: 'pricing.priceList.list',
   priceListGet: 'pricing.priceList.get',

@@ -81,6 +81,7 @@ export type GoodsReceiptStatus = 'POSTED' | 'REVERSED';
 
 export interface ReceivableLine {
   readonly purchaseOrderLineId: string;
+  readonly lineNo: number;
   readonly warehouseId: string;
   readonly warehouseName: string;
   readonly skuCode: string;
@@ -186,6 +187,7 @@ export function listReceivableOrders(
         updatedAt: o.updated_at.toISOString(),
         lines: (byOrder.get(o.id) ?? []).map((l) => ({
           purchaseOrderLineId: l.id,
+          lineNo: l.line_no,
           warehouseId: l.warehouse_id,
           warehouseName: warehouses.get(l.warehouse_id)?.name ?? '',
           skuCode: skus.get(l.sku_id)?.skuCode ?? '',

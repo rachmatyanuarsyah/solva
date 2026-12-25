@@ -128,7 +128,7 @@ Permission-nya `purchasing.po.approve` (DEF-R1A-103). Pembuat boleh menyetujui (
 | `purchasing.po.list` / `.get` | `purchasing.read` | Filter status, supplier, awalan nomor; kursor |
 | `purchasing.po.create` / `.update` / `.cancel` | `purchasing.po.manage` (`.cancel` dari `APPROVED`: `.po.approve`) | 1–200 baris; `.update` mengganti seluruh isi `DRAFT` |
 | `purchasing.po.approve` / `.close` | `purchasing.po.approve` | §3.1 |
-| `purchasing.receipt.openOrders` | `purchasing.receipt.post` | PO `APPROVED`/`PARTIALLY_RECEIVED` dengan sisa baris untuk gudang dalam scope: nomor PO, supplier, SKU, satuan, konversi, sisa, dan `updatedAt` PO untuk `receipt.post`. **Tanpa harga** |
+| `purchasing.receipt.openOrders` | `purchasing.receipt.post` | PO `APPROVED`/`PARTIALLY_RECEIVED` dengan sisa baris untuk gudang dalam scope: nomor PO, supplier, nomor baris, SKU, satuan, konversi, sisa, dan `updatedAt` PO untuk `receipt.post`. **Tanpa harga** |
 | `purchasing.receipt.post` | `purchasing.receipt.post` | §5 |
 | `purchasing.receipt.list` / `.get` | `purchasing.read` atau `purchasing.receipt.post` | Nilai dan biaya hanya untuk pemegang `purchasing.read`; scope `W` hanya melihat gudangnya |
 | `purchasing.receipt.reverse` | `purchasing.po.approve` | §5.3 |

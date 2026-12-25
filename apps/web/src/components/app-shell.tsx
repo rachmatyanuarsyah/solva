@@ -16,11 +16,19 @@ import { UsersScreen } from '../screens/users.js';
 import { CatalogScreen } from '../screens/catalog.js';
 import { PricingScreen } from '../screens/pricing.js';
 import { InventoryScreen } from '../screens/inventory.js';
+import { PurchasingScreen } from '../screens/purchasing.js';
 import { AccountingScreen } from '../screens/accounting.js';
 import { OrdersScreen } from '../screens/orders.js';
 
 type ScreenKey =
-  'dashboard' | 'users' | 'catalog' | 'pricing' | 'inventory' | 'orders' | 'accounting';
+  | 'dashboard'
+  | 'users'
+  | 'catalog'
+  | 'pricing'
+  | 'inventory'
+  | 'orders'
+  | 'purchasing'
+  | 'accounting';
 
 interface NavItem {
   readonly key: ScreenKey;
@@ -39,6 +47,8 @@ const NAV_ITEMS: readonly NavItem[] = [
   { key: 'inventory', label: 'Stok & gudang', permission: null },
   // Seperti stok: `order.read` scope gudang tidak tampil di `context.me`; server yang menentukan.
   { key: 'orders', label: 'Pesanan', permission: null },
+  // Operator gudang hanya memegang `purchasing.receipt.post` scope gudang (kontrak `13` §4).
+  { key: 'purchasing', label: 'Pembelian', permission: null },
   { key: 'accounting', label: 'Akuntansi', permission: 'accounting.read' },
 ];
 
@@ -201,6 +211,8 @@ function ScreenBoundary({ screen }: { readonly screen: ScreenKey }): ReactNode {
       return <InventoryScreen />;
     case 'orders':
       return <OrdersScreen />;
+    case 'purchasing':
+      return <PurchasingScreen />;
     case 'accounting':
       return <AccountingScreen />;
     default:
