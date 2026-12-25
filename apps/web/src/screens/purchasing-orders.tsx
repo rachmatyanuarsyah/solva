@@ -53,6 +53,8 @@ import {
   FieldMessages,
   FocusPanel,
   Notice,
+  isStale,
+  useFocusOnChange,
   useHeadingFocus,
   useKeyPerInput,
   useStale,
@@ -77,7 +79,7 @@ export function PurchaseOrdersTab({ timeZone }: { readonly timeZone: string }): 
   const { hasPermission } = useSession();
   const [status, setStatus] = useState('');
   const [number, setNumber] = useState('');
-  const prefix = useDebounced(number.trim().toUpperCase());
+  const prefix = useDebounced(number.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
   const [selected, setSelected] = useState<string | null>(null);
   const filter = {
     ...(status === '' ? {} : { status }),
@@ -262,7 +264,10 @@ function OrderCard({
         key={po.updatedAt}
         po={po}
         timeZone={timeZone}
-        onSaved={() => refresh('PO tersimpan.')}
+        onSaved={() => {
+          setSaved(po.updatedAt);
+          refresh('PO tersimpan.');
+        }}
         onStale={onStale}
         onCancel={() => setEditing(false)}
       />
@@ -633,6 +638,8 @@ interface DraftLine {
   readonly warehouseId: string;
   readonly uomId: string;
   readonly conversion: string;
+  /** Satuan baru dipilih dan default katalog belum tiba; mati begitu pengguna mengisi. */
+  readonly awaitDefault: boolean;
   readonly quantity: string;
   readonly unitPrice: string;
 }
@@ -647,6 +654,7 @@ const blank = (warehouseId: string): DraftLine => ({
   warehouseId,
   uomId: '',
   conversion: '',
+  awaitDefault: false,
   quantity: '',
   unitPrice: '',
 });
@@ -711,6 +719,7 @@ function OrderForm({
           warehouseId: l.warehouseId,
           uomId: l.purchaseUomId,
           conversion: asInput(l.conversionToBase),
+          awaitDefault: false,
           quantity: asInput(l.quantity),
           unitPrice: asInput(l.unitPrice),
         })),
@@ -720,8 +729,8 @@ function OrderForm({
     po === null ? PURCHASING_PROCEDURES.poCreate : PURCHASING_PROCEDURES.poUpdate,
     { idempotent: true },
   );
-  useStale(save.error, onStale);
-  const { resetKey } = save;
+  const { resetKey, clearError } = save;
+  const addButton = useRef<HTMLButtonElement>(null);
   // Isian berubah = niat baru: kunci idempotency lama tidak boleh dipakai ulang.
   useEffect(resetKey, [resetKey, supplier, orderDate, expectedDate, note, lines]);
 
@@ -830,7 +839,13 @@ function OrderForm({
             onRemove={
               lines.length === 1
                 ? null
-                : () => setLines((all) => all.filter((x) => x.key !== l.key))
+                : () => {
+                    setLines((all) => all.filter((x) => x.key !== l.key));
+                    // Galat server memakai nomor baris, yang kini bergeser.
+                    clearError();
+                    setLocalError(null);
+                    addButton.current?.focus();
+                  }
             }
           />
         ))}
@@ -838,6 +853,7 @@ function OrderForm({
           <button
             type="button"
             className="btn btn-sm"
+            ref={addButton}
             disabled={lines.length >= PURCHASING_MAX_LINES}
             onClick={() => setLines((all) => [...all, blank(all.at(-1)?.warehouseId ?? '')])}
           >
@@ -874,6 +890,14 @@ function OrderForm({
             ),
           ]}
         />
+        {po !== null && isStale(save.error) && (
+          <Banner tone="warning" title="Draf ini sudah berubah">
+            <p>Isian Anda belum tersimpan. Memuat versi terbaru akan membuangnya.</p>
+            <button type="button" className="btn btn-sm" onClick={onStale}>
+              Muat versi terbaru
+            </button>
+          </Banner>
+        )}
         <div className="row">
           <SubmitButton
             pending={save.pending}
@@ -910,9 +934,10 @@ function SupplierPicker({
     },
     value === null,
   );
+  const box = useFocusOnChange<HTMLDivElement>(value?.id ?? null);
   if (value !== null) {
     return (
-      <div className="stack-sm">
+      <div className="stack-sm" ref={box} tabIndex={-1}>
         <span className="label">Supplier</span>
         <div className="row">
           <strong>{value.name}</strong>
@@ -926,7 +951,7 @@ function SupplierPicker({
   }
   const items = list.data?.items ?? [];
   return (
-    <div className="grid-2">
+    <div className="grid-2" ref={box} tabIndex={-1}>
       <Field id="po-supplier-search" label="Cari supplier">
         <input
           id="po-supplier-search"
@@ -988,6 +1013,7 @@ function OrderLineEditor({
   readonly onRemove: (() => void) | null;
 }): JSX.Element {
   const skuId = l.sku?.id ?? '';
+  const box = useFocusOnChange<HTMLFieldSetElement>(skuId);
   const conversions = useQueryProcedure<{ uomId: string; conversionToBase: string }[]>(
     R1A_PROCEDURES.skuUomConversions,
     { skuId },
@@ -996,6 +1022,7 @@ function OrderLineEditor({
   const baseId = l.baseUomId ?? uoms.find((u) => u.code === l.baseUomCode)?.id ?? null;
   const baseCode = uoms.find((u) => u.id === baseId)?.code ?? l.baseUomCode;
   const uomCode = uoms.find((u) => u.id === l.uomId)?.code ?? '';
+  const active = documentWarehouses(warehouses);
   const isBase = l.uomId !== '' && l.uomId === baseId;
   const name = (field: string): string => `lines.${String(index)}.${field}`;
   const id = (field: string): string => `po-${l.key}-${field}`;
@@ -1006,16 +1033,17 @@ function OrderLineEditor({
     onPatch({
       uomId,
       conversion: uomId === baseId ? '1' : conversion === undefined ? '' : asInput(conversion),
+      awaitDefault: uomId !== '' && uomId !== baseId && conversion === undefined,
     });
   };
   // Konversi default dapat tiba setelah satuan dipilih; isian pengguna tidak ditimpa.
-  const late = l.conversion === '' && l.uomId !== '' ? defaultFor(l.uomId) : undefined;
+  const late = l.awaitDefault ? defaultFor(l.uomId) : undefined;
   useEffect(() => {
-    if (late !== undefined) onPatch({ conversion: asInput(late) });
+    if (late !== undefined) onPatch({ conversion: asInput(late), awaitDefault: false });
     // Hanya saat default baru tersedia.
   }, [late]);
   return (
-    <fieldset className="stack-sm doc-line">
+    <fieldset className="stack-sm doc-line" ref={box} tabIndex={-1}>
       <legend className="small">Baris {index + 1}</legend>
       {l.sku === null ? (
         <SkuPicker
@@ -1028,6 +1056,7 @@ function OrderLineEditor({
                 baseUomId: sku.baseUomId,
                 uomId: sku.baseUomId,
                 conversion: '1',
+                awaitDefault: false,
               });
           }}
         />
@@ -1055,7 +1084,12 @@ function OrderLineEditor({
             onChange={(e) => onPatch({ warehouseId: e.target.value })}
           >
             <option value="">— pilih gudang —</option>
-            {documentWarehouses(warehouses).map((w) => (
+            {l.warehouseId !== '' && !active.some((w) => w.id === l.warehouseId) && (
+              <option value={l.warehouseId}>
+                {warehouses.find((w) => w.id === l.warehouseId)?.name ?? 'Gudang'} (nonaktif)
+              </option>
+            )}
+            {active.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.code} — {w.name}
               </option>
@@ -1084,7 +1118,11 @@ function OrderLineEditor({
           <Field
             id={id('conversion')}
             label={`Isi 1 ${uomCode} (dalam ${baseCode})`}
-            hint="Untuk PO ini saja; default diatur di katalog."
+            hint={
+              conversions.error === null
+                ? 'Untuk PO ini saja; default diatur di katalog.'
+                : `Default katalog gagal dimuat: ${describeError(conversions.error)}`
+            }
             error={error}
             name={name('conversionToBase')}
           >
@@ -1093,7 +1131,7 @@ function OrderLineEditor({
               className="input"
               inputMode="decimal"
               value={l.conversion}
-              onChange={(e) => onPatch({ conversion: e.target.value })}
+              onChange={(e) => onPatch({ conversion: e.target.value, awaitDefault: false })}
             />
           </Field>
         )}

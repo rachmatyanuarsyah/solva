@@ -139,6 +139,7 @@ export interface PurchaseOrderWriteResult {
 /** Baris yang boleh diterima pemanggil; server tidak mengirim harga (DEC-R1A-68). */
 export interface ReceivableLine {
   readonly purchaseOrderLineId: string;
+  readonly lineNo: number;
   readonly warehouseId: string;
   readonly warehouseName: string;
   readonly skuCode: string;

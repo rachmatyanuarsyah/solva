@@ -1,5 +1,5 @@
 /** Tab "Supplier" (SCR-023, kontrak R1a `13` §4; FR-098, DEC-R1A-69). */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   PURCHASING_PROCEDURES,
@@ -472,6 +472,7 @@ function BankAccountSection({
   readonly onStale: () => void;
 }): JSX.Element {
   const b = s.bankAccount;
+  const heading = useRef<HTMLHeadingElement>(null);
   const [open, setOpen] = useState(false);
   const [bankName, setBankName] = useState(b?.bankName ?? '');
   const [accountNumber, setAccountNumber] = useState('');
@@ -495,7 +496,9 @@ function BankAccountSection({
   };
   return (
     <div className="stack-sm">
-      <h3 className="card-title">Rekening supplier</h3>
+      <h3 className="card-title" ref={heading} tabIndex={-1}>
+        Rekening supplier
+      </h3>
       {b === null ? (
         <p className="small">Belum diisi.</p>
       ) : (
@@ -563,7 +566,12 @@ function BankAccountSection({
               type="button"
               className="btn"
               disabled={save.pending}
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setOpen(false);
+                setAccountNumber('');
+                save.clearError();
+                heading.current?.focus();
+              }}
             >
               Batal
             </button>

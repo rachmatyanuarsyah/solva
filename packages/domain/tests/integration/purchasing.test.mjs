@@ -993,6 +993,8 @@ describe('S8a: scope gudang (AT-PUR-05)', () => {
     ]);
     const only2 = await approved(co, [line(co, { warehouseId: co.w2 })]);
     const open = await listReceivableOrders(op);
+    for (const o of open.items)
+      for (const l of o.lines) assert.ok(Number.isInteger(l.lineNo) && l.lineNo > 0);
     assert.deepEqual(
       open.items.map((o) => [o.purchaseOrderId, o.lines.map((l) => l.warehouseId)]),
       [[po.purchaseOrderId, [co.w1]]],

@@ -498,6 +498,7 @@ describe('Katalog', () => {
       'NOT_FOUND',
       'A2 membaca konversi A1',
     );
+    await rejectsCode(listUomConversions(c, { skuId: randomUUID() }), 'NOT_FOUND', 'SKU tidak ada');
     const brand = await createBrand(c, { name: 'Bandar Kopi', idempotencyKey: key() });
     assert.equal(brand.slug, 'bandar-kopi');
   });

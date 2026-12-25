@@ -23,7 +23,7 @@ import type {
   ReceivableLine,
   ReceivableOrder,
 } from '../lib/contracts-purchasing.js';
-import { isApiError } from '../lib/errors.js';
+import { describeError, isApiError } from '../lib/errors.js';
 import {
   formatDateTime,
   formatDocumentDate,
@@ -71,12 +71,23 @@ export function ReceiptsTab({ timeZone }: { readonly timeZone: string }): JSX.El
   const readOnly = isApiError(open.error) && open.error.code === 'FORBIDDEN';
   const showQueue = !(readOnly && hasPermission('purchasing.read'));
   const orders = open.data?.items ?? [];
-  const order = orders.find((o) => o.purchaseOrderId === target?.purchaseOrderId);
+  // Antrean yang gagal dimuat ulang tidak menutup form yang sedang diisi.
+  const last = useRef<ReceivableOrder | undefined>(undefined);
+  const order =
+    open.data === null && last.current?.purchaseOrderId === target?.purchaseOrderId
+      ? last.current
+      : orders.find((o) => o.purchaseOrderId === target?.purchaseOrderId);
+  last.current = order;
+  // Riwayat ikut dimuat: di sanalah terlihat posting yang jawabannya tidak sampai.
+  const reloadAll = (): void => {
+    open.reload();
+    setHistory((n) => n + 1);
+  };
   const lines = order?.lines.filter((l) => l.warehouseId === target?.warehouseId) ?? [];
   const gone = target !== null && open.data !== null && !open.loading && lines.length === 0;
   useEffect(() => {
     if (!gone) return;
-    closeCard('PO ini tidak punya sisa untuk gudang itu lagi.');
+    closeCard('PO ini tidak punya sisa untuk gudang itu lagi. Periksa riwayat penerimaan.');
   }, [gone]);
   const groups = orders.flatMap((o) =>
     [...new Set(o.lines.map((l) => l.warehouseId))].map((warehouseId) => ({
@@ -93,7 +104,7 @@ export function ReceiptsTab({ timeZone }: { readonly timeZone: string }): JSX.El
             <h2 className="card-title" ref={queue} tabIndex={-1}>
               Menunggu barang
             </h2>
-            <button type="button" className="btn btn-sm" onClick={open.reload}>
+            <button type="button" className="btn btn-sm" onClick={reloadAll}>
               Muat ulang
             </button>
           </div>
@@ -179,7 +190,8 @@ export function ReceiptsTab({ timeZone }: { readonly timeZone: string }): JSX.El
           order={order}
           warehouseId={target.warehouseId}
           lines={lines}
-          onStale={open.reload}
+          onStale={reloadAll}
+          onVersionChanged={() => setHistory((n) => n + 1)}
           onDone={(r) => {
             closeCard(`${r.receiptNumber} diposting. Stok bertambah.`);
             setHistory((n) => n + 1);
@@ -202,6 +214,7 @@ function ReceiveCard({
   warehouseId,
   lines,
   onStale,
+  onVersionChanged,
   onDone,
   onCancel,
 }: {
@@ -209,6 +222,7 @@ function ReceiveCard({
   readonly warehouseId: string;
   readonly lines: readonly ReceivableLine[];
   readonly onStale: () => void;
+  readonly onVersionChanged: () => void;
   readonly onDone: (r: GoodsReceiptWriteResult) => void;
   readonly onCancel: () => void;
 }): JSX.Element {
@@ -221,6 +235,8 @@ function ReceiveCard({
   const [localError, setLocalError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [stale, setStale] = useState(false);
+  // Urutan baris pada kiriman terakhir; galat server menunjuk nomor urut ini.
+  const [sent, setSent] = useState<readonly string[]>([]);
   const locations = useQueryProcedure<Location[]>(INVENTORY_PROCEDURES.locationList, {
     warehouseId,
     includeInactive: false,
@@ -235,7 +251,21 @@ function ReceiveCard({
     heading.current?.focus();
     onStale();
   });
-  const { resetKey } = post;
+  const { resetKey, clearError } = post;
+  // PO berganti versi selama kartu terbuka, termasuk oleh posting sendiri yang jawabannya hilang:
+  // konfirmasi batal, supaya angka lama tidak terposting dua kali.
+  const version = useRef(order.updatedAt);
+  const changed = useRef(onVersionChanged);
+  changed.current = onVersionChanged;
+  useEffect(() => {
+    if (version.current === order.updatedAt) return;
+    version.current = order.updatedAt;
+    setStale(true);
+    setConfirming(false);
+    clearError();
+    heading.current?.focus();
+    changed.current();
+  }, [order.updatedAt, clearError]);
   // Isian atau versi PO berubah = niat baru.
   useEffect(resetKey, [resetKey, qty, location, documentDate, deliveryNote, note, order.updatedAt]);
   const limits = overReceiptLimits(
@@ -253,11 +283,11 @@ function ReceiveCard({
       const q = parseQuantityInput(qty[l.purchaseOrderLineId] ?? '');
       if (q === null || isZero(q))
         return setLocalError(
-          `${l.skuName}: qty wajib angka lebih dari 0. Titik = ribuan, koma = desimal. Kosongkan bila tidak diterima.`,
+          `Baris ${String(l.lineNo)}, ${l.skuName}: qty wajib angka lebih dari 0. Titik = ribuan, koma = desimal. Kosongkan bila tidak diterima.`,
         );
       if (baseQuantity(q, l.conversionToBase) === null)
         return setLocalError(
-          `${l.skuName}: qty × isi satuan menghasilkan lebih dari 6 angka di belakang koma.`,
+          `Baris ${String(l.lineNo)}, ${l.skuName}: qty × isi satuan menghasilkan lebih dari 6 angka di belakang koma.`,
         );
     }
     post.clearError();
@@ -268,6 +298,7 @@ function ReceiveCard({
     heading.current?.focus();
   };
   const run = async (): Promise<void> => {
+    setSent(filled.map((l) => l.purchaseOrderLineId));
     const done = await post.run({
       purchaseOrderId: order.purchaseOrderId,
       warehouseId,
@@ -301,7 +332,10 @@ function ReceiveCard({
       <form className="card-body stack" onSubmit={check}>
         {stale && (
           <Banner tone="warning" title="PO ini baru saja berubah">
-            <p>Sisa terbaru sudah dimuat. Periksa qty Anda, lalu posting lagi.</p>
+            <p>
+              Periksa Riwayat penerimaan di bawah: posting Anda sebelumnya mungkin sudah berhasil.
+              Cocokkan qty dengan sisa terbaru sebelum memposting lagi.
+            </p>
           </Banner>
         )}
         <fieldset
@@ -327,9 +361,15 @@ function ReceiveCard({
               Hitung barang fisik dulu; kosongkan yang belum datang.
             </span>
           </div>
+          {locations.error !== null && (
+            <p className="field-error" role="alert">
+              Pilihan lokasi gagal dimuat ({describeError(locations.error)}). Barang akan masuk ke
+              lokasi default.
+            </p>
+          )}
           {lines.map((l) => {
-            const index = filled.indexOf(l);
             const key = l.purchaseOrderLineId;
+            const index = sent.indexOf(key);
             const name = (f: string): string =>
               index < 0 ? `lines.none.${f}` : `lines.${String(index)}.${f}`;
             const max = limits.get(key);
@@ -337,7 +377,7 @@ function ReceiveCard({
             return (
               <fieldset key={key} className="stack-sm doc-line">
                 <legend className="small">
-                  <span className="mono">{l.skuCode}</span> {l.skuName}
+                  Baris {l.lineNo}: <span className="mono">{l.skuCode}</span> {l.skuName}
                 </legend>
                 <div className="grid-2">
                   <Field
@@ -435,7 +475,10 @@ function ReceiveCard({
           <ConfirmBar
             title="Posting penerimaan?"
             impact={[
-              ...filled.map((l) => `${l.skuName}: stok bertambah ${baseText(l) ?? ''}.`),
+              ...filled.map(
+                (l) =>
+                  `Baris ${String(l.lineNo)}, ${l.skuName}: stok bertambah ${baseText(l) ?? ''}.`,
+              ),
               'Nilai persediaan dan GRNI bertambah sesuai harga PO (jurnal P-08).',
               'Salah input hanya dapat dibalik selama barangnya belum keluar dari gudang.',
             ]}

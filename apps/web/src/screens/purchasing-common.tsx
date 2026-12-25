@@ -7,12 +7,20 @@ import { fieldErrorsOf, isApiError } from '../lib/errors.js';
 const reasonOf = (error: unknown): unknown =>
   isApiError(error) ? error.details?.['reason'] : undefined;
 
-/** Panggil `onStale` sekali untuk setiap galat versi. */
+/**
+ * Data di layar basi: versi berubah, atau status sudah pindah. Server memeriksa status sebelum
+ * versi, dan tombol hanya tampil untuk status yang sah, jadi galat status juga berarti basi.
+ */
+export const isStale = (error: unknown): boolean =>
+  PURCHASING_STALE_REASONS.has(reasonOf(error)) ||
+  (isApiError(error) && error.code === 'INVALID_STATE_TRANSITION');
+
+/** Panggil `onStale` sekali untuk setiap galat data basi. */
 export function useStale(error: unknown, onStale: () => void): void {
   const latest = useRef(onStale);
   latest.current = onStale;
   useEffect(() => {
-    if (PURCHASING_STALE_REASONS.has(reasonOf(error))) latest.current();
+    if (isStale(error)) latest.current();
   }, [error]);
 }
 
@@ -76,4 +84,16 @@ export function useKeyPerInput(resetKey: () => void): (input: string) => void {
     if (last.current !== null && last.current !== input) resetKey();
     last.current = input;
   };
+}
+
+/** Isi wadah berganti (dipilih ↔ diganti): fokus ke wadah karena tombol lamanya hilang. */
+export function useFocusOnChange<T extends HTMLElement>(value: string | null): RefObject<T> {
+  const box = useRef<T>(null);
+  const seen = useRef(value);
+  useEffect(() => {
+    if (seen.current === value) return;
+    seen.current = value;
+    box.current?.focus();
+  }, [value]);
+  return box;
 }
