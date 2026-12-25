@@ -125,6 +125,13 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0020_manual_order_storefront.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0021_fulfillment.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0022_sku_track_inventory_lock.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
+          # idempotensi 0023–0025: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
