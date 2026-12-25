@@ -516,7 +516,9 @@ export interface PastedCharge {
 
 /**
  * Tempelan "resi, lalu jumlah" per baris, dipisah tab, spasi, atau titik koma. Jumlah gaya
- * Indonesia; `9000.00` dan `9,000` (gaya Inggris) ditolak, tidak ditebak. Baris kosong dilewati.
+ * Indonesia; `9000.00` dan `9,000` (gaya Inggris) ditolak, tidak ditebak;
+ * begitu juga kolom tambahan (mis. berat), yang kalau digabung menjadi jumlah salah. Baris kosong
+ * dilewati.
  */
 export function parsePastedCharges(pasted: string): PastedCharge[] {
   return pasted
@@ -526,7 +528,7 @@ export function parsePastedCharges(pasted: string): PastedCharge[] {
     .map((raw) => {
       const m = /^([^\s;]+)[\s;]+(.+)$/.exec(raw);
       const text = (m?.[2] ?? '').replace(/^rp\s*/i, '');
-      const amount = /^\d{1,3},\d{3}$/.test(text) ? null : parseRupiahInput(text);
+      const amount = /\s|^\d{1,3},\d{3}$/.test(text) ? null : parseRupiahInput(text);
       return {
         raw,
         trackingNumber: m?.[1] ?? raw,
@@ -535,12 +537,27 @@ export function parsePastedCharges(pasted: string): PastedCharge[] {
     });
 }
 
+const nameWords = (name: string): string[] =>
+  name
+    .toLowerCase()
+    .replace(/&/g, 'n') // J&T = JNT
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w !== '' && !['pt', 'cv', 'ud', 'tbk'].includes(w));
+
 /** Nama kurir di baris yang tidak tersirat dari nama supplier (`13` §6.1: peringatan saja). */
 export function otherCouriers(supplierName: string, couriers: readonly string[]): string[] {
-  const name = supplierName.toLowerCase();
-  return [...new Set(couriers)].filter(
-    (c) => c !== '' && !name.includes((c.toLowerCase().split(' ')[0] ?? '').trim()),
-  );
+  const supplier = nameWords(supplierName);
+  const joined = supplier.join('');
+  return [...new Set(couriers)].filter((c) => {
+    const courier = nameWords(c);
+    const compact = courier.join('');
+    return (
+      compact !== '' &&
+      !supplier.includes(courier[0] ?? '') &&
+      !joined.includes(compact) &&
+      !supplier.some((w) => w.length >= 3 && compact.startsWith(w))
+    );
+  });
 }
 
 export const isZero = (value: string): boolean => !/[1-9]/.test(value);

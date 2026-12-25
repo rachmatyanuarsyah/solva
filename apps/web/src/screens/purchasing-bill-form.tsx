@@ -17,6 +17,7 @@ import type {
   SaveBillDraftResult,
   SupplierBill,
 } from '../lib/contracts-purchasing.js';
+import { shipmentStatusLabel } from '../lib/contracts-shipments.js';
 import { formatRupiah, isoToZonedLocal, parseRupiahInput } from '../lib/format.js';
 import { useMutationProcedure } from '../lib/use-procedure.js';
 import { Field, FormError, SubmitButton } from '../components/form.js';
@@ -82,6 +83,7 @@ export function BillForm({
       amount: asInput(l.amount),
     })),
   );
+  const [pasted, setPasted] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const table = useRef<HTMLHeadingElement>(null);
   const save = useMutationProcedure<Record<string, unknown>, SaveBillDraftResult>(
@@ -91,6 +93,8 @@ export function BillForm({
   const { resetKey, clearError } = save;
   // Isian berubah = niat baru: kunci idempotency lama tidak boleh dipakai ulang.
   useEffect(resetKey, [resetKey, supplier, billNumber, billDate, dueDate, total, lines]);
+  /** Jatuh tempo tersimpan dihitung dari tanggal dan termin lama; yang diketik sendiri tetap. */
+  const forgetDueDate = (): void => setDueDate((d) => (d === bill?.dueDate ? '' : d));
   const patch = (key: string, next: Partial<FormLine>): void =>
     setLines((all) => all.map((l) => (l.key === key ? { ...l, ...next } : l)));
 
@@ -105,6 +109,10 @@ export function BillForm({
     if (billNumber.trim() === '') return setLocalError('Isi nomor tagihan.');
     if (parsedTotal === null || isZero(parsedTotal))
       return setLocalError('Total wajib angka lebih dari 0. Titik = ribuan, koma = desimal.');
+    if (pasted.trim() !== '')
+      return setLocalError(
+        'Kotak tempel masih berisi resi yang belum masuk. Cocokkan, atau kosongkan kotaknya, lalu simpan.',
+      );
     if (lines.length === 0) return setLocalError('Tempel resi dan cocokkan dulu.');
     for (const [i, l] of lines.entries()) {
       const at = `Baris ${String(i + 1)} (${l.trackingNumber}): `;
@@ -143,136 +151,150 @@ export function BillForm({
           {bill === null ? 'Tagihan kurir baru' : `Ubah draf ${bill.billNumber}`}
         </h2>
       </div>
-      <form className="card-body stack" onSubmit={(e) => void submit(e)}>
-        <SupplierPicker
-          idPrefix="bill"
-          supplierType="COURIER"
-          value={supplier}
-          onChange={setSupplier}
-          error={save.error}
-        />
-        <div className="grid-2">
-          <Field id="bill-billNumber" label="Nomor tagihan" error={save.error}>
-            <input
-              id="bill-billNumber"
-              className="input"
-              maxLength={60}
-              value={billNumber}
-              onChange={(e) => setBillNumber(e.target.value)}
-            />
-          </Field>
-          <Field
-            id="bill-total"
-            label="Total di tagihan"
-            hint="Yang benar-benar ditagih, termasuk PPN bila ada."
+      <form className="card-body" onSubmit={(e) => void submit(e)}>
+        <fieldset
+          className="stack"
+          disabled={save.pending}
+          style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
+        >
+          <SupplierPicker
+            idPrefix="bill"
+            supplierType="COURIER"
+            value={supplier}
+            onChange={(s) => {
+              setSupplier(s);
+              forgetDueDate();
+            }}
             error={save.error}
-          >
-            <input
+          />
+          <div className="grid-2">
+            <Field id="bill-billNumber" label="Nomor tagihan" error={save.error}>
+              <input
+                id="bill-billNumber"
+                className="input"
+                maxLength={60}
+                value={billNumber}
+                onChange={(e) => setBillNumber(e.target.value)}
+              />
+            </Field>
+            <Field
               id="bill-total"
-              className="input"
-              inputMode="decimal"
-              value={total}
-              onChange={(e) => setTotal(e.target.value)}
-            />
-          </Field>
-          <Field id="bill-billDate" label="Tanggal tagihan" error={save.error}>
-            <input
-              id="bill-billDate"
-              type="date"
-              className="input"
-              required
-              max={today}
-              value={billDate}
-              onChange={(e) => setBillDate(e.target.value)}
-            />
-          </Field>
-          <Field
-            id="bill-dueDate"
-            label="Jatuh tempo"
-            hint="Kosong = tanggal tagihan ditambah termin kurir."
-            error={save.error}
-          >
-            <input
+              label="Total di tagihan"
+              hint="Yang benar-benar ditagih, termasuk PPN bila ada."
+              error={save.error}
+            >
+              <input
+                id="bill-total"
+                className="input"
+                inputMode="decimal"
+                value={total}
+                onChange={(e) => setTotal(e.target.value)}
+              />
+            </Field>
+            <Field id="bill-billDate" label="Tanggal tagihan" error={save.error}>
+              <input
+                id="bill-billDate"
+                type="date"
+                className="input"
+                required
+                max={today}
+                value={billDate}
+                onChange={(e) => {
+                  setBillDate(e.target.value);
+                  forgetDueDate();
+                }}
+              />
+            </Field>
+            <Field
               id="bill-dueDate"
-              type="date"
-              className="input"
-              min={billDate}
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-            />
-          </Field>
-        </div>
-        <PasteBox
-          room={PURCHASING_MAX_LINES - lines.length}
-          taken={new Set(lines.filter((l) => l.kind === 'MAIN').map((l) => l.shipmentId))}
-          onAdd={(added) => {
-            setLines((all) => [...all, ...added]);
-            table.current?.focus();
-          }}
-        />
-        <h3 className="card-title" ref={table} tabIndex={-1}>
-          Baris ({lines.length})
-        </h3>
-        {lines.length > 0 && (
-          <LinesEditor
-            lines={lines}
-            error={save.error}
-            onPatch={patch}
-            onRemove={(key) => {
-              setLines((all) => all.filter((l) => l.key !== key));
-              // Galat server memakai nomor baris, yang kini bergeser.
-              clearError();
-              setLocalError(null);
+              label="Jatuh tempo"
+              hint="Kosong = tanggal tagihan ditambah termin kurir."
+              error={save.error}
+            >
+              <input
+                id="bill-dueDate"
+                type="date"
+                className="input"
+                min={billDate}
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </Field>
+          </div>
+          <PasteBox
+            text={pasted}
+            onText={setPasted}
+            room={PURCHASING_MAX_LINES - lines.length}
+            taken={new Set(lines.filter((l) => l.kind === 'MAIN').map((l) => l.shipmentId))}
+            onAdd={(added) => {
+              setLines((all) => [...all, ...added]);
               table.current?.focus();
             }}
           />
-        )}
-        <p>
-          Jumlah baris <strong>{formatRupiah(lineTotal)}</strong>
-          {parsedTotal !== null && lines.length > 0 && (
-            <span className="small muted">
-              {sameAmount(lineTotal, parsedTotal)
-                ? ' sama dengan total tagihan'
-                : ` belum sama dengan total ${formatRupiah(parsedTotal)}; draf tetap dapat disimpan`}
-            </span>
+          <h3 className="card-title" ref={table} tabIndex={-1}>
+            Baris ({lines.length})
+          </h3>
+          {lines.length > 0 && (
+            <LinesEditor
+              lines={lines}
+              error={save.error}
+              onPatch={patch}
+              onRemove={(key) => {
+                setLines((all) => all.filter((l) => l.key !== key));
+                // Galat server memakai nomor baris, yang kini bergeser.
+                clearError();
+                setLocalError(null);
+                table.current?.focus();
+              }}
+            />
           )}
-        </p>
-        {localError !== null && (
-          <p className="field-error" role="alert">
-            {localError}
+          <p>
+            Jumlah baris <strong>{formatRupiah(lineTotal)}</strong>
+            {parsedTotal !== null && lines.length > 0 && (
+              <span className="small muted">
+                {sameAmount(lineTotal, parsedTotal)
+                  ? ' sama dengan total tagihan'
+                  : ` belum sama dengan total ${formatRupiah(parsedTotal)}; draf tetap dapat disimpan`}
+              </span>
+            )}
           </p>
-        )}
-        <FormError
-          error={save.error}
-          fields={[
-            'supplierId',
-            'billNumber',
-            'billDate',
-            'dueDate',
-            'total',
-            ...lines.flatMap((_, i) =>
-              ['shipmentId', 'chargeKind', 'amount'].map((f) => `lines.${String(i)}.${f}`),
-            ),
-          ]}
-        />
-        {bill !== null && isStale(save.error) && (
-          <Banner tone="warning" title="Draf ini sudah berubah">
-            <p>Isian Anda belum tersimpan. Memuat versi terbaru akan membuangnya.</p>
-            <button type="button" className="btn btn-sm" onClick={onStale}>
-              Muat versi terbaru
-            </button>
-          </Banner>
-        )}
-        <div className="row">
-          <SubmitButton
-            pending={save.pending}
-            label={bill === null ? 'Simpan draf' : 'Simpan perubahan'}
-            pendingLabel="Menyimpan…"
+          {localError !== null && (
+            <p className="field-error" role="alert">
+              {localError}
+            </p>
+          )}
+          <FormError
+            error={save.error}
+            fields={[
+              'supplierId',
+              'billNumber',
+              'billDate',
+              'dueDate',
+              'total',
+              ...lines.flatMap((_, i) =>
+                ['shipmentId', 'chargeKind', 'amount'].map((f) => `lines.${String(i)}.${f}`),
+              ),
+            ]}
           />
-          <button type="button" className="btn" disabled={save.pending} onClick={onCancel}>
-            Batal
-          </button>
-        </div>
+          {bill !== null && isStale(save.error) && (
+            <Banner tone="warning" title="Draf ini sudah berubah">
+              <p>Isian Anda belum tersimpan. Memuat versi terbaru akan membuangnya.</p>
+              <button type="button" className="btn btn-sm" onClick={onStale}>
+                Muat versi terbaru
+              </button>
+            </Banner>
+          )}
+          <div className="row">
+            <SubmitButton
+              pending={save.pending}
+              label={bill === null ? 'Simpan draf' : 'Simpan perubahan'}
+              pendingLabel="Menyimpan…"
+            />
+            <button type="button" className="btn" disabled={save.pending} onClick={onCancel}>
+              Batal
+            </button>
+          </div>
+        </fieldset>
       </form>
     </section>
   );
@@ -283,16 +305,19 @@ export function BillForm({
 // ---------------------------------------------------------------------------
 
 function PasteBox({
+  text,
+  onText,
   room,
   taken,
   onAdd,
 }: {
+  readonly text: string;
+  readonly onText: (text: string) => void;
   readonly room: number;
   /** Pengiriman yang sudah punya baris ongkir utama di form. */
   readonly taken: ReadonlySet<string>;
   readonly onAdd: (lines: readonly FormLine[]) => void;
 }): JSX.Element {
-  const [text, setText] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [unknown, setUnknown] = useState(0);
   const match = useMutationProcedure<
@@ -307,7 +332,7 @@ function PasteBox({
     if (rows.length === 0) return setLocalError('Tempel minimal satu baris.');
     if (bad >= 0)
       return setLocalError(
-        `Baris ${String(bad + 1)} tidak terbaca: "${rows[bad]?.raw ?? ''}". Tulis resi, spasi atau tab, lalu jumlah seperti 9.000 atau 9000.`,
+        `Baris ${String(bad + 1)} tidak terbaca: "${rows[bad]?.raw ?? ''}". Tulis hanya resi dan jumlah (seperti 9.000 atau 9000), tanpa kolom lain seperti berat.`,
       );
     if (rows.length > room)
       return setLocalError(
@@ -338,7 +363,7 @@ function PasteBox({
         amount: asInput(row.amount ?? ''),
       });
     });
-    setText(left.join('\n'));
+    onText(left.join('\n'));
     setUnknown(left.length);
     if (added.length > 0) onAdd(added);
   };
@@ -347,14 +372,15 @@ function PasteBox({
       <Field
         id="bill-paste"
         label="Tempel resi dan jumlah"
-        hint="Satu pengiriman per baris, misalnya JNE0012345 9.000. Dapat disalin langsung dari dua kolom Excel."
+        hint="Satu pengiriman per baris, misalnya JNE0012345 9.000. Dapat disalin langsung dari dua kolom Excel yang bersebelahan."
       >
         <textarea
           id="bill-paste"
           className="input mono"
           rows={5}
+          disabled={match.pending}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onText(e.target.value)}
         />
       </Field>
       {localError !== null && (
@@ -409,6 +435,12 @@ function LinesEditor({
               Baris {i + 1}: <span className="mono">{l.trackingNumber}</span>
               {s !== undefined && ` · ${s.courierName} · ${s.orderNumber}`}
             </legend>
+            {s?.status === 'CANCELLED' && (
+              <p className="small">
+                Pengiriman ini sudah dibatalkan. Bila tetap ditagih kurir, seluruhnya menjadi beban
+                penjual.
+              </p>
+            )}
             {billed !== null && (
               <p className="small">
                 Ongkir utamanya sudah ditagih di {billed}. Pilih koreksi atau retur, atau hapus.
@@ -432,7 +464,7 @@ function LinesEditor({
                     <option value="">— pilih pengiriman —</option>
                     {l.options.map((o) => (
                       <option key={o.shipmentId} value={o.shipmentId}>
-                        {o.orderNumber} · {o.courierName}
+                        {o.orderNumber} · {o.courierName} · {shipmentStatusLabel(o.status, null)}
                         {o.billedIn === null ? '' : ` · ditagih di ${o.billedIn}`}
                       </option>
                     ))}

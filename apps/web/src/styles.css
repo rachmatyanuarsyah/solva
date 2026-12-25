@@ -507,6 +507,7 @@ a:hover {
 /* ---------- Banner ---------- */
 
 .banner {
+  overflow-wrap: anywhere;
   display: flex;
   gap: var(--s3);
   padding: var(--s3) var(--s4);
@@ -883,6 +884,8 @@ a:hover {
 }
 
 .doc-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.75rem;

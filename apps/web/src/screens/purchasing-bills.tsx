@@ -360,7 +360,11 @@ function BillCard({
                         type="button"
                         className="btn btn-primary"
                         disabled={locked || mismatch || problems || preview.data === null}
-                        onClick={() => start({ kind: 'post' })}
+                        onClick={() => {
+                          // Titipan dapat terpakai tagihan lain sejak kartu dibuka.
+                          preview.reload();
+                          start({ kind: 'post' });
+                        }}
                       >
                         Posting tagihan
                       </button>
@@ -402,6 +406,8 @@ function BillCard({
                 <PostPanel
                   b={b}
                   preview={preview.data}
+                  ready={!preview.loading && !problems}
+                  onRefused={preview.reload}
                   onDone={done}
                   onStale={onStale}
                   onCancel={closeAction}
@@ -697,10 +703,19 @@ interface PanelProps {
 function PostPanel({
   b,
   preview,
+  ready,
+  onRefused,
   onDone,
   onStale,
   onCancel,
-}: PanelProps & { readonly b: SupplierBill; readonly preview: BillPreview }): JSX.Element {
+}: PanelProps & {
+  readonly b: SupplierBill;
+  readonly preview: BillPreview;
+  /** Pratinjau terbaru sudah tiba dan tanpa baris bermasalah. */
+  readonly ready: boolean;
+  /** Ditolak: pratinjau dimuat ulang supaya baris penyebabnya bertanda di tabel. */
+  readonly onRefused: () => void;
+}): JSX.Element {
   const m = useMutationProcedure<Record<string, unknown>, SupplierBillWriteResult>(
     PURCHASING_PROCEDURES.billPost,
     { idempotent: true },
@@ -709,6 +724,7 @@ function PostPanel({
   const run = async (): Promise<void> => {
     if ((await m.run({ supplierBillId: b.id, expectedUpdatedAt: b.updatedAt })) !== null)
       onDone('Tagihan diposting.');
+    else onRefused();
   };
   return (
     <FocusPanel label={`Posting ${b.billNumber}`}>
@@ -720,6 +736,7 @@ function PostPanel({
           'Isi tagihan terkunci. Selama belum dibayar, tagihan dapat dibatalkan.',
         ]}
         confirmLabel="Posting"
+        confirmDisabled={!ready}
         pendingLabel="Memposting…"
         pending={m.pending}
         error={m.error}
@@ -848,7 +865,8 @@ function PayPanel({
         </p>
         {accounts.error !== null && (
           <p className="field-error" role="alert">
-            Rekening sumber gagal dimuat: {describeError(accounts.error)}
+            Rekening sumber gagal dimuat: {describeError(accounts.error)}. Daftar ini memerlukan
+            izin membaca akuntansi.
           </p>
         )}
         <fieldset

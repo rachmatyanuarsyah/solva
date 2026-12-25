@@ -91,7 +91,7 @@ it('label tagihan dan titipan mencakup semua kode server', () => {
 it('tempelan resi: tab, spasi, titik koma, Rp; jumlah yang ragu ditolak', () => {
   assert.deepEqual(
     parsePastedCharges(
-      'JNE1\t9.000\r\n\n  JP-2/A  Rp 12.500,5 \nX3; 700\nX4 9000.00\nX5\nX6 0\nX7 1,000',
+      'JNE1\t9.000\r\n\n  JP-2/A  Rp 12.500,5 \nX3; 700\nX4 9000.00\nX5\nX6 0\nX7 1,000\nX8\t\t9.000\nX9\t1\t9.000\nX10 9000 1\nX11 1, 000\nX12\u00a08.000',
     ).map((r) => [r.trackingNumber, r.amount]),
     [
       ['JNE1', '9000'],
@@ -101,6 +101,11 @@ it('tempelan resi: tab, spasi, titik koma, Rp; jumlah yang ragu ditolak', () => 
       ['X5', null],
       ['X6', null],
       ['X7', null],
+      ['X8', '9000'],
+      ['X9', null],
+      ['X10', null],
+      ['X11', null],
+      ['X12', '8000'],
     ],
   );
 });
@@ -109,5 +114,17 @@ it('sisa tagihan dan peringatan kurir berbeda', () => {
   assert.equal(remainingAmount('18000.0000', '5000.5'), '12999.5000');
   assert.equal(remainingAmount('1', '2'), '0.0000');
   assert.deepEqual(otherCouriers('PT JNE Bandung', ['JNE', 'SiCepat', 'SiCepat']), ['SiCepat']);
-  assert.deepEqual(otherCouriers('J&T', ['J&T Express']), []);
+  for (const [supplier, courier] of [
+    ['J&T', 'J&T Express'],
+    ['PT JNT Logistik', 'J&T Express'],
+    ['Si Cepat', 'SiCepat'],
+    ['Grab', 'GrabExpress'],
+    ['PT Pos Indonesia', 'POS Indonesia'],
+  ] as const)
+    assert.deepEqual(otherCouriers(supplier, [courier]), [], supplier);
+  for (const [supplier, courier] of [
+    ['PT JNE Bandung', 'PT Cepat'],
+    ['PT Lidia', 'ID Express'],
+  ] as const)
+    assert.deepEqual(otherCouriers(supplier, [courier]), [courier], supplier);
 });
