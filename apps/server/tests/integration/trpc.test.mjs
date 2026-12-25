@@ -46,6 +46,8 @@
  *   RTR-31  refund.* dan POST /uploads/refund-proof (kontrak R1a 12 §3): refund tidak dikenal →
  *           404, Origin lain → 403, batas laju per pengguna → 429.
  *   RTR-32  Alur refund lengkap lewat HTTP: dua orang, unggah, replay, > 5 MiB, bayar.
+ *   RTR-33  purchasing.* (kontrak R1a 13 §4): setiap procedure terpasang; dokumen tidak dikenal →
+ *           404; supplier, validasi PO, dan ekspor lewat HTTP.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -1316,6 +1318,75 @@ describe('Router tRPC', () => {
     );
     return { refundId: ids.refund, bankId: bank[0].id, financeEmail: email };
   }
+
+  it('RTR-33: pembelian S8a lewat router', async () => {
+    const o = await makeOwner('beli');
+    const own = client();
+    const login = await own.call('auth.login', { email: o.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const ok = async (path, input = {}) => {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.error)}`);
+      return r.data;
+    };
+    for (const path of [
+      'purchasing.supplier.list',
+      'purchasing.po.list',
+      'purchasing.receipt.openOrders',
+      'purchasing.receipt.list',
+      'purchasing.report.openGrni',
+    ])
+      assert.deepEqual((await ok(path)).items, [], path);
+    const versioned = {
+      expectedUpdatedAt: new Date().toISOString(),
+      idempotencyKey: randomUUID(),
+      reason: 'uji router',
+    };
+    const purchaseOrderId = randomUUID();
+    const supplierId = randomUUID();
+    const goodsReceiptId = randomUUID();
+    for (const [path, input] of [
+      ['purchasing.supplier.get', { supplierId }],
+      ['purchasing.supplier.update', { ...versioned, supplierId, name: 'Uji', status: 'ACTIVE' }],
+      [
+        'purchasing.supplier.setBankAccount',
+        {
+          ...versioned,
+          supplierId,
+          bankName: 'Bank',
+          accountNumber: '12345',
+          accountHolder: 'Uji',
+        },
+      ],
+      ['purchasing.po.get', { purchaseOrderId }],
+      ['purchasing.po.approve', { ...versioned, purchaseOrderId }],
+      ['purchasing.po.cancel', { ...versioned, purchaseOrderId }],
+      ['purchasing.po.close', { ...versioned, purchaseOrderId }],
+      ['purchasing.receipt.get', { goodsReceiptId }],
+      ['purchasing.receipt.reverse', { ...versioned, goodsReceiptId }],
+      [
+        'purchasing.receipt.post',
+        { ...versioned, purchaseOrderId, warehouseId: randomUUID(), lines: [] },
+      ],
+    ]) {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+    const s = await ok('purchasing.supplier.create', {
+      supplierType: 'GOODS',
+      name: 'PT Router',
+      idempotencyKey: randomUUID(),
+    });
+    const bad = await own.call('purchasing.po.create', {
+      supplierId: s.supplierId,
+      orderDate: '2026-01-05',
+      lines: [],
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(bad.status, 422, JSON.stringify(bad.error));
+    const csv = await ok('purchasing.report.exportOpenGrni');
+    assert.equal(csv.rowCount, 0);
+  });
 
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
     const o = await makeOwner('refund2');

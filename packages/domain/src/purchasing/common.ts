@@ -1,0 +1,133 @@
+/**
+ * Bagian bersama modul Pembelian — kontrak R1a `13` (S8a). Purchasing memanggil Catalog,
+ * Inventory, dan Accounting lewat layanannya; tidak ada query ke tabel modul lain (§1).
+ */
+import type { PoolClient } from 'pg';
+import { AppError, forbidden } from '@solva/shared';
+import { writeAudit } from '../audit/audit.js';
+import type { AuditAction } from '../audit/audit.js';
+import type { CompanyScope, FieldErrors, PendingEvent } from '../catalog/mutation.js';
+import type { RequestContext } from '../context/resolve.js';
+import { DATE_RE, mapDocumentError } from '../inventory/doc-common.js';
+
+export const READ = 'purchasing.read';
+export const PO_MANAGE = 'purchasing.po.manage';
+export const PO_APPROVE = 'purchasing.po.approve';
+export const RECEIPT_POST = 'purchasing.receipt.post';
+export const BILL_MANAGE = 'purchasing.bill.manage';
+export const PAYMENT_RECORD = 'purchasing.payment.record';
+export const MAX_LINES = 200;
+
+export const companyWide = (ctx: RequestContext, key: string): boolean =>
+  ctx.permissions.has(`${key}@TENANT`) || ctx.permissions.has(`${key}@COMPANY`);
+
+/** Salah satu permission pada scope company ke atas. */
+export function requireAnyPermission(
+  ctx: RequestContext,
+  keys: readonly string[],
+  correlationId: string,
+): void {
+  if (!keys.some((k) => companyWide(ctx, k)))
+    throw forbidden(correlationId, 'Tidak berhak melakukan tindakan ini');
+}
+
+const CONFLICTS: Readonly<Record<string, readonly [message: string, reason: string]>> = {
+  suppliers_name_uq: ['Nama supplier sudah dipakai', 'SUPPLIER_NAME_TAKEN'],
+};
+const STATE_GUARDS = new Set([
+  'purchase_orders_guard',
+  'purchase_order_lines_guard',
+  'goods_receipts_guard',
+  'purchase_order_received_consistent',
+]);
+
+export function mapPurchasingError(error: unknown, correlationId: string): never {
+  const constraint = (error as { constraint?: string }).constraint;
+  const conflict = constraint === undefined ? undefined : CONFLICTS[constraint];
+  if (conflict !== undefined)
+    throw new AppError('CONFLICT', conflict[0], correlationId, { reason: conflict[1] });
+  if (constraint !== undefined && STATE_GUARDS.has(constraint)) {
+    throw new AppError(
+      'INVALID_STATE_TRANSITION',
+      'Perubahan tidak diizinkan pada status dokumen saat ini',
+      correlationId,
+    );
+  }
+  return mapDocumentError(error, correlationId);
+}
+
+export function assertFresh(
+  updatedAt: Date,
+  expected: string,
+  reason: 'STALE_SUPPLIER' | 'STALE_PURCHASE_ORDER' | 'STALE_RECEIPT',
+  correlationId: string,
+): void {
+  if (updatedAt.toISOString() !== new Date(expected).toISOString()) {
+    throw new AppError('CONFLICT', 'Data sudah diubah pengguna lain; muat ulang', correlationId, {
+      reason,
+    });
+  }
+}
+
+const CONTROL_RE = /\p{Cc}/u;
+
+/** Teks satu baris; kosong → `null` (galat bila `required`). */
+export function checkText(
+  errors: FieldErrors,
+  field: string,
+  value: unknown,
+  opts: { readonly min?: number; readonly max: number; readonly required?: boolean },
+): string | null {
+  const min = opts.min ?? 1;
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    if (opts.required === true) errors.add(field, 'Wajib diisi');
+    return null;
+  }
+  const text = typeof value === 'string' ? value.trim().replace(/ +/g, ' ') : '';
+  const length = [...text].length;
+  if (length < min || length > opts.max || CONTROL_RE.test(text)) {
+    errors.add(field, `${String(min)}–${String(opts.max)} karakter`);
+    return null;
+  }
+  return text;
+}
+
+/** Tanggal kalender `YYYY-MM-DD` yang benar-benar ada. */
+export function checkDate(errors: FieldErrors, field: string, value: unknown): string | null {
+  if (typeof value === 'string' && DATE_RE.test(value)) {
+    const at = new Date(`${value}T00:00:00Z`);
+    if (!Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === value) return value;
+  }
+  errors.add(field, 'Tanggal YYYY-MM-DD');
+  return null;
+}
+
+/** Audit tanpa teks bebas dan tanpa nomor rekening (`13` §4). */
+export function audit(
+  tx: PoolClient,
+  scope: CompanyScope,
+  action: AuditAction,
+  resource: { readonly type: string; readonly id: string },
+  before: Readonly<Record<string, unknown>> | null,
+  after: Readonly<Record<string, unknown>> | null,
+): Promise<void> {
+  return writeAudit(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    actorType: 'USER',
+    actorId: scope.userId,
+    action,
+    resourceType: resource.type,
+    resourceId: resource.id,
+    before,
+    after,
+    correlationId: scope.correlationId,
+  });
+}
+
+export const event = (
+  eventName: string,
+  aggregateType: string,
+  aggregateId: string,
+  payload: Readonly<Record<string, unknown>>,
+): PendingEvent => ({ eventName, aggregateType, aggregateId, payload });

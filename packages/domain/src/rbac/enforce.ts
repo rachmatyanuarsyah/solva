@@ -434,3 +434,12 @@ export async function getActiveUserEmail(tx: PoolClient, userId: string): Promis
   );
   return rows[0]?.email ?? null;
 }
+
+/** Nama tampilan pengguna untuk jejak dokumen; id tidak dikenal tidak dikembalikan. */
+export async function userNames(tx: PoolClient, ids: readonly (string | null)[]) {
+  const { rows } = await tx.query<{ id: string; display_name: string }>(
+    `SELECT id, display_name FROM users WHERE id = ANY($1::uuid[])`,
+    [[...new Set(ids.filter((x) => x !== null))]],
+  );
+  return new Map(rows.map((r) => [r.id, r.display_name]));
+}

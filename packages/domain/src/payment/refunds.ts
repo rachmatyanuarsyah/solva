@@ -39,7 +39,7 @@ import {
   recordOrderShippingRefunded,
 } from '../order/payment-ops.js';
 import type { OrderRefundState } from '../order/payment-ops.js';
-import { countActivePermissionHolders } from '../rbac/enforce.js';
+import { countActivePermissionHolders, userNames } from '../rbac/enforce.js';
 import { insertPaymentEvent, paymentClosed } from './lifecycle.js';
 import { readShippingBasis, resolveRefundShares } from './refund-shares.js';
 import { maskSenderName } from './review.js';
@@ -522,14 +522,6 @@ export function getRefund(call: DomainCall, input: { refundId?: unknown }): Prom
     (tx, scope) => loadDetail(tx, scope, call.ctx, (input.refundId as string).toLowerCase()),
     (errors) => checkUuid(errors, 'refundId', input.refundId),
   );
-}
-
-async function userNames(tx: PoolClient, ids: readonly (string | null)[]) {
-  const { rows } = await tx.query<{ id: string; display_name: string }>(
-    `SELECT id, display_name FROM users WHERE id = ANY($1::uuid[])`,
-    [[...new Set(ids.filter((x) => x !== null))]],
-  );
-  return new Map(rows.map((r) => [r.id, r.display_name]));
 }
 
 async function loadDetail(

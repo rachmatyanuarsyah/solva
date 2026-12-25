@@ -35,6 +35,7 @@ import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js'
 import { storefrontRouter } from './routers/storefront.js';
 import { shippingRouter } from './routers/shipping.js';
 import { fulfillmentRouter } from './routers/fulfillment.js';
+import { purchasingRouter } from './routers/purchasing.js';
 import { refundRouter } from './routers/refund.js';
 import { shipmentRouter } from './routers/shipment.js';
 import { orderRouter } from './routers/order.js';
@@ -53,6 +54,7 @@ export const appRouter = router({
   storefront: storefrontRouter,
   shipping: shippingRouter,
   fulfillment: fulfillmentRouter,
+  purchasing: purchasingRouter,
   refund: refundRouter,
   shipment: shipmentRouter,
   order: orderRouter,

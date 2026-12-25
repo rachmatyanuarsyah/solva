@@ -91,6 +91,20 @@ export async function skuLabelsForInventory(
   return new Map(rows.map((r) => [r.id, { skuId: r.id, skuCode: r.sku_code, name: r.name }]));
 }
 
+/** Satuan company konteks: id → kode dan status (untuk modul lain, architecture 7.4). */
+export async function describeUoms(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, { readonly code: string; readonly active: boolean }>> {
+  const { rows } = await tx.query<{ id: string; code: string; status: string }>(
+    `SELECT id, code, status FROM uoms
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND id = ANY($1::uuid[])`,
+    [[...new Set(ids)]],
+  );
+  return new Map(rows.map((r) => [r.id, { code: r.code, active: r.status === 'ACTIVE' }]));
+}
+
 /**
  * Semua id SKU company konteks yang kode atau namanya cocok dengan `pattern`
  * (ILIKE, wildcard sudah di-escape pemanggil). Tanpa batas jumlah: hasil dipakai

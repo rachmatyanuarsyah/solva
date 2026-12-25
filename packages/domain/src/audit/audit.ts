@@ -37,7 +37,18 @@ export type AuditAction =
   | 'refund.proof_viewed'
   | 'refund.approved'
   | 'refund.paid'
-  | 'refund.failed';
+  | 'refund.failed'
+  | 'supplier.created'
+  | 'supplier.updated'
+  | 'supplier.bank_account_set'
+  | 'purchase_order.created'
+  | 'purchase_order.updated'
+  | 'purchase_order.approved'
+  | 'purchase_order.cancelled'
+  | 'purchase_order.closed'
+  | 'goods_receipt.posted'
+  | 'goods_receipt.reversed'
+  | 'report.exported';
 
 export interface AuditEntry {
   readonly tenantId: string;

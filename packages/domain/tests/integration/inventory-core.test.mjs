@@ -6,7 +6,7 @@
  * Kerja berjalan lewat koneksi `app_rw` (RLS berlaku) di `runInventoryUnit`.
  * Fixture tenant/company/SKU ditulis koneksi admin.
  *
- *   AT-POST-01  Port produksi: RECEIPT ditolak ACCOUNT_MAPPING_MISSING (sejak S3b:
+ *   AT-POST-01  Port produksi: OPENING_BALANCE ditolak ACCOUNT_MAPPING_MISSING (sejak S3b:
  *               POSTING_TYPE_NOT_AVAILABLE; ADJUSTMENT di inventory-gl), nol baris.
  *   AT-INV-07   Receipt 3 unit Rp1.000, issue 1 × 3: qty 0, nilai tepat 0; R-08 tiap langkah.
  *   AT-INV-02*  Quantity dibaca dari inventory_balances di bawah lock (bagian R-06 → S10).
@@ -314,13 +314,13 @@ describe('S3a mesin posting', () => {
             {
               warehouseId: co.w1,
               skuId: co.skus[0],
-              movementType: 'RECEIPT_IN',
+              movementType: 'OPENING_IN',
               quantity: '1',
               inValue: '10',
             },
           ],
           {
-            postingType: 'RECEIPT',
+            postingType: 'OPENING_BALANCE',
           },
         ),
         postInventory,

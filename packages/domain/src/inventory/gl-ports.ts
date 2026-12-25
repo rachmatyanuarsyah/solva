@@ -7,6 +7,7 @@
  *   lalu jurnal `SYSTEM` per arah movement.
  * - `ISSUE` (handover, S7a): gerbang dan periode yang sama, satu jurnal P-03. Reversal-nya
  *   belum tersedia (retur, R1b).
+ * - `RECEIPT` (penerimaan barang, S8a) dan reversal-nya: satu jurnal P-08 (`13` §5).
  * - Jenis posting lain ditolak `ACCOUNT_MAPPING_MISSING`
  *   (`POSTING_TYPE_NOT_AVAILABLE`) di langkah periode, sebelum menulis apa pun.
  *
@@ -28,9 +29,9 @@ import { VALUE_SCALE, formatScaled, parseScaled } from './decimal.js';
 import type { GlOutcome, InventoryPostingPorts } from './posting.js';
 
 /** Jenis posting yang punya tabel posting akuntansi. */
-const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT', 'ISSUE']);
+const SUPPORTED = new Set(['ADJUSTMENT', 'STOCK_COUNT', 'ISSUE', 'RECEIPT']);
 /** Jenis posting asal yang boleh dibalik. */
-const REVERSIBLE = new Set(['ADJUSTMENT', 'STOCK_COUNT']);
+const REVERSIBLE = new Set(['ADJUSTMENT', 'STOCK_COUNT', 'RECEIPT']);
 
 /** Arah movement → purpose (15-akuntansi: P-12 masuk, P-13 keluar). */
 const PURPOSE_OF: Readonly<Record<string, 'P-12' | 'P-13'>> = {
@@ -56,6 +57,7 @@ function notAvailable(correlationId: string, postingType: string): AppError {
 const DESCRIPTION: Readonly<Record<string, string>> = {
   ADJUSTMENT: 'Adjustment persediaan',
   STOCK_COUNT: 'Selisih stock opname',
+  RECEIPT: 'Penerimaan barang',
 };
 
 type JournalInput = Parameters<InventoryPostingPorts['writeInventoryJournal']>[1];
@@ -105,6 +107,51 @@ async function writeCogsJournal(tx: PoolClient, input: JournalInput): Promise<Gl
     r.status === 'SKIPPED'
       ? { postingPurpose: 'P-03', journalEntryId: null, skipReason: 'NO_GL_IMPACT' }
       : { postingPurpose: 'P-03', journalEntryId: r.journalEntryId, skipReason: null },
+  ];
+}
+
+/** P-08 (`13` §5.1 butir 5): Debit `INVENTORY` per gudang, Kredit `GRNI`. */
+async function writeReceiptJournal(tx: PoolClient, input: JournalInput): Promise<GlOutcome[]> {
+  const { scope } = input;
+  const byWarehouse = new Map<string, bigint>();
+  let total = 0n;
+  for (const l of input.lines) {
+    const value = parseScaled(l.valueDelta, VALUE_SCALE);
+    if (l.movementType !== 'RECEIPT_IN' || value === null || value < 0n) {
+      throw new AppError('INTERNAL_ERROR', 'Movement tidak sah untuk RECEIPT', scope.correlationId);
+    }
+    byWarehouse.set(l.warehouseId, (byWarehouse.get(l.warehouseId) ?? 0n) + value);
+    total += value;
+  }
+  const warehouses = [...byWarehouse.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  await lockJournalMappings(tx, scope, [
+    { purpose: 'GRNI' },
+    ...warehouses.map(([warehouseId]) => ({ purpose: 'INVENTORY', warehouseId })),
+  ]);
+  const documentTotal = formatScaled(total, VALUE_SCALE);
+  const r = await postSystemJournal(tx, scope, {
+    sourceType: 'INVENTORY_POSTING',
+    sourceId: input.postingId,
+    postingPurpose: 'P-08',
+    documentDate: input.documentDate,
+    effectivePeriodId: input.effectivePeriodId,
+    description: 'Penerimaan barang',
+    documentTotal,
+    anchorSide: 'DEBIT',
+    lines: [
+      ...warehouses.map(([warehouseId, amount]): SystemJournalLine => ({
+        purpose: 'INVENTORY',
+        side: 'DEBIT',
+        amount: formatScaled(amount, VALUE_SCALE),
+        warehouseId,
+      })),
+      { purpose: 'GRNI', side: 'CREDIT', amount: documentTotal },
+    ],
+  });
+  return [
+    r.status === 'SKIPPED'
+      ? { postingPurpose: 'P-08', journalEntryId: null, skipReason: 'NO_GL_IMPACT' }
+      : { postingPurpose: 'P-08', journalEntryId: r.journalEntryId, skipReason: null },
   ];
 }
 
@@ -160,6 +207,7 @@ export const PRODUCTION_PORTS: InventoryPostingPorts = {
     }
 
     if (input.postingType === 'ISSUE') return writeCogsJournal(tx, input);
+    if (input.postingType === 'RECEIPT') return writeReceiptJournal(tx, input);
 
     // Kelompokkan per arah movement, lalu per gudang (dimensi INVENTORY, override per gudang).
     const groups = new Map<'P-12' | 'P-13', Map<string, bigint>>();

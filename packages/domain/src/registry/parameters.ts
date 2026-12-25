@@ -637,6 +637,12 @@ export async function readPaymentParameters(tx: PoolClient): Promise<PaymentPara
   };
 }
 
+/** `purchasing.over_receipt_tolerance_pct` company konteks sebagai desimal (`13` §5.1). */
+export async function readOverReceiptTolerance(tx: PoolClient): Promise<string> {
+  const value = await companyValues(tx, ['purchasing.over_receipt_tolerance_pct'] as const);
+  return String(value('purchasing.over_receipt_tolerance_pct'));
+}
+
 export interface ShippingParameters {
   /** Hari sejak resi dicatat sampai dianggap terkirim (3.1.10.3). */
   readonly autoDeliverDays: number;

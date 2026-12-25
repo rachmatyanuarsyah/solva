@@ -14,6 +14,9 @@ import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
 import { runQuery, type CompanyScope, type DomainCall } from '../catalog/mutation.js';
 import { formatScaled, parseScaled, VALUE_SCALE } from '../inventory/decimal.js';
+import { MAX_EXPORT_ROWS, REPORT_LABEL, csv, raw, text } from './csv.js';
+
+export { REPORT_LABEL };
 
 const READ = 'accounting.read';
 const EXPORT = 'accounting.export.create';
@@ -24,11 +27,6 @@ const MAX_PAGE = 500;
 const POSTED_KEY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const JOURNAL_NUMBER_RE = /^JU-\d{4}-\d{6}$/;
 const MAX_EXPORT_DAYS = 366;
-const MAX_EXPORT_ROWS = 50_000;
-
-/** Label wajib 3.1.15.1. */
-export const REPORT_LABEL =
-  'Laporan operasional platform — tidak mencakup jurnal yang dibuat di luar platform';
 
 type Errors = { add(field: string, message: string): void };
 
@@ -467,22 +465,6 @@ export function trialBalance(
 // ---------------------------------------------------------------------------
 // Ekspor CSV
 // ---------------------------------------------------------------------------
-
-/** Sel teks: anti formula injection (06 §8) lalu kutip RFC 4180. */
-function text(v: string | null | undefined): string {
-  let s = v ?? '';
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-/** Sel angka/tanggal: apa adanya (saldo boleh negatif). */
-const raw = (v: string | number | null | undefined): string =>
-  v === null || v === undefined ? '' : String(v);
-
-function csv(header: readonly string[], rows: readonly string[][]): string {
-  const lines = [text(REPORT_LABEL), header.join(','), ...rows.map((r) => r.join(','))];
-  return `\uFEFF${lines.join('\r\n')}\r\n`;
-}
 
 export interface ExportInput {
   kind: 'JOURNAL' | 'GENERAL_LEDGER';

@@ -7,8 +7,8 @@
  *
  * Port periode dan jurnal milik modul Accounting. Implementasi produksi ada di
  * `gl-ports.ts` (kontrak 04 §5.6, 11 §5): ADJUSTMENT/STOCK_COUNT (dan reversal-nya)
- * menulis jurnal P-12/P-13, ISSUE menulis P-03; jenis lain tetap ditolak
- * `ACCOUNT_MAPPING_MISSING` sebelum menulis apa pun sampai slicenya (S8/S10). Factory ber-port
+ * menulis jurnal P-12/P-13, ISSUE menulis P-03, RECEIPT (dan reversal-nya) P-08; jenis lain
+ * tetap ditolak `ACCOUNT_MAPPING_MISSING` sebelum menulis apa pun (S10). Factory ber-port
  * `createInventoryPoster` hanya diekspor lewat `@solva/domain/testing`; database
  * menegakkan hal yang sama lewat constraint trigger `inventory_posting_gl_required`.
  */
@@ -418,6 +418,8 @@ interface Pool6 {
   hasCostHistory: boolean;
   /** Riwayat biaya saat pool dikunci (sebelum baris posting ini). */
   hadCostHistoryAtLock: boolean;
+  /** Pembalikan mengosongkan pool yang tidak punya riwayat biaya lain (`13` §5.3). */
+  costHistoryReset: boolean;
   isTransit: boolean;
   costBalanceId: string;
 }
@@ -592,6 +594,29 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
   };
 }
 
+/**
+ * Average sesudah baris ledger terakhir pool yang bukan reversal dan belum dibalik; `null` bila
+ * tidak ada (pool dianggap belum pernah punya average cost).
+ */
+async function averageBeforeReversed(
+  tx: PoolClient,
+  pool: Pool6,
+  reversing: readonly { readonly costLedgerId: string }[],
+): Promise<bigint | null> {
+  const { rows } = await tx.query<{ average_cost_after: string }>(
+    `SELECT c.average_cost_after::text FROM inventory_cost_ledger c
+      WHERE c.company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND c.warehouse_id = $1 AND c.sku_id = $2 AND c.transaction_type <> 'REVERSAL'
+        AND c.id <> ALL($3::bigint[])
+        AND NOT EXISTS (SELECT 1 FROM inventory_cost_ledger r
+                         WHERE r.company_id = c.company_id AND r.warehouse_id = c.warehouse_id
+                           AND r.sku_id = c.sku_id AND r.reversal_of_id = c.id)
+      ORDER BY c.id DESC LIMIT 1`,
+    [pool.warehouseId, pool.skuId, reversing.map((r) => r.costLedgerId)],
+  );
+  return rows[0] === undefined ? null : parseScaled(rows[0].average_cost_after, COST_SCALE);
+}
+
 async function execute(
   tx: PoolClient,
   scope: PostingScope,
@@ -764,6 +789,7 @@ async function execute(
       avgBefore: 0n,
       hasCostHistory: false,
       hadCostHistoryAtLock: false,
+      costHistoryReset: false,
       isTransit: whById.get(warehouseId)?.warehouse_type === 'IN_TRANSIT',
       costBalanceId: '',
     });
@@ -788,7 +814,9 @@ async function execute(
     p.costBalanceId = c[0]?.id ?? '';
   }
 
-  // Reversal masuk: tidak boleh ada keluar dari pool sejak posting asal (3.1.14.6).
+  // Reversal masuk: tidak boleh ada keluar dari pool sejak posting asal (3.1.14.6). Reversal
+  // lain yang keluar tidak dihitung: ia mengeluarkan persis qty dan nilai yang dimasukkan
+  // transaksi asalnya, jadi nilai posting ini tetap utuh di pool (`13` §5.3).
   if (reversalSource !== null) {
     for (const src of reversalSource.values()) {
       if (src.qty <= 0n) continue;
@@ -796,7 +824,7 @@ async function execute(
         `SELECT 1 FROM inventory_cost_ledger c
           JOIN inventory_cost_ledger o ON o.id = $1::bigint
          WHERE c.warehouse_id = o.warehouse_id AND c.sku_id = o.sku_id
-           AND c.id > o.id AND c.quantity_delta < 0
+           AND c.id > o.id AND c.quantity_delta < 0 AND c.transaction_type <> 'REVERSAL'
            AND c.inventory_posting_id <> o.inventory_posting_id
          LIMIT 1`,
         [src.costLedgerId],
@@ -973,6 +1001,12 @@ async function execute(
         throw new AppError('INTERNAL_ERROR', 'Nilai persediaan tersisa saat stok nol', cid);
       }
       if (p.value < 0n) throw new AppError('INTERNAL_ERROR', 'Nilai persediaan negatif', cid);
+      if (src !== null && p.onHand === 0n) {
+        // Pool kosong karena pembalikan: harga yang dibalik tidak boleh tertinggal (`13` §5.3).
+        const prior = await averageBeforeReversed(tx, p, [...(reversalSource?.values() ?? [])]);
+        p.avg = prior ?? 0n;
+        p.costHistoryReset = prior === null;
+      }
       planned.push({
         line,
         movementType: src !== null ? 'REVERSAL' : line.movementType,
@@ -1139,7 +1173,7 @@ async function execute(
         skuId,
         formatScaled(p.value, VALUE_SCALE),
         formatScaled(p.avg, COST_SCALE),
-        lastLedger.get(k) ?? null,
+        p.costHistoryReset ? null : (lastLedger.get(k) ?? null),
       ],
     );
   }
