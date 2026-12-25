@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS opening_balances (
   cancelled_by uuid REFERENCES users (id),
   cancelled_at timestamptz,
   cancel_reason text,
+  -- Pengubah terakhir per bagian: CUT_OVER dan setiap line_type (14 §3.2).
+  last_editors jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -87,9 +89,10 @@ CREATE TABLE IF NOT EXISTS opening_balances (
     AND (status NOT IN ('DRAFT', 'VALIDATED') OR approved_by IS NULL)
     AND (status NOT IN ('APPROVED', 'POSTED', 'REVERSED') OR approved_by IS NOT NULL)
     AND (NOT self_approved OR approved_by IS NOT NULL)
-    -- Pemvalidasi termasuk pembuat (14 §3.2).
+    -- Penyetuju bukan pembuat, pemvalidasi, atau pengubah bagian mana pun (14 §3.2, [K]).
     AND (approved_by IS NULL OR self_approved
-         OR (approved_by <> validated_by AND approved_by <> created_by))
+         OR (approved_by <> validated_by AND approved_by <> created_by
+             AND position(approved_by::text IN last_editors::text) = 0))
   ),
   CONSTRAINT opening_balances_posted_ck CHECK (
     (posted_by IS NOT NULL) = (status IN ('POSTED', 'REVERSED'))
@@ -134,7 +137,7 @@ BEGIN
   END IF;
   step := OLD.status || '>' || NEW.status;
   IF step = 'DRAFT>DRAFT' THEN
-    mutable := mutable || ARRAY['cut_over_date'];
+    mutable := mutable || ARRAY['cut_over_date', 'last_editors'];
   ELSIF step = 'DRAFT>VALIDATED' THEN
     mutable := mutable || ARRAY['status', 'validated_by', 'validated_at'];
   ELSIF step = 'VALIDATED>APPROVED' THEN
@@ -380,7 +383,7 @@ BEGIN
     END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
-    GRANT UPDATE (cut_over_date, status, validated_by, validated_at, approved_by, approved_at,
+    GRANT UPDATE (cut_over_date, last_editors, status, validated_by, validated_at, approved_by, approved_at,
                   self_approved, posted_by, posted_at, inventory_posting_id, journal_entry_id,
                   reversed_by, reversed_at, reversal_reason, reversal_posting_id,
                   reversal_journal_id, cancelled_by, cancelled_at, cancel_reason, updated_at)

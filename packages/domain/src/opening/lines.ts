@@ -57,7 +57,7 @@ const EMPTY = {
   cashBankAccountId: null,
 } as const;
 
-/** Batas per angka; jauh di bawah `NUMERIC(19,4)` supaya jumlah dokumen tetap muat. */
+/** Batas per angka; jumlah seluruh dokumen diperiksa saat validasi. */
 const MAX_VALUE = 10n ** 12n;
 
 export interface OpeningRefs {
@@ -191,7 +191,8 @@ export const checkOpeningLines = (
     })),
   );
 
-const CONTROL_RE = /\p{Cc}/u;
+/** Karakter kendali dan tak terlihat: dua nomor yang tampak sama tidak boleh berbeda. */
+const CONTROL_RE = /[\p{Cc}\p{Cf}]/u;
 
 /** Baris mentah menjadi baris siap simpan; semua galat dikumpulkan. */
 export async function resolveOpeningRows(
@@ -371,17 +372,19 @@ export async function resolveOpeningRows(
             ? null
             : (refs.accounts.find((x) => x.code === cell('kode_akun')) ??
               bad('kode_akun', 'Akun tidak ditemukan'));
-        const debit = cell('debit') === '' ? 0n : amount('debit', VALUE_SCALE, 'zero');
-        const credit = cell('kredit') === '' ? 0n : amount('kredit', VALUE_SCALE, 'zero');
-        if (debit === null || credit === null) break;
-        if (debit > 0n === credit > 0n)
-          bad('debit', 'Isi tepat satu: debit atau kredit, lebih dari 0');
-        else if (a !== null) {
+        // Sisi yang tidak dipakai wajib kosong: `0,5` tanpa kutip akan terbaca debit 0, kredit 5.
+        if ((cell('debit') === '') === (cell('kredit') === '')) {
+          bad('debit', 'Isi tepat satu, debit atau kredit; kosongkan yang lain');
+          break;
+        }
+        const isDebit = cell('debit') !== '';
+        const n = amount(isDebit ? 'debit' : 'kredit', VALUE_SCALE, 'positive');
+        if (a !== null && n !== null) {
           line = {
             ...base,
             accountId: a.id,
-            amount: money(debit > 0n ? debit : credit),
-            side: debit > 0n ? 'DR' : 'CR',
+            amount: money(n),
+            side: isDebit ? 'DR' : 'CR',
           };
           key = ['kode_akun', a.id];
         }

@@ -82,16 +82,20 @@ export async function openingCalendar(
   readonly timezone: string;
   readonly firstPeriodStart: string;
   readonly locked: boolean;
+  /** 12 bulan sebelum hari ini. */
+  readonly oldest: string;
 }> {
   const { rows } = await tx.query<{
     today: string;
     timezone: string;
     first: string | null;
     locked: boolean;
+    oldest: string;
   }>(
     `SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM-DD') AS today, timezone,
             to_char(first_period_start, 'YYYY-MM-DD') AS first,
-            fiscal_year_locked_at IS NOT NULL AS locked
+            fiscal_year_locked_at IS NOT NULL AS locked,
+            to_char((now() AT TIME ZONE timezone)::date - interval '12 months', 'YYYY-MM-DD') AS oldest
        FROM companies WHERE tenant_id = $1 AND id = $2`,
     [scope.tenantId, scope.companyId],
   );
@@ -106,7 +110,41 @@ export async function openingCalendar(
       { reason: 'ACCOUNTING_NOT_PROVISIONED' },
     );
   }
-  return { today: c.today, timezone: c.timezone, firstPeriodStart: c.first, locked: c.locked };
+  return {
+    today: c.today,
+    timezone: c.timezone,
+    firstPeriodStart: c.first,
+    locked: c.locked,
+    oldest: c.oldest,
+  };
+}
+
+/** Periode bulan tanggal ini ada dan tidak `OPEN`. */
+export async function isPeriodClosed(
+  tx: PoolClient,
+  scope: Tenancy,
+  date: string,
+): Promise<boolean> {
+  const { rows } = await tx.query(
+    `SELECT 1 FROM accounting_periods
+      WHERE tenant_id = $1 AND company_id = $2 AND start_date = date_trunc('month', $3::date)::date
+        AND status <> 'OPEN'`,
+    [scope.tenantId, scope.companyId, date],
+  );
+  return rows.length > 0;
+}
+
+/** Tahan perubahan status kas/bank sampai commit. */
+export async function lockOpeningCashBanks(
+  tx: PoolClient,
+  scope: Tenancy,
+  ids: readonly string[],
+): Promise<void> {
+  await tx.query(
+    `SELECT id FROM cash_bank_accounts
+      WHERE tenant_id = $1 AND company_id = $2 AND id = ANY($3::uuid[]) ORDER BY id FOR SHARE`,
+    [scope.tenantId, scope.companyId, [...new Set(ids)]],
+  );
 }
 
 /** Jurnal saldo awal sendiri: posting dan pembalikan seluruh dokumen (`14` §3.3 butir 1). */

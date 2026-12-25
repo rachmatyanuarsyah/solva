@@ -261,6 +261,16 @@ test('AT-OPB-01: hanya transisi §3.1, dengan kolomnya', async () => {
       'opening_balances_approved_ck',
       'pembuat menyetujui tanpa tanda',
     );
+    await db.query('SAVEPOINT e');
+    await set(id, `status = 'DRAFT', validated_by = NULL, validated_at = NULL`);
+    await set(id, `last_editors = jsonb_build_object('STOCK', '${u2}')`);
+    await set(id, validated(u1));
+    await rejects(
+      () => set(id, approved(u2)),
+      'opening_balances_approved_ck',
+      'pengubah baris menyetujui',
+    );
+    await db.query('ROLLBACK TO SAVEPOINT e');
     await set(id, approved(u2));
     await rejects(
       () => set(id, `status = 'POSTED', posted_by = '${u2}', posted_at = now()`),

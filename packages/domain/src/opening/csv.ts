@@ -66,7 +66,7 @@ export const OPENING_SPECS: Readonly<Record<OpeningLineType, Spec>> = {
 
 export interface RowError {
   readonly lineType: OpeningLineType;
-  /** Nomor baris di berkas (judul = 1), atau urutan isian di layar; 0 = seluruh berkas. */
+  /** Nomor baris seperti di Excel (judul = 1), atau urutan isian di layar; 0 = seluruh berkas. */
   readonly row: number;
   readonly column: string | null;
   readonly message: string;
@@ -77,12 +77,14 @@ export interface RawRow {
   readonly cells: Readonly<Record<string, string>>;
 }
 
-/** Sel CSV (RFC 4180); `null` bila kutipnya tidak tertutup. */
+/** Sel CSV (RFC 4180); `null` bila kutipnya tidak tertutup atau diikuti teks lain. */
 function records(content: string, delimiter: string): string[][] | null {
   const out: string[][] = [];
   let record: string[] = [];
   let cell = '';
   let quoted = false;
+  /** Kutip sudah ditutup: hanya pemisah atau akhir baris yang boleh menyusul. */
+  let closed = false;
   for (let i = 0; i < content.length; i += 1) {
     const c = content[i] as string;
     if (quoted) {
@@ -90,17 +92,23 @@ function records(content: string, delimiter: string): string[][] | null {
       else if (content[i + 1] === '"') {
         cell += '"';
         i += 1;
-      } else quoted = false;
-    } else if (c === '"' && cell === '') quoted = true;
+      } else {
+        quoted = false;
+        closed = true;
+      }
+    } else if (closed && c !== delimiter && c !== '\n' && c !== '\r') return null;
+    else if (c === '"' && cell === '') quoted = true;
     else if (c === delimiter) {
       record.push(cell);
       cell = '';
+      closed = false;
     } else if (c === '\n' || c === '\r') {
       if (c === '\r' && content[i + 1] === '\n') i += 1;
       record.push(cell);
       out.push(record);
       record = [];
       cell = '';
+      closed = false;
     } else cell += c;
   }
   if (quoted) return null;
@@ -126,7 +134,8 @@ export function readOpeningCsv(
     first.split(d).filter((c) => spec.columns.includes(heading(c.replaceAll('"', '')))).length;
   const delimiter = [',', ';', '\t'].sort((a, b) => score(b) - score(a))[0] as string;
   const all = records(body, delimiter);
-  if (all === null) return fail(0, null, 'Tanda kutip di berkas tidak ditutup');
+  if (all === null)
+    return fail(0, null, 'Tanda kutip di berkas tidak ditutup atau diikuti teks lain');
   const header = (all[0] ?? []).map(heading);
   const missing = spec.columns.filter((c) => !header.includes(c));
   if (missing.length > 0) return fail(1, null, `Judul kolom belum ada: ${missing.join(', ')}`);
@@ -142,8 +151,18 @@ export function readOpeningCsv(
   all.slice(1).forEach((record, i) => {
     if (record.every((c) => c.trim() === '')) return;
     const row = i + 2;
-    if (record.some((c, k) => c.trim() !== '' && (header[k] ?? '') === '')) {
-      errors.push({ lineType, row, column: null, message: 'Ada isi di luar kolom berjudul' });
+    // Jumlah sel wajib sama dengan judul: desimal koma tanpa kutip menambah satu sel, walaupun
+    // sel lebihnya kosong.
+    if (
+      record.length !== header.length ||
+      record.some((c, k) => c.trim() !== '' && header[k] === '')
+    ) {
+      errors.push({
+        lineType,
+        row,
+        column: null,
+        message: 'Jumlah kolom berbeda dari judul; beri tanda kutip pada angka berkoma, "0,5"',
+      });
       return;
     }
     rows.push({
@@ -188,7 +207,7 @@ export function readNumber(text: string, scale: number, max: bigint): Parsed {
   return { value };
 }
 
-/** `YYYY-MM-DD` atau `DD/MM/YYYY` yang benar-benar ada; selain itu `null`. */
+/** `YYYY-MM-DD` atau `DD/MM/YYYY` yang benar-benar ada, sejak tahun 2000; selain itu `null`. */
 export function readDate(text: string): string | null {
   const t = text.trim();
   const local = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t);
@@ -198,7 +217,9 @@ export function readDate(text: string): string | null {
       : `${local[3] as string}-${(local[2] as string).padStart(2, '0')}-${(local[1] as string).padStart(2, '0')}`;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
   const at = new Date(`${iso}T00:00:00Z`);
-  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === iso ? iso : null;
+  return iso >= '2000-01-01' && !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === iso
+    ? iso
+    : null;
 }
 
 export const plain = (n: bigint, scale: number): string => formatScaled(n, scale);

@@ -18,14 +18,14 @@ Satu dokumen per company yang memindahkan posisi sistem lama ke Solva pada tangg
 
 ## 1. Modul dan urutan lock
 
-Modul baru **Saldo awal** memiliki `opening_balances` dan `opening_balance_lines`. Ia mengorkestrasi Inventory, Purchasing, Order, Payment, dan Accounting lewat service masing-masing dan tidak dipanggil modul lain, kecuali pembacaan status §7 oleh API. Accounting tidak dapat memilikinya, karena Inventory dan Purchasing sudah memanggil Accounting (DEF-R1A-116; architecture 7.4 diperbarui).
+Modul baru **Saldo awal** memiliki `opening_balances` dan `opening_balance_lines`. Ia mengorkestrasi Catalog, Inventory, Purchasing, Order, Payment, dan Accounting lewat service masing-masing dan tidak dipanggil modul lain, kecuali pembacaan status §7 oleh API. Accounting tidak dapat memilikinya, karena Inventory dan Purchasing sudah memanggil Accounting (DEF-R1A-116; architecture 7.4 diperbarui).
 
 | Alur | Urutan lock |
 |---|---|
-| Posting | `opening_balances` → **kunci company** → order `DRAFT` (urut id) → supplier `FOR SHARE` (urut id) → seluruh mapping P-16 → `postInventory` (`04` §5.3) → jurnal P-16 lain → bill, GRNI, reservasi, payment, fulfillment (baris baru, atau pool yang sudah dikunci) |
+| Posting | `opening_balances` → **kunci company** → order `DRAFT` (urut id) → supplier dan kas/bank `FOR SHARE` (urut id) → seluruh mapping P-16 → `postInventory` (`04` §5.3) → jurnal P-16 lain → bill, GRNI, reservasi, payment, fulfillment (baris baru, atau pool yang sudah dikunci) |
 | Pembalikan | `opening_balances` → order → fulfillment → payment → `supplier_bills` (masing-masing urut id) → **kunci company** → mapping → `postInventory` `REVERSAL` → counter jurnal |
 
-**Kunci company** = advisory lock `accounting_period:<company>` (yang sudah dipakai `resolvePeriod` saat membentuk periode), periode bulan cut-over dan bulan berjalan dibentuk bila belum ada, lalu semua `accounting_periods` company `FOR UPDATE`; semuanya sampai commit. Kunci ini menjaga "belum ada transaksi operasional" [K]: setiap posting mengunci periodenya `FOR SHARE` sebelum menulis (`06` §5.2) atau, bila periodenya belum ada, mengambil advisory lock itu. Posting lain yang bersamaan karena itu sudah commit dan terlihat pemeriksaan §3.3, atau menunggu. `FOR UPDATE` saja tidak cukup, karena periode tahun buku berikutnya mungkin belum ada barisnya.
+**Kunci company** = advisory lock `accounting_period:<company>` (yang sudah dipakai `resolvePeriod` saat membentuk periode), lalu semua `accounting_periods` company `FOR UPDATE`; semuanya sampai commit. Kunci ini menjaga "belum ada transaksi operasional" [K]: setiap posting mengunci periodenya `FOR SHARE` sebelum menulis (`06` §5.2) atau, bila periodenya belum ada, mengambil advisory lock itu. Posting lain yang bersamaan karena itu sudah commit dan terlihat pemeriksaan §3.3, atau menunggu. `FOR UPDATE` saja tidak cukup, karena periode tahun buku berikutnya mungkin belum ada barisnya.
 
 Pada pembalikan, dokumen sumber dikunci sebelum kunci company karena handover, pembayaran, dan pembayaran supplier memakai urutan itu.
 
@@ -35,7 +35,7 @@ RLS company `FORCE`, FK komposit, grant minimal per kolom; tanpa `BYPASSRLS`, `S
 
 | Tabel | Isi dan aturan |
 |---|---|
-| `opening_balances` | `cut_over_date`, `status`, `created_by`, `validated_by`/`_at`, `approved_by`/`_at`, `self_approved`, `posted_by`/`_at`, `inventory_posting_id` (NULL bila tanpa stok), `journal_entry_id` (jurnal P-16 lain; NULL bila dokumen hanya berisi stok), pelaku, waktu, dan alasan pembalikan atau pembatalan, `updated_at`. Unik parsial [K]: satu dokumen `DRAFT`/`VALIDATED`/`APPROVED`, dan satu `POSTED`, per company |
+| `opening_balances` | `cut_over_date`, `status`, `last_editors` (pengubah terakhir per bagian, §3.2), `created_by`, `validated_by`/`_at`, `approved_by`/`_at`, `self_approved`, `posted_by`/`_at`, `inventory_posting_id` (NULL bila tanpa stok), `journal_entry_id` (jurnal P-16 lain; NULL bila dokumen hanya berisi stok), pelaku, waktu, dan alasan pembalikan atau pembatalan, `updated_at`. Unik parsial [K]: satu dokumen `DRAFT`/`VALIDATED`/`APPROVED`, dan satu `POSTED`, per company |
 | `opening_balance_lines` | Kolom data-model 9.7 tanpa `lot_id`, ditambah `location_id`, `document_date` (tanggal bill), dan `imported_by`. CHECK per `line_type`: kolom wajib terisi, kolom lain NULL. Hanya dapat ditulis saat dokumen `DRAFT` [K] |
 | `opening_grni_items` (Purchasing) | `supplier_id` tipe `GOODS`, `reference` 1–60, `value` > 0, `document_date` = cut-over, `opening_balance_id`, `reversed_at`. Menjadi bagian subledger GRNI; ditutup bill barang di R1b |
 | `opening_deposits` (Payment) | Satu per payment: `payment_id`, `order_id`, `goods_amount`, `shipping_amount`, `opening_balance_id`, `journal_entry_id`, `reversed_at`. Pengganti `payment_receipts` untuk order saldo awal, karena tidak ada bukti transfer |
@@ -66,9 +66,9 @@ Perubahan tabel lain:
 
 ### 3.2 Dua orang (DEC-R1A-81)
 
-Pembuat = setiap orang yang membuat dokumen, mengimpor atau mengisi baris yang masih ada di dalamnya, memvalidasinya, atau mengetik order saldo awal yang ada di dalamnya. Penyetuju tidak boleh salah satu dari mereka → `FORBIDDEN` `MAKER_CHECKER`, kecuali ia satu-satunya pemegang aktif `accounting.openingBalance.approve` di company (`countActivePermissionHolders` selain dirinya = 0); dalam hal itu `self_approved = true` dan audit ber-flag `SELF_APPROVED`.
+Pembuat = setiap orang yang membuat dokumen, terakhir mengubah tanggal cut-over atau satu jenis baris (termasuk mengosongkannya), memvalidasinya, atau mengetik order saldo awal yang ada di dalamnya. Penyetuju tidak boleh salah satu dari mereka → `FORBIDDEN` `MAKER_CHECKER`, kecuali ia satu-satunya pemegang aktif `accounting.openingBalance.approve` di company (`countActivePermissionHolders` selain dirinya = 0); dalam hal itu `self_approved = true` dan audit ber-flag `SELF_APPROVED`.
 
-Bila semua pemegang izin ikut mengisi, pesan galat menyebut baris mana yang diisi siapa. Jalan keluarnya: buka kembali, lalu satu orang mengimpor ulang bagian orang yang akan menyetujui.
+Bila semua pemegang izin ikut mengisi, pesan galat menyebut bagian mana yang terakhir diubah siapa. Jalan keluarnya: buka kembali, lalu satu orang mengisi ulang bagian orang yang akan menyetujui.
 
 ### 3.3 Pemeriksaan
 
@@ -90,12 +90,12 @@ Dijalankan saat validasi dan diulang di bawah lock saat posting. Kegagalan saat 
 | `GRNI_OPEN` | `nama_supplier`, `referensi_penerimaan`, `nilai` | Supplier `GOODS`; nilai > 0; referensi tidak ganda per supplier | 500 |
 | `CUSTOMER_DEPOSIT` | `nomor_order`, `jumlah` | §4 | 200 order, 1.000 baris order seluruhnya |
 | `CASH_BANK` | `kode_kas_bank`, `saldo` | Kode kas/bank di Solva (mis. `BANK-1`, bukan kode akun COA), `ACTIVE`, satu baris per kode; tidak 0; negatif hanya untuk bank | 50 |
-| `OTHER` | `kode_akun`, `debit`, `kredit` | Kode akun COA; akun detail `ACTIVE` bertipe aset, liabilitas, atau ekuitas; bukan control account, bukan akun kas/bank, bukan Ekuitas Saldo Awal; tepat satu sisi > 0; satu baris per akun | 200 |
+| `OTHER` | `kode_akun`, `debit`, `kredit` | Kode akun COA; akun detail `ACTIVE` bertipe aset, liabilitas, atau ekuitas; bukan control account, bukan akun kas/bank, bukan Ekuitas Saldo Awal; tepat satu sisi terisi dan > 0, sisi lain kosong; satu baris per akun | 200 |
 
-- Impor **mengganti semua baris jenis itu** dan bersifat semua-atau-tidak: bila ada galat, tidak ada yang disimpan. Balasan memuat nomor baris berkas (judul = 1), kolom, dan alasan (100 galat pertama dan jumlah seluruhnya). Kolom berjudul lain dan isi di luar kolom berjudul ditolak, supaya desimal koma tanpa tanda kutip tidak menggeser kolom diam-diam.
+- Impor **mengganti semua baris jenis itu** dan bersifat semua-atau-tidak: bila ada galat, tidak ada yang disimpan. Balasan memuat nomor baris seperti di Excel (judul = 1), kolom, dan alasan (100 galat pertama dan jumlah seluruhnya). Judul kolom yang tidak dikenal dan baris yang jumlah selnya berbeda dari judul ditolak, supaya desimal koma tanpa tanda kutip tidak menggeser kolom diam-diam.
 - UTF-8 dengan atau tanpa BOM; pemisah koma, titik koma, atau tab dikenali dari baris judul; judul wajib lengkap, urutannya bebas.
 - **Angka** tanpa pemisah ribuan; desimal memakai titik atau koma. Satu pemisah yang diikuti tepat tiga angka, seperti `1.500`, ditolak sebagai ambigu, kecuali bagian depannya `0`; pesannya menunjukkan kedua cara tulis yang diterima (`1500` atau `1.5000`). Tidak ada angka yang ditebak.
-- Tanggal `YYYY-MM-DD` atau `DD/MM/YYYY`.
+- Tanggal `YYYY-MM-DD` atau `DD/MM/YYYY`, sejak tahun 2000. Nomor dan referensi tidak boleh memuat karakter tak terlihat.
 - Template per jenis dapat diunduh, berisi judul dan satu baris contoh. Kode SKU dicocokkan persis termasuk huruf besarnya, karena dua SKU boleh berbeda hanya di situ; kode dan nama lain tanpa beda huruf besar.
 
 ## 4. Deposit customer (DEC-R1A-78, DEC-R1A-79)

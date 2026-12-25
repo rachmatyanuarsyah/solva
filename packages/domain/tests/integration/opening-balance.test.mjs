@@ -4,7 +4,8 @@
  *
  *   AT-OPB-02 [K]  US-016: jurnal di tanggal cut-over, Ekuitas Saldo Awal kredit Rp360 juta.
  *   AT-OPB-03      Transaksi operasional menolak; jurnal manual tidak.
- *   AT-OPB-04 [K]  Bersamaan dengan posting lain, termasuk saat periode berjalan belum ada.
+ *   AT-OPB-04 [K]  Bersamaan dengan adjustment dan penerimaan, termasuk saat periode berjalan belum
+ *                  ada. Bersamaan dengan verifikasi pembayaran: PR 2, bersama order.
  *   AT-OPB-05      CSV: angka, tanggal, pemisah, judul, nomor baris, semua atau tidak.
  *   AT-OPB-06      Dua orang dan SELF_APPROVED.
  *   AT-OPB-08 [K]  Σ subledger = GL (stok, utang, GRNI).
@@ -273,8 +274,8 @@ const count = async (co, table) =>
   (await q(`SELECT count(*)::int AS n FROM ${table} WHERE company_id = $1`, [co.companyId])).rows[0]
     .n;
 
-/** Adjustment masuk langsung ke mesin posting (transaksi operasional). */
-function adjustment(co, client) {
+/** Adjustment atau penerimaan langsung ke mesin posting (transaksi operasional). */
+function adjustment(co, client, type = 'ADJUSTMENT') {
   const scope = {
     tenantId,
     companyId: co.companyId,
@@ -283,7 +284,7 @@ function adjustment(co, client) {
   };
   const run = async (tx) =>
     postInventory(tx, scope, {
-      postingType: 'ADJUSTMENT',
+      postingType: type,
       sourceType: 'TEST',
       sourceId: randomUUID(),
       idempotencyKey: key(),
@@ -297,9 +298,9 @@ function adjustment(co, client) {
               co.companyId,
             ])
           ).rows[0].id,
-          movementType: 'ADJUSTMENT_IN',
+          movementType: `${type}_IN`,
           quantity: '1',
-          fallbackUnitCost: '10',
+          ...(type === 'RECEIPT' ? { inValue: '10' } : { fallbackUnitCost: '10' }),
         },
       ],
     });
@@ -485,6 +486,14 @@ describe('S10a saldo awal', () => {
       bad.details.rowErrors.map((e) => [e.row, e.column]),
       [1, 2, 3, 4].map((n) => [n, 'kode_akun']),
     );
+    await rejectsCode(
+      setOpeningLines(
+        call(co),
+        act(d, { lineType: 'OTHER', rows: [{ kode_akun: asset, debit: '0', kredit: '5' }] }),
+      ),
+      'VALIDATION_FAILED',
+      'kedua sisi terisi',
+    );
     d = await setOpeningLines(
       call(co),
       act(d, { lineType: 'OTHER', rows: [{ kode_akun: asset, debit: '500000.25', kredit: '' }] }),
@@ -623,10 +632,12 @@ describe('S10a saldo awal', () => {
     for (let i = 0; i < 12; i += 1) {
       const c = await company();
       const doc = await ready(c, { stock: i % 2 === 0 });
+      // Sepertiga putaran memberi saldo awal kesempatan mulai lebih dulu.
+      const wait = () => new Promise((r) => setTimeout(r, i % 3 === 0 ? 60 : 0));
       const [opening, ...others] = await Promise.allSettled([
         post(c, doc),
-        adjustment(c),
-        adjustment(c),
+        wait().then(() => adjustment(c)),
+        wait().then(() => adjustment(c, undefined, 'RECEIPT')),
       ]);
       for (const o of others) assert.equal(o.status, 'fulfilled', String(o.reason));
       if (opening.status === 'rejected') {
@@ -663,7 +674,10 @@ describe('S10a saldo awal', () => {
     assert.match(message('CASH_BANK', 'kode_kas_bank,saldo\n'), /tidak berisi baris/);
     assert.match(message('CASH_BANK', 'kode_kas_bank,saldo\n"BANK-1,1'), /kutip/);
     // Desimal koma tanpa kutip menggeser kolom: ditolak, bukan dibaca salah.
-    assert.match(message('CASH_BANK', 'kode_kas_bank,saldo\nBANK-1,1,5'), /di luar kolom/);
+    assert.match(message('CASH_BANK', 'kode_kas_bank,saldo\nBANK-1,1,5'), /berbeda dari judul/);
+    assert.match(message('OTHER', 'kode_akun,debit,kredit\n1-2000,0,5,'), /berbeda dari judul/);
+    for (const bad of ['"12"345', '"INV"7'])
+      assert.match(message('CASH_BANK', `kode_kas_bank,saldo\n${bad},1`), /kutip/);
     const many = Array.from({ length: 51 }, (_, i) => `K${i},1`).join('\n');
     assert.match(message('CASH_BANK', `kode_kas_bank,saldo\n${many}`), /Maksimal 50/);
     for (const type of ['STOCK', 'AP_OPEN', 'GRNI_OPEN', 'CUSTOMER_DEPOSIT', 'CASH_BANK', 'OTHER'])
@@ -728,6 +742,7 @@ describe('S10a saldo awal', () => {
           `GOODS,PT Bahan Baku,B,${TODAY},2099-01-01,1`, // 3 setelah cut-over
           `GOODS,PT Bahan Baku,C,30/02/2026,2099-01-01,1`, // 4 tanggal tidak ada
           `GOODS,PT Bahan Baku,D,${CUT},2020-01-01,0`, // 5 jatuh tempo, sisa
+          `GOODS,PT Bahan Baku,E\u200B,0001-01-01,2099-01-01,1`, // 6 karakter tak terlihat, tahun
         ].join('\n'),
       ),
       'VALIDATION_FAILED',
@@ -735,7 +750,15 @@ describe('S10a saldo awal', () => {
     );
     assert.deepEqual(
       ap.details.rowErrors.map((e) => `${e.row}:${e.column}`),
-      ['2:nama_supplier', '3:tanggal_tagihan', '4:tanggal_tagihan', '5:sisa', '5:jatuh_tempo'],
+      [
+        '2:nama_supplier',
+        '3:tanggal_tagihan',
+        '4:tanggal_tagihan',
+        '5:sisa',
+        '5:jatuh_tempo',
+        '6:nomor_tagihan',
+        '6:tanggal_tagihan',
+      ],
     );
     await rejectsCode(
       load(co, d, 'CUSTOMER_DEPOSIT', 'nomor_order,jumlah\nSO-2026-000001,1000'),
@@ -746,10 +769,16 @@ describe('S10a saldo awal', () => {
     d = await load(co, d, 'STOCK', stockCsv(co, ['KOPI-B,1,1']));
     assert.equal(d.lineCount, 1);
     d = await setOpeningLines(call(co), act(d, { lineType: 'STOCK', rows: [] }));
+    const pv = await previewOpeningBalance(call(co), { openingBalanceId: d.openingBalanceId });
+    assert.deepEqual(
+      pv.problems.map((p) => p.code),
+      ['NO_LINES'],
+    );
     await rejectsCode(
       validateOpeningBalance(call(co), act(d)),
       'VALIDATION_FAILED',
       'dokumen kosong',
+      'NO_LINES',
     );
   });
 
@@ -790,6 +819,26 @@ describe('S10a saldo awal', () => {
     assert.ok(e2.details.rowErrors.some((e) => e.column === 'tanggal_tagihan'));
   });
 
+  it('penonaktifan supplier yang belum commit ditunggu, lalu posting ditolak', async () => {
+    const co = await company();
+    const d = await ready(co);
+    const tx = await admin.connect();
+    try {
+      await tx.query('BEGIN');
+      await tx.query(
+        `UPDATE suppliers SET status = 'INACTIVE' WHERE company_id = $1 AND supplier_type = 'GOODS'`,
+        [co.companyId],
+      );
+      const pending = post(co, d);
+      pending.catch(() => {});
+      await new Promise((r) => setTimeout(r, 400));
+      await tx.query('COMMIT');
+      await rejectsCode(pending, 'VALIDATION_FAILED', 'supplier nonaktif', 'OPENING_LINES_INVALID');
+    } finally {
+      tx.release();
+    }
+  });
+
   it('AT-OPB-06: pembuat, pengimpor, dan pemvalidasi tidak menyetujui', async () => {
     const co = await company();
     let d = await create(co);
@@ -806,9 +855,31 @@ describe('S10a saldo awal', () => {
     );
     assert.deepEqual(
       err.details.makers.find((m) => m.name === 'Budi'),
-      { name: 'Budi', lineTypes: ['CASH_BANK'] },
+      { name: 'Budi', parts: ['CASH_BANK'] },
     );
     d = await reopenOpeningBalance(call(co, co.u2, [APPROVE]), act(d));
+    d = await load(co, d, 'CASH_BANK', 'kode_kas_bank,saldo\nBANK-1,5');
+    d = await validateOpeningBalance(call(co), act(d));
+    d = await approveOpeningBalance(call(co, co.u2), act(d));
+    // Mengubah tanggal atau mengosongkan jenis baris juga membuat orang itu pembuat.
+    d = await reopenOpeningBalance(call(co), act(d));
+    d = await setOpeningCutOverDate(call(co, co.u2), act(d, { cutOverDate: EARLIER }));
+    d = await validateOpeningBalance(call(co), act(d));
+    await rejectsCode(
+      approveOpeningBalance(call(co, co.u2), act(d)),
+      'FORBIDDEN',
+      'pengubah tanggal',
+    );
+    d = await reopenOpeningBalance(call(co), act(d));
+    d = await setOpeningCutOverDate(call(co), act(d, { cutOverDate: CUT }));
+    d = await setOpeningLines(call(co, co.u2), act(d, { lineType: 'CASH_BANK', rows: [] }));
+    d = await validateOpeningBalance(call(co), act(d));
+    await rejectsCode(
+      approveOpeningBalance(call(co, co.u2), act(d)),
+      'FORBIDDEN',
+      'pengosong baris',
+    );
+    d = await reopenOpeningBalance(call(co), act(d));
     d = await load(co, d, 'CASH_BANK', 'kode_kas_bank,saldo\nBANK-1,5');
     d = await validateOpeningBalance(call(co), act(d));
     d = await approveOpeningBalance(call(co, co.u2), act(d));
@@ -837,8 +908,8 @@ describe('S10a saldo awal', () => {
     const only = (k) => call(co, co.u1, [k]);
     const input = { cutOverDate: CUT, idempotencyKey: key() };
     await rejectsCode(createOpeningBalance(only('accounting.read'), input), 'FORBIDDEN', 'buat');
-    const tomorrow = day(new Date(jakarta.getTime() + 86_400_000));
-    for (const bad of [tomorrow, `${Number(TODAY.slice(0, 4)) - 2}-06-30`, '2026-02-30'])
+    const later = day(new Date(Date.now() + 2 * 86_400_000));
+    for (const bad of [later, `${Number(TODAY.slice(0, 4)) - 2}-06-30`, '2026-02-30'])
       await rejectsCode(create(co, bad), 'VALIDATION_FAILED', bad);
     const d = await createOpeningBalance(call(co), input);
     assert.deepEqual(await createOpeningBalance(call(co), input), d, 'replay');

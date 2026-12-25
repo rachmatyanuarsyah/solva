@@ -386,9 +386,12 @@ async function resolveAccounts(tx: PoolClient, scope: JournalScope, lines: reado
     const facts = await openingAccounts(tx, scope, { ids: [...direct] });
     for (const id of direct) {
       if (facts.find((a) => a.id === id)?.openingOther !== true)
-        throw bug(scope.correlationId, 'Akun saldo awal tidak dapat dipakai langsung', {
-          accountId: id,
-        });
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Akun saldo awal berubah menjadi akun yang diisi dari dokumen lain; validasi ulang',
+          scope.correlationId,
+          { reason: 'OPENING_ACCOUNT_CHANGED', accountId: id },
+        );
     }
   }
   for (const a of acc) {
@@ -604,7 +607,7 @@ export async function postSystemJournal(
           a.warehouseId ?? '',
           a.cashBankAccountId ?? '',
           a.amount,
-          a.accountId ?? '',
+          ...(a.accountId === undefined ? [] : [a.accountId]),
         ].join('|');
         const kb = [
           b.purpose,
@@ -612,7 +615,7 @@ export async function postSystemJournal(
           b.warehouseId ?? '',
           b.cashBankAccountId ?? '',
           b.amount,
-          b.accountId ?? '',
+          ...(b.accountId === undefined ? [] : [b.accountId]),
         ].join('|');
         return ka < kb ? -1 : ka > kb ? 1 : 0;
       }),
