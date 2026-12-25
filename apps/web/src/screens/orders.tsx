@@ -10,6 +10,8 @@
  *  - "Order manual" (S5c, kontrak `10` §7.3, `order.createManual`): draft, tempatkan, buang
  *    (`orders-manual.tsx`). Order manual yang sudah ditempatkan ada di daftar pesanan dengan
  *    filter storefront "Order manual"; detail pesanan memuat unggah bukti oleh staf.
+ *  - "Refund" (S9, kontrak `12` §7, `refund.read`, `orders-refunds.tsx`): rekening customer,
+ *    persetujuan, dan pembayaran refund.
  *  - "Fulfillment" (S7a, kontrak `11` §7, `orders-fulfillment.tsx`): antrean dan aksi gudang.
  *    Detail pesanan memuat fulfillment, invoice, dan batal per qty dengan pratinjau refund.
  *  - "Pengiriman" (S7b, kontrak `11` §8.9, `orders-shipments.tsx`): resi dan status paket. Detail
@@ -56,6 +58,8 @@ import {
   readQtyInputs,
 } from './orders-fulfillment.js';
 import { OrderShipments, ShipmentsTab } from './orders-shipments.js';
+import { RefundsTab } from './orders-refunds.js';
+import { refundStatusText } from '../lib/contracts-refunds.js';
 import { FULFILLMENT_PROCEDURES } from '../lib/contracts-fulfillment.js';
 import type {
   CancelLineInput,
@@ -65,7 +69,7 @@ import type {
 
 const STOREFRONT_MANAGE = 'storefront.manage';
 
-type Tab = 'orders' | 'manual' | 'payments' | 'fulfillment' | 'shipments' | 'shipping';
+type Tab = 'orders' | 'manual' | 'payments' | 'refunds' | 'fulfillment' | 'shipments' | 'shipping';
 
 export function OrdersScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('orders');
@@ -73,6 +77,7 @@ export function OrdersScreen(): JSX.Element {
   // Antrean butuh payment.proof.review; kartu review memanggil payment.get (payment.read).
   const canReview = hasPermission('payment.proof.review') && hasPermission('payment.read');
   const canManual = hasPermission('order.createManual');
+  const canRefund = hasPermission('refund.read');
   const canFulfill = hasPermission('fulfillment.read');
   const timeZone = useCompanyTimeZone();
   return (
@@ -81,8 +86,8 @@ export function OrdersScreen(): JSX.Element {
         <div>
           <h1 className="page-title">Pesanan</h1>
           <p className="page-subtitle">
-            Pesanan dari toko online, review bukti transfer, penyerahan barang, pengiriman, dan
-            metode kirim per storefront.
+            Pesanan dari toko online, review bukti transfer, refund, penyerahan barang, pengiriman,
+            dan metode kirim per storefront.
           </p>
         </div>
       </div>
@@ -92,6 +97,7 @@ export function OrdersScreen(): JSX.Element {
             ['orders', 'Pesanan'],
             ...(canManual ? ([['manual', 'Order manual']] as const) : []),
             ...(canReview ? ([['payments', 'Pembayaran']] as const) : []),
+            ...(canRefund ? ([['refunds', 'Refund']] as const) : []),
             ...(canFulfill
               ? ([
                   ['fulfillment', 'Fulfillment'],
@@ -126,6 +132,8 @@ export function OrdersScreen(): JSX.Element {
           <ManualOrdersTab timeZone={timeZone} />
         ) : tab === 'payments' ? (
           <PaymentsTab timeZone={timeZone} />
+        ) : tab === 'refunds' ? (
+          <RefundsTab timeZone={timeZone} />
         ) : tab === 'fulfillment' ? (
           <FulfillmentTab timeZone={timeZone} />
         ) : tab === 'shipments' ? (
@@ -518,8 +526,7 @@ function OrderDetailCard({
                       {o.paymentProofs.refunds.map((r) => (
                         <li key={r.id}>
                           Refund {formatRupiah(r.amount)} ·{' '}
-                          {REFUND_REASON_LABEL[r.reason] ?? r.reason} ·{' '}
-                          {REFUND_STATUS_LABEL[r.status] ?? r.status}
+                          {REFUND_REASON_LABEL[r.reason] ?? r.reason} · {refundStatusText(r)}
                         </li>
                       ))}
                     </ul>
@@ -557,7 +564,7 @@ function OrderDetailCard({
                     {cancelled.paymentStatus === null
                       ? '—'
                       : (PAYMENT_STATUS_LABEL[cancelled.paymentStatus] ?? cancelled.paymentStatus)}
-                    {cancelled.refundId !== null && ' · refund diajukan (diproses di modul refund)'}
+                    {cancelled.refundId !== null && ' · refund diajukan (diproses di tab Refund)'}
                   </p>
                 </Banner>
               )}
@@ -673,7 +680,7 @@ function CancelOrderPanel({
           'Bukti transfer yang menunggu review ditolak.',
           // Penerimaan hanya diketahui dengan payment.read; tanpa itu kalimat netral.
           order.status !== 'PLACED'
-            ? 'Payment tetap Lunas; sisa dana yang belum diajukan refund diajukan refund.'
+            ? 'Status pembayaran belum berubah; dana yang belum diajukan refund diajukan refund.'
             : received === null
               ? 'Payment dibatalkan; dana yang sudah diterima (bila ada) diajukan refund.'
               : received
@@ -894,8 +901,6 @@ function hasReceived(order: OrderDetail): boolean | null {
   if (order.paymentProofs === null) return null;
   return /[1-9]/.test(order.paymentProofs.amountReceived);
 }
-
-const REFUND_STATUS_LABEL: Readonly<Record<string, string>> = { REQUESTED: 'diajukan' };
 
 // ---------------------------------------------------------------------------
 // Metode kirim

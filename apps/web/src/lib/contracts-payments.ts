@@ -23,6 +23,7 @@ export const PAYMENT_EVENT_LABEL: Readonly<Record<string, string>> = {
   EXPIRED: 'Kedaluwarsa',
   LATE_PAYMENT_RECOVERED: 'Late payment dipulihkan',
   LATE_PAYMENT_REFUND: 'Late payment direfund',
+  REFUND_PAID: 'Refund dibayar',
 };
 
 export interface ReviewQueueItem {
@@ -105,6 +106,7 @@ export interface PaymentDetail {
     readonly amount: string;
     readonly reason: string;
     readonly status: string;
+    readonly transferredOn: string | null;
     readonly createdAt: string;
   }[];
   /** Pemegang `payment.recordReceipt` company-wide (scope yang ditegakkan server). */
@@ -162,6 +164,7 @@ export interface OrderPaymentProofs {
     readonly amount: string;
     readonly reason: string;
     readonly status: string;
+    readonly transferredOn: string | null;
     readonly createdAt: string;
   }[];
 }

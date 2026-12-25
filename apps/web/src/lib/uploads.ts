@@ -1,13 +1,11 @@
 /**
- * Unggah bukti transfer oleh staf — kontrak R1a `10` §7.3, ADR-0048.
+ * Unggah bukti transfer oleh staf — kontrak R1a `10` §7.3 dan `12` §3, ADR-0048.
  *
  * `POST /api/uploads/payment-proof` dengan body byte file mentah (bukan tRPC), header
  * `X-Order-Id` dan `Idempotency-Key`; session lewat cookie, company dari session aktif. Server
  * mewajibkan `Origin` = host admin, yang dipenuhi `fetch` same-origin dari browser.
  */
 import { ApiError, isWireErrorCode } from './errors.js';
-
-const UPLOAD_PATH = '/api/uploads/payment-proof';
 
 export interface ProofUploadResult {
   readonly proofId: string;
@@ -19,13 +17,53 @@ export async function uploadPaymentProof(
   file: Blob,
   idempotencyKey: string,
 ): Promise<ProofUploadResult> {
+  const r = await postFile(
+    '/api/uploads/payment-proof',
+    { 'x-order-id': orderId },
+    file,
+    idempotencyKey,
+  );
+  if (typeof r['proofId'] !== 'string' || typeof r['paymentStatus'] !== 'string') throw malformed();
+  return { proofId: r['proofId'], paymentStatus: r['paymentStatus'] };
+}
+
+/** Bukti transfer refund (kontrak R1a `12` §3): header `X-Refund-Id`, aturan lain sama. */
+export async function uploadRefundProof(
+  refundId: string,
+  file: Blob,
+  idempotencyKey: string,
+): Promise<{ readonly proofId: string }> {
+  const r = await postFile(
+    '/api/uploads/refund-proof',
+    { 'x-refund-id': refundId },
+    file,
+    idempotencyKey,
+  );
+  if (typeof r['proofId'] !== 'string') throw malformed();
+  return { proofId: r['proofId'] };
+}
+
+function malformed(): ApiError {
+  return new ApiError({
+    code: 'MALFORMED_RESPONSE',
+    message: 'Server membalas dengan bentuk yang tidak dikenal.',
+    correlationId: 'tidak-ada',
+  });
+}
+
+async function postFile(
+  path: string,
+  headers: Readonly<Record<string, string>>,
+  file: Blob,
+  idempotencyKey: string,
+): Promise<Record<string, unknown>> {
   let response: Response;
   try {
-    response = await fetch(UPLOAD_PATH, {
+    response = await fetch(path, {
       method: 'POST',
       headers: {
         'content-type': file.type === '' ? 'application/octet-stream' : file.type,
-        'x-order-id': orderId,
+        ...headers,
         'idempotency-key': idempotencyKey,
       },
       body: file,
@@ -45,15 +83,8 @@ export async function uploadPaymentProof(
     parsed = null;
   }
   if (response.ok) {
-    const r = parsed as Partial<ProofUploadResult> | null;
-    if (typeof r?.proofId === 'string' && typeof r.paymentStatus === 'string') {
-      return { proofId: r.proofId, paymentStatus: r.paymentStatus };
-    }
-    throw new ApiError({
-      code: 'MALFORMED_RESPONSE',
-      message: 'Server membalas dengan bentuk yang tidak dikenal.',
-      correlationId: 'tidak-ada',
-    });
+    if (typeof parsed === 'object' && parsed !== null) return parsed as Record<string, unknown>;
+    throw malformed();
   }
   const err = (parsed as { error?: Record<string, unknown> } | null)?.error;
   const retry = Number.parseInt(response.headers.get('retry-after') ?? '', 10);

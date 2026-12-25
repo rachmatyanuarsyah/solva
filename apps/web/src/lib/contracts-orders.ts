@@ -34,7 +34,7 @@ export const PAYMENT_STATUS_LABEL: Readonly<Record<string, string>> = {
   EXPIRED: 'Kedaluwarsa',
   CANCELLED: 'Dibatalkan',
   PARTIALLY_REFUNDED: 'Refund sebagian',
-  REFUNDED: 'Refund',
+  REFUNDED: 'Sudah direfund',
 };
 
 export const PRICE_SOURCE_LABEL: Readonly<Record<string, string>> = {
