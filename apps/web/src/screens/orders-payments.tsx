@@ -19,7 +19,9 @@ import {
   PAYMENT_EVENT_LABEL,
   PAYMENT_PROCEDURES,
   PROOF_STATUS_LABEL,
+  REFUND_REASON_LABEL,
 } from '../lib/contracts-payments.js';
+import { refundStatusText } from '../lib/contracts-refunds.js';
 import type {
   PaymentDetail,
   PaymentProofView,
@@ -33,6 +35,7 @@ import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { Field, FormError, SubmitButton } from '../components/form.js';
+import { useProofViewer } from '../components/proof.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 
 const REJECT = 'payment.rejectProof';
@@ -263,43 +266,11 @@ function ProofList({
   readonly focusProofId: string;
   readonly timeZone: string;
 }): JSX.Element {
-  const view = useMutationProcedure<{ proofId: string }, { url: string; expiresAt: string }>(
-    PAYMENT_PROCEDURES.proofViewUrl,
-    { idempotent: false },
-  );
-  const [blocked, setBlocked] = useState(false);
-  const open = async (proofId: string): Promise<void> => {
-    // Jendela dibuka sinkron (tidak diblokir popup blocker), lalu diarahkan ke signed URL.
-    // Pop-up diblokir → signed URL tidak diminta (tidak ada audit "dilihat" palsu).
-    const win = window.open('about:blank', '_blank');
-    if (win === null) {
-      setBlocked(true);
-      return;
-    }
-    setBlocked(false);
-    win.opener = null;
-    const r = await view.run({ proofId });
-    let safe = false;
-    try {
-      safe = r !== null && new URL(r.url).protocol === 'https:';
-    } catch {
-      safe = false;
-    }
-    if (r === null || !safe) {
-      win.close();
-      return;
-    }
-    win.location.href = r.url;
-  };
+  const viewer = useProofViewer(PAYMENT_PROCEDURES.proofViewUrl);
   return (
     <div className="stack-sm">
       <h3 className="card-title">Bukti transfer</h3>
-      <FormError error={view.error} fields={[]} />
-      {blocked && (
-        <Banner tone="warning" title="Pop-up diblokir browser">
-          <p>Izinkan pop-up untuk halaman admin ini, lalu klik "Lihat bukti" lagi.</p>
-        </Banner>
-      )}
+      {viewer.notice}
       <ul className="stack-sm">
         {proofs.map((x) => (
           <li key={x.id} className="row" aria-current={x.id === focusProofId ? 'true' : undefined}>
@@ -328,8 +299,8 @@ function ProofList({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={view.pending}
-              onClick={() => void open(x.id)}
+              disabled={viewer.pending}
+              onClick={() => viewer.open(x.id)}
             >
               Lihat bukti
             </button>
@@ -683,7 +654,8 @@ function ReceiptList({
           <ul className="small">
             {payment.refunds.map((r) => (
               <li key={r.id}>
-                {formatRupiah(r.amount)} · {r.reason} · {r.status}
+                {formatRupiah(r.amount)} · {REFUND_REASON_LABEL[r.reason] ?? r.reason} ·{' '}
+                {refundStatusText(r)}
               </li>
             ))}
           </ul>

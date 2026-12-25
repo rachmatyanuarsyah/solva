@@ -3,7 +3,7 @@
  * `VALIDATION_FAILED.details.fieldErrors`, banner error non-field, dan bilah
  * konfirmasi untuk aksi yang mengubah status (ringkasan dampak, §14.1).
  */
-import { Children, cloneElement, isValidElement } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useRef } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { describeError, fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { Banner, Spinner } from './states.js';
@@ -131,6 +131,7 @@ export function ConfirmBar({
   error,
   fields = [],
   tone = 'primary',
+  focusOnMount = false,
   onConfirm,
   onCancel,
 }: {
@@ -144,11 +145,21 @@ export function ConfirmBar({
   /** Field yang errornya sudah tampil di isian sendiri (tidak diulang di banner). */
   readonly fields?: readonly string[];
   readonly tone?: 'primary' | 'danger';
+  /** Pindahkan fokus ke konfirmasi saat muncul (menggantikan tombol pembukanya). */
+  readonly focusOnMount?: boolean;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }): JSX.Element {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusOnMount) box.current?.focus();
+  }, [focusOnMount]);
   return (
-    <div className="stack-sm">
+    <div
+      className="stack-sm"
+      ref={box}
+      {...(focusOnMount ? { role: 'group', 'aria-label': title, tabIndex: -1 } : {})}
+    >
       <Banner tone={tone === 'danger' ? 'warning' : 'info'} title={title}>
         <ul>
           {impact.map((line) => (

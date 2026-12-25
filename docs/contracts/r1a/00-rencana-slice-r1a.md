@@ -23,7 +23,7 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S7a | Fulfillment per gudang sampai handover: alokasi gudang berprioritas, buat otomatis saat `CONFIRMED`, pecah, picking/packing opsional, handover (issue WAC, cost snapshot, sales invoice, jurnal P-02/P-03), pembatalan per line/qty (DEF-R1A-68) | FR-059 (sisa), FR-074, FR-075, FR-078 (sisa), FR-104–FR-106 (issue), FR-108 | S3, S5, S6 | `11` (dirinci 2026-12-24) | **Selesai** (#171–#186) |
 | S7b | Shipment + resi manual + state machine, `DELIVERED` `ASSUMED` otomatis, `COMPLETED` otomatis (DEF-R1A-69), notifikasi pesanan dikirim | FR-062, FR-076, FR-077, FR-079 (sebagian) | S7a | `11` §8 (dirinci 2026-12-25) | **Selesai** (#189–#193) |
 | S8 | Purchasing dasar: supplier, PO, goods receipt, pembayaran supplier, tagihan kurir + penutupan titipan ongkir (P-09, P-15; DEC-R1A-38) | FR-079 (sisa), FR-080, FR-098, FR-099, FR-101 | S3, S6, S7b | belum | belum |
-| S9 | Refund sebelum handover, maker-checker | FR-018, FR-082, FR-086 | S5, S6, S7b | `12` (dirinci 2026-12-25) | kontrak dirinci |
+| S9 | Refund sebelum handover, maker-checker | FR-018, FR-082, FR-086 | S5, S6, S7b | `12` (dirinci 2026-12-25) | **Selesai** (#195–#199) |
 | S10 | Saldo awal, rekonsiliasi R-01–R-09/R-11, export data, audit log tenant | FR-008, FR-009, FR-094, FR-121–FR-124 | S3, S6, S7b, S8 | belum | belum |
 | S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5 | belum | belum |
 

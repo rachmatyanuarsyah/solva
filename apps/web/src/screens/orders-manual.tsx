@@ -18,7 +18,8 @@ import type { FormEvent } from 'react';
 import { ORDER_PROCEDURES } from '../lib/contracts-orders.js';
 import type { OrderDetail } from '../lib/contracts-orders.js';
 import type { Sku } from '../lib/contracts-r1a.js';
-import { formatDateTime, formatRupiah, newIdempotencyKey } from '../lib/format.js';
+import { formatDateTime, formatRupiah } from '../lib/format.js';
+import { ProofUploadForm } from '../components/proof.js';
 import { uploadPaymentProof } from '../lib/uploads.js';
 import { fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
@@ -881,9 +882,6 @@ function DiscardPanel({
   );
 }
 
-const PROOF_TYPES = ['image/jpeg', 'image/png', 'application/pdf'];
-const PROOF_MAX_BYTES = 5 * 1024 * 1024;
-
 /**
  * Unggah bukti transfer oleh staf (kontrak `10` §7.3, ADR-0048) untuk order mana pun yang
  * menerima bukti. Server menegakkan permission, status payment, isi file, dan batas laju;
@@ -897,68 +895,13 @@ export function StaffProofUpload({
   /** Dipanggil setelah sukses; panel ini lalu hilang (payment `UNDER_REVIEW`). */
   readonly onUploaded: () => void;
 }): JSX.Element {
-  const [file, setFile] = useState<File | null>(null);
-  const [key, setKey] = useState(() => newIdempotencyKey());
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  // Sebagian browser melaporkan tipe kosong atau `image/pjpeg`; server memeriksa magic bytes,
-  // jadi ekstensi yang dikenal cukup sebagai pemeriksaan awal.
-  const typeOk =
-    file !== null &&
-    (PROOF_TYPES.includes(file.type) ||
-      file.type === 'image/pjpeg' ||
-      (file.type === '' && /\.(jpe?g|png|pdf)$/i.test(file.name)));
-  const sizeOk = file !== null && file.size > 0 && file.size <= PROOF_MAX_BYTES;
-  const submit = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
-    if (file === null || !typeOk || !sizeOk || pending) return;
-    setPending(true);
-    setError(null);
-    try {
-      await uploadPaymentProof(orderId, file, key);
-      setFile(null);
-      setKey(newIdempotencyKey());
-      onUploaded();
-    } catch (caught) {
-      setError(caught);
-    } finally {
-      setPending(false);
-    }
-  };
   return (
-    <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
-      <h3 className="card-title">Unggah bukti transfer</h3>
-      <Field
-        id="staff-proof-file"
-        label="File bukti (JPG, PNG, atau PDF, maks. 5 MB)"
-        hint="Untuk bukti yang dikirim customer lewat email atau chat. Bila Anda sendiri yang nanti mencatat receipt, alasan verifikasi wajib diisi."
-      >
-        <input
-          id="staff-proof-file"
-          className="input"
-          type="file"
-          accept={[...PROOF_TYPES, '.jpg', '.jpeg', '.png', '.pdf'].join(',')}
-          onChange={(e) => {
-            setError(null);
-            // File baru = niat baru: kunci idempotency baru.
-            setKey(newIdempotencyKey());
-            setFile(e.target.files?.[0] ?? null);
-          }}
-        />
-      </Field>
-      {file !== null && !typeOk && <p className="field-error">File harus JPG, PNG, atau PDF.</p>}
-      {file !== null && typeOk && !sizeOk && (
-        <p className="field-error">Ukuran file 1 byte – 5 MB.</p>
-      )}
-      <FormError error={error} fields={[]} />
-      <div className="row">
-        <SubmitButton
-          pending={pending}
-          disabled={file === null || !typeOk || !sizeOk}
-          label="Unggah bukti"
-          pendingLabel="Mengunggah…"
-        />
-      </div>
-    </form>
+    <ProofUploadForm
+      id="staff-proof-file"
+      title="Unggah bukti transfer"
+      hint="Untuk bukti yang dikirim customer lewat email atau chat. Bila Anda sendiri yang nanti mencatat receipt, alasan verifikasi wajib diisi."
+      upload={(file, key) => uploadPaymentProof(orderId, file, key)}
+      onUploaded={onUploaded}
+    />
   );
 }
