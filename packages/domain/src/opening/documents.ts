@@ -28,12 +28,13 @@ import { FieldErrors, checkUuid, runMutation, runQuery } from '../catalog/mutati
 import type { CompanyScope, DomainCall, PendingEvent } from '../catalog/mutation.js';
 import { QTY_SCALE, VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
 import { postInventory } from '../inventory/posting.js';
+import { lockStockPools } from '../inventory/reservations.js';
 import {
-  countUnlistedOpeningDrafts,
   lockOpeningOrders,
   openingSellableWarehouses,
   placeOpeningOrders,
   setOpeningLocked,
+  unlistedOpeningDrafts,
 } from '../order/opening.js';
 import type { OpeningOrder } from '../order/opening.js';
 import { checkDate, checkText } from '../purchasing/common.js';
@@ -73,6 +74,7 @@ import {
   refsOfLines,
   replaceOpeningLines,
   resolveOpeningRows,
+  stockPools,
   sumOf,
 } from './lines.js';
 import type { OpeningLine, OpeningRefs } from './lines.js';
@@ -385,7 +387,12 @@ export interface OpeningPreview {
   readonly problems: readonly OpeningProblem[];
   readonly errorCount: number;
   readonly errors: readonly RowError[];
-  readonly warnings: readonly { readonly code: OpeningWarning; readonly count: number }[];
+  readonly warnings: readonly {
+    readonly code: OpeningWarning;
+    readonly count: number;
+    /** `UNLISTED_ORDERS`: 200 nomor pertama. */
+    readonly orderNumbers?: readonly string[];
+  }[];
 }
 
 const m4 = (n: bigint): string => formatScaled(n, VALUE_SCALE);
@@ -496,7 +503,9 @@ export function previewOpeningBalance(
       const errors = refs === null ? [] : checkOpeningLines(lines, refs, doc.cut_over_date);
       const free = lines.filter((l) => l.lineType === 'STOCK' && Number(l.unitCost) === 0).length;
       const manual = open ? await countPostedManualJournals(tx, scope) : 0;
-      const unlisted = open ? await countUnlistedOpeningDrafts(tx, scope, orderIdsOf(lines)) : 0;
+      const unlisted = open
+        ? await unlistedOpeningDrafts(tx, scope, orderIdsOf(lines))
+        : { count: 0, orderNumbers: [] };
       return {
         totals,
         debit: m4(debit),
@@ -508,7 +517,7 @@ export function previewOpeningBalance(
         errors: errors.slice(0, MAX_ROW_ERRORS),
         warnings: [
           { code: 'MANUAL_JOURNALS' as const, count: manual },
-          { code: 'UNLISTED_ORDERS' as const, count: unlisted },
+          { code: 'UNLISTED_ORDERS' as const, ...unlisted },
           { code: 'ZERO_UNIT_COST' as const, count: free },
         ].filter((w) => w.count > 0),
       };
@@ -837,6 +846,16 @@ export const postOpeningBalance = (
           accountId: l.accountId ?? null,
         })),
       ]);
+
+      // Alokasi pesanan lama boleh mencari di semua gudang jual: kunci pool-nya bersama stok awal.
+      if (orders.length > 0) {
+        const skuIds = [...new Set(orders.flatMap((o) => o.lines.map((l) => l.skuId)))];
+        const sellable = await openingSellableWarehouses(tx);
+        await lockStockPools(tx, scope, [
+          ...stockPools(lines),
+          ...sellable.flatMap((warehouseId) => skuIds.map((skuId) => ({ warehouseId, skuId }))),
+        ]);
+      }
 
       let inventoryPostingId: string | null = null;
       if (stock.length > 0) {

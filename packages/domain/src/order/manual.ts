@@ -899,7 +899,7 @@ export interface ManualOrderContext {
 
 /**
  * `order.manualContext` — storefront internal, metode kirim aktifnya, dan draft terbuka
- * (terbaru dulu, maks. 100) untuk layar order manual (`10` §7.3). Permission
+ * (terbaru dulu, maks. 100, ditambah maks. 200 pesanan lama) untuk layar order manual (`10` §7.3). Permission
  * `order.createManual`.
  */
 export function getManualOrderContext(call: DomainCall): Promise<ManualOrderContext> {
@@ -923,11 +923,13 @@ export function getManualOrderContext(call: DomainCall): Promise<ManualOrderCont
     }>(
       `SELECT id, order_number, snapshot #>> '{customer,fullName}' AS full_name, total_amount,
               is_opening, opening_locked, created_at, updated_at
-         FROM orders
-        WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
-          AND storefront_id = $1 AND status = 'DRAFT'
-        ORDER BY created_at DESC, id DESC
-        LIMIT 100`,
+         FROM (SELECT o.*, row_number() OVER (PARTITION BY is_opening
+                                              ORDER BY created_at DESC, id DESC) AS n
+                 FROM orders o
+                WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+                  AND storefront_id = $1 AND status = 'DRAFT') d
+        WHERE n <= CASE WHEN is_opening THEN 200 ELSE 100 END
+        ORDER BY created_at DESC, id DESC`,
       [sf.storefrontId],
     );
     return {

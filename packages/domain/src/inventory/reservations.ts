@@ -78,6 +78,33 @@ async function lockPools(
 }
 
 /**
+ * Kunci gudang, SKU, lalu semua pool sekaligus menurut urutan mesin, untuk transaksi yang memproses
+ * banyak order: melepas atau mengalokasikan per order akan mengambil pool tidak berurutan (`14` §1).
+ */
+export async function lockStockPools(
+  tx: PoolClient,
+  scope: Pick<ReservationScope, 'tenantId' | 'companyId'>,
+  pools: readonly { readonly warehouseId: string; readonly skuId: string }[],
+): Promise<void> {
+  if (pools.length === 0) return;
+  const warehouses = pools.map((p) => p.warehouseId);
+  const skus = pools.map((p) => p.skuId);
+  await tx.query(
+    `SELECT id FROM warehouses WHERE tenant_id = $1 AND company_id = $2 AND id = ANY($3::uuid[])
+      ORDER BY id FOR SHARE`,
+    [scope.tenantId, scope.companyId, [...new Set(warehouses)]],
+  );
+  await lockSkusForInventory(tx, [...new Set(skus)]);
+  await tx.query(
+    `SELECT 1 FROM inventory_balances
+      WHERE tenant_id = $1 AND company_id = $2
+        AND (warehouse_id, sku_id) IN (SELECT * FROM unnest($3::uuid[], $4::uuid[]))
+      ORDER BY warehouse_id, sku_id FOR UPDATE`,
+    [scope.tenantId, scope.companyId, warehouses, skus],
+  );
+}
+
+/**
  * Reservasi atomik (FR-090): semua baris berhasil atau seluruh panggilan
  * `INSUFFICIENT_STOCK`. Satu reservasi per `(sourceId, warehouseId)`; baris
  * dengan pasangan sama digabung.

@@ -89,18 +89,19 @@ export async function openingOrders(
 }
 
 /** Draft saldo awal yang tidak ada di `listed` (peringatan pratinjau). */
-export async function countUnlistedOpeningDrafts(
+export async function unlistedOpeningDrafts(
   tx: PoolClient,
   scope: Tenancy,
   listed: readonly string[],
-): Promise<number> {
-  const { rows } = await tx.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM orders
+): Promise<{ readonly count: number; readonly orderNumbers: readonly string[] }> {
+  const { rows } = await tx.query<{ order_number: string; n: number }>(
+    `SELECT order_number, count(*) OVER ()::int AS n FROM orders
       WHERE tenant_id = $1 AND company_id = $2 AND is_opening AND status = 'DRAFT'
-        AND NOT (id = ANY($3::uuid[]))`,
+        AND NOT (id = ANY($3::uuid[]))
+      ORDER BY order_number LIMIT 200`,
     [scope.tenantId, scope.companyId, listed],
   );
-  return rows[0]?.n ?? 0;
+  return { count: rows[0]?.n ?? 0, orderNumbers: rows.map((r) => r.order_number) };
 }
 
 /** Gudang yang melayani order manual, urut prioritas (`11` §3); kosong bila belum diatur. */
@@ -183,6 +184,8 @@ export async function placeOpeningOrders(
     expiresAt: null,
     lines: tracked.map((l) => ({ sourceId: l.id, skuId: l.sku_id, qty: l.qty })),
   });
+  // Baris draft terkunci tidak dapat diganti (0028); order tetap dikunci transaksi ini.
+  await setOpeningLocked(tx, scope, input.orderIds, false);
   const costs = await getEstimatedUnitCosts(
     tx,
     tracked.map((l) => ({ warehouseId: firstWarehouse.get(l.id) as string, skuId: l.sku_id })),
@@ -213,6 +216,8 @@ export async function placeOpeningOrders(
       ),
     ],
   );
+
+  await setOpeningLocked(tx, scope, input.orderIds, true);
 
   // Batas waktu wajib terisi; payment sudah `PAID`, jadi tidak ada job yang membacanya (`14` §2).
   const hours = (await readPaymentParameters(tx)).manualTransferDeadlineHours;
@@ -380,7 +385,10 @@ export async function reverseOpeningPayments(
   );
 }
 
-/** Salin order menjadi draft saldo awal baru (`14` §6); `Map` order lama → baru. */
+/**
+ * Salin order menjadi draft saldo awal baru (`14` §6); `Map` order lama → baru. Pengetik harga asal
+ * tetap dihitung sebagai pembuat (DEC-R1A-94), ditambah penyalinnya.
+ */
 export async function copyOpeningOrders(
   tx: PoolClient,
   scope: CompanyScope,
@@ -404,7 +412,8 @@ export async function copyOpeningOrders(
               shipping_method_id, 'DRAFT', currency, subtotal_amount, discount_amount, tax_amount,
               prices_include_tax, shipping_amount, unique_code_amount, total_amount,
               (snapshot - ARRAY['paymentMethod', 'uniqueCodeMode', 'paymentDeadlineAt', 'policy'])
-                || '{"draft": true}', 'STAFF', $6, true, ARRAY[$6::uuid]
+                || '{"draft": true}', 'STAFF', $6, true,
+              array_append(array_remove(opening_editors, $6::uuid), $6::uuid)
          FROM orders WHERE tenant_id = $1 AND company_id = $2 AND id = $3 AND is_opening`,
       [scope.tenantId, scope.companyId, from, id, orderNumber, scope.userId],
     );

@@ -423,7 +423,7 @@ jobs:
         run: pnpm --filter @solva/domain test:supplier-bills
 
       # R1a S10a: saldo awal, pesanan lama, pembalikan (kontrak r1a 14 §3–§7, AT-OPB-02..12).
-      - name: Integrasi saldo awal (S10a) — WAJIB 21/21
+      - name: Integrasi saldo awal (S10a) — WAJIB 23/23
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

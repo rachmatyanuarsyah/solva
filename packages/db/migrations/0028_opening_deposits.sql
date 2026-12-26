@@ -121,6 +121,82 @@ BEGIN
     RAISE EXCEPTION 'order_lines: harga ketikan hanya untuk order saldo awal'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_price_source_guard';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM orders o
+     WHERE o.tenant_id = NEW.tenant_id AND o.company_id = NEW.company_id AND o.id = NEW.order_id
+       AND o.opening_locked
+  ) THEN
+    RAISE EXCEPTION 'order_lines: draft ada di dokumen saldo awal'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_opening_locked';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION order_lines_immutable()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+  mutable text[] := ARRAY['qty_cancelled']::text[];
+  order_status text;
+  locked boolean;
+BEGIN
+  -- Baris order DRAFT boleh diubah/dihapus (10 §7.3); order dikunci agar status tidak berubah
+  -- di tengah pengeditan. Lock order diambil SETELAH lock baris; aman karena setiap pemanggil
+  -- mengunci orders FOR UPDATE lebih dulu (11 §1.2) — pemanggil baru wajib mengikuti urutan itu.
+  -- FOR NO KEY UPDATE (bukan FOR SHARE): dua pengeditan baris draft yang sama lalu
+  -- memperbarui header tidak saling menunggu upgrade kunci (deadlock).
+  SELECT status, opening_locked INTO order_status, locked FROM orders
+   WHERE tenant_id = OLD.tenant_id AND company_id = OLD.company_id AND id = OLD.order_id
+   FOR NO KEY UPDATE;
+  IF order_status = 'DRAFT' THEN
+    IF locked THEN
+      RAISE EXCEPTION 'order_lines: draft ada di dokumen saldo awal'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_opening_locked';
+    END IF;
+    -- Reservasi dibuat saat ditempatkan (status berubah lebih dulu); baris draft yang sudah
+    -- punya reservasi aktif tidak boleh diubah/dihapus (reservasi yatim / salah ukuran).
+    IF EXISTS (
+      SELECT 1 FROM inventory_reservations r
+       WHERE r.tenant_id = OLD.tenant_id AND r.company_id = OLD.company_id
+         AND r.source_type = 'ORDER_LINE' AND r.source_id = OLD.id AND r.status = 'ACTIVE'
+    ) THEN
+      RAISE EXCEPTION 'order_lines: baris draft punya reservasi aktif'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+    END IF;
+    IF TG_OP = 'UPDATE' AND (NEW.order_id, NEW.tenant_id, NEW.company_id, NEW.id)
+         IS DISTINCT FROM (OLD.order_id, OLD.tenant_id, OLD.company_id, OLD.id) THEN
+      RAISE EXCEPTION 'order_lines: identitas baris tidak dapat diubah'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    IF NEW.qty_cancelled <> 0 THEN
+      RAISE EXCEPTION 'order_lines: baris draft tanpa qty batal'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'order_lines: DELETE ditolak'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  IF (to_jsonb(NEW) - mutable) IS DISTINCT FROM (to_jsonb(OLD) - mutable) THEN
+    RAISE EXCEPTION 'order_lines: baris order tidak dapat diubah'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  -- Pembatalan per qty (11 §6) hanya menambah, dan hanya untuk order yang sedang dipenuhi.
+  IF NEW.qty_cancelled < OLD.qty_cancelled THEN
+    RAISE EXCEPTION 'order_lines: qty_cancelled hanya dapat naik'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
+  IF NEW.qty_cancelled <> OLD.qty_cancelled
+     AND order_status NOT IN ('CONFIRMED', 'IN_FULFILLMENT', 'PARTIALLY_FULFILLED') THEN
+    RAISE EXCEPTION 'order_lines: qty batal hanya untuk order % yang sedang dipenuhi', order_status
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_lines_immutable';
+  END IF;
   RETURN NEW;
 END;
 $function$;
@@ -169,6 +245,15 @@ CREATE OR REPLACE FUNCTION opening_deposits_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.reversed_at IS NULL THEN
+    -- Payment transfer hanya bertambah lewat receipt.
+    IF NOT EXISTS (
+      SELECT 1 FROM payments p
+       WHERE p.tenant_id = NEW.tenant_id AND p.company_id = NEW.company_id
+         AND p.id = NEW.payment_id AND p.method = 'OPENING_DEPOSIT'
+    ) THEN
+      RAISE EXCEPTION 'opening_deposits: payment bukan OPENING_DEPOSIT'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'opening_deposits_guard';
+    END IF;
     RETURN NEW;
   END IF;
   IF TG_OP = 'UPDATE' AND OLD.reversed_at IS NULL AND NEW.reversed_at IS NOT NULL

@@ -568,3 +568,13 @@ export function openingCells(l: OpeningLine, refs: OpeningRefs): Record<string, 
 /** Σ nilai (skala 4) baris-baris yang lolos `pick`. */
 export const sumOf = (lines: readonly OpeningLine[], pick: (l: OpeningLine) => boolean): bigint =>
   lines.reduce((a, l) => (pick(l) ? a + (parseScaled(l.amount, VALUE_SCALE) ?? 0n) : a), 0n);
+
+/** Gudang dan SKU baris stok. */
+export const stockPools = (
+  lines: readonly OpeningLine[],
+): { readonly warehouseId: string; readonly skuId: string }[] =>
+  lines.flatMap((l) =>
+    l.warehouseId === null || l.skuId === null
+      ? []
+      : [{ warehouseId: l.warehouseId, skuId: l.skuId }],
+  );

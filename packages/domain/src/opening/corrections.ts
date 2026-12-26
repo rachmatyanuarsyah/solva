@@ -28,6 +28,7 @@ import { VALUE_SCALE, formatScaled } from '../inventory/decimal.js';
 import { companyToday, mapDocumentError, notFound } from '../inventory/doc-common.js';
 import { activeReservationsOfSkus } from '../inventory/opening.js';
 import { postInventory } from '../inventory/posting.js';
+import { lockStockPools } from '../inventory/reservations.js';
 import {
   cancelOpeningOrders,
   copyOpeningOrders,
@@ -45,7 +46,13 @@ import type { OpeningActionInput, OpeningBalanceWriteResult } from './core.js';
 import { OPENING_LINE_TYPES, OPENING_SPECS } from './csv.js';
 import type { OpeningLineType } from './csv.js';
 import { insertOpeningBalance, throwCutOverProblem } from './documents.js';
-import { openingCells, readOpeningLines, refsOfLines, replaceOpeningLines } from './lines.js';
+import {
+  openingCells,
+  readOpeningLines,
+  refsOfLines,
+  replaceOpeningLines,
+  stockPools,
+} from './lines.js';
 import type { OpeningLine } from './lines.js';
 import { BLOCKED, operationalBlocker, requirePossible } from './possible.js';
 
@@ -125,7 +132,6 @@ export function reverseOpeningBalance(
         throw new AppError('REVERSAL_NOT_ALLOWED', BLOCKED[blocker], scope.correlationId, {
           reason: blocker,
         });
-      await requireUnreserved(tx, scope, lines);
 
       const of = (t: OpeningLineType): boolean => lines.some((l) => l.lineType === t);
       await lockJournalMappings(tx, scope, [
@@ -145,6 +151,9 @@ export function reverseOpeningBalance(
           ? [{ purpose: 'CUSTOMER_DEPOSIT' }, { purpose: 'SHIPPING_PASS_THROUGH' }]
           : []),
       ]);
+      // Semua pool sebelum order pertama; sesudahnya tidak ada reservasi baru yang dapat menyusul.
+      await lockStockPools(tx, scope, stockPools(lines));
+      await requireUnreserved(tx, scope, lines);
       await cancelOpeningOrders(tx, scope, orders, 'OPENING_BALANCE_REVERSED');
       const reversal =
         doc.inventory_posting_id === null

@@ -329,6 +329,19 @@ test('order saldo awal: harga ketikan, tanda tetap, dan kunci dokumen [K]', asyn
       [`status = 'CANCELLED'`, 'dibuang'],
     ])
       await rejects(() => set('orders', id, sql), guard, `terkunci: ${label}`);
+    const lineGuard = 'order_lines_opening_locked';
+    await rejects(
+      () => db.query(`DELETE FROM order_lines WHERE order_id = $1`, [id]),
+      lineGuard,
+      'baris dihapus',
+    );
+    await rejects(
+      () => db.query(`UPDATE order_lines SET qty = 2 WHERE order_id = $1`, [id]),
+      lineGuard,
+      'baris diubah',
+    );
+    const empty = await order(f, true, { opening_locked: true });
+    await rejects(() => line(f, empty), lineGuard, 'baris ditambah');
     await set('orders', id, 'opening_locked = false');
     await set('orders', id, 'opening_locked = true');
     await set('orders', id, PLACE);
@@ -407,6 +420,11 @@ test('deposit: amount_received = Σ deposit pada INSERT dan UPDATE; pembatalan [
       amount_received: 0,
       paid_at: null,
     });
+    await rejects(
+      () => deposit(f, normal, m),
+      'opening_deposits_guard',
+      'deposit di payment transfer',
+    );
     await db.query('SET LOCAL session_replication_role = replica');
     await set('payments', m, `status = 'PAID', amount_received = 1200, paid_at = now()`);
     await db.query('SET LOCAL session_replication_role = DEFAULT');
@@ -466,7 +484,7 @@ test('deposit: RLS, FK company, dan grant', async () => {
     const o = await placed(F.a);
     const p = await payment(F.a, o);
     await deposit(F.a, o, p);
-    await rejects(() => deposit(F.b, o, p), 'opening_deposits_payment_fk', 'payment company lain');
+    await rejects(() => deposit(F.b, o, p), 'opening_deposits_guard', 'payment company lain');
     await db.query('SET LOCAL ROLE app_rw');
     const count = async (f) => {
       await db.query(`SELECT set_config('app.tenant_id', $1, true)`, [f.tenant]);

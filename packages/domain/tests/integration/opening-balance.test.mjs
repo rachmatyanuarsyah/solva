@@ -1275,7 +1275,7 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
     const preview = () => previewOpeningBalance(call(co), { openingBalanceId: d.openingBalanceId });
     assert.deepEqual(
       (await preview()).warnings,
-      [{ code: 'UNLISTED_ORDERS', count: 1 }],
+      [{ code: 'UNLISTED_ORDERS', count: 1, orderNumbers: [o.orderNumber] }],
       'pesanan belum masuk dokumen',
     );
     const wrong = await rejectsCode(
@@ -1513,10 +1513,17 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
 
   it('AT-OPB-08 [K], AT-OPB-09: pembalikan, salinan, dan dokumen pengganti', async () => {
     const co = await shop();
-    const o = await oldOrder(co, [
-      ['KOPI-A', 2, '50000'],
-      ['JASA', 1, '1000'],
-    ]);
+    const typist = await makeUser('Citra');
+    await grant(co, typist);
+    const o = await oldOrder(
+      co,
+      [
+        ['KOPI-A', 2, '50000'],
+        ['JASA', 1, '1000'],
+      ],
+      '20000',
+      typist,
+    );
     const posted = await post(co, await readyWith(co, [o]));
     const before = await gl(co);
     await rejectsCode(
@@ -1560,6 +1567,12 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
     assert.equal(lines.items[0].amount, '121000.0000');
     assert.notEqual(lines.items[0].cells.nomor_order, o.orderNumber);
     d = await validateOpeningBalance(call(co), act(d));
+    await rejectsCode(
+      approveOpeningBalance(call(co, typist), act(d)),
+      'FORBIDDEN',
+      'pengetik harga asal tetap pembuat',
+      'MAKER_CHECKER',
+    );
     d = await approveOpeningBalance(call(co, co.u2), act(d));
     await post(co, d);
     assert.deepEqual(await assertSubledgers(co, 'dokumen pengganti'), before);
@@ -1578,6 +1591,17 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
     let [f] = await fulfillments(x.co, x.o.orderId);
     await allocateFulfillment(call(x.co), fact(f));
     await refuse(x, 'ORDER_STATUS');
+
+    // Refund disisipkan langsung: lewat aplikasi, refund selalu datang bersama pembatalan baris.
+    x = await make();
+    await q(
+      `INSERT INTO refunds (id, tenant_id, company_id, order_id, payment_id, amount, reason,
+          created_actor_type, created_by_user_id, shipping_amount)
+       SELECT gen_random_uuid(), tenant_id, company_id, order_id, id, 1, 'LINE_CANCELLED', 'USER',
+              $2, 0 FROM payments WHERE order_id = $1`,
+      [x.o.orderId, x.co.u1],
+    );
+    await refuse(x, 'HAS_REFUND');
 
     x = await make();
     const { rows } = await q(`SELECT id, updated_at FROM supplier_bills WHERE company_id = $1`, [
@@ -1758,6 +1782,61 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
       ]);
       assert.ok(!(reversed && (handed || billPaid)), 'dibalik setelah transaksi');
       if (reversed) assert.deepEqual(await gl(c2), {});
+    }
+  });
+
+  it('AT-OPB-07: batal biasa mengembalikan barang dan ongkir lewat refund', async () => {
+    const co = await shop();
+    const o = await oldOrder(co, [['KOPI-A', 1, '50000']]);
+    await post(co, await readyWith(co, [o]));
+    await cancelOrder(call(co), {
+      orderId: o.orderId,
+      reason: 'batal biasa',
+      idempotencyKey: key(),
+    });
+    const { rows } = await q(
+      `SELECT amount::float8 AS a, shipping_amount::float8 AS s FROM refunds WHERE company_id = $1`,
+      [co.companyId],
+    );
+    assert.deepEqual(rows, [{ a: 70000, s: 20000 }]);
+  });
+
+  it('AT-OPB-04 [K]: pembalikan mengambil pool stok berurutan, juga antar pesanan', async () => {
+    const co = await shop();
+    const [low, high] = ['KOPI-A', 'KOPI-B'].sort((a, b) => (co.sku[a] < co.sku[b] ? -1 : 1));
+    // Pesanan pertama memakai pool terakhir: melepas per pesanan akan mengunci terbalik.
+    const orders = [
+      await oldOrder(co, [[high, 1, '1000']], null),
+      await oldOrder(co, [[low, 1, '1000']], null),
+    ];
+    const d = await post(co, await readyWith(co, orders));
+    const rival = await admin.connect();
+    const lock = (code) =>
+      rival.query(
+        `SELECT 1 FROM inventory_balances WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
+        [co.wh, co.sku[code]],
+      );
+    try {
+      await rival.query('BEGIN');
+      await rival.query(`SET LOCAL lock_timeout = '500ms'`);
+      await lock(low);
+      const reversing = reverse(co, d);
+      const waiting = async () =>
+        (
+          await q(
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                AND wait_event_type = 'Lock' AND query LIKE '%inventory_balances%'`,
+          )
+        ).rows.length > 0;
+      for (let i = 0; i < 200 && !(await waiting()); i += 1)
+        await new Promise((done) => setTimeout(done, 10));
+      assert.ok(await waiting(), 'pembalikan menunggu pool pertama');
+      await lock(high);
+      await rival.query('COMMIT');
+      assert.equal((await reversing).status, 'REVERSED');
+    } finally {
+      await rival.query('ROLLBACK');
+      rival.release();
     }
   });
 
