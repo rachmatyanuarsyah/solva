@@ -26,6 +26,10 @@ const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
 const SIGNED = `CASE WHEN entry_type IN ('COLLECTED', 'COURIER_BILL_VOIDED', 'SURPLUS_REOPENED')
                      THEN amount ELSE -amount END`;
 
+/** Σ yang diterima, dikurangi penerimaan saldo awal yang dibalik (`14` §2). */
+const COLLECTED = `sum(CASE entry_type WHEN 'COLLECTED' THEN amount ELSE -amount END)
+  FILTER (WHERE entry_type IN ('COLLECTED', 'COLLECTION_REVERSED'))`;
+
 /** Ongkir yang diterima satu receipt; nilainya sama dengan baris `SHIPPING_PASS_THROUGH` P-01. */
 export async function recordShippingCollected(
   tx: PoolClient,
@@ -54,11 +58,59 @@ export async function recordShippingRefunded(
   );
 }
 
-/** Σ `COLLECTED` satu order. */
+/** Ongkir pesanan lama di saldo awal (`14` §4.3). */
+export async function recordOpeningShipping(
+  tx: PoolClient,
+  scope: Tenancy,
+  entries: readonly {
+    readonly orderId: string;
+    readonly depositId: string;
+    readonly amount: string;
+  }[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  await tx.query(
+    `INSERT INTO shipping_pass_through_entries
+        (id, tenant_id, company_id, order_id, entry_type, amount, source_type, source_id)
+     SELECT id, $1, $2, order_id, 'COLLECTED', amount, 'OPENING_DEPOSIT', deposit_id
+       FROM unnest($3::uuid[], $4::uuid[], $5::numeric[], $6::uuid[])
+         AS x(id, order_id, amount, deposit_id)`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      entries.map(() => uuidv7()),
+      entries.map((e) => e.orderId),
+      entries.map((e) => e.amount),
+      entries.map((e) => e.depositId),
+    ],
+  );
+}
+
+/** Balik `COLLECTED` saldo awal order-order ini (`14` §6). */
+export async function reverseOpeningShipping(
+  tx: PoolClient,
+  scope: Tenancy,
+  orderIds: readonly string[],
+): Promise<void> {
+  const { rows } = await tx.query<{ id: string }>(
+    `SELECT id FROM shipping_pass_through_entries
+      WHERE tenant_id = $1 AND company_id = $2 AND order_id = ANY($3::uuid[])
+        AND entry_type = 'COLLECTED' AND source_type = 'OPENING_DEPOSIT'`,
+    [scope.tenantId, scope.companyId, orderIds],
+  );
+  await insertReversals(
+    tx,
+    scope,
+    'COLLECTION_REVERSED',
+    rows.map((r) => r.id),
+  );
+}
+
+/** Σ `COLLECTED` satu order, dikurangi yang dibalik. */
 export async function shippingCollectedTotal(tx: PoolClient, orderId: string): Promise<string> {
   const { rows } = await tx.query<{ s: string }>(
-    `SELECT coalesce(sum(amount), 0)::text AS s FROM shipping_pass_through_entries
-      WHERE order_id = $1 AND entry_type = 'COLLECTED'`,
+    `SELECT coalesce(${COLLECTED}, 0)::text AS s FROM shipping_pass_through_entries
+      WHERE order_id = $1`,
     [orderId],
   );
   return (rows[0] as { s: string }).s;
@@ -69,15 +121,14 @@ export interface PassThroughBalance {
   readonly balance: bigint;
 }
 
-/** Σ `COLLECTED` dan saldo titipan per order; order tanpa entri tidak ada di hasil. */
+/** Σ diterima dan saldo titipan per order; order tanpa entri tidak ada di hasil. */
 export async function passThroughBalances(
   tx: PoolClient,
   scope: Tenancy,
   orderIds: readonly string[],
 ): Promise<Map<string, PassThroughBalance>> {
   const { rows } = await tx.query<{ order_id: string; collected: string; balance: string }>(
-    `SELECT order_id, coalesce(sum(amount) FILTER (WHERE entry_type = 'COLLECTED'), 0)::text
-              AS collected, sum(${SIGNED})::text AS balance
+    `SELECT order_id, coalesce(${COLLECTED}, 0)::text AS collected, sum(${SIGNED})::text AS balance
        FROM shipping_pass_through_entries
       WHERE tenant_id = $1 AND company_id = $2 AND order_id = ANY($3::uuid[]) GROUP BY order_id`,
     [scope.tenantId, scope.companyId, orderIds],
@@ -114,7 +165,7 @@ export async function pageOpenPassThrough(
                FROM shipping_pass_through_entries e
               WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.order_id = b.order_id
                 AND e.entry_type = 'COLLECTED') AS collected_on
-       FROM (SELECT order_id, sum(amount) FILTER (WHERE entry_type = 'COLLECTED') AS collected,
+       FROM (SELECT order_id, ${COLLECTED} AS collected,
                     sum(${SIGNED}) AS balance
                FROM shipping_pass_through_entries
               WHERE tenant_id = $1 AND company_id = $2 AND ($3::uuid IS NULL OR order_id > $3)
@@ -197,7 +248,7 @@ export async function recordCourierBillVoided(
 async function insertReversals(
   tx: PoolClient,
   scope: Tenancy,
-  type: 'COURIER_BILL_VOIDED' | 'SURPLUS_REOPENED',
+  type: 'COURIER_BILL_VOIDED' | 'SURPLUS_REOPENED' | 'COLLECTION_REVERSED',
   entryIds: readonly string[],
 ): Promise<void> {
   if (entryIds.length === 0) return;

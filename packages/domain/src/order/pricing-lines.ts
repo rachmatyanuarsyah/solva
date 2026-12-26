@@ -5,6 +5,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, fromScaledInteger, toScaledInteger, uuidv7 } from '@solva/shared';
+import { openingSkus } from '../catalog/inventory-lock.js';
 import { describeCartSkus } from '../catalog/public.js';
 import { resolvePricesInTx } from '../pricing/pricing.js';
 import { resolveActiveTaxModulesInTx } from '../registry/modules.js';
@@ -25,12 +26,17 @@ export interface PricedLine {
   readonly trackInventory: boolean;
   readonly qty: number;
   readonly unitPrice: string;
-  readonly priceSource: 'CHANNEL' | 'DEFAULT' | 'SKU_BASE';
+  readonly priceSource: 'CHANNEL' | 'DEFAULT' | 'SKU_BASE' | 'TYPED';
   readonly priceListId: string | null;
   readonly priceListItemId: string | null;
   readonly gross: bigint;
   readonly taxCategory: 'STANDARD' | 'EXEMPT';
 }
+
+type Price = Pick<PricedLine, 'priceListId' | 'priceListItemId'> & {
+  readonly price: string;
+  readonly source: PricedLine['priceSource'];
+};
 
 export interface OrderTotals {
   readonly subtotal: string;
@@ -74,6 +80,9 @@ export function jakartaDate(at: Date): string {
  * Harga baris di `channelId` pada `at`. SKU yang tidak dapat dijual → `UNSELLABLE` (pemanggil
  * memetakan ke galat field-nya sendiri). Galat kalkulator pajak dicatat dan menjadi
  * `INTERNAL_ERROR` tanpa rincian.
+ *
+ * `typedPrices` (order saldo awal, `14` §4.1): harga diketik per SKU; price list tidak dibaca dan
+ * SKU cukup aktif.
  */
 export async function priceOrderItems(
   tx: PoolClient,
@@ -83,6 +92,7 @@ export async function priceOrderItems(
     readonly at: Date;
     readonly pricesIncludeTax: boolean;
     readonly items: readonly { readonly skuId: string; readonly qty: number }[];
+    readonly typedPrices?: ReadonlyMap<string, string>;
     readonly shippingFee: string;
     readonly correlationId: string;
     readonly logLabel: string;
@@ -91,24 +101,33 @@ export async function priceOrderItems(
   const skuIds = input.items.map((l) => l.skuId);
   const skus = await describeCartSkus(tx, { channelId: input.channelId, at: input.at, skuIds });
   const skuById = new Map(skus.map((s) => [s.id, s]));
-  const prices = await resolvePricesInTx(tx, {
-    skuIds,
-    channelId: input.channelId,
-    at: input.at,
-  });
-  const priceById = new Map(prices.map((p) => [p.skuId, p]));
+  const typed = input.typedPrices;
+  const active = new Set(
+    typed === undefined
+      ? []
+      : (await openingSkus(tx, { ids: skuIds })).filter((s) => s.active).map((s) => s.id),
+  );
+  const priceById = new Map<string, Price>();
+  if (typed === undefined) {
+    for (const p of await resolvePricesInTx(tx, {
+      skuIds,
+      channelId: input.channelId,
+      at: input.at,
+    }))
+      if (p.sellable && skuById.get(p.skuId)?.sellable === true) priceById.set(p.skuId, p);
+  } else {
+    for (const [skuId, price] of typed)
+      if (active.has(skuId))
+        priceById.set(skuId, { price, source: 'TYPED', priceListId: null, priceListItemId: null });
+  }
   const unsellable = input.items
-    .filter((l) => {
-      const s = skuById.get(l.skuId);
-      const p = priceById.get(l.skuId);
-      return s === undefined || !s.sellable || p === undefined || !p.sellable;
-    })
+    .filter((l) => !skuById.has(l.skuId) || !priceById.has(l.skuId))
     .map((l) => l.skuId);
   if (unsellable.length > 0) return { kind: 'UNSELLABLE', skuIds: unsellable };
 
   const lines: PricedLine[] = input.items.map((l, i) => {
     const s = skuById.get(l.skuId) as (typeof skus)[number];
-    const p = priceById.get(l.skuId) as Extract<(typeof prices)[number], { sellable: true }>;
+    const p = priceById.get(l.skuId) as Price;
     return {
       id: uuidv7(),
       lineNo: i + 1,

@@ -12,6 +12,9 @@
  *   `PENDING`, event `order.placed`. **Tanpa token akses** (customer tanpa halaman pesanan).
  * - Tidak berlaku: `checkout.guest.*`, batas order belum lunas, captcha, batas laju tamu.
  *
+ * Pesanan lama yang sudah dibayar (`opening: true`, `14` §4.1): harga per baris dan ongkir diketik,
+ * tidak dihitung ulang, dan hanya posting saldo awal yang menempatkannya.
+ *
  * Semua aksi: permission `order.createManual`, idempotency `order.manual.*`, audit.
  */
 import type { PoolClient } from 'pg';
@@ -50,7 +53,12 @@ export interface ManualOrderInput {
   readonly customer: unknown;
   readonly shippingMethodId: unknown;
   readonly address?: unknown;
+  /** `{ skuId, qty }`, ditambah `unitPrice` untuk `opening`. */
   readonly lines: unknown;
+  /** Pesanan lama yang sudah dibayar (`14` §4.1). */
+  readonly opening?: unknown;
+  /** Hanya untuk `opening`: ongkir lama, rupiah bulat. */
+  readonly shippingFee?: unknown;
   readonly idempotencyKey: string;
 }
 
@@ -82,12 +90,25 @@ interface ParsedDraft {
   readonly address: CheckoutAddress | null;
   readonly shippingMethodId: string;
   readonly items: readonly { skuId: string; qty: number }[];
+  /** Harga dan ongkir ketikan; `null` untuk order manual biasa. */
+  readonly typed: { readonly prices: ReadonlyMap<string, string>; readonly fee: string } | null;
 }
+
+/** Rupiah bulat ≥ 0, paling banyak 12 angka. */
+const RUPIAH_RE = /^\d{1,12}(\.0{1,4})?$/;
+const MAX_OPENING_TOTAL = toScaledInteger('1000000000000');
 
 function parseDraft(errors: FieldErrors, input: ManualOrderInput): ParsedDraft {
   const { customer, address } = parseContact(errors, input.customer, input.address);
   const methodId = input.shippingMethodId;
   if (typeof methodId !== 'string' || !isUuid(methodId)) errors.add('shippingMethodId', 'UUID');
+  const opening = input.opening === true;
+  if (input.opening !== undefined && typeof input.opening !== 'boolean')
+    errors.add('opening', 'Boolean');
+  const prices = new Map<string, string>();
+  const fee = input.shippingFee;
+  if (opening !== (fee !== undefined) || (opening && !isRupiah(fee)))
+    errors.add('shippingFee', opening ? 'Rupiah bulat ≥ 0' : 'Hanya untuk pesanan lama');
   const items: { skuId: string; qty: number }[] = [];
   const raw = input.lines;
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_LINES) {
@@ -111,8 +132,17 @@ function parseDraft(errors: FieldErrors, input: ManualOrderInput): ParsedDraft {
         errors.add(`lines.${String(i)}.skuId`, 'Ganda');
         return;
       }
+      const price = line['unitPrice'];
+      if (opening !== (price !== undefined) || (opening && !isRupiah(price))) {
+        errors.add(
+          `lines.${String(i)}.unitPrice`,
+          opening ? 'Rupiah bulat ≥ 0' : 'Hanya untuk pesanan lama',
+        );
+        return;
+      }
       seen.add(id);
       items.push({ skuId: id, qty });
+      if (opening) prices.set(id, price as string);
     });
   }
   return {
@@ -120,8 +150,11 @@ function parseDraft(errors: FieldErrors, input: ManualOrderInput): ParsedDraft {
     address,
     shippingMethodId: typeof methodId === 'string' ? methodId.toLowerCase() : '',
     items,
+    typed: opening ? { prices, fee: fee as string } : null,
   };
 }
+
+const isRupiah = (v: unknown): v is string => typeof v === 'string' && RUPIAH_RE.test(v);
 
 function fail(
   scope: CompanyScope,
@@ -170,13 +203,19 @@ async function priceDraft(
   at: Date,
   label: string,
 ): Promise<Priced> {
-  const method = await getCheckoutShippingMethod(tx, {
+  const found = await getCheckoutShippingMethod(tx, {
     storefrontId: ctx.storefrontId,
     shippingMethodId: draft.shippingMethodId,
   });
-  if (method === null) {
+  if (found === null) {
     throw fail(scope, 'VALIDATION_FAILED', 'Metode pengiriman tidak tersedia', {
       fieldErrors: { shippingMethodId: ['Metode pengiriman tidak tersedia'] },
+    });
+  }
+  const method = draft.typed === null ? found : { ...found, fee: draft.typed.fee };
+  if (draft.typed !== null && found.methodType === 'PICKUP' && toScaledInteger(method.fee) !== 0n) {
+    throw fail(scope, 'VALIDATION_FAILED', 'Ambil di tempat tidak punya ongkir', {
+      fieldErrors: { shippingFee: ['Wajib 0 untuk ambil di tempat'] },
     });
   }
   if (method.requiresAddress && draft.address === null) {
@@ -190,6 +229,7 @@ async function priceDraft(
     at,
     pricesIncludeTax: ctx.pricesIncludeTax,
     items: draft.items,
+    ...(draft.typed === null ? {} : { typedPrices: draft.typed.prices }),
     shippingFee: method.fee,
     correlationId: scope.correlationId,
     logLabel: label,
@@ -198,6 +238,11 @@ async function priceDraft(
     throw fail(scope, 'VALIDATION_FAILED', 'Ada produk yang tidak dapat dijual di order manual', {
       fieldErrors: { lines: ['Hapus produk yang tidak tersedia'] },
       unsellableSkuIds: priced.skuIds,
+    });
+  }
+  if (draft.typed !== null && (priced.total <= 0n || priced.total >= MAX_OPENING_TOTAL)) {
+    throw fail(scope, 'VALIDATION_FAILED', 'Total pesanan tidak sah', {
+      fieldErrors: { lines: ['Total harus lebih dari nol dan di bawah satu triliun rupiah'] },
     });
   }
   return { method, priced };
@@ -243,6 +288,7 @@ async function lockDraft(
   updatedAt: Date;
   storefrontId: string;
   snapshot: Record<string, unknown>;
+  isOpening: boolean;
 }> {
   const { rows } = await tx.query<{
     id: string;
@@ -251,8 +297,10 @@ async function lockDraft(
     updated_at: Date;
     storefront_id: string;
     snapshot: Record<string, unknown>;
+    is_opening: boolean;
+    opening_locked: boolean;
   }>(
-    `SELECT id, order_number, status, updated_at, storefront_id, snapshot
+    `SELECT id, order_number, status, updated_at, storefront_id, snapshot, is_opening, opening_locked
        FROM orders WHERE id = $1 FOR UPDATE`,
     [orderId],
   );
@@ -261,12 +309,18 @@ async function lockDraft(
   if (r.status !== 'DRAFT') {
     throw fail(scope, 'CONFLICT', 'Pesanan bukan draft', { reason: 'ORDER_NOT_DRAFT' });
   }
+  if (r.opening_locked) {
+    throw fail(scope, 'CONFLICT', 'Pesanan ada di saldo awal yang sudah divalidasi', {
+      reason: 'ORDER_IN_OPENING_BALANCE',
+    });
+  }
   return {
     id: r.id,
     orderNumber: r.order_number,
     updatedAt: r.updated_at,
     storefrontId: r.storefront_id,
     snapshot: r.snapshot,
+    isOpening: r.is_opening,
   };
 }
 
@@ -276,12 +330,15 @@ async function writeDraftHeader(
   customerId: string,
   p: Priced,
   snapshot: Record<string, unknown>,
+  userId: string,
 ): Promise<Date> {
   const t = p.priced.totals;
   const { rows } = await tx.query<{ updated_at: Date }>(
     `UPDATE orders SET customer_account_id = $2, shipping_method_id = $3, subtotal_amount = $4,
             discount_amount = 0, tax_amount = $5, prices_include_tax = $6, shipping_amount = $7,
             unique_code_amount = 0, total_amount = $8, snapshot = $9::jsonb,
+            opening_editors = CASE WHEN is_opening AND NOT $10::uuid = ANY(opening_editors)
+              THEN array_append(opening_editors, $10::uuid) ELSE opening_editors END,
             updated_at = clock_timestamp()
       WHERE id = $1
      RETURNING updated_at`,
@@ -295,6 +352,7 @@ async function writeDraftHeader(
       t.shipping,
       t.total,
       JSON.stringify(snapshot),
+      userId,
     ],
   );
   return (rows[0] as { updated_at: Date }).updated_at;
@@ -373,10 +431,14 @@ async function audit(
   });
 }
 
-/** `order.createManual` — order `DRAFT` (`10` §7.3). */
+/**
+ * `order.createManual` — order `DRAFT` (`10` §7.3). Pesanan lama (`opening`) hanya lewat
+ * `createOpeningOrder` modul Saldo awal, yang mengisi `requireOpeningPossible`.
+ */
 export function createManualOrder(
   call: DomainCall,
   input: ManualOrderInput,
+  requireOpeningPossible?: (tx: PoolClient, scope: CompanyScope) => Promise<void>,
 ): Promise<ManualDraftResult> {
   const { idempotencyKey, ...payload } = input;
   let draft: ParsedDraft | null = null;
@@ -389,10 +451,14 @@ export function createManualOrder(
       payload,
       validate: (errors) => {
         draft = parseDraft(errors, input);
+        if (draft.typed !== null && requireOpeningPossible === undefined)
+          errors.add('opening', 'Tidak didukung di sini');
       },
     },
     async (tx, scope) => {
       const d = draft as ParsedDraft;
+      const opening = d.typed !== null;
+      if (opening) await requireOpeningPossible?.(tx, scope);
       const now = new Date();
       const ctx = await manualContext(tx, scope);
       const p = await priceDraft(tx, scope, ctx, d, now, 'order.manual.create');
@@ -409,9 +475,9 @@ export function createManualOrder(
         `INSERT INTO orders (id, tenant_id, company_id, storefront_id, channel_id, order_number,
             customer_account_id, shipping_method_id, status, currency, subtotal_amount,
             discount_amount, tax_amount, prices_include_tax, shipping_amount, unique_code_amount,
-            total_amount, snapshot, created_actor_type, created_by)
+            total_amount, snapshot, created_actor_type, created_by, is_opening, opening_editors)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', 'IDR', $9, 0, $10, $11, $12, 0, $13,
-            $14::jsonb, 'STAFF', $15)
+            $14::jsonb, 'STAFF', $15, $16, CASE WHEN $16 THEN ARRAY[$15::uuid] ELSE '{}' END)
          RETURNING updated_at`,
         [
           orderId,
@@ -429,6 +495,7 @@ export function createManualOrder(
           t.total,
           JSON.stringify(draftSnapshot(ctx, d, p, now)),
           scope.userId,
+          opening,
         ],
       );
       await insertOrderLines(tx, {
@@ -445,6 +512,7 @@ export function createManualOrder(
         orderNumber,
         lineCount: p.priced.lines.length,
         total: t.total,
+        ...(opening ? { opening } : {}),
       });
       return {
         result: {
@@ -489,6 +557,11 @@ export function updateManualOrderDraft(
           reason: 'STALE_DRAFT',
         });
       }
+      if (order.isOpening !== (d.typed !== null)) {
+        throw fail(scope, 'VALIDATION_FAILED', 'Jenis pesanan tidak dapat diubah', {
+          fieldErrors: { opening: ['Buang draft ini lalu buat yang baru'] },
+        });
+      }
       const now = new Date();
       const ctx = await manualContext(tx, scope);
       const p = await priceDraft(tx, scope, ctx, d, now, 'order.manual.update');
@@ -501,6 +574,7 @@ export function updateManualOrderDraft(
         customerId,
         p,
         draftSnapshot(ctx, d, p, now),
+        scope.userId,
       );
       await audit(
         tx,
@@ -606,6 +680,11 @@ export function placeManualOrder(
       const cid = scope.correlationId;
       // 1. Kunci draft.
       const order = await lockDraft(tx, scope, input.orderId.toLowerCase());
+      if (order.isOpening) {
+        throw fail(scope, 'CONFLICT', 'Pesanan lama ditempatkan lewat saldo awal', {
+          reason: 'OPENING_ORDER',
+        });
+      }
       if (
         input.expectedUpdatedAt !== undefined &&
         order.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt)
@@ -631,6 +710,7 @@ export function placeManualOrder(
         address: snap.address ?? null,
         shippingMethodId: snap.shippingMethod?.id ?? '',
         items: lineRows.map((l) => ({ skuId: l.sku_id, qty: Number(l.qty) })),
+        typed: null,
       };
       if (d.items.length === 0) {
         throw fail(scope, 'VALIDATION_FAILED', 'Draft tanpa baris', {
@@ -737,7 +817,7 @@ export function placeManualOrder(
         },
         storefrontId: ctx.storefrontId,
       };
-      await writeDraftHeader(tx, order.id, customerId, p, snapshot);
+      await writeDraftHeader(tx, order.id, customerId, p, snapshot, scope.userId);
       await tx.query(
         `UPDATE orders SET status = 'PLACED', placed_at = $2, payment_deadline_at = $3,
                 updated_at = now()
@@ -809,6 +889,9 @@ export interface ManualOrderContext {
     readonly orderNumber: string;
     readonly customerName: string;
     readonly totalAmount: string;
+    /** Pesanan lama untuk saldo awal; `openingLocked` = ada di dokumen yang sudah divalidasi. */
+    readonly isOpening: boolean;
+    readonly openingLocked: boolean;
     readonly createdAt: string;
     readonly updatedAt: string;
   }[];
@@ -833,11 +916,13 @@ export function getManualOrderContext(call: DomainCall): Promise<ManualOrderCont
       order_number: string;
       full_name: string | null;
       total_amount: string;
+      is_opening: boolean;
+      opening_locked: boolean;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT id, order_number, snapshot #>> '{customer,fullName}' AS full_name, total_amount,
-              created_at, updated_at
+              is_opening, opening_locked, created_at, updated_at
          FROM orders
         WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
           AND storefront_id = $1 AND status = 'DRAFT'
@@ -853,6 +938,8 @@ export function getManualOrderContext(call: DomainCall): Promise<ManualOrderCont
         orderNumber: r.order_number,
         customerName: canCustomer ? (r.full_name ?? '') : maskName(r.full_name ?? ''),
         totalAmount: r.total_amount,
+        isOpening: r.is_opening,
+        openingLocked: r.opening_locked,
         createdAt: r.created_at.toISOString(),
         updatedAt: r.updated_at.toISOString(),
       })),

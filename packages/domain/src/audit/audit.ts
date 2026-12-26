@@ -62,7 +62,9 @@ export type AuditAction =
   | 'opening_balance.reopened'
   | 'opening_balance.approved'
   | 'opening_balance.cancelled'
-  | 'opening_balance.posted';
+  | 'opening_balance.posted'
+  | 'opening_balance.reversed'
+  | 'opening_balance.order_voided';
 
 export interface AuditEntry {
   readonly tenantId: string;

@@ -19,6 +19,7 @@ import {
   NEXT_VERSION,
   checkInstant,
   checkUuid,
+  requirePermission,
   runMutation,
   runQuery,
 } from '../catalog/mutation.js';
@@ -864,11 +865,15 @@ export function voidSupplierBill(
         );
       }
       if (h.status === 'VOID') throw invalidState(cid, 'Tagihan sudah dibatalkan');
-      // Saldo awal (S10) dikoreksi lewat modulnya sendiri.
-      if (h.bill_type !== 'COURIER')
-        throw invalidState(cid, 'Tagihan ini tidak dapat dibatalkan dari sini');
+      // Mengubah Ekuitas Saldo Awal: hanya pemegang izin pembayaran supplier (DEC-R1A-90).
+      if (h.bill_type === 'OPENING') requirePermission(call.ctx, PAYMENT_RECORD);
       assertFresh(h.updated_at, input.expectedUpdatedAt, 'STALE_BILL', cid);
-      const voidJournalId = h.status === 'DRAFT' ? null : await reversePosted(tx, scope, h);
+      const voidJournalId =
+        h.status === 'DRAFT'
+          ? null
+          : h.bill_type === 'OPENING'
+            ? await writeOffOpening(tx, scope, h)
+            : await reversePosted(tx, scope, h);
       const { rows } = await tx.query<Written>(
         `UPDATE supplier_bills SET status = 'VOID', void_journal_id = $4, voided_by = $5,
             voided_at = now(), void_reason = $6, updated_at = ${NEXT_VERSION}
@@ -894,6 +899,39 @@ export function voidSupplierBill(
       };
     },
   );
+}
+
+/**
+ * Utang saldo awal yang salah dikembalikan ke Ekuitas Saldo Awal dengan jurnal baru di periode
+ * berjalan: satu jurnal P-16 dokumen tidak dapat dibalik sebagian (`14` §6).
+ */
+async function writeOffOpening(
+  tx: PoolClient,
+  scope: CompanyScope,
+  h: BillHeader,
+): Promise<string> {
+  const period = await resolvePeriod(tx, scope, { mode: 'CURRENT' });
+  await lockJournalMappings(tx, scope, [
+    { purpose: 'ACCOUNTS_PAYABLE' },
+    { purpose: 'OPENING_BALANCE_EQUITY' },
+  ]);
+  const journal = await postSystemJournal(tx, scope, {
+    sourceType: 'SUPPLIER_BILL_VOID',
+    sourceId: h.id,
+    postingPurpose: 'P-16',
+    documentDate: await companyToday(tx, scope),
+    effectivePeriodId: period.periodId,
+    description: `Pembatalan utang saldo awal ${h.bill_number}`,
+    documentTotal: h.total,
+    anchorSide: 'DEBIT',
+    lines: [
+      { purpose: 'ACCOUNTS_PAYABLE', side: 'DEBIT', amount: h.total },
+      { purpose: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amount: h.total },
+    ],
+  });
+  if (journal.status === 'SKIPPED')
+    throw new AppError('INTERNAL_ERROR', 'Jurnal P-16 tidak terbentuk', scope.correlationId);
+  return journal.journalEntryId;
 }
 
 /** Balik P-09, titipan, dan penutupan order yang titipannya dipakai bill ini. */

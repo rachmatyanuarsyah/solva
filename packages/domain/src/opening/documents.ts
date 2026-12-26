@@ -16,7 +16,6 @@ import type { SystemJournalLine } from '../accounting/journal.js';
 import {
   alignFirstPeriod,
   countPostedManualJournals,
-  hasOperationalJournal,
   isPeriodClosed,
   lockCompanyPostings,
   lockOpeningCashBanks,
@@ -24,22 +23,19 @@ import {
 } from '../accounting/opening.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
-import { writeAudit } from '../audit/audit.js';
-import type { AuditAction } from '../audit/audit.js';
-import {
-  FieldErrors,
-  NEXT_VERSION,
-  checkInstant,
-  checkUuid,
-  runMutation,
-  runQuery,
-} from '../catalog/mutation.js';
-import type { CompanyScope, DomainCall, MutationSpec, PendingEvent } from '../catalog/mutation.js';
-import { VALUE_SCALE, formatScaled } from '../inventory/decimal.js';
-import { invalidState, mapDocumentError, notFound } from '../inventory/doc-common.js';
-import { hasOperationalStockPosting } from '../inventory/opening.js';
+import { openingSkus } from '../catalog/inventory-lock.js';
+import { FieldErrors, checkUuid, runMutation, runQuery } from '../catalog/mutation.js';
+import type { CompanyScope, DomainCall, PendingEvent } from '../catalog/mutation.js';
+import { QTY_SCALE, VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
 import { postInventory } from '../inventory/posting.js';
-import { hasPaymentReceipt } from '../payment/payments.js';
+import {
+  countUnlistedOpeningDrafts,
+  lockOpeningOrders,
+  openingSellableWarehouses,
+  placeOpeningOrders,
+  setOpeningLocked,
+} from '../order/opening.js';
+import type { OpeningOrder } from '../order/opening.js';
 import { checkDate, checkText } from '../purchasing/common.js';
 import {
   createOpeningBills,
@@ -47,7 +43,28 @@ import {
   lockOpeningSuppliers,
 } from '../purchasing/opening.js';
 import { countActivePermissionHolders, userNames } from '../rbac/enforce.js';
-import { OPENING_LINE_TYPES, OPENING_SPECS, readOpeningCsv } from './csv.js';
+import {
+  APPROVE,
+  COLUMNS,
+  EDITED,
+  IMPORT,
+  POST,
+  READ,
+  audit,
+  mapError,
+  onDocument,
+  readDocument,
+  update,
+  written,
+} from './core.js';
+import type { OpeningActionInput, OpeningBalanceWriteResult, Row } from './core.js';
+import {
+  OPENING_CSV_MAX_BYTES,
+  OPENING_LINE_TYPES,
+  OPENING_SPECS,
+  plain,
+  readOpeningCsv,
+} from './csv.js';
 import type { OpeningLineType, RawRow, RowError } from './csv.js';
 import {
   checkOpeningLines,
@@ -58,234 +75,37 @@ import {
   resolveOpeningRows,
   sumOf,
 } from './lines.js';
-import type { OpeningLine } from './lines.js';
-
-const READ = 'accounting.read';
-const IMPORT = 'accounting.openingBalance.import';
-const APPROVE = 'accounting.openingBalance.approve';
-const POST = 'accounting.openingBalance.post';
+import type { OpeningLine, OpeningRefs } from './lines.js';
+import { openingBlocker, requirePossible } from './possible.js';
+import type { OpeningBlocker } from './possible.js';
 
 /** Galat baris yang dikirim ke layar (`14` §3.4). */
 const MAX_ROW_ERRORS = 100;
-const MAX_CSV_CHARS = 1_000_000;
-
-export const OPENING_STATUSES = [
-  'DRAFT',
-  'VALIDATED',
-  'APPROVED',
-  'POSTED',
-  'REVERSED',
-  'CANCELLED',
-] as const;
-export type OpeningStatus = (typeof OPENING_STATUSES)[number];
-
-interface Row {
-  readonly id: string;
-  readonly cut_over_date: string;
-  readonly status: OpeningStatus;
-  readonly created_by: string;
-  readonly created_at: Date;
-  readonly validated_by: string | null;
-  readonly validated_at: Date | null;
-  readonly approved_by: string | null;
-  readonly approved_at: Date | null;
-  readonly self_approved: boolean;
-  readonly posted_by: string | null;
-  readonly posted_at: Date | null;
-  readonly inventory_posting_id: string | null;
-  readonly journal_entry_id: string | null;
-  readonly cancel_reason: string | null;
-  /** Bagian (`CUT_OVER` atau jenis baris) → pengubah terakhirnya. */
-  readonly last_editors: Readonly<Record<string, string>>;
-  readonly updated_at: Date;
-}
-
-const COLUMNS = `id, to_char(cut_over_date, 'YYYY-MM-DD') AS cut_over_date, status, created_by,
-  created_at, validated_by, validated_at, approved_by, approved_at, self_approved, posted_by,
-  posted_at, inventory_posting_id, journal_entry_id, cancel_reason, last_editors,
-  updated_at`;
-
-async function readDocument(
-  tx: PoolClient,
-  scope: CompanyScope,
-  id: string,
-  lock = false,
-): Promise<Row> {
-  const { rows } = await tx.query<Row>(
-    `SELECT ${COLUMNS} FROM opening_balances
-      WHERE tenant_id = $1 AND company_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`,
-    [scope.tenantId, scope.companyId, id.toLowerCase()],
-  );
-  if (rows[0] === undefined) throw notFound(scope.correlationId, 'Saldo awal');
-  return rows[0];
-}
-
-export interface OpeningBalanceWriteResult {
-  readonly openingBalanceId: string;
-  readonly status: OpeningStatus;
-  readonly cutOverDate: string;
-  readonly updatedAt: string;
-}
-
-const written = (r: Row): OpeningBalanceWriteResult => ({
-  openingBalanceId: r.id,
-  status: r.status,
-  cutOverDate: r.cut_over_date,
-  updatedAt: r.updated_at.toISOString(),
-});
-
-export interface OpeningActionInput {
-  readonly openingBalanceId: string;
-  readonly expectedUpdatedAt: string;
-  readonly idempotencyKey: string;
-}
-
-function mapError(error: unknown, correlationId: string): never {
-  const constraint = (error as { constraint?: string }).constraint;
-  if (constraint === 'opening_balances_open_uq')
-    throw new AppError('CONFLICT', 'Masih ada dokumen saldo awal yang terbuka', correlationId, {
-      reason: 'OPENING_BALANCE_OPEN',
-    });
-  if (constraint === 'opening_balances_guard' || constraint === 'opening_balance_lines_guard')
-    throw invalidState(correlationId, 'Perubahan tidak diizinkan pada status dokumen saat ini');
-  return mapDocumentError(error, correlationId);
-}
-
-/** Kerangka aksi atas satu dokumen: kunci, versi, lalu status asal. */
-function onDocument<T>(
-  call: DomainCall,
-  input: OpeningActionInput,
-  spec: Pick<MutationSpec, 'operation' | 'permission' | 'concurrency' | 'validate'> & {
-    readonly from: readonly OpeningStatus[];
-  },
-  fn: (
-    tx: PoolClient,
-    scope: CompanyScope,
-    doc: Row,
-  ) => Promise<{ readonly result: T; readonly events?: readonly PendingEvent[] }>,
-): Promise<T> {
-  const { idempotencyKey, ...payload } = input;
-  return runMutation(
-    call,
-    {
-      operation: spec.operation,
-      permission: spec.permission,
-      idempotencyKey,
-      payload,
-      mapError,
-      ...(spec.concurrency === undefined ? {} : { concurrency: spec.concurrency }),
-      validate: (errors) => {
-        checkUuid(errors, 'openingBalanceId', input.openingBalanceId);
-        checkInstant(errors, 'expectedUpdatedAt', input.expectedUpdatedAt);
-        spec.validate?.(errors);
-      },
-    },
-    async (tx, scope) => {
-      const doc = await readDocument(tx, scope, input.openingBalanceId, true);
-      if (doc.updated_at.toISOString() !== new Date(input.expectedUpdatedAt).toISOString()) {
-        throw new AppError(
-          'CONFLICT',
-          'Data sudah diubah pengguna lain; muat ulang',
-          scope.correlationId,
-          { reason: 'STALE_OPENING_BALANCE' },
-        );
-      }
-      if (!spec.from.includes(doc.status))
-        throw invalidState(scope.correlationId, 'Status dokumen tidak mengizinkan aksi ini');
-      return fn(tx, scope, doc);
-    },
-  );
-}
-
-/** Catat pengubah terakhir bagian `$5` = pengguna `$6` (`14` §3.2). */
-const EDITED = `last_editors = last_editors || jsonb_build_object($5::text, $6::uuid)`;
-
-async function update(
-  tx: PoolClient,
-  scope: CompanyScope,
-  id: string,
-  set: string,
-  params: readonly unknown[] = [],
-): Promise<Row> {
-  const { rows } = await tx.query<Row>(
-    `UPDATE opening_balances SET ${set}, updated_at = ${NEXT_VERSION}
-      WHERE tenant_id = $1 AND company_id = $2 AND id = $3 RETURNING ${COLUMNS}`,
-    [scope.tenantId, scope.companyId, id, ...params],
-  );
-  return rows[0] as Row;
-}
-
-function audit(
-  tx: PoolClient,
-  scope: CompanyScope,
-  action: AuditAction,
-  id: string,
-  before: Readonly<Record<string, unknown>> | null,
-  after: Readonly<Record<string, unknown>>,
-  flags?: readonly string[],
-): Promise<void> {
-  return writeAudit(tx, {
-    tenantId: scope.tenantId,
-    companyId: scope.companyId,
-    actorType: 'USER',
-    actorId: scope.userId,
-    action,
-    resourceType: 'opening_balance',
-    resourceId: id,
-    before,
-    after,
-    ...(flags === undefined ? {} : { flags }),
-    correlationId: scope.correlationId,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Saldo awal masih mungkin? (14 §3.3 butir 1, §7)
-// ---------------------------------------------------------------------------
-
-export type OpeningBlocker =
-  'ALREADY_POSTED' | 'PAYMENT_RECEIPT' | 'STOCK_POSTING' | 'SYSTEM_JOURNAL';
-
-/** Yang menutup saldo awal, atau `null` bila masih mungkin. */
-export async function openingBlocker(
-  tx: PoolClient,
-  scope: Pick<CompanyScope, 'tenantId' | 'companyId'>,
-): Promise<OpeningBlocker | null> {
-  const { rows } = await tx.query(
-    `SELECT 1 FROM opening_balances
-      WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED'`,
-    [scope.tenantId, scope.companyId],
-  );
-  if (rows.length > 0) return 'ALREADY_POSTED';
-  if (await hasPaymentReceipt(tx, scope)) return 'PAYMENT_RECEIPT';
-  if (await hasOperationalStockPosting(tx, scope)) return 'STOCK_POSTING';
-  return (await hasOperationalJournal(tx, scope)) ? 'SYSTEM_JOURNAL' : null;
-}
-
-const BLOCKED: Readonly<Record<OpeningBlocker, string>> = {
-  ALREADY_POSTED: 'Saldo awal company ini sudah diposting',
-  PAYMENT_RECEIPT: 'Sudah ada pembayaran customer yang dicatat',
-  STOCK_POSTING: 'Sudah ada pergerakan stok',
-  SYSTEM_JOURNAL: 'Sudah ada transaksi yang dijurnal',
-};
-
-async function requirePossible(tx: PoolClient, scope: CompanyScope): Promise<void> {
-  const blocker = await openingBlocker(tx, scope);
-  if (blocker !== null) {
-    throw new AppError('OPENING_BALANCE_NOT_ALLOWED', BLOCKED[blocker], scope.correlationId, {
-      reason: blocker,
-    });
-  }
-}
+/** Baris order seluruh dokumen (DEC-R1A-92). */
+const MAX_ORDER_LINES = 1000;
 
 // ---------------------------------------------------------------------------
 // Draft
 // ---------------------------------------------------------------------------
 
+export interface OpeningShortage {
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly shortage: string;
+}
+
 export interface OpeningProblem {
   readonly code:
-    'NO_LINES' | 'TOTAL_TOO_LARGE' | 'CUT_OVER_IN_FUTURE' | 'BEFORE_FIRST_PERIOD' | 'PERIOD_CLOSED';
+    | 'NO_LINES'
+    | 'TOTAL_TOO_LARGE'
+    | 'CUT_OVER_IN_FUTURE'
+    | 'BEFORE_FIRST_PERIOD'
+    | 'PERIOD_CLOSED'
+    | 'TOO_MANY_ORDER_LINES'
+    | 'INSUFFICIENT_STOCK';
   readonly message: string;
+  /** Untuk `INSUFFICIENT_STOCK`: SKU dan kekurangannya (100 pertama). */
+  readonly shortages?: readonly OpeningShortage[];
 }
 
 /** Tanggal cut-over: ≤ hari ini, tidak sebelum tahun buku terkunci, periodenya terbuka (`14` §3.3). */
@@ -310,17 +130,45 @@ async function cutOverProblems(
 
 function throwProblem(scope: CompanyScope, problems: readonly OpeningProblem[]): void {
   const p = problems[0];
-  if (p !== undefined)
-    throw new AppError('VALIDATION_FAILED', p.message, scope.correlationId, { reason: p.code });
+  if (p === undefined) return;
+  if (p.code === 'INSUFFICIENT_STOCK')
+    throw new AppError('INSUFFICIENT_STOCK', p.message, scope.correlationId, {
+      shortages: p.shortages,
+    });
+  throw new AppError('VALIDATION_FAILED', p.message, scope.correlationId, { reason: p.code });
 }
 
 /** Tanggal yang baru diisi juga paling lama 12 bulan (DEC-R1A-93). */
 async function checkNewCutOver(tx: PoolClient, scope: CompanyScope, date: string): Promise<void> {
-  throwProblem(scope, await cutOverProblems(tx, scope, date));
+  await throwCutOverProblem(tx, scope, date);
   const errors = new FieldErrors();
   if (date < (await openingCalendar(tx, scope)).oldest)
     errors.add('cutOverDate', 'Paling lama 12 bulan yang lalu');
   errors.throwIfAny(scope.correlationId);
+}
+
+export const throwCutOverProblem = async (
+  tx: PoolClient,
+  scope: CompanyScope,
+  date: string,
+): Promise<void> => throwProblem(scope, await cutOverProblems(tx, scope, date));
+
+/** Dokumen `DRAFT` baru; pembuatnya = pengubah terakhir tanggal dan jenis baris `parts`. */
+export async function insertOpeningBalance(
+  tx: PoolClient,
+  scope: CompanyScope,
+  cutOverDate: string,
+  parts: readonly OpeningLineType[] = [],
+): Promise<Row> {
+  const editors = Object.fromEntries(['CUT_OVER', ...parts].map((p) => [p, scope.userId]));
+  const { rows } = await tx.query<Row>(
+    `INSERT INTO opening_balances (id, tenant_id, company_id, cut_over_date, last_editors,
+        created_by)
+     VALUES ($1, $2, $3, $4::date, $5::jsonb, $6)
+     RETURNING ${COLUMNS}`,
+    [uuidv7(), scope.tenantId, scope.companyId, cutOverDate, JSON.stringify(editors), scope.userId],
+  );
+  return rows[0] as Row;
 }
 
 /** `accounting.openingBalance.create`. */
@@ -345,14 +193,7 @@ export function createOpeningBalance(
     async (tx, scope) => {
       await requirePossible(tx, scope);
       await checkNewCutOver(tx, scope, date as string);
-      const { rows } = await tx.query<Row>(
-        `INSERT INTO opening_balances (id, tenant_id, company_id, cut_over_date, last_editors,
-            created_by)
-         VALUES ($1, $2, $3, $4::date, jsonb_build_object('CUT_OVER', $5::uuid), $5)
-         RETURNING ${COLUMNS}`,
-        [uuidv7(), scope.tenantId, scope.companyId, date, scope.userId],
-      );
-      const doc = rows[0] as Row;
+      const doc = await insertOpeningBalance(tx, scope, date as string);
       await audit(tx, scope, 'opening_balance.created', doc.id, null, {
         status: doc.status,
         cutOverDate: doc.cut_over_date,
@@ -485,7 +326,8 @@ export const importOpeningLines = (
     (errors) => {
       if (typeof input.content !== 'string' || input.content.trim() === '')
         errors.add('content', 'Berkas kosong');
-      else if (input.content.length > MAX_CSV_CHARS) errors.add('content', 'Berkas terlalu besar');
+      else if (input.content.length > OPENING_CSV_MAX_BYTES)
+        errors.add('content', 'Berkas terlalu besar');
       else if (input.content.includes('\uFFFD') || input.content.includes('\0'))
         errors.add('content', 'Berkas bukan teks UTF-8');
     },
@@ -530,7 +372,7 @@ export interface OpeningTypeTotal {
   readonly credit: string;
 }
 
-export type OpeningWarning = 'MANUAL_JOURNALS' | 'ZERO_UNIT_COST';
+export type OpeningWarning = 'MANUAL_JOURNALS' | 'UNLISTED_ORDERS' | 'ZERO_UNIT_COST';
 
 export interface OpeningPreview {
   readonly totals: readonly OpeningTypeTotal[];
@@ -577,14 +419,65 @@ async function documentProblems(
   scope: CompanyScope,
   doc: Row,
   lines: readonly OpeningLine[],
+  refs: OpeningRefs,
 ): Promise<OpeningProblem[]> {
   const out = await cutOverProblems(tx, scope, doc.cut_over_date);
   const { debit, credit } = totalsOf(lines);
   if (lines.length === 0) out.push({ code: 'NO_LINES', message: 'Isi minimal satu baris' });
   if (debit >= MAX_TOTAL || credit >= MAX_TOTAL)
     out.push({ code: 'TOTAL_TOO_LARGE', message: 'Jumlah seluruh dokumen terlalu besar' });
+  if (refs.orders.reduce((a, o) => a + o.lines.length, 0) > MAX_ORDER_LINES)
+    out.push({
+      code: 'TOO_MANY_ORDER_LINES',
+      message: `Pesanan lama paling banyak ${String(MAX_ORDER_LINES)} baris produk seluruhnya`,
+    });
+  const shortages = await stockShortages(tx, lines, refs);
+  const first = shortages[0];
+  if (first !== undefined)
+    out.push({
+      code: 'INSUFFICIENT_STOCK',
+      message:
+        `Stok awal kurang untuk pesanan lama: ${first.skuCode} kurang ${first.shortage}` +
+        (shortages.length > 1 ? ` dan ${String(shortages.length - 1)} SKU lain` : ''),
+      shortages: shortages.slice(0, MAX_ROW_ERRORS),
+    });
   return out;
 }
+
+/**
+ * Kebutuhan pesanan lama yang tidak tertutup stok awal di gudang yang melayani order manual. Baris
+ * order boleh dipecah antar gudang (`11` §3), jadi cukup jumlah per SKU.
+ */
+async function stockShortages(
+  tx: PoolClient,
+  lines: readonly OpeningLine[],
+  refs: OpeningRefs,
+): Promise<OpeningShortage[]> {
+  const q6 = (t: string | null): bigint => parseScaled(t ?? '0', QTY_SCALE) ?? 0n;
+  const need = new Map<string, bigint>();
+  for (const l of refs.orders.flatMap((o) => o.lines))
+    if (l.trackInventory) need.set(l.skuId, (need.get(l.skuId) ?? 0n) + q6(l.qty));
+  if (need.size === 0) return [];
+  const warehouses = new Set(await openingSellableWarehouses(tx));
+  for (const l of lines)
+    if (l.skuId !== null && need.has(l.skuId) && warehouses.has(l.warehouseId ?? ''))
+      need.set(l.skuId, (need.get(l.skuId) as bigint) - q6(l.qty));
+  const short = [...need].filter(([, n]) => n > 0n);
+  if (short.length === 0) return [];
+  const codes = new Map(
+    (await openingSkus(tx, { ids: short.map(([id]) => id) })).map((s) => [s.id, s.code]),
+  );
+  return short
+    .map(([skuId, n]) => ({
+      skuId,
+      skuCode: codes.get(skuId) ?? '',
+      shortage: plain(n, QTY_SCALE),
+    }))
+    .sort((a, b) => (a.skuCode < b.skuCode ? -1 : 1));
+}
+
+const orderIdsOf = (lines: readonly OpeningLine[]): string[] =>
+  lines.flatMap((l) => l.orderId ?? []);
 
 /** `accounting.openingBalance.preview` — tanpa menulis. */
 export function previewOpeningBalance(
@@ -599,22 +492,23 @@ export function previewOpeningBalance(
       const lines = await readOpeningLines(tx, scope, doc.id);
       const { totals, debit, credit } = totalsOf(lines);
       const open = ['DRAFT', 'VALIDATED', 'APPROVED'].includes(doc.status);
-      const errors = open
-        ? checkOpeningLines(lines, await refsOfLines(tx, scope, lines), doc.cut_over_date)
-        : [];
+      const refs = open ? await refsOfLines(tx, scope, lines) : null;
+      const errors = refs === null ? [] : checkOpeningLines(lines, refs, doc.cut_over_date);
       const free = lines.filter((l) => l.lineType === 'STOCK' && Number(l.unitCost) === 0).length;
       const manual = open ? await countPostedManualJournals(tx, scope) : 0;
+      const unlisted = open ? await countUnlistedOpeningDrafts(tx, scope, orderIdsOf(lines)) : 0;
       return {
         totals,
         debit: m4(debit),
         credit: m4(credit),
         equity: m4(debit - credit),
         blocker: open ? await openingBlocker(tx, scope) : null,
-        problems: open ? await documentProblems(tx, scope, doc, lines) : [],
+        problems: refs === null ? [] : await documentProblems(tx, scope, doc, lines, refs),
         errorCount: errors.length,
         errors: errors.slice(0, MAX_ROW_ERRORS),
         warnings: [
           { code: 'MANUAL_JOURNALS' as const, count: manual },
+          { code: 'UNLISTED_ORDERS' as const, count: unlisted },
           { code: 'ZERO_UNIT_COST' as const, count: free },
         ].filter((w) => w.count > 0),
       };
@@ -624,11 +518,16 @@ export function previewOpeningBalance(
 }
 
 /** Semua pemeriksaan §3.3; dipakai validasi dan diulang di bawah lock saat posting. */
-async function requireValid(tx: PoolClient, scope: CompanyScope, doc: Row): Promise<OpeningLine[]> {
+async function requireValid(
+  tx: PoolClient,
+  scope: CompanyScope,
+  doc: Row,
+): Promise<{ readonly lines: OpeningLine[]; readonly orders: readonly OpeningOrder[] }> {
   await requirePossible(tx, scope);
   const lines = await readOpeningLines(tx, scope, doc.id);
-  throwProblem(scope, await documentProblems(tx, scope, doc, lines));
-  const errors = checkOpeningLines(lines, await refsOfLines(tx, scope, lines), doc.cut_over_date);
+  const refs = await refsOfLines(tx, scope, lines);
+  throwProblem(scope, await documentProblems(tx, scope, doc, lines, refs));
+  const errors = checkOpeningLines(lines, refs, doc.cut_over_date);
   if (errors.length > 0)
     throw rowErrors(
       scope.correlationId,
@@ -636,7 +535,7 @@ async function requireValid(tx: PoolClient, scope: CompanyScope, doc: Row): Prom
       'OPENING_LINES_INVALID',
       errors,
     );
-  return lines;
+  return { lines, orders: refs.orders };
 }
 
 /** Ringkasan untuk audit: jumlah baris dan total per jenis, tanpa rincian. */
@@ -661,7 +560,10 @@ export const validateOpeningBalance = (
     input,
     { operation: 'accounting.openingBalance.validate', permission: IMPORT, from: ['DRAFT'] },
     async (tx, scope, doc) => {
-      const lines = await requireValid(tx, scope, doc);
+      const orderIds = orderIdsOf(await readOpeningLines(tx, scope, doc.id));
+      await lockOpeningOrders(tx, scope, orderIds);
+      const { lines } = await requireValid(tx, scope, doc);
+      await setOpeningLocked(tx, scope, orderIds, true);
       const next = await update(
         tx,
         scope,
@@ -681,6 +583,10 @@ export const validateOpeningBalance = (
     },
   );
 
+/** Draft pesanan lama dapat diubah lagi (`14` §4.1). */
+const unlockOrders = async (tx: PoolClient, scope: CompanyScope, doc: Row): Promise<void> =>
+  setOpeningLocked(tx, scope, orderIdsOf(await readOpeningLines(tx, scope, doc.id)), false);
+
 /** `accounting.openingBalance.reopen` — `.import` atau `.approve`; persetujuan hilang. */
 export function reopenOpeningBalance(
   call: DomainCall,
@@ -697,6 +603,7 @@ export function reopenOpeningBalance(
       from: ['VALIDATED', 'APPROVED'],
     },
     async (tx, scope, doc) => {
+      await unlockOrders(tx, scope, doc);
       const next = await update(
         tx,
         scope,
@@ -717,12 +624,14 @@ export function reopenOpeningBalance(
   );
 }
 
-/** Semua pembuat (`14` §3.2) dan bagian yang terakhir mereka ubah. */
-function makersOf(doc: Row): Map<string, string[]> {
+/** Semua pembuat (`14` §3.2) dan bagian yang mereka ubah; `ORDERS` = mengetik pesanan lama. */
+function makersOf(doc: Row, orders: readonly OpeningOrder[]): Map<string, string[]> {
   const out = new Map<string, string[]>([[doc.created_by, []]]);
   if (doc.validated_by !== null) out.set(doc.validated_by, []);
   for (const [part, user] of Object.entries(doc.last_editors).sort())
     out.set(user, [...(out.get(user) ?? []), part]);
+  for (const user of new Set(orders.flatMap((o) => o.editors)))
+    out.set(user, [...(out.get(user) ?? []), 'ORDERS']);
   return out;
 }
 
@@ -736,7 +645,8 @@ export const approveOpeningBalance = (
     input,
     { operation: 'accounting.openingBalance.approve', permission: APPROVE, from: ['VALIDATED'] },
     async (tx, scope, doc) => {
-      const makers = makersOf(doc);
+      const { orders } = await refsOfLines(tx, scope, await readOpeningLines(tx, scope, doc.id));
+      const makers = makersOf(doc, orders);
       const self = makers.has(scope.userId);
       if (self) {
         const others = await countActivePermissionHolders(
@@ -800,6 +710,7 @@ export function cancelOpeningBalance(
       },
     },
     async (tx, scope, doc) => {
+      if (doc.status !== 'DRAFT') await unlockOrders(tx, scope, doc);
       const next = await update(
         tx,
         scope,
@@ -830,12 +741,15 @@ export interface OpeningPostResult extends OpeningBalanceWriteResult {
 }
 
 /** Baris jurnal P-16 selain stok, tanpa penyeimbang. */
-function journalLines(lines: readonly OpeningLine[]): SystemJournalLine[] {
+function journalLines(
+  lines: readonly OpeningLine[],
+  orders: readonly OpeningOrder[],
+): SystemJournalLine[] {
   const side = (l: OpeningLine) => (l.side === 'DR' ? ('DEBIT' as const) : ('CREDIT' as const));
-  const total = (lineType: OpeningLineType, purpose: string): SystemJournalLine[] => {
-    const sum = sumOf(lines, (l) => l.lineType === lineType);
-    return sum === 0n ? [] : [{ purpose, side: 'CREDIT', amount: m4(sum) }];
-  };
+  const credit = (purpose: string, sum: bigint): SystemJournalLine[] =>
+    sum === 0n ? [] : [{ purpose, side: 'CREDIT', amount: m4(sum) }];
+  const total = (lineType: OpeningLineType): bigint => sumOf(lines, (l) => l.lineType === lineType);
+  const shipping = orders.reduce((a, o) => a + (parseScaled(o.shipping, VALUE_SCALE) ?? 0n), 0n);
   return [
     ...lines.flatMap((l): SystemJournalLine[] =>
       l.cashBankAccountId !== null
@@ -858,8 +772,11 @@ function journalLines(lines: readonly OpeningLine[]): SystemJournalLine[] {
             ]
           : [],
     ),
-    ...total('AP_OPEN', 'ACCOUNTS_PAYABLE'),
-    ...total('GRNI_OPEN', 'GRNI'),
+    ...credit('ACCOUNTS_PAYABLE', total('AP_OPEN')),
+    ...credit('GRNI', total('GRNI_OPEN')),
+    // Ongkir pesanan lama masuk titipan (DEC-R1A-79), sisanya deposit customer.
+    ...credit('CUSTOMER_DEPOSIT', total('CUSTOMER_DEPOSIT') - shipping),
+    ...credit('SHIPPING_PASS_THROUGH', shipping),
   ];
 }
 
@@ -887,10 +804,11 @@ export const postOpeningBalance = (
       concurrency: 'inventory',
     },
     async (tx, scope, doc) => {
-      await assertPolicyApproved(tx, scope);
+      const policy = await assertPolicyApproved(tx, scope);
       await lockCompanyPostings(tx, scope);
       // Referensi dikunci sebelum diperiksa, supaya statusnya tidak berubah sesudahnya.
       const refs = await readOpeningLines(tx, scope, doc.id);
+      await lockOpeningOrders(tx, scope, orderIdsOf(refs));
       await lockOpeningSuppliers(
         tx,
         scope,
@@ -901,11 +819,11 @@ export const postOpeningBalance = (
         scope,
         refs.flatMap((l) => l.cashBankAccountId ?? []),
       );
-      const lines = await requireValid(tx, scope, doc);
+      const { lines, orders } = await requireValid(tx, scope, doc);
       await alignFirstPeriod(tx, scope, doc.cut_over_date);
 
       const stock = lines.filter((l) => l.lineType === 'STOCK');
-      const other = journalLines(lines);
+      const other = journalLines(lines, orders);
       // Semua mapping dikunci sebelum counter jurnal pertama (`11` §1.2 butir 6).
       await lockJournalMappings(tx, scope, [
         { purpose: 'OPENING_BALANCE_EQUITY' },
@@ -944,6 +862,7 @@ export const postOpeningBalance = (
       }
 
       let journalEntryId: string | null = null;
+      let orderEvents: PendingEvent[] = [];
       if (other.length > 0) {
         const rest = lines.filter((l) => l.lineType !== 'STOCK');
         const debit = sumOf(rest, (l) => l.side === 'DR');
@@ -1005,6 +924,12 @@ export const postOpeningBalance = (
               amount: l.amount,
             })),
         });
+        orderEvents = await placeOpeningOrders(tx, scope, {
+          openingBalanceId: doc.id,
+          journalEntryId,
+          policyVersionId: policy.id,
+          orderIds: orders.map((o) => o.id),
+        });
       }
 
       const next = await update(
@@ -1032,6 +957,7 @@ export const postOpeningBalance = (
             aggregateId: doc.id,
             payload: { openingBalanceId: doc.id, cutOverDate: doc.cut_over_date },
           },
+          ...orderEvents,
         ],
       };
     },
@@ -1054,13 +980,19 @@ export interface OpeningBalance extends OpeningBalanceWriteResult {
   readonly inventoryPostingId: string | null;
   readonly journalEntryId: string | null;
   readonly cancelReason: string | null;
+  readonly reversedAt: string | null;
+  readonly reversedByName: string | null;
+  readonly reversalReason: string | null;
+  readonly reversalJournalId: string | null;
 }
 
 async function describe(tx: PoolClient, rows: readonly Row[]): Promise<OpeningBalance[]> {
   const names = await userNames(
     tx,
     rows.flatMap((r) =>
-      [r.created_by, r.validated_by, r.approved_by, r.posted_by].flatMap((x) => x ?? []),
+      [r.created_by, r.validated_by, r.approved_by, r.posted_by, r.reversed_by].flatMap(
+        (x) => x ?? [],
+      ),
     ),
   );
   const name = (id: string | null): string | null => (id === null ? null : (names.get(id) ?? null));
@@ -1079,6 +1011,10 @@ async function describe(tx: PoolClient, rows: readonly Row[]): Promise<OpeningBa
     inventoryPostingId: r.inventory_posting_id,
     journalEntryId: r.journal_entry_id,
     cancelReason: r.cancel_reason,
+    reversedAt: at(r.reversed_at),
+    reversedByName: name(r.reversed_by),
+    reversalReason: r.reversal_reason,
+    reversalJournalId: r.reversal_journal_id,
   }));
 }
 

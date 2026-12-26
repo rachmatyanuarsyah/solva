@@ -130,12 +130,14 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0026_supplier_bills.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0027_opening_balances.sql
-          # idempotensi 0023–0027: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0028_opening_deposits.sql
+          # idempotensi 0023–0028: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0026_supplier_bills.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0027_opening_balances.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0028_opening_deposits.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -207,6 +209,10 @@ jobs:
       # R1a S10a: dokumen saldo awal (kontrak r1a 14 §2, §3).
       - name: Gate saldo awal 0027 (S10a) — WAJIB 6/6
         run: node --test packages/db/tests/0027_opening_balances.test.mjs
+
+      # R1a S10a: pesanan lama, deposit, titipan (kontrak r1a 14 §2, §4, §6).
+      - name: Gate deposit saldo awal 0028 (S10a) — WAJIB 5/5
+        run: node --test packages/db/tests/0028_opening_deposits.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

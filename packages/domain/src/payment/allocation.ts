@@ -4,6 +4,7 @@
 import type { PoolClient } from 'pg';
 import { VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
 import type { LockedPaymentRow } from './lifecycle.js';
+import { openingDeposits } from './opening.js';
 
 const RUPIAH = 10n ** BigInt(VALUE_SCALE);
 
@@ -74,7 +75,11 @@ export async function goodsDeposit(
     `SELECT amount::text FROM payment_receipts WHERE payment_id = $1 ORDER BY recorded_at, id`,
     [input.payment.id],
   );
-  let goods = 0n;
+  // Order saldo awal: depositnya menggantikan receipt (`14` §4.3).
+  let goods = (await openingDeposits(tx, { paymentIds: [input.payment.id] })).reduce(
+    (a, d) => a + d.goods,
+    0n,
+  );
   const previous: bigint[] = [];
   for (const r of receipts) {
     const amount = v(r.amount);

@@ -64,12 +64,16 @@ export const OPENING_SPECS: Readonly<Record<OpeningLineType, Spec>> = {
   },
 };
 
+/** Batas berkas unggahan (`14` §8). */
+export const OPENING_CSV_MAX_BYTES = 1_000_000;
+
 export interface RowError {
   readonly lineType: OpeningLineType;
   /** Nomor baris seperti di Excel (judul = 1), atau urutan isian di layar; 0 = seluruh berkas. */
   readonly row: number;
   readonly column: string | null;
   readonly message: string;
+  readonly reason?: 'AMOUNT_MISMATCH';
 }
 
 export interface RawRow {

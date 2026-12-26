@@ -5,51 +5,87 @@
  *   AT-OPB-02 [K]  US-016: jurnal di tanggal cut-over, Ekuitas Saldo Awal kredit Rp360 juta.
  *   AT-OPB-03      Transaksi operasional menolak; jurnal manual tidak.
  *   AT-OPB-04 [K]  Bersamaan dengan adjustment dan penerimaan, termasuk saat periode berjalan belum
- *                  ada. Bersamaan dengan verifikasi pembayaran: PR 2, bersama order.
+ *                  ada, dan verifikasi pembayaran. Pembalikan bersamaan dengan handover dan
+ *                  pembayaran supplier.
  *   AT-OPB-05      CSV: angka, tanggal, pemisah, judul, nomor baris, semua atau tidak.
  *   AT-OPB-06      Dua orang dan SELF_APPROVED.
- *   AT-OPB-08 [K]  Σ subledger = GL (stok, utang, GRNI).
+ *   AT-OPB-07 [K]  Pesanan lama: harga ketikan, kunci draft, handover bertahap, batal sebagian,
+ *                  refund, tagihan kurir, dan .voidOrder.
+ *   AT-OPB-08 [K]  Σ subledger = GL (stok, utang, GRNI, deposit, titipan), juga setelah pembalikan
+ *                  dan dokumen pengganti.
+ *   AT-OPB-09      Pembalikan: semua saldo 0 di cut-over dan hari ini, penolakan, salinan, void bill.
  *   AT-OPB-10 [K]  Dokumen pada batas baris < 10 detik; gagal di tengah tanpa sisa.
  *   AT-OPB-11      Periode pertama mengikuti cut-over sampai tahun buku terkunci.
+ *   AT-OPB-12      .notice hanya boolean, untuk pemegang izin di scope apa pun.
  *
- * Data sintetis. Prasyarat: migration 0001…0027, role app_rw.
+ * Data sintetis. Prasyarat: migration 0001…0028, role app_rw.
  */
-/* global process, performance, console, setTimeout */
+/* global process, performance, console, setTimeout, Buffer */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
+  MemoryObjectStore,
   STRICT_POLICY_GATE,
+  allocateFulfillment,
   approveManualJournal,
   approveOpeningBalance,
+  approveRefund,
+  bookShipment,
   cancelOpeningBalance,
+  cancelOrder,
+  cancelOrderLines,
   configurePolicyGate,
+  copyReversedOpeningBalance,
   createManualJournal,
+  createManualOrder,
   createOpeningBalance,
+  createOpeningOrder,
   createSupplier,
+  discardManualOrderDraft,
   ensureCompanyWarehouses,
+  exportOpeningLines,
+  getFulfillment,
+  getManualOrderContext,
   getOpeningBalance,
+  getOrder,
+  getPayment,
+  getRefund,
+  handOverFulfillment,
   importOpeningLines,
   listOpeningBalances,
   listOpeningLines,
   openGrniReport,
+  openPassThroughReport,
   openPayablesReport,
+  openingBalanceNotice,
   openingTemplate,
+  placeManualOrder,
   postInventory,
   postOpeningBalance,
+  postSupplierBill,
   previewOpeningBalance,
   readOpeningCsv,
+  recordReceipt,
   recordSupplierPayment,
   reopenOpeningBalance,
+  reverseOpeningBalance,
   runInventoryUnit,
+  saveSupplierBillDraft,
   seedRegistry,
   setOpeningCutOverDate,
   setOpeningLines,
+  setRefundDestination,
+  splitFulfillmentFlow,
   submitManualJournal,
   trialBalance,
+  updateManualOrderDraft,
   updateSupplier,
+  uploadStaffProof,
   validateOpeningBalance,
+  voidOpeningOrder,
+  voidSupplierBill,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -71,6 +107,22 @@ const FINANCE = [
   'purchasing.bill.manage',
   'purchasing.po.manage',
   'purchasing.payment.record',
+  'accounting.export.create',
+  'order.createManual',
+  'order.read',
+  'order.cancel',
+  'payment.read',
+  'payment.proof.review',
+  'payment.recordReceipt',
+  'refund.read',
+  'refund.approve',
+  'refund.markPaid',
+  'fulfillment.read',
+  'fulfillment.allocate',
+  'fulfillment.pack',
+  'fulfillment.handOver',
+  'shipment.book',
+  'customer.read',
 ];
 
 const q = (sql, params) => admin.query(sql, params);
@@ -191,7 +243,8 @@ async function company({ holders = 2, approve = true } = {}) {
     [co.uom, tenantId, co.companyId, co.u1],
   );
   await q(
-    `INSERT INTO products (id, tenant_id, company_id, name, slug, created_by) VALUES ($1, $2, $3, 'Kopi', 'kopi', $4)`,
+    `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+     VALUES ($1, $2, $3, 'Kopi', 'kopi', 'ACTIVE', $4)`,
     [co.product, tenantId, co.companyId, co.u1],
   );
   await sku(co, ['KOPI-A', 'KOPI-B', 'Kopi-a']);
@@ -763,7 +816,7 @@ describe('S10a saldo awal', () => {
     await rejectsCode(
       load(co, d, 'CUSTOMER_DEPOSIT', 'nomor_order,jumlah\nSO-2026-000001,1000'),
       'VALIDATION_FAILED',
-      'deposit customer menyusul',
+      'pesanan tidak dikenal',
     );
     // Impor ulang mengganti; isian kosong menghapus.
     d = await load(co, d, 'STOCK', stockCsv(co, ['KOPI-B,1,1']));
@@ -1011,5 +1064,820 @@ describe('S10a saldo awal', () => {
     );
     assert.equal(rows[0].v, g.INVENTORY);
     console.log(`posting batas penuh: ${Math.round(ms)} ms`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Pesanan lama yang sudah dibayar (14 §4, §6, §7)
+// ---------------------------------------------------------------------------
+
+const store = new MemoryObjectStore();
+
+/** Company dengan storefront order manual, metode ambil dan kirim, dan id SKU. */
+async function shop(options) {
+  const co = await company(options);
+  const [channel, sf] = [key(), key()];
+  co.pickup = key();
+  co.flat = key();
+  await q(
+    `INSERT INTO channels (id, tenant_id, company_id, code, name, created_by)
+     VALUES ($1, $2, $3, 'MANUAL', 'Order manual', $4)`,
+    [channel, tenantId, co.companyId, co.u1],
+  );
+  await q(
+    `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, kind, created_by)
+     VALUES ($1, $2, $3, $4, 'Order manual', 'MANUAL_ORDER', $5)`,
+    [sf, tenantId, co.companyId, channel, co.u1],
+  );
+  await q(
+    `INSERT INTO shipping_methods (id, tenant_id, company_id, storefront_id, code, name,
+        method_type, pickup_note, flat_fee, created_by)
+     VALUES ($1, $3, $4, $5, 'AMBIL', 'Ambil', 'PICKUP', 'Gudang', NULL, $6),
+            ($2, $3, $4, $5, 'KURIR', 'Kurir', 'FLAT_RATE', NULL, 15000, $6)`,
+    [co.pickup, co.flat, tenantId, co.companyId, sf, co.u1],
+  );
+  await sku(co, ['JASA'], false);
+  const { rows } = await q(`SELECT id, sku_code FROM skus WHERE company_id = $1`, [co.companyId]);
+  co.sku = Object.fromEntries(rows.map((r) => [r.sku_code, r.id]));
+  return co;
+}
+
+const ADDRESS = {
+  recipientName: 'Ani Lestari',
+  phone: '081234567891',
+  line1: 'Jl. Melati 5',
+  district: 'Coblong',
+  city: 'Bandung',
+  province: 'Jawa Barat',
+  postalCode: '40132',
+};
+/** `lines`: [kode SKU, qty, harga]. */
+const oldInput = (co, lines, fee = '20000', extra = {}) => ({
+  opening: true,
+  customer: {
+    email: `ani-${key().slice(0, 6)}@contoh.test`,
+    fullName: 'Ani Lestari',
+    phone: '081234567891',
+  },
+  shippingMethodId: fee === null ? co.pickup : co.flat,
+  shippingFee: fee ?? '0',
+  ...(fee === null ? {} : { address: ADDRESS }),
+  lines: lines.map(([code, qty, unitPrice]) => ({ skuId: co.sku[code], qty, unitPrice })),
+  idempotencyKey: key(),
+  ...extra,
+});
+const oldOrder = (co, lines, fee, user = co.u1) =>
+  createOpeningOrder(call(co, user), oldInput(co, lines, fee));
+
+/** Dokumen berisi stok, utang, dan pesanan lama; siap diposting. */
+async function readyWith(co, orders, { stock = ['KOPI-A,3000,100000', 'KOPI-B,2000,50000'] } = {}) {
+  let d = await create(co);
+  d = await load(co, d, 'STOCK', stockCsv(co, stock));
+  d = await load(
+    co,
+    d,
+    'AP_OPEN',
+    `tipe_supplier;nama_supplier;nomor_tagihan;tanggal_tagihan;jatuh_tempo;sisa\nGOODS;PT Bahan Baku;INV-7;2020-01-05;31/12/2099;120000000`,
+  );
+  d = await load(co, d, 'CASH_BANK', 'kode_kas_bank,saldo\nBANK-1,80000000');
+  d = await load(
+    co,
+    d,
+    'GRNI_OPEN',
+    'nama_supplier,referensi_penerimaan,nilai\nPT Bahan Baku,SJ-1,2500000',
+  );
+  d = await load(co, d, 'CUSTOMER_DEPOSIT', depositCsv(orders));
+  d = await validateOpeningBalance(call(co), act(d));
+  return approveOpeningBalance(call(co, co.u2), act(d));
+}
+const depositCsv = (orders) =>
+  [
+    'nomor_order,jumlah',
+    ...orders.map((o) => `${o.orderNumber.toLowerCase()},${Number(o.totals.total)}`),
+  ].join('\n');
+const reverse = (co, d, extra = {}) =>
+  reverseOpeningBalance(call(co, co.u2), act(d, { reason: 'salah isi', ...extra }));
+
+const fulfillments = async (co, orderId) => {
+  const { rows } = await q(
+    `SELECT id FROM fulfillments WHERE order_id = $1 AND status <> 'CANCELLED' ORDER BY created_at, id`,
+    [orderId],
+  );
+  return Promise.all(rows.map((r) => getFulfillment(call(co), { fulfillmentId: r.id })));
+};
+const fact = (f, extra = {}) => ({
+  fulfillmentId: f.id,
+  expectedUpdatedAt: f.updatedAt,
+  idempotencyKey: key(),
+  ...extra,
+});
+const deliver = async (co, f) =>
+  handOverFulfillment(call(co), fact(await allocateFulfillment(call(co), fact(f))));
+
+/** Σ subledger = GL untuk semua control account (14 §10 AT-OPB-08). */
+async function assertSubledgers(co, label) {
+  const g = await gl(co);
+  const { rows } = await q(
+    `SELECT (SELECT coalesce(sum(inventory_value), 0)::float8 FROM inventory_cost_balances
+              WHERE company_id = $1) AS stock,
+            (SELECT coalesce(sum(goods_amount), 0)::float8 FROM opening_deposits
+              WHERE company_id = $1 AND reversed_at IS NULL) AS deposit`,
+    [co.companyId],
+  );
+  assert.equal(rows[0].stock, g.INVENTORY ?? 0, `${label}: persediaan`);
+  assert.equal(rows[0].deposit, 0 - (g.CUSTOMER_DEPOSIT ?? 0), `${label}: deposit`);
+  for (const [report, purpose] of [
+    [openPayablesReport, 'ACCOUNTS_PAYABLE'],
+    [openGrniReport, 'GRNI'],
+    [openPassThroughReport, 'SHIPPING_PASS_THROUGH'],
+  ])
+    assert.equal(
+      Number((await report(call(co))).total),
+      0 - (g[purpose] ?? 0),
+      `${label}: ${purpose}`,
+    );
+  return g;
+}
+
+describe('S10a pesanan lama, koreksi, dan peringatan', () => {
+  it('AT-OPB-07: draft berharga ketikan; order.place menolak; terkunci setelah validasi', async () => {
+    const co = await shop();
+    const bad = async (label, extra, reason) =>
+      rejectsCode(
+        createOpeningOrder(call(co), oldInput(co, [['KOPI-A', 1, '1000']], '5000', extra)),
+        'VALIDATION_FAILED',
+        label,
+        reason,
+      );
+    await bad('harga pecahan', { lines: [{ skuId: co.sku['KOPI-A'], qty: 1, unitPrice: '10.5' }] });
+    await bad('tanpa harga', { lines: [{ skuId: co.sku['KOPI-A'], qty: 1 }] });
+    await bad('ongkir minus', { shippingFee: '-1' });
+    await bad('ambil di tempat berongkir', { shippingMethodId: co.pickup });
+    await bad('total nol', {
+      shippingFee: '0',
+      lines: [{ skuId: co.sku['KOPI-A'], qty: 1, unitPrice: '0' }],
+    });
+    await rejectsCode(
+      createManualOrder(call(co), oldInput(co, [['KOPI-A', 1, '1']])),
+      'VALIDATION_FAILED',
+      'lewat jalur biasa',
+    );
+    await rejectsCode(
+      createManualOrder(call(co), {
+        ...oldInput(co, [['KOPI-A', 1, '1']]),
+        opening: false,
+        shippingFee: undefined,
+      }),
+      'VALIDATION_FAILED',
+      'harga ketikan di order biasa',
+    );
+
+    // Harga 777 tidak ada di price list; draf diubah orang kedua, yang ikut menjadi pembuat.
+    let o = await oldOrder(co, [
+      ['KOPI-A', 2, '777'],
+      ['JASA', 1, '0'],
+    ]);
+    assert.equal(o.totals.total, '21554.0000');
+    o = await updateManualOrderDraft(call(co, co.u2), {
+      ...oldInput(co, [['KOPI-A', 3, '777']], '10000'),
+      orderId: o.orderId,
+      expectedUpdatedAt: o.updatedAt,
+    });
+    assert.equal(o.totals.total, '12331.0000');
+    await rejectsCode(
+      placeManualOrder(call(co), {
+        orderId: o.orderId,
+        expectedTotal: o.totals.total,
+        idempotencyKey: key(),
+      }),
+      'CONFLICT',
+      'order.place',
+      'OPENING_ORDER',
+    );
+    const normal = { ...oldInput(co, [['KOPI-A', 1]]), opening: undefined, shippingFee: undefined };
+    await rejectsCode(
+      updateManualOrderDraft(call(co), {
+        ...normal,
+        orderId: o.orderId,
+        expectedUpdatedAt: o.updatedAt,
+      }),
+      'VALIDATION_FAILED',
+      'menjadi order biasa',
+    );
+    const ctx = await getManualOrderContext(call(co));
+    assert.deepEqual(
+      ctx.drafts.map((x) => [x.isOpening, x.openingLocked]),
+      [[true, false]],
+    );
+
+    let d = await create(co);
+    d = await load(co, d, 'STOCK', stockCsv(co, ['KOPI-A,2,1000']));
+    const preview = () => previewOpeningBalance(call(co), { openingBalanceId: d.openingBalanceId });
+    assert.deepEqual(
+      (await preview()).warnings,
+      [{ code: 'UNLISTED_ORDERS', count: 1 }],
+      'pesanan belum masuk dokumen',
+    );
+    const wrong = await rejectsCode(
+      load(
+        co,
+        d,
+        'CUSTOMER_DEPOSIT',
+        `nomor_order,jumlah\n${o.orderNumber},12330\nSO-1999-000001,5\n${o.orderNumber},12331`,
+      ),
+      'VALIDATION_FAILED',
+      'deposit salah',
+      'IMPORT_ERRORS',
+    );
+    assert.deepEqual(
+      wrong.details.rowErrors.map((e) => [e.row, e.column, e.reason]),
+      [
+        [2, 'jumlah', 'AMOUNT_MISMATCH'],
+        [3, 'nomor_order', undefined],
+        [4, 'nomor_order', undefined],
+      ],
+    );
+    assert.match(wrong.details.rowErrors[0].message, /12331.*12330/);
+    d = await load(co, d, 'CUSTOMER_DEPOSIT', depositCsv([o]));
+    const pv = await preview();
+    assert.deepEqual(pv.warnings, []);
+    assert.deepEqual(pv.problems[0].shortages, [
+      { skuId: co.sku['KOPI-A'], skuCode: 'KOPI-A', shortage: '1.000000' },
+    ]);
+    await rejectsCode(
+      validateOpeningBalance(call(co), act(d)),
+      'INSUFFICIENT_STOCK',
+      'stok kurang',
+    );
+    d = await load(co, d, 'STOCK', stockCsv(co, ['KOPI-A,3,1000']));
+    d = await validateOpeningBalance(call(co), act(d));
+
+    const discard = () =>
+      discardManualOrderDraft(call(co), { orderId: o.orderId, idempotencyKey: key() });
+    await rejectsCode(discard(), 'CONFLICT', 'buang draf terkunci', 'ORDER_IN_OPENING_BALANCE');
+    const maker = await rejectsCode(
+      approveOpeningBalance(call(co, co.u2), act(d)),
+      'FORBIDDEN',
+      'pengetik pesanan',
+      'MAKER_CHECKER',
+    );
+    assert.ok(maker.details.makers.some((m) => m.name === 'Budi' && m.parts.includes('ORDERS')));
+    d = await reopenOpeningBalance(call(co), act(d));
+    await discard();
+    await rejectsCode(
+      validateOpeningBalance(call(co), act(d)),
+      'VALIDATION_FAILED',
+      'pesanan dibuang',
+      'OPENING_LINES_INVALID',
+    );
+  });
+
+  it('AT-OPB-07 [K]: diposting, diserahkan bertahap, batal sebagian, refund, dan tagihan kurir', async () => {
+    const co = await shop();
+    const a = await oldOrder(co, [
+      ['KOPI-A', 3, '116701'],
+      ['JASA', 1, '5000'],
+    ]);
+    const b = await oldOrder(co, [['KOPI-B', 4, '10000']], null);
+    const d = await readyWith(co, [a, b]);
+    await post(co, d);
+    let g = await assertSubledgers(co, 'setelah posting');
+    assert.equal(g.CUSTOMER_DEPOSIT, -(3 * 116701 + 5000 + 40000));
+    assert.equal(g.SHIPPING_PASS_THROUGH, -20000);
+    assert.equal((await gl(co, CUT)).CUSTOMER_DEPOSIT, g.CUSTOMER_DEPOSIT);
+
+    const view = await getOrder(call(co), { orderId: a.orderId });
+    assert.deepEqual(
+      [view.status, view.isOpening, view.payment.method, view.payment.status],
+      ['CONFIRMED', true, 'OPENING_DEPOSIT', 'PAID'],
+    );
+    assert.deepEqual(
+      view.history.map((h) => [h.toStatus, h.reason]),
+      [
+        ['PLACED', 'OPENING_BALANCE'],
+        ['CONFIRMED', 'OPENING_BALANCE'],
+      ],
+    );
+    assert.equal(view.paymentProofs.openingDeposit.shipping, '20000.0000');
+    assert.equal(view.lines[0].warehouseId, co.wh);
+    const pay = await getPayment(call(co), { paymentId: view.payment.id });
+    assert.deepEqual([pay.method, pay.receipts.length], ['OPENING_DEPOSIT', 0]);
+
+    // Tanpa order.placed, payment.paid, atau email konfirmasi.
+    const { rows: ev } = await q(
+      `SELECT event_type FROM outbox_events
+        WHERE company_id = $1 AND (event_type LIKE 'order.%' OR event_type LIKE 'payment.%')`,
+      [co.companyId],
+    );
+    assert.deepEqual(
+      ev.map((e) => e.event_type),
+      ['order.confirmed', 'order.confirmed'],
+    );
+
+    // Dua kali handover sampai habis: penutup tidak gagal pembulatan.
+    let [f] = await fulfillments(co, a.orderId);
+    const coffee = f.lines.find((l) => l.skuId === co.sku['KOPI-A']);
+    f = await splitFulfillmentFlow(
+      call(co),
+      fact(f, { lines: [{ fulfillmentLineId: coffee.id, qty: '1' }] }),
+    );
+    await deliver(co, f);
+    const last = await getFulfillment(call(co), { fulfillmentId: f.splitInto[0] });
+    assert.equal((await deliver(co, last)).orderStatus, 'FULFILLED');
+    g = await gl(co);
+    assert.equal(g.CUSTOMER_DEPOSIT, -40000, 'deposit pesanan A habis');
+
+    // Tagihan kurir memakai titipan; selebihnya beban penjual.
+    const s = await bookShipment(call(co), {
+      fulfillmentId: f.id,
+      courierCode: 'JNE',
+      trackingNumber: 'JNE00000001',
+      idempotencyKey: key(),
+    });
+    const { rows: courier } = await q(
+      `SELECT id FROM suppliers WHERE company_id = $1 AND supplier_type = 'COURIER'`,
+      [co.companyId],
+    );
+    const draft = await saveSupplierBillDraft(call(co), {
+      supplierId: courier[0].id,
+      billNumber: 'JNE-1',
+      billDate: TODAY,
+      total: '23000',
+      lines: [{ shipmentId: s.id, chargeKind: 'MAIN', amount: '23000' }],
+      idempotencyKey: key(),
+    });
+    await postSupplierBill(call(co), {
+      supplierBillId: draft.supplierBillId,
+      expectedUpdatedAt: draft.updatedAt,
+      idempotencyKey: key(),
+    });
+    g = await gl(co);
+    assert.deepEqual([g.SHIPPING_PASS_THROUGH, g.SHIPPING_EXPENSE_SELLER], [undefined, 3000]);
+
+    // Batal sebagian → refund biasa, lalu sisanya diserahkan.
+    const current = await getOrder(call(co), { orderId: b.orderId });
+    await cancelOrderLines(call(co), {
+      orderId: b.orderId,
+      expectedUpdatedAt: current.updatedAt,
+      lines: [{ orderLineId: current.lines[0].id, qty: '1' }],
+      reason: 'stok rusak',
+      idempotencyKey: key(),
+    });
+    const [rest] = await fulfillments(co, b.orderId);
+    await deliver(co, rest);
+    const { rows: refund } = await q(
+      `SELECT id, amount::float8 AS n FROM refunds WHERE order_id = $1`,
+      [b.orderId],
+    );
+    assert.deepEqual(
+      refund.map((r) => r.n),
+      [10000],
+    );
+    const ref = async () => getRefund(call(co), { refundId: refund[0].id });
+    const { destinationId } = await setRefundDestination(call(co), {
+      refundId: refund[0].id,
+      expectedUpdatedAt: (await ref()).updatedAt,
+      bankName: 'Bank Uji',
+      accountNumber: '7654321098',
+      accountHolder: 'Ani Lestari',
+    });
+    await approveRefund(call(co, co.u2), {
+      refundId: refund[0].id,
+      expectedUpdatedAt: (await ref()).updatedAt,
+      destinationId,
+      idempotencyKey: key(),
+    });
+    g = await gl(co);
+    assert.deepEqual([g.CUSTOMER_DEPOSIT, g.REFUND_PAYABLE], [undefined, -10000]);
+  });
+
+  it('AT-OPB-07 [K]: .voidOrder mengembalikan deposit dan titipan ke 0 tanpa refund', async () => {
+    const co = await shop();
+    const o = await oldOrder(co, [['KOPI-A', 1, '50000']]);
+    const other = await oldOrder(co, [['KOPI-A', 1, '7000']], null);
+    const d = await readyWith(co, [o, other]);
+    const posted = await post(co, d);
+    const before = await gl(co);
+    const input = async (id, extra = {}) => ({
+      orderId: id,
+      expectedUpdatedAt: (await getOrder(call(co), { orderId: id })).updatedAt,
+      reason: 'uangnya tidak pernah masuk',
+      idempotencyKey: key(),
+      ...extra,
+    });
+    await rejectsCode(
+      voidOpeningOrder(call(co, co.u1, [IMPORT]), await input(o.orderId)),
+      'FORBIDDEN',
+      'tanpa izin menyetujui',
+    );
+    await rejectsCode(
+      voidOpeningOrder(
+        call(co),
+        await input(o.orderId, { expectedUpdatedAt: '2020-01-01T00:00:00Z' }),
+      ),
+      'CONFLICT',
+      'versi lama',
+      'STALE_ORDER',
+    );
+    await voidOpeningOrder(call(co), await input(o.orderId));
+    const g = await assertSubledgers(co, 'setelah voidOrder');
+    assert.deepEqual([g.CUSTOMER_DEPOSIT, g.SHIPPING_PASS_THROUGH], [-7000, undefined]);
+    assert.equal(g.OPENING_BALANCE_EQUITY, before.OPENING_BALANCE_EQUITY - 70000);
+    const view = await getOrder(call(co), { orderId: o.orderId });
+    assert.deepEqual([view.status, view.payment.status], ['CANCELLED', 'CANCELLED']);
+    assert.equal(await count(co, 'refunds'), 0);
+    const { rows } = await q(
+      `SELECT sum(quantity_reserved)::float8 AS r FROM inventory_balances WHERE company_id = $1`,
+      [co.companyId],
+    );
+    assert.equal(rows[0].r, 1, 'hanya reservasi pesanan lain yang tersisa');
+
+    await cancelOrder(call(co), {
+      orderId: other.orderId,
+      reason: 'batal biasa',
+      idempotencyKey: key(),
+    });
+    await rejectsCode(
+      voidOpeningOrder(call(co), await input(other.orderId)),
+      'REVERSAL_NOT_ALLOWED',
+      'sudah dibatalkan',
+      'ORDER_STATUS',
+    );
+    await rejectsCode(
+      reverse(co, posted),
+      'REVERSAL_NOT_ALLOWED',
+      'dokumen dengan pesanan yang dibatalkan',
+      'ORDER_STATUS',
+    );
+  });
+
+  it('AT-OPB-08 [K], AT-OPB-09: pembalikan, salinan, dan dokumen pengganti', async () => {
+    const co = await shop();
+    const o = await oldOrder(co, [
+      ['KOPI-A', 2, '50000'],
+      ['JASA', 1, '1000'],
+    ]);
+    const posted = await post(co, await readyWith(co, [o]));
+    const before = await gl(co);
+    await rejectsCode(
+      reverseOpeningBalance(call(co, co.u1, [IMPORT]), act(posted, { reason: 'salah isi' })),
+      'FORBIDDEN',
+      'tanpa izin menyetujui',
+    );
+    await rejectsCode(reverse(co, posted, { reason: 'x' }), 'VALIDATION_FAILED', 'alasan pendek');
+    const r = await reverse(co, posted);
+    assert.equal(r.status, 'REVERSED');
+    assert.deepEqual([await gl(co, CUT), await gl(co)], [{}, {}], 'saldo cut-over dan hari ini');
+    await assertSubledgers(co, 'setelah pembalikan');
+    const doc = await getOpeningBalance(call(co), act(r));
+    assert.deepEqual([doc.reversedByName, doc.reversalReason], ['Budi', 'salah isi']);
+    const { rows: stock } = await q(
+      `SELECT sum(quantity_on_hand)::float8 AS h, sum(quantity_reserved)::float8 AS r
+         FROM inventory_balances WHERE company_id = $1`,
+      [co.companyId],
+    );
+    assert.deepEqual(stock, [{ h: 0, r: 0 }]);
+    const { rows: states } = await q(
+      `SELECT (SELECT status FROM supplier_bills WHERE company_id = $1) AS bill,
+              (SELECT status FROM orders WHERE company_id = $1) AS "order",
+              (SELECT status FROM payments WHERE company_id = $1) AS payment,
+              (SELECT count(*)::int FROM refunds WHERE company_id = $1) AS refunds,
+              (SELECT count(*)::int FROM outbox_events WHERE company_id = $1
+                 AND event_type = 'order.cancelled') AS events`,
+      [co.companyId],
+    );
+    assert.deepEqual(states, [
+      { bill: 'VOID', order: 'CANCELLED', payment: 'CANCELLED', refunds: 0, events: 0 },
+    ]);
+
+    await rejectsCode(
+      copyReversedOpeningBalance(call(co, co.u1, [IMPORT]), act(r)),
+      'FORBIDDEN',
+      'salin pesanan tanpa order.createManual',
+    );
+    let d = await copyReversedOpeningBalance(call(co), act(r));
+    const lines = await listOpeningLines(call(co), { ...act(d), lineType: 'CUSTOMER_DEPOSIT' });
+    assert.equal(lines.items[0].amount, '121000.0000');
+    assert.notEqual(lines.items[0].cells.nomor_order, o.orderNumber);
+    d = await validateOpeningBalance(call(co), act(d));
+    d = await approveOpeningBalance(call(co, co.u2), act(d));
+    await post(co, d);
+    assert.deepEqual(await assertSubledgers(co, 'dokumen pengganti'), before);
+  });
+
+  it('AT-OPB-09: pembalikan ditolak setelah pekerjaan, refund, void bill, atau reservasi lain', async () => {
+    const make = async () => {
+      const co = await shop();
+      const o = await oldOrder(co, [['KOPI-A', 2, '50000']]);
+      return { co, o, d: await post(co, await readyWith(co, [o])) };
+    };
+    const refuse = (x, reason) =>
+      rejectsCode(reverse(x.co, x.d), 'REVERSAL_NOT_ALLOWED', reason, reason);
+
+    let x = await make();
+    let [f] = await fulfillments(x.co, x.o.orderId);
+    await allocateFulfillment(call(x.co), fact(f));
+    await refuse(x, 'ORDER_STATUS');
+
+    x = await make();
+    const { rows } = await q(`SELECT id, updated_at FROM supplier_bills WHERE company_id = $1`, [
+      x.co.companyId,
+    ]);
+    const bill = (extra) => ({
+      supplierBillId: rows[0].id,
+      expectedUpdatedAt: rows[0].updated_at.toISOString(),
+      idempotencyKey: key(),
+      ...extra,
+    });
+    const early = await rejectsCode(
+      recordSupplierPayment(
+        call(x.co),
+        bill({
+          cashBankAccountId: (
+            await q(`SELECT id FROM cash_bank_accounts WHERE company_id = $1 AND kind = 'BANK'`, [
+              x.co.companyId,
+            ])
+          ).rows[0].id,
+          paidOn: '2020-02-01',
+          amount: '1',
+          reference: 'TRF',
+        }),
+      ),
+      'VALIDATION_FAILED',
+      'dibayar sebelum cut-over',
+    );
+    assert.match(JSON.stringify(early.details), new RegExp(CUT));
+    await rejectsCode(
+      voidSupplierBill(
+        call(x.co, x.co.u1, ['purchasing.bill.manage']),
+        bill({ reason: 'tidak pernah ada' }),
+      ),
+      'FORBIDDEN',
+      'void utang saldo awal oleh Purchasing',
+    );
+    const before = await gl(x.co);
+    await voidSupplierBill(call(x.co), bill({ reason: 'tidak pernah ada' }));
+    const g = await assertSubledgers(x.co, 'void bill saldo awal');
+    assert.equal(g.ACCOUNTS_PAYABLE, undefined);
+    assert.equal(g.OPENING_BALANCE_EQUITY, before.OPENING_BALANCE_EQUITY - 120_000_000);
+    assert.equal((await gl(x.co, CUT)).ACCOUNTS_PAYABLE, -120_000_000, 'periode berjalan');
+    await refuse(x, 'BILL_CHANGED');
+
+    x = await make();
+    await q(
+      `UPDATE cash_bank_accounts SET show_for_transfer = true, account_holder = 'PT',
+          bank_name = 'Bank', account_number = '1' WHERE company_id = $1 AND kind = 'BANK'`,
+      [x.co.companyId],
+    );
+    const m = await createManualOrder(call(x.co), {
+      ...oldInput(x.co, [['KOPI-B', 1]], null),
+      opening: undefined,
+      shippingFee: undefined,
+      lines: [{ skuId: x.co.sku['KOPI-B'], qty: 1 }],
+    });
+    await placeManualOrder(call(x.co), {
+      orderId: m.orderId,
+      expectedTotal: m.totals.total,
+      idempotencyKey: key(),
+    });
+    const held = await rejectsCode(
+      reverse(x.co, x.d),
+      'REVERSAL_NOT_ALLOWED',
+      'reservasi',
+      'STOCK_RESERVED',
+    );
+    assert.deepEqual(held.details.reservations, [
+      { skuCode: 'KOPI-B', orderNumber: m.orderNumber },
+    ]);
+
+    x = await make();
+    await adjustment(x.co);
+    await refuse(x, 'STOCK_POSTING');
+  });
+
+  it('AT-OPB-04 [K]: bersamaan dengan verifikasi pembayaran, handover, dan pembayaran supplier', async () => {
+    const outcome = async (promises) => {
+      const settled = await Promise.allSettled(promises);
+      for (const s of settled)
+        if (s.status === 'rejected')
+          assert.ok(
+            [
+              'OPENING_BALANCE_NOT_ALLOWED',
+              'REVERSAL_NOT_ALLOWED',
+              'INVALID_STATE_TRANSITION',
+              'CONFLICT',
+            ].includes(s.reason.code),
+            `${s.reason.code} ${s.reason.message}`,
+          );
+      return settled.map((s) => s.status === 'fulfilled');
+    };
+    for (let i = 0; i < 4; i += 1) {
+      // Posting saldo awal vs receipt pertama.
+      const co = await shop();
+      const { rows: bank } = await q(
+        `UPDATE cash_bank_accounts SET show_for_transfer = true, account_holder = 'PT',
+            bank_name = 'Bank', account_number = '1'
+          WHERE company_id = $1 AND kind = 'BANK' RETURNING id`,
+        [co.companyId],
+      );
+      const m = await createManualOrder(call(co), {
+        ...oldInput(co, [], null),
+        opening: undefined,
+        shippingFee: undefined,
+        lines: [{ skuId: co.sku.JASA, qty: 1 }],
+      });
+      await placeManualOrder(call(co), {
+        orderId: m.orderId,
+        expectedTotal: m.totals.total,
+        idempotencyKey: key(),
+      });
+      const proof = await uploadStaffProof(
+        { ...call(co, co.u2), store },
+        {
+          orderId: m.orderId,
+          idempotencyKey: key(),
+          readBody: async () =>
+            Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(key())]),
+        },
+      );
+      const { rows: payment } = await q(`SELECT id FROM payments WHERE order_id = $1`, [m.orderId]);
+      const o = await oldOrder(co, [['KOPI-A', 1, '1000']]);
+      const d = await readyWith(co, [o]);
+      const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+      const [posted, paid] = await outcome([
+        post(co, d),
+        wait(i * 15).then(() =>
+          recordReceipt(
+            { ...call(co), store },
+            {
+              paymentId: payment[0].id,
+              proofId: proof.proofId,
+              amount: String(Number(m.totals.total)),
+              cashBankAccountId: bank[0].id,
+              transferDate: TODAY,
+              senderName: 'Ani',
+              checklist: { amount: true, date: true, account: true, sender: true },
+              idempotencyKey: key(),
+            },
+          ),
+        ),
+      ]);
+      assert.ok(paid, 'receipt selalu berhasil');
+      const { rows: order } = await q(
+        `SELECT e.source_type FROM journal_entries e WHERE e.company_id = $1
+          ORDER BY e.journal_number`,
+        [co.companyId],
+      );
+      if (posted)
+        assert.equal(order.at(-1).source_type, 'PAYMENT_RECEIPT', 'saldo awal lebih dulu');
+      else assert.equal(order.length, 1);
+
+      // Pembalikan vs handover dan pembayaran supplier.
+      const c2 = await shop();
+      const o2 = await oldOrder(c2, [['KOPI-A', 1, '1000']]);
+      const d2 = await post(c2, await readyWith(c2, [o2]));
+      let [f] = await fulfillments(c2, o2.orderId);
+      const { rows: b } = await q(
+        `SELECT b.id, b.updated_at, c.id AS bank FROM supplier_bills b
+           JOIN cash_bank_accounts c ON c.company_id = b.company_id AND c.kind = 'BANK'
+          WHERE b.company_id = $1`,
+        [c2.companyId],
+      );
+      const [reversed, handed, billPaid] = await outcome([
+        wait(i * 5).then(() => reverse(c2, d2)),
+        deliver(c2, f),
+        recordSupplierPayment(call(c2), {
+          supplierBillId: b[0].id,
+          expectedUpdatedAt: b[0].updated_at.toISOString(),
+          cashBankAccountId: b[0].bank,
+          paidOn: TODAY,
+          amount: '1000',
+          reference: 'TRF',
+          idempotencyKey: key(),
+        }),
+      ]);
+      assert.ok(!(reversed && (handed || billPaid)), 'dibalik setelah transaksi');
+      if (reversed) assert.deepEqual(await gl(c2), {});
+    }
+  });
+
+  it('AT-OPB-10 [K]: 1.000 stok, 500 utang, 500 GRNI, dan 200 pesanan × 5 baris < 10 detik', async () => {
+    const co = await shop();
+    const codes = Array.from({ length: 1000 }, (_, i) => `BULK-${String(i).padStart(4, '0')}`);
+    await sku(co, codes);
+    const { rows } = await q(`SELECT id, sku_code FROM skus WHERE company_id = $1`, [co.companyId]);
+    co.sku = Object.fromEntries(rows.map((r) => [r.sku_code, r.id]));
+    const orders = [];
+    for (let i = 0; i < 200; i += 1)
+      orders.push(
+        await oldOrder(
+          co,
+          [0, 1, 2, 3, 4].map((n) => [codes[i * 5 + n], 1, String(1000 + i)]),
+          i % 2 === 0 ? '9000' : null,
+        ),
+      );
+    let d = await create(co);
+    const rowsOf = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+    d = await load(
+      co,
+      d,
+      'STOCK',
+      stockCsv(
+        co,
+        codes.map((c, i) => `${c},${i + 1},1234.5`),
+      ),
+    );
+    d = await load(
+      co,
+      d,
+      'AP_OPEN',
+      [
+        'tipe_supplier,nama_supplier,nomor_tagihan,tanggal_tagihan,jatuh_tempo,sisa',
+        ...rowsOf(500, (i) => `GOODS,PT Bahan Baku,B-${i},${CUT},${CUT},${i + 1}`),
+      ].join('\n'),
+    );
+    d = await load(
+      co,
+      d,
+      'GRNI_OPEN',
+      [
+        'nama_supplier,referensi_penerimaan,nilai',
+        ...rowsOf(500, (i) => `PT Bahan Baku,SJ-${i},${i + 1}`),
+      ].join('\n'),
+    );
+    d = await load(co, d, 'CUSTOMER_DEPOSIT', depositCsv(orders));
+    d = await validateOpeningBalance(call(co), act(d));
+    d = await approveOpeningBalance(call(co, co.u2), act(d));
+
+    // Kegagalan di langkah pesanan membatalkan semuanya.
+    await q(`CREATE FUNCTION opb_test_fail2() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.company_id = '${co.companyId}' THEN RAISE EXCEPTION 'uji gagal'; END IF; RETURN NEW; END $$`);
+    const tables = [
+      'inventory_reservations',
+      'payments',
+      'opening_deposits',
+      'shipping_pass_through_entries',
+      'fulfillments',
+    ];
+    try {
+      for (const t of tables) {
+        await q(
+          `CREATE TRIGGER opb_test_fail2 BEFORE INSERT ON ${t} FOR EACH ROW EXECUTE FUNCTION opb_test_fail2()`,
+        );
+        await assert.rejects(post(co, d), /uji gagal/, t);
+        await q(`DROP TRIGGER opb_test_fail2 ON ${t}`);
+        for (const x of [...tables, 'journal_entries', 'supplier_bills'])
+          assert.equal(await count(co, x), 0, `${t}: sisa di ${x}`);
+      }
+    } finally {
+      for (const t of tables) await q(`DROP TRIGGER IF EXISTS opb_test_fail2 ON ${t}`);
+      await q(`DROP FUNCTION opb_test_fail2()`);
+    }
+    let t0 = performance.now();
+    d = await post(co, d);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 10_000, `posting ${Math.round(ms)} ms`);
+    await assertSubledgers(co, 'batas penuh');
+    t0 = performance.now();
+    await reverse(co, d);
+    const back = performance.now() - t0;
+    assert.ok(back < 10_000, `pembalikan ${Math.round(back)} ms`);
+    assert.deepEqual(await gl(co), {});
+    console.log(`batas penuh: posting ${Math.round(ms)} ms, pembalikan ${Math.round(back)} ms`);
+  });
+
+  it('AT-OPB-12: .notice hanya boolean; pesanan lama dan ekspor mengikuti statusnya', async () => {
+    const co = await shop();
+    const notice = (k, scope = 'COMPANY') => {
+      const c = call(co);
+      c.ctx.permissions = new Set([`${k}@${scope}`]);
+      return openingBalanceNotice(c);
+    };
+    assert.deepEqual(await notice('purchasing.receipt.post', 'WAREHOUSE'), { possible: true });
+    assert.deepEqual(await notice(APPROVE), { possible: true });
+    await rejectsCode(notice('product.read'), 'FORBIDDEN', 'izin lain');
+    const o = await oldOrder(co, [['KOPI-A', 1, '1000']]);
+    const d = await post(co, await readyWith(co, [o]));
+    assert.deepEqual(await notice('order.createManual'), { possible: false });
+    await rejectsCode(
+      oldOrder(co, [['KOPI-A', 1, '1000']]),
+      'OPENING_BALANCE_NOT_ALLOWED',
+      'pesanan lama setelah posting',
+      'ALREADY_POSTED',
+    );
+    const file = await exportOpeningLines(call(co), {
+      openingBalanceId: d.openingBalanceId,
+      lineType: 'CUSTOMER_DEPOSIT',
+    });
+    assert.equal(file.rowCount, 1);
+    assert.ok(file.content.includes(`${o.orderNumber},21000.0000`), file.content);
+    await rejectsCode(
+      exportOpeningLines(call(co, co.u1, ['accounting.read']), {
+        openingBalanceId: d.openingBalanceId,
+        lineType: 'STOCK',
+      }),
+      'FORBIDDEN',
+      'tanpa izin ekspor',
+    );
   });
 });

@@ -5,6 +5,7 @@
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
 import { getCashBankAccount } from '../accounting/admin.js';
+import { companyCutOverDate } from '../accounting/opening.js';
 import {
   journalNumbersOf,
   lockJournalMappings,
@@ -223,7 +224,11 @@ export function recordSupplierPayment(
       const errors = new FieldErrors();
       if (bank === null || bank.status !== 'ACTIVE')
         errors.add('cashBankAccountId', 'Rekening kas/bank aktif milik company');
-      if (paidOn < h.bill_date || paidOn > (await companyToday(tx, scope)))
+      // Pembayaran sebelum cut-over sudah termasuk di sisa utang saldo awal (`14` §6).
+      const cutOver = h.bill_type === 'OPENING' ? await companyCutOverDate(tx, scope) : null;
+      if (cutOver !== null && paidOn < cutOver)
+        errors.add('paidOn', `Tidak boleh sebelum tanggal saldo awal, ${cutOver}`);
+      else if (paidOn < h.bill_date || paidOn > (await companyToday(tx, scope)))
         errors.add('paidOn', 'Antara tanggal tagihan dan hari ini');
       errors.throwIfAny(cid);
 

@@ -16,8 +16,10 @@ import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
 import { correlationIdFrom } from './trpc/trpc.js';
 import {
+  OPENING_BALANCE_UPLOAD_PATH,
   PROOF_UPLOAD_PATH,
   REFUND_PROOF_UPLOAD_PATH,
+  handleOpeningBalanceUpload,
   handleProofUpload,
   handleRefundProofUpload,
 } from './uploads.js';
@@ -66,15 +68,21 @@ function sendJson(response: ServerResponse, statusCode: number, body: unknown): 
   response.end(payload);
 }
 
+/** Unggahan byte mentah, bukan tRPC: kontrak R1a 10 §4.1, 12 §3, 14 §8. */
+const UPLOADS = new Map([
+  [PROOF_UPLOAD_PATH, handleProofUpload],
+  [REFUND_PROOF_UPLOAD_PATH, handleRefundProofUpload],
+  [OPENING_BALANCE_UPLOAD_PATH, handleOpeningBalanceUpload],
+]);
+
 function createRequestHandler(
   deps: ServerDeps | null,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   const trpc = deps === null ? null : createTrpcHandler(deps);
   return (request, response) => {
     const path = (request.url ?? '/').split('?')[0] ?? '/';
-    if (deps !== null && (path === PROOF_UPLOAD_PATH || path === REFUND_PROOF_UPLOAD_PATH)) {
-      // Kontrak R1a 10 §4.1 dan 12 §3: unggah bukti (byte mentah, bukan tRPC).
-      const handle = path === PROOF_UPLOAD_PATH ? handleProofUpload : handleRefundProofUpload;
+    const handle = UPLOADS.get(path);
+    if (deps !== null && handle !== undefined) {
       void handle(request, response, deps, correlationIdFrom(request.headers['x-correlation-id']));
       return;
     }
