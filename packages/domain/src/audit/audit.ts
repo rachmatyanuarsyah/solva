@@ -55,7 +55,14 @@ export type AuditAction =
   | 'supplier_payment.recorded'
   | 'supplier_payment.reversed'
   | 'fulfillment.billing_waived'
-  | 'report.exported';
+  | 'report.exported'
+  | 'opening_balance.created'
+  | 'opening_balance.updated'
+  | 'opening_balance.validated'
+  | 'opening_balance.reopened'
+  | 'opening_balance.approved'
+  | 'opening_balance.cancelled'
+  | 'opening_balance.posted';
 
 export interface AuditEntry {
   readonly tenantId: string;

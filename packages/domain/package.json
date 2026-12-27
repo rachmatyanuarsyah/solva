@@ -52,6 +52,7 @@
     "test:fulfillment-handover": "node --test tests/integration/fulfillment-handover.test.mjs",
     "test:purchasing": "node --test tests/integration/purchasing.test.mjs",
     "test:supplier-bills": "node --test tests/integration/supplier-bills.test.mjs",
+    "test:opening-balance": "node --test tests/integration/opening-balance.test.mjs",
     "test:refunds": "node --test tests/integration/refunds.test.mjs",
     "test:shipments": "node --test tests/integration/shipments.test.mjs",
     "test:shipment-jobs": "node --test tests/integration/shipment-jobs.test.mjs",

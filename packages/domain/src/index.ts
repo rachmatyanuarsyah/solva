@@ -101,3 +101,11 @@ export * from './purchasing/receipts.js';
 export * from './purchasing/reports.js';
 export * from './purchasing/bills.js';
 export * from './purchasing/payments.js';
+export {
+  OPENING_LINE_TYPES,
+  OPENING_SPECS,
+  openingTemplate,
+  readOpeningCsv,
+} from './opening/csv.js';
+export type { OpeningLineType, RowError } from './opening/csv.js';
+export * from './opening/documents.js';

@@ -213,3 +213,15 @@ export async function listPaymentsDueForReminder(
   );
   return rows.map((r) => ({ paymentId: r.id, orderId: r.order_id, deadlineAt: r.deadline_at }));
 }
+
+/** Ada pembayaran customer yang sudah dicatat (`14` §3.3 butir 1). */
+export async function hasPaymentReceipt(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+): Promise<boolean> {
+  const { rows } = await tx.query(
+    `SELECT 1 FROM payment_receipts WHERE tenant_id = $1 AND company_id = $2 LIMIT 1`,
+    [scope.tenantId, scope.companyId],
+  );
+  return rows.length > 0;
+}

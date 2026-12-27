@@ -129,11 +129,13 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0026_supplier_bills.sql
-          # idempotensi 0023–0026: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0027_opening_balances.sql
+          # idempotensi 0023–0027: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0026_supplier_bills.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0027_opening_balances.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -201,6 +203,10 @@ jobs:
       # R1a S8b: tagihan kurir, titipan, pembayaran supplier (kontrak r1a 13 §2.2, §2.3).
       - name: Gate tagihan supplier 0026 (S8b) — WAJIB 7/7
         run: node --test packages/db/tests/0026_supplier_bills.test.mjs
+
+      # R1a S10a: dokumen saldo awal (kontrak r1a 14 §2, §3).
+      - name: Gate saldo awal 0027 (S10a) — WAJIB 6/6
+        run: node --test packages/db/tests/0027_opening_balances.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

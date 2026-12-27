@@ -120,3 +120,24 @@ export async function findSkuIdsForInventory(tx: PoolClient, pattern: string): P
   );
   return rows.map((r) => r.id);
 }
+
+export interface OpeningSku {
+  readonly id: string;
+  readonly code: string;
+  readonly active: boolean;
+  readonly trackInventory: boolean;
+}
+
+/** SKU saldo awal menurut id atau kode persis (kontrak R1a `14` §3.4); yang terhapus tidak ada. */
+export async function openingSkus(
+  tx: PoolClient,
+  by: { readonly ids?: readonly string[]; readonly codes?: readonly string[] },
+): Promise<OpeningSku[]> {
+  const { rows } = await tx.query<{ id: string; code: string; active: boolean; track: boolean }>(
+    `SELECT id, sku_code AS code, status = 'ACTIVE' AS active, track_inventory AS track FROM skus
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND deleted_at IS NULL AND (id = ANY($1::uuid[]) OR sku_code = ANY($2::text[]))`,
+    [by.ids ?? [], by.codes ?? []],
+  );
+  return rows.map((r) => ({ id: r.id, code: r.code, active: r.active, trackInventory: r.track }));
+}

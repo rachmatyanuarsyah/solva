@@ -2,8 +2,8 @@
  * R1a S3b PR 2a — port produksi Accounting untuk mesin posting inventory
  * (kontrak R1a `04` §5.1, §5.6; `06` §5.1; 15-akuntansi P-12/P-13).
  *
- *   AT-POST-01b  RECEIPT ditolak ACCOUNT_MAPPING_MISSING (POSTING_TYPE_NOT_AVAILABLE);
- *                ADJUSTMENT tanpa pengesahan → POLICY_APPROVAL_REQUIRED; akuntansi
+ *   AT-POST-01b  Jenis belum didukung ditolak POSTING_TYPE_NOT_AVAILABLE (reversal ISSUE,
+ *                AT-GL-07); ADJUSTMENT tanpa pengesahan → POLICY_APPROVAL_REQUIRED; akuntansi
  *                company belum ter-provision → ACCOUNTING_NOT_PROVISIONED; tanpa baris.
  *   AT-GL-01     Satu posting ADJUSTMENT masuk + keluar → dua jurnal: P-12 (Debit
  *                INVENTORY per gudang / Kredit INVENTORY_ADJUSTMENT) dan P-13 (sebaliknya),
@@ -19,9 +19,8 @@
  *                ditulis, rollback penuh.
  *   AT-GL-05     Dua gudang satu purpose: baris INVENTORY per gudang, INVENTORY_ADJUSTMENT
  *                tanpa gudang; STOCK_COUNT memakai jalur yang sama.
- *   AT-GL-06     REVERSAL: asal tidak ada → NOT_FOUND; asal REVERSAL → REVERSAL_NOT_ALLOWED;
- *                asal RECEIPT → POSTING_TYPE_NOT_AVAILABLE; OPENING_BALANCE ditolak; ISSUE (S7a) → P-03,
- *                reversal-nya ditolak.
+ *   AT-GL-06     REVERSAL: asal tidak ada → NOT_FOUND; asal REVERSAL → REVERSAL_NOT_ALLOWED.
+ *   AT-GL-07     ISSUE (S7a) → P-03; reversal-nya ditolak.
  *
  * DB sekali pakai (kontrak 04 §8).
  *   DATABASE_URL=... APP_DATABASE_URL=... pnpm --filter @solva/domain test:inventory:gl
@@ -251,25 +250,8 @@ after(async () => {
 });
 
 describe('S3b port produksi P-12/P-13', () => {
-  it('AT-POST-01b: jenis belum didukung, tanpa pengesahan, tanpa akuntansi → ditolak tanpa baris', async () => {
+  it('AT-POST-01b: tanpa pengesahan atau tanpa akuntansi → ditolak tanpa baris', async () => {
     const co = await companyFixture();
-    await rejectsCode(
-      run(co, {
-        ...adj([
-          {
-            warehouseId: co.w1,
-            skuId: co.skus[0],
-            movementType: 'OPENING_IN',
-            quantity: '1',
-            inValue: '10',
-          },
-        ]),
-        postingType: 'OPENING_BALANCE',
-      }),
-      'ACCOUNT_MAPPING_MISSING',
-      'OPENING_BALANCE',
-      { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
-    );
     const unapproved = await companyFixture({ approve: false });
     await rejectsCode(
       run(unapproved, adj([inLine(unapproved, 0, '1', { fallbackUnitCost: '10' })])),
@@ -485,10 +467,10 @@ describe('S3b port produksi P-12/P-13', () => {
     assert.equal(Number(adjLine.credit), 80);
   });
 
-  it('AT-GL-06: reversal dan jenis posting yang tidak didukung ditolak tanpa baris', async () => {
+  it('AT-GL-06: reversal atas asal yang tidak ada atau atas reversal ditolak tanpa baris', async () => {
     const co = await companyFixture();
     await rejectsCode(run(co, reversalOf(randomUUID())), 'NOT_FOUND', 'asal tidak ada');
-    // Posting OPENING_BALANCE dibuat lewat port uji (jalur S10 belum ada di produksi).
+    // Posting OPENING_BALANCE dibuat lewat port uji (jalur produksinya diuji di opening-balance).
     const testPoster = createInventoryPoster({
       resolvePostingPeriod: async (tx, { scope }) =>
         (
@@ -518,12 +500,6 @@ describe('S3b port produksi P-12/P-13', () => {
       },
       testPoster,
     );
-    await rejectsCode(
-      run(co, reversalOf(opening.postingId)),
-      'ACCOUNT_MAPPING_MISSING',
-      'reversal OPENING_BALANCE',
-      { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
-    );
     const firstRev = await run(co, reversalOf(opening.postingId), testPoster);
     const before = await count('inventory_postings', co.companyId);
     await rejectsCode(
@@ -531,21 +507,6 @@ describe('S3b port produksi P-12/P-13', () => {
       'REVERSAL_NOT_ALLOWED',
       'reversal atas reversal',
     );
-    for (const [movementType, postingType, extra] of [
-      ['OPENING_IN', 'OPENING_BALANCE', { inValue: '1' }],
-    ]) {
-      await rejectsCode(
-        run(co, {
-          ...adj([
-            { warehouseId: co.w1, skuId: co.skus[0], movementType, quantity: '1', ...extra },
-          ]),
-          postingType,
-        }),
-        'ACCOUNT_MAPPING_MISSING',
-        postingType,
-        { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
-      );
-    }
     assert.equal(await count('inventory_postings', co.companyId), before, 'tanpa baris baru');
   });
 
@@ -590,11 +551,13 @@ describe('S3b port produksi P-12/P-13', () => {
         warehouse_id: co.w1,
       },
     ]);
+    const postings = await count('inventory_postings', co.companyId);
     await rejectsCode(
       run(co, reversalOf(issue.postingId)),
       'ACCOUNT_MAPPING_MISSING',
       'reversal ISSUE',
       { reason: 'POSTING_TYPE_NOT_AVAILABLE' },
     );
+    assert.equal(await count('inventory_postings', co.companyId), postings, 'tanpa baris');
   });
 });
