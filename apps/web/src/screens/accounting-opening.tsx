@@ -23,7 +23,13 @@ import type {
   OpeningWriteResult,
 } from '../lib/contracts-opening.js';
 import { isApiError } from '../lib/errors.js';
-import { formatDateTime, formatDocumentDate, formatMonth, formatRupiah } from '../lib/format.js';
+import {
+  formatDateTime,
+  formatDocumentDate,
+  formatMonth,
+  formatQuantity,
+  formatRupiah,
+} from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import type { QueryState } from '../lib/use-procedure.js';
@@ -48,12 +54,21 @@ const TONE: Readonly<Record<OpeningStatus, 'neutral' | 'info' | 'warning' | 'suc
   };
 const OPEN: ReadonlySet<OpeningStatus> = new Set(['DRAFT', 'VALIDATED', 'APPROVED']);
 
-export function OpeningTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
+export function OpeningTab({
+  timeZone,
+  onOpenJournal,
+}: {
+  readonly timeZone: string;
+  readonly onOpenJournal: (id: string) => void;
+}): JSX.Element {
   const { hasPermission } = useSession();
   const list = useQueryProcedure<OpeningList>(OPENING_PROCEDURES.list, {});
   const [picked, setPicked] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
-  const data = list.data;
+  // Muat ulang yang gagal tidak membuang kartu beserta ketikannya.
+  const last = useRef<OpeningList | null>(null);
+  if (list.data !== null) last.current = list.data;
+  const data = last.current;
   const items = data?.items ?? [];
   const open = items.find((d) => OPEN.has(d.status));
   const current =
@@ -72,7 +87,7 @@ export function OpeningTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
       <Notice text={notice} />
       <AsyncBoundary
         loading={list.loading && data === null}
-        error={list.error}
+        error={data === null ? list.error : null}
         isEmpty={false}
         emptyTitle=""
         emptyText=""
@@ -80,6 +95,14 @@ export function OpeningTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
       >
         {data !== null && (
           <>
+            {list.error !== null && (
+              <Banner tone="warning" title="Data terbaru gagal dimuat">
+                <p>Yang tampil mungkin sudah berubah.</p>
+                <button type="button" className="btn btn-sm" onClick={list.reload}>
+                  Muat ulang
+                </button>
+              </Banner>
+            )}
             {data.blocker !== null && !posted && (
               <Banner tone="warning" title="Saldo awal tidak dapat dimasukkan lagi">
                 <p>
@@ -112,6 +135,7 @@ export function OpeningTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
                 d={current}
                 list={data}
                 timeZone={timeZone}
+                onOpenJournal={onOpenJournal}
                 onChanged={changed}
                 onReload={list.reload}
               />
@@ -291,12 +315,14 @@ function DocumentCard({
   d,
   list,
   timeZone,
+  onOpenJournal,
   onChanged,
   onReload,
 }: {
   readonly d: OpeningBalance;
   readonly list: OpeningList;
   readonly timeZone: string;
+  readonly onOpenJournal: (id: string) => void;
   readonly onChanged: (message: string, id: string | null) => void;
   readonly onReload: () => void;
 }): JSX.Element {
@@ -305,6 +331,8 @@ function DocumentCard({
     openingBalanceId: d.openingBalanceId,
   });
   const [action, setAction] = useState<Action | null>(null);
+  /** Ada isian ketik yang terbuka: aksi dokumen menunggu supaya ketikan tidak hilang. */
+  const [typing, setTyping] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   // Versi berganti (juga oleh orang lain): pratinjau dihitung ulang dan panel lama ditutup.
   const seen = useRef(d.updatedAt);
@@ -319,13 +347,9 @@ function DocumentCard({
   const canApprove = hasPermission(APPROVE);
   const isOpen = OPEN.has(d.status);
   const p = preview.data;
-  const blocked = p !== null && isOpen && p.blocker !== null;
-  const ready =
-    p !== null &&
-    !preview.loading &&
-    p.blocker === null &&
-    p.problems.length === 0 &&
-    p.errorCount === 0;
+  /** Pratinjau versi ini sudah tiba; tanpa itu dampak aksi tidak dapat disebut. */
+  const fresh = p !== null && !preview.loading;
+  const ready = fresh && p.blocker === null && p.problems.length === 0 && p.errorCount === 0;
   const done = (message: string, id: string | null = d.openingBalanceId): void => {
     setAction(null);
     onChanged(message, id);
@@ -344,7 +368,14 @@ function DocumentCard({
         'default',
       ],
       ['cancel', 'Batalkan dokumen', isOpen && canImport, 'danger'],
-      ['copy', 'Salin ke draf baru', d.status === 'REVERSED' && list.blocker === null, 'primary'],
+      [
+        'copy',
+        'Salin ke draf baru',
+        d.status === 'REVERSED' &&
+          list.blocker === null &&
+          !list.items.some((x) => OPEN.has(x.status)),
+        'primary',
+      ],
       ['reverse', 'Balikkan saldo awal', d.status === 'POSTED' && canApprove, 'danger'],
     ];
   const needsReady: ReadonlySet<Action> = new Set(['validate', 'post']);
@@ -368,8 +399,9 @@ function DocumentCard({
         </div>
         <div className="card-body stack">
           <Summary d={d} timeZone={timeZone} />
-          <PreviewBlock d={d} preview={preview} isOpen={isOpen} />
-          {action === null ? (
+          <PreviewBlock d={d} preview={preview} isOpen={isOpen} onOpenJournal={onOpenJournal} />
+          {typing && <p className="small muted">Simpan atau batalkan isian di bawah lebih dulu.</p>}
+          {action === null || p === null ? (
             <div className="row">
               {buttons
                 .filter(([, , shown]) => shown)
@@ -378,7 +410,7 @@ function DocumentCard({
                     key={key}
                     type="button"
                     className={tone === 'default' ? 'btn' : `btn btn-${tone}`}
-                    disabled={needsReady.has(key) && (!ready || blocked)}
+                    disabled={typing || (needsReady.has(key) ? !ready : key !== 'date' && !fresh)}
                     onClick={() => setAction(key)}
                   >
                     {label}
@@ -411,7 +443,10 @@ function DocumentCard({
       </section>
       <OpeningLinesCard
         d={d}
-        totals={p?.totals ?? []}
+        totals={p?.totals ?? null}
+        loading={preview.loading}
+        onTyping={setTyping}
+        onRefresh={onReload}
         editable={d.status === 'DRAFT' && canImport}
         onSaved={(message) => onChanged(message, d.openingBalanceId)}
         onStale={() => done('Dokumen ini sudah diubah. Data terbaru dimuat; periksa ulang.')}
@@ -464,10 +499,10 @@ function Summary({
 /** Debit = kredit setelah Ekuitas Saldo Awal menutup selisihnya. */
 function equityText(p: OpeningPreview): string {
   if (!/[1-9]/.test(p.equity))
-    return 'Aset dan kewajiban sama, tanpa selisih ke Ekuitas Saldo Awal.';
+    return 'Debit dan kredit sudah sama, tanpa selisih ke Ekuitas Saldo Awal.';
   return p.equity.startsWith('-')
-    ? `Ekuitas Saldo Awal didebit ${formatRupiah(p.equity.slice(1))}: kewajiban lebih besar daripada aset.`
-    : `Ekuitas Saldo Awal dikredit ${formatRupiah(p.equity)}, selisih aset dan kewajiban.`;
+    ? `Ekuitas Saldo Awal didebit ${formatRupiah(p.equity.slice(1))} untuk menyeimbangkan: kredit lebih besar daripada debit.`
+    : `Ekuitas Saldo Awal dikredit ${formatRupiah(p.equity)} untuk menyeimbangkan.`;
 }
 
 const WARNING_TEXT: Readonly<
@@ -485,10 +520,12 @@ function PreviewBlock({
   d,
   preview,
   isOpen,
+  onOpenJournal,
 }: {
   readonly d: OpeningBalance;
   readonly preview: QueryState<OpeningPreview>;
   readonly isOpen: boolean;
+  readonly onOpenJournal: (id: string) => void;
 }): JSX.Element {
   const p = preview.data;
   return (
@@ -516,7 +553,11 @@ function PreviewBlock({
                     {(x.shortages?.length ?? 0) > 1 && (
                       <span className="small">
                         {' '}
-                        ({x.shortages?.map((s) => `${s.skuCode} kurang ${s.shortage}`).join(', ')})
+                        (
+                        {x.shortages
+                          ?.map((s) => `${s.skuCode} kurang ${formatQuantity(s.shortage)}`)
+                          .join(', ')}
+                        )
                       </span>
                     )}
                   </li>
@@ -551,7 +592,16 @@ function PreviewBlock({
           {d.status === 'POSTED' && (
             <p className="small">
               Diposting per {formatDocumentDate(d.cutOverDate)} dengan jurnal P-16. Lihat tab
-              Laporan untuk neraca saldo.
+              Laporan untuk neraca saldo.{' '}
+              {d.journalEntryId !== null && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onOpenJournal(d.journalEntryId ?? '')}
+                >
+                  Lihat jurnal
+                </button>
+              )}
             </p>
           )}
         </div>

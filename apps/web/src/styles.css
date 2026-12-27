@@ -112,7 +112,9 @@ a:hover {
   text-decoration: underline;
 }
 
-:focus-visible {
+:focus-visible,
+/* Tombol berupa label dengan input berkas tersembunyi. */
+.btn:has(> .sr-only:focus-visible) {
   outline: none;
   box-shadow: var(--focus-ring);
   border-radius: var(--radius-sm);

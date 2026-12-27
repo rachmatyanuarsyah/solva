@@ -24,6 +24,7 @@ import type {
   OpeningRowError,
   OpeningWriteResult,
 } from '../lib/contracts-opening.js';
+import { isApiError } from '../lib/errors.js';
 import { download } from '../lib/download.js';
 import { formatQuantity, formatRupiah, newIdempotencyKey } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
@@ -83,19 +84,28 @@ export function RowErrorTable({
 export function OpeningLinesCard({
   d,
   totals,
+  loading,
   editable,
+  onTyping,
+  onRefresh,
   onSaved,
   onStale,
 }: {
   readonly d: OpeningBalance;
-  readonly totals: OpeningPreview['totals'];
+  /** `null` selama pratinjau belum ada; jenis yang berisi tidak boleh tampak kosong. */
+  readonly totals: OpeningPreview['totals'] | null;
+  readonly loading: boolean;
   readonly editable: boolean;
+  readonly onTyping: (open: boolean) => void;
+  readonly onRefresh: () => void;
   readonly onSaved: (message: string) => void;
   readonly onStale: () => void;
 }): JSX.Element {
   const { hasPermission } = useSession();
   const canExport = hasPermission('accounting.export.create');
   const [panel, setPanel] = useState<Panel | null>(null);
+  /** Naik saat pengguna memuat ulang isian ketik: panel dipasang baru dengan versi terbaru. */
+  const [round, setRound] = useState(0);
   const [upload, setUpload] = useState<{
     readonly type: OpeningLineType;
     readonly pending: boolean;
@@ -111,7 +121,20 @@ export function OpeningLinesCard({
       setUpload(null);
     }
   }, [editable]);
-  const busy = upload?.pending === true;
+  // Galat unggahan versi lama tidak berlaku lagi setelah dokumen berganti versi.
+  useEffect(() => {
+    setUpload((x) => (x?.pending === true ? x : null));
+  }, [d.updatedAt]);
+  const typing = panel?.kind === 'type';
+  const notify = useRef(onTyping);
+  notify.current = onTyping;
+  useEffect(() => {
+    notify.current(typing);
+    return () => notify.current(false);
+  }, [typing]);
+  const busy = upload?.pending === true || typing || totals === null;
+  /** Berkas, jenis, dan versi yang sama = niat yang sama: kunci dipakai ulang. */
+  const intent = useRef({ signature: '', key: '' });
 
   const send = async (type: OpeningLineType, e: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const input = e.target;
@@ -119,6 +142,9 @@ export function OpeningLinesCard({
     if (file === undefined) return;
     setPanel(null);
     setUpload({ type, pending: true, error: null });
+    const signature = JSON.stringify([type, d.updatedAt, file.name, file.size, file.lastModified]);
+    if (intent.current.signature !== signature)
+      intent.current = { signature, key: newIdempotencyKey() };
     try {
       const r = await uploadOpeningLines(
         {
@@ -127,13 +153,15 @@ export function OpeningLinesCard({
           expectedUpdatedAt: d.updatedAt,
         },
         file,
-        newIdempotencyKey(),
+        intent.current.key,
       );
       setUpload(null);
       onSaved(`${OPENING_TYPES[type].label}: ${String(r.lineCount)} baris tersimpan.`);
     } catch (error) {
       setUpload({ type, pending: false, error });
       if (isStaleOpening(error)) onStale();
+      // Mungkin tersimpan walau jawabannya hilang: tampilkan keadaan sebenarnya.
+      else if (isApiError(error) && error.code === 'NETWORK_ERROR') onRefresh();
     } finally {
       // Berkas yang sama setelah diperbaiki dapat dipilih lagi.
       input.value = '';
@@ -162,7 +190,7 @@ export function OpeningLinesCard({
         <FormError error={exporter.error} fields={[]} />
         {OPENING_LINE_TYPES.map((type) => {
           const spec = OPENING_TYPES[type];
-          const total = totals.find((t) => t.lineType === type);
+          const total = totals?.find((t) => t.lineType === type);
           const lines = total?.lineCount ?? 0;
           const shown = panel?.type === type ? panel.kind : null;
           const failed = upload?.type === type ? upload.error : null;
@@ -171,20 +199,24 @@ export function OpeningLinesCard({
             setUpload(null);
             setPanel(shown === kind ? null : { type, kind });
           };
-          if (!editable && lines === 0) return null;
+          if (!editable && totals !== null && lines === 0) return null;
           return (
             <section key={type} className="stack-sm" aria-label={spec.label}>
               <h3 className="card-title">{spec.label}</h3>
               <p className="small">
-                {lines === 0
-                  ? 'Belum diisi'
-                  : `${String(lines)} baris · ${[
-                      ['debit', total?.debit ?? '0'],
-                      ['kredit', total?.credit ?? '0'],
-                    ]
-                      .filter(([, v]) => /[1-9]/.test(v ?? ''))
-                      .map(([k, v]) => `${k ?? ''} ${formatRupiah(v)}`)
-                      .join(' · ')}`}
+                {totals === null
+                  ? loading
+                    ? 'Memuat…'
+                    : 'Gagal dimuat'
+                  : lines === 0
+                    ? 'Belum diisi'
+                    : `${String(lines)} baris · ${[
+                        ['debit', total?.debit ?? '0'],
+                        ['kredit', total?.credit ?? '0'],
+                      ]
+                        .filter(([, v]) => /[1-9]/.test(v ?? ''))
+                        .map(([k, v]) => `${k ?? ''} ${formatRupiah(v)}`)
+                        .join(' · ')}`}
               </p>
               {editable && (
                 <p className="hint">
@@ -195,7 +227,7 @@ export function OpeningLinesCard({
                 {editable && (
                   <>
                     <label className="btn btn-sm" aria-disabled={busy}>
-                      {upload?.type === type && busy ? 'Mengunggah…' : 'Unggah CSV'}
+                      {upload?.type === type && upload.pending ? 'Mengunggah…' : 'Unggah CSV'}
                       <input
                         type="file"
                         className="sr-only"
@@ -219,7 +251,7 @@ export function OpeningLinesCard({
                         className="btn btn-sm"
                         aria-label={`Ketik ${spec.label}`}
                         aria-expanded={shown === 'type'}
-                        disabled={busy}
+                        disabled={busy && shown !== 'type'}
                         onClick={() => toggle('type')}
                       >
                         Ketik di sini
@@ -233,6 +265,7 @@ export function OpeningLinesCard({
                     className="btn btn-sm"
                     aria-label={`Lihat baris ${spec.label}`}
                     aria-expanded={shown === 'rows'}
+                    disabled={typing}
                     onClick={() => toggle('rows')}
                   >
                     {shown === 'rows' ? 'Tutup baris' : 'Lihat baris'}
@@ -280,6 +313,8 @@ export function OpeningLinesCard({
               )}
               {shown === 'type' && (
                 <TypedLines
+                  key={round}
+                  onReset={() => setRound(round + 1)}
                   d={d}
                   type={type as 'CASH_BANK' | 'OTHER'}
                   onSaved={saved}
@@ -472,7 +507,11 @@ function TypedLines({
   onSaved,
   onStale,
   onCancel,
-}: LinesPanelProps & { readonly type: 'CASH_BANK' | 'OTHER' }): JSX.Element {
+  onReset,
+}: LinesPanelProps & {
+  readonly type: 'CASH_BANK' | 'OTHER';
+  readonly onReset: () => void;
+}): JSX.Element {
   const spec = OPENING_TYPES[type];
   const [keyColumn, ...amountColumns] = spec.columns;
   const bank = type === 'CASH_BANK';
@@ -485,6 +524,9 @@ function TypedLines({
   const accounts = useQueryProcedure<Account[]>(ACCOUNTING_PROCEDURES.accountList, {}, !bank);
   const [rows, setRows] = useState<readonly TypedRow[] | null>(null);
   const nextId = useRef(1);
+  /** Versi yang isinya dimuat; perubahan orang lain sesudahnya tidak boleh tertimpa. */
+  const base = useRef(d.updatedAt);
+  const outdated = d.updatedAt !== base.current;
   const { m, save } = useSetLines(d, type, onStale);
   const blank = (): TypedRow => ({
     id: nextId.current++,
@@ -519,6 +561,7 @@ function TypedLines({
         )
         .map((a) => [a.code, `${a.code} — ${a.name}`] as const);
   const source = bank ? banks : accounts;
+  const sent = useRef<readonly number[]>([]);
   const [showProblems, setShowProblems] = useState(false);
   /** Baris yang sama sekali kosong diabaikan. */
   const used = (rows ?? []).filter((r) => r.code !== '' || r.amounts.some((a) => a.trim() !== ''));
@@ -536,7 +579,13 @@ function TypedLines({
     setRows((rows ?? []).map((r) => (r.id === id ? { ...r, ...change } : r)));
   const submit = async (): Promise<void> => {
     setShowProblems(true);
-    if (used.length === 0 || used.some((r) => problemOf(r) !== null)) return;
+    if (used.length === 0 || outdated) return;
+    const wrong = used.find((r) => problemOf(r) !== null);
+    if (wrong !== undefined) {
+      document.getElementById(`opening-${type}-${String(wrong.id)}`)?.focus();
+      return;
+    }
+    sent.current = used.map((r) => r.id);
     const cells = used.map((r) => ({
       [keyColumn?.[0] ?? '']: r.code,
       ...Object.fromEntries(
@@ -551,9 +600,9 @@ function TypedLines({
     if (await save(cells)) onSaved(`${spec.label}: ${String(cells.length)} baris tersimpan.`);
   };
   const serverErrors = openingRowErrors(m.error)?.rows ?? [];
-  // Nomor baris server = urutan baris yang dikirim.
+  // Nomor baris server = urutan baris saat dikirim, bukan urutan sekarang.
   const serverError = (r: TypedRow): readonly string[] =>
-    serverErrors.filter((e) => e.row === used.indexOf(r) + 1).map((e) => e.message);
+    serverErrors.filter((e) => sent.current[e.row - 1] === r.id).map((e) => e.message);
   return (
     <FocusPanel label={`Ketik ${spec.label}`}>
       <AsyncBoundary
@@ -587,11 +636,15 @@ function TypedLines({
                   const local = showProblems ? problemOf(r) : null;
                   const messages = [...(local === null ? [] : [local]), ...serverError(r)];
                   const errorId = `opening-${type}-${String(r.id)}-error`;
-                  const described = messages.length === 0 ? {} : { 'aria-describedby': errorId };
+                  const described =
+                    messages.length === 0
+                      ? {}
+                      : { 'aria-describedby': errorId, 'aria-invalid': true };
                   return (
                     <tr key={r.id}>
                       <td>
                         <select
+                          id={`opening-${type}-${String(r.id)}`}
                           className="select"
                           aria-label={`${keyColumn?.[1] ?? ''} baris ${String(i + 1)}`}
                           value={r.code}
@@ -609,7 +662,7 @@ function TypedLines({
                           ))}
                         </select>
                         {messages.length > 0 && (
-                          <div id={errorId}>
+                          <div id={errorId} role="alert">
                             {messages.map((x) => (
                               <p className="field-error" key={x}>
                                 {x}
@@ -650,6 +703,14 @@ function TypedLines({
               </tbody>
             </table>
           </div>
+          {outdated && (
+            <Banner tone="warning" title="Dokumen ini sudah diubah pengguna lain">
+              <p>Ketikan Anda belum disimpan. Memuat isi terbaru menggantinya.</p>
+              <button type="button" className="btn btn-sm" onClick={onReset}>
+                Muat isi terbaru
+              </button>
+            </Banner>
+          )}
           {onlyRowErrors(m.error) ? null : <FormError error={m.error} fields={[]} />}
           <div className="row">
             <button
@@ -663,7 +724,7 @@ function TypedLines({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={m.pending || used.length === 0}
+              disabled={m.pending || used.length === 0 || outdated}
               onClick={() => void submit()}
             >
               {m.pending ? 'Menyimpan…' : 'Simpan'}

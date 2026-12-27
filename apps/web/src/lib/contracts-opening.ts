@@ -141,6 +141,8 @@ export interface OpeningBalance {
   readonly selfApproved: boolean;
   readonly postedAt: string | null;
   readonly postedByName: string | null;
+  /** Jurnal selain stok; `null` bila dokumen hanya berisi stok. */
+  readonly journalEntryId: string | null;
   readonly cancelReason: string | null;
   readonly reversedAt: string | null;
   readonly reversedByName: string | null;

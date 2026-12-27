@@ -792,6 +792,7 @@ function VoidOpeningPanel({
             'Hanya bila uangnya tidak pernah diterima atau pesanannya salah ketik.',
             'Pesanan dibatalkan tanpa refund dan tanpa email; stok yang dipesan dilepas.',
             'Deposit customer dan titipan ongkir pindah ke Ekuitas Saldo Awal di periode berjalan.',
+            'Setelah ini seluruh saldo awal tidak dapat dibalik lagi. Bila banyak yang salah, balikkan seluruh dokumen di Akuntansi → Saldo awal.',
             'Bila uangnya memang diterima, pakai "Batalkan pesanan" supaya refund diajukan.',
           ]}
           confirmLabel="Hapus dari saldo awal"

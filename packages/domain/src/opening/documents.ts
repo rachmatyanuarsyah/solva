@@ -76,6 +76,7 @@ import {
   resolveOpeningRows,
   stockPools,
   sumOf,
+  trimmed,
 } from './lines.js';
 import type { OpeningLine, OpeningRefs } from './lines.js';
 import { openingBlocker, requirePossible } from './possible.js';
@@ -444,7 +445,7 @@ async function documentProblems(
     out.push({
       code: 'INSUFFICIENT_STOCK',
       message:
-        `Stok awal kurang untuk pesanan lama: ${first.skuCode} kurang ${first.shortage}` +
+        `Stok awal kurang untuk pesanan lama: ${first.skuCode} kurang ${trimmed(first.shortage)}` +
         (shortages.length > 1 ? ` dan ${String(shortages.length - 1)} SKU lain` : ''),
       shortages: shortages.slice(0, MAX_ROW_ERRORS),
     });

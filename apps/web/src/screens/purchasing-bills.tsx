@@ -783,6 +783,7 @@ function VoidPanel({
             : b.billType === 'OPENING'
               ? [
                   `Utang ${formatRupiah(b.total)} dari saldo awal dihapus dan menambah Ekuitas Saldo Awal di periode berjalan.`,
+                  'Setelah ini seluruh saldo awal tidak dapat dibalik lagi. Bila banyak yang salah, balikkan seluruh dokumen di Akuntansi → Saldo awal.',
                   'Tagihan ini tidak dapat dimasukkan lagi. Bila sebagian tetap harus dibayar, catat dengan jurnal manual: debit Ekuitas Saldo Awal, kredit bank.',
                 ]
               : [

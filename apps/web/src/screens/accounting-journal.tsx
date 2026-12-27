@@ -58,8 +58,17 @@ const fromScaled = (n: bigint): string => {
 
 type View = { kind: 'list' } | { kind: 'new' } | { kind: 'detail'; id: string };
 
-export function JournalTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
-  const [view, setView] = useState<View>({ kind: 'list' });
+export function JournalTab({
+  timeZone,
+  openId = null,
+}: {
+  readonly timeZone: string;
+  /** Jurnal yang langsung dibuka, mis. dari tab Saldo awal. */
+  readonly openId?: string | null;
+}): JSX.Element {
+  const [view, setView] = useState<View>(
+    openId === null ? { kind: 'list' } : { kind: 'detail', id: openId },
+  );
   if (view.kind === 'new') {
     return (
       <ManualForm

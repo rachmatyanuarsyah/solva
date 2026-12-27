@@ -1298,13 +1298,14 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
         [4, 'nomor_order', undefined],
       ],
     );
-    assert.match(wrong.details.rowErrors[0].message, /12331.*12330/);
+    assert.match(wrong.details.rowErrors[0].message, /: 12331, bukan 12330$/);
     d = await load(co, d, 'CUSTOMER_DEPOSIT', depositCsv([o]));
     const pv = await preview();
     assert.deepEqual(pv.warnings, []);
     assert.deepEqual(pv.problems[0].shortages, [
       { skuId: co.sku['KOPI-A'], skuCode: 'KOPI-A', shortage: '1.000000' },
     ]);
+    assert.match(pv.problems[0].message, /KOPI-A kurang 1$/);
     await rejectsCode(
       validateOpeningBalance(call(co), act(d)),
       'INSUFFICIENT_STOCK',
