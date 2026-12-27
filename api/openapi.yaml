@@ -274,6 +274,82 @@ paths:
           $ref: "#/components/responses/Error"
         "429":
           $ref: "#/components/responses/Error"
+  /uploads/opening-balance:
+    post:
+      tags: [uploads]
+      operationId: uploadOpeningBalanceLines
+      summary: Impor CSV satu jenis baris saldo awal oleh staf (byte mentah)
+      description: >-
+        Permission accounting.openingBalance.import; dokumen wajib DRAFT; Origin wajib sama dengan host. UTF-8, maksimal 1 MB. Mengganti semua baris jenis itu, semua atau tidak sama sekali. Kontrak R1a 14 bagian 3.4 dan 8.
+      x-fr: [FR-018, FR-122]
+      security:
+        - staffSession: []
+      parameters:
+        - name: X-Opening-Balance-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: X-Line-Type
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [STOCK, AP_OPEN, GRNI_OPEN, CUSTOMER_DEPOSIT, CASH_BANK, OTHER]
+        - name: X-Expected-Updated-At
+          in: header
+          required: true
+          description: Versi dokumen yang ditinjau; berbeda dijawab CONFLICT.
+          schema:
+            type: string
+            format: date-time
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          text/csv: {}
+      responses:
+        "200":
+          description: Baris tersimpan (atau hasil asal untuk kunci yang sama).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [openingBalanceId, status, cutOverDate, updatedAt, lineType, lineCount]
+                properties:
+                  openingBalanceId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                  cutOverDate:
+                    type: string
+                    format: date
+                  updatedAt:
+                    type: string
+                    format: date-time
+                  lineType:
+                    type: string
+                  lineCount:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /webhooks/{provider}:
     post:
       tags: [integrations]

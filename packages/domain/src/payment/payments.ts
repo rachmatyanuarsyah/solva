@@ -7,11 +7,16 @@
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
 import { readPaymentParameters } from '../registry/parameters.js';
+import { VALUE_SCALE, formatScaled } from '../inventory/decimal.js';
 import { CLOSING_REFUND_SQL } from './lifecycle.js';
+import { openingDeposits } from './opening.js';
+
+/** `OPENING_DEPOSIT` = pesanan lama yang sudah dibayar sebelum Solva (`14` §4). */
+export type PaymentMethod = 'MANUAL_TRANSFER' | 'OPENING_DEPOSIT';
 
 export interface PaymentSummary {
   readonly id: string;
-  readonly method: 'MANUAL_TRANSFER';
+  readonly method: PaymentMethod;
   readonly status: string;
   readonly amountDue: string;
   readonly uniqueCodeMode: 'NONE' | 'ADD_1_999';
@@ -32,6 +37,26 @@ export function ceilRupiah(total: string): string {
   return `${String(frac === '' ? whole : whole + 1n)}.0000`;
 }
 
+export interface OpeningDepositView {
+  readonly goods: string;
+  readonly shipping: string;
+  readonly recordedAt: string;
+}
+
+export async function openingDepositView(
+  tx: PoolClient,
+  paymentId: string,
+): Promise<OpeningDepositView | null> {
+  const d = (await openingDeposits(tx, { paymentIds: [paymentId] }))[0];
+  return d === undefined
+    ? null
+    : {
+        goods: formatScaled(d.goods, VALUE_SCALE),
+        shipping: formatScaled(d.shipping, VALUE_SCALE),
+        recordedAt: d.recordedAt.toISOString(),
+      };
+}
+
 export interface PaymentProofSummary {
   readonly paymentId: string;
   readonly amountReceived: string;
@@ -48,6 +73,8 @@ export interface PaymentProofSummary {
     readonly transferDate: string;
     readonly recordedAt: string;
   }[];
+  /** Pengganti receipt untuk pesanan saldo awal; `null` untuk payment lain (`14` §4.3). */
+  readonly openingDeposit: OpeningDepositView | null;
   /** Refund (S5: `REQUESTED` saja), 10 §2.5. */
   readonly refunds: readonly {
     readonly id: string;
@@ -105,6 +132,7 @@ export async function getPaymentProofSummary(
   return {
     paymentId,
     amountReceived: pay[0]?.amount_received ?? '0.0000',
+    openingDeposit: await openingDepositView(tx, paymentId),
     refunds: refunds.map((r) => ({
       id: r.id,
       amount: r.amount,
@@ -155,20 +183,21 @@ export async function getPaymentsForOrders(
   const { rows } = await tx.query<{
     id: string;
     order_id: string;
+    method: PaymentMethod;
     status: string;
     amount_due: string;
     unique_code_mode: 'NONE' | 'ADD_1_999';
     unique_code: number | null;
     deadline_at: Date;
   }>(
-    `SELECT id, order_id, status, amount_due, unique_code_mode, unique_code, deadline_at
+    `SELECT id, order_id, method, status, amount_due, unique_code_mode, unique_code, deadline_at
        FROM payments WHERE order_id = ANY($1::uuid[])`,
     [orderIds],
   );
   for (const r of rows) {
     out.set(r.order_id, {
       id: r.id,
-      method: 'MANUAL_TRANSFER',
+      method: r.method,
       status: r.status,
       amountDue: r.amount_due,
       uniqueCodeMode: r.unique_code_mode,

@@ -50,6 +50,8 @@
  *           404; supplier, validasi PO, dan ekspor lewat HTTP.
  *   RTR-34  purchasing.bill/payment/fulfillment dan laporan S8b (kontrak R1a 13 §6–§8): procedure
  *           terpasang, 200 resi dalam satu panggilan, dokumen tidak dikenal → 404.
+ *   RTR-35  accounting.openingBalance.* dan POST /uploads/opening-balance (kontrak R1a 14 §8):
+ *           impor sampai pengajuan lewat HTTP; Origin, session, izin, ukuran, dan isi berkas.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -1462,6 +1464,118 @@ describe('Router tRPC', () => {
     });
     assert.equal(bad.status, 422, JSON.stringify(bad.error));
     assert.ok(bad.error.data.details.fieldErrors['lines.0.shipmentId'], JSON.stringify(bad.error));
+  });
+
+  it('RTR-35: saldo awal S10a lewat router dan route unggah CSV', async () => {
+    const c = await makeOwner('saldo');
+    const own = client();
+    const login = await own.call('auth.login', { email: c.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const ok = async (path, input) => {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.error)}`);
+      return r.data;
+    };
+    const P = 'accounting.openingBalance';
+    assert.deepEqual(await ok(`${P}.notice`), { possible: true });
+    const openingBalanceId = randomUUID();
+    const base_ = {
+      openingBalanceId,
+      expectedUpdatedAt: new Date().toISOString(),
+      idempotencyKey: randomUUID(),
+    };
+    for (const [path, input] of [
+      ['get', base_],
+      ['preview', base_],
+      ['lines', { openingBalanceId, lineType: 'STOCK' }],
+      ['setCutOverDate', { ...base_, cutOverDate: '2026-01-31' }],
+      ['setLines', { ...base_, lineType: 'STOCK', rows: [] }],
+      ['validate', base_],
+      ['reopen', base_],
+      ['approve', base_],
+      ['cancel', { ...base_, reason: 'uji router' }],
+      ['post', base_],
+      ['reverse', { ...base_, reason: 'uji router' }],
+      ['copyFromReversed', base_],
+      ['voidOrder', { ...base_, orderId: randomUUID(), reason: 'uji router' }],
+      ['export', { openingBalanceId, lineType: 'STOCK' }],
+    ]) {
+      const r = await own.call(`${P}.${path}`, { ...input, idempotencyKey: randomUUID() });
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+    const old = await own.call('order.createManual', {
+      opening: true,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(old.status, 422);
+    assert.equal(old.error.data.details.fieldErrors.opening, undefined, 'lewat jalur pesanan lama');
+
+    let doc = await ok(`${P}.create`, {
+      cutOverDate: new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10),
+      idempotencyKey: randomUUID(),
+    });
+    const target = new URL(`${base}/uploads/opening-balance`);
+    const send = (body, extra = {}, method = 'POST') =>
+      new Promise((resolve, reject) => {
+        const req = request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method,
+            headers: {
+              host: target.host,
+              origin: `http://${target.host}`,
+              cookie: own.cookie,
+              'content-length': body.length,
+              'x-opening-balance-id': doc.openingBalanceId,
+              'x-line-type': 'CASH_BANK',
+              'x-expected-updated-at': doc.updatedAt,
+              'idempotency-key': randomUUID(),
+              ...extra,
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (x) => (raw += x));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const csv = Buffer.from('\uFEFFkode_kas_bank;saldo\nBANK-1;1250000,5\n');
+    for (const [label, status, body, extra, method] of [
+      ['GET', 400, csv, {}, 'GET'],
+      ['Origin lain', 403, csv, { origin: 'https://toko-lain.test' }],
+      ['tanpa session', 401, csv, { cookie: '' }],
+      ['kunci tidak sah', 422, csv, { 'idempotency-key': 'x' }],
+      ['jenis tidak dikenal', 422, csv, { 'x-line-type': 'LAIN' }],
+      ['dokumen tidak dikenal', 404, csv, { 'x-opening-balance-id': randomUUID() }],
+      ['bukan UTF-8', 422, Buffer.from([0x6b, 0xff, 0xfe]), {}],
+    ]) {
+      const r = await send(body, extra, method);
+      assert.equal(r.status, status, `${label}: ${JSON.stringify(r.body)}`);
+    }
+    const big = await send(Buffer.alloc(1_000_001, 0x61));
+    assert.equal(big.status, 422);
+    assert.match(big.body.error.message, /1 MB/);
+    doc = (await send(csv)).body;
+    assert.deepEqual([doc.lineType, doc.lineCount, doc.status], ['CASH_BANK', 1, 'DRAFT']);
+    const preview = await ok(`${P}.preview`, { openingBalanceId: doc.openingBalanceId });
+    assert.equal(preview.debit, '1250000.5000');
+    const file = await ok(`${P}.export`, {
+      openingBalanceId: doc.openingBalanceId,
+      lineType: 'CASH_BANK',
+    });
+    assert.ok(file.content.includes('BANK-1,1250000.5000'));
+    doc = await ok(`${P}.validate`, {
+      openingBalanceId: doc.openingBalanceId,
+      expectedUpdatedAt: doc.updatedAt,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(doc.status, 'VALIDATED');
+    assert.equal((await ok(`${P}.list`)).items.length, 1);
   });
 
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {

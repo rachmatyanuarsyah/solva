@@ -210,3 +210,12 @@ export async function alignFirstPeriod(
     [scope.tenantId, scope.companyId, cutOverDate],
   );
 }
+
+/** Tanggal cut-over company, atau `null` bila saldo awal belum pernah diposting. */
+export async function companyCutOverDate(tx: PoolClient, scope: Tenancy): Promise<string | null> {
+  const { rows } = await tx.query<{ d: string | null }>(
+    `SELECT to_char(cut_over_date, 'YYYY-MM-DD') AS d FROM companies WHERE tenant_id = $1 AND id = $2`,
+    [scope.tenantId, scope.companyId],
+  );
+  return rows[0]?.d ?? null;
+}

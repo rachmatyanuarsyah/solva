@@ -12,19 +12,25 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  OPENING_CSV_MAX_BYTES,
   PROOF_MAX_BYTES,
   enforceRateLimit,
+  importOpeningLines,
+  requireCompanyScope,
+  requirePermission,
   resolveStorefrontHost,
   uploadGuestProof,
   uploadRefundProof,
   uploadStaffProof,
 } from '@solva/domain';
+import type { OpeningLineType } from '@solva/domain';
 import { AppError } from '@solva/shared';
 import { clientAddress } from './trpc/client-ip.js';
 import { resolveRequestContext, type ServerDeps } from './trpc/context.js';
 
 export const PROOF_UPLOAD_PATH = '/uploads/payment-proof';
 export const REFUND_PROOF_UPLOAD_PATH = '/uploads/refund-proof';
+export const OPENING_BALANCE_UPLOAD_PATH = '/uploads/opening-balance';
 
 function sendJson(
   res: ServerResponse,
@@ -65,7 +71,7 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > limit) {
       // Sisa body tidak dibaca: koneksi ditutup setelah respons (lihat closeAfterResponse).
-      reject(tooLarge(cid));
+      reject(tooLarge(cid, limit));
       return;
     }
     const chunks: Buffer[] = [];
@@ -77,7 +83,7 @@ export function readLimitedBody(req: IncomingMessage, limit: number, cid: string
       if (size > limit) {
         done = true;
         req.pause();
-        reject(tooLarge(cid));
+        reject(tooLarge(cid, limit));
         return;
       }
       chunks.push(chunk);
@@ -109,8 +115,9 @@ export function closeAfterResponse(req: IncomingMessage, res: ServerResponse): v
   res.once('close', () => req.destroy());
 }
 
-function tooLarge(cid: string): AppError {
-  return new AppError('VALIDATION_FAILED', 'Ukuran file maksimal 5 MiB', cid, {
+function tooLarge(cid: string, limit: number): AppError {
+  const size = limit === PROOF_MAX_BYTES ? '5 MiB' : `${String(limit / 1_000_000)} MB`;
+  return new AppError('VALIDATION_FAILED', `Ukuran file maksimal ${size}`, cid, {
     reason: 'FILE_SIZE',
   });
 }
@@ -259,5 +266,50 @@ export async function handleRefundProofUpload(
     sendJson(res, 200, result);
   } catch (error) {
     sendFailure(req, res, error, 'upload.refund_proof', correlationId);
+  }
+}
+
+const header = (req: IncomingMessage, name: string): string => {
+  const value = req.headers[name];
+  return typeof value === 'string' ? value : '';
+};
+
+/**
+ * `POST /uploads/opening-balance` — CSV satu jenis baris saldo awal (kontrak R1a `14` §8): session,
+ * `X-Company-Id`, `X-Opening-Balance-Id`, `X-Line-Type`, `X-Expected-Updated-At`,
+ * `Idempotency-Key`. Izin diperiksa sebelum body dibaca.
+ */
+export async function handleOpeningBalanceUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ServerDeps,
+  correlationId: string,
+): Promise<void> {
+  try {
+    if (req.method !== 'POST') {
+      res.setHeader('allow', 'POST');
+      throw new AppError('BAD_REQUEST', 'Gunakan POST', correlationId);
+    }
+    if (!sameOrigin(req)) {
+      throw new AppError('FORBIDDEN', 'Origin tidak diizinkan', correlationId);
+    }
+    const request = await resolveRequestContext({ req, res, correlationId, deps }, 'company');
+    const { userId } = requireCompanyScope(request);
+    requirePermission(request, 'accounting.openingBalance.import');
+    enforceRateLimit(deps.authDeps.rateLimiter, 'admin.upload.user', userId, correlationId);
+    const body = await readLimitedBody(req, OPENING_CSV_MAX_BYTES, correlationId);
+    const result = await importOpeningLines(
+      { pool: deps.appPool, ctx: request },
+      {
+        openingBalanceId: header(req, 'x-opening-balance-id'),
+        lineType: header(req, 'x-line-type') as OpeningLineType,
+        expectedUpdatedAt: header(req, 'x-expected-updated-at'),
+        idempotencyKey: header(req, 'idempotency-key'),
+        content: body.toString('utf8'),
+      },
+    );
+    sendJson(res, 200, result);
+  } catch (error) {
+    sendFailure(req, res, error, 'upload.opening_balance', correlationId);
   }
 }

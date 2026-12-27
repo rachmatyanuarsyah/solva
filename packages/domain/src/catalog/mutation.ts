@@ -19,7 +19,7 @@ import { AppError, forbidden, requestHash, uuidv7 } from '@solva/shared';
 import { withResolvedContext } from '../context/resolve.js';
 import type { RequestContext } from '../context/resolve.js';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
-import { appendEvent } from '../outbox/outbox.js';
+import { appendEvents } from '../outbox/outbox.js';
 import { scopeCovers } from '../rbac/scope.js';
 import type { PermissionScope } from '../rbac/scope.js';
 
@@ -221,8 +221,9 @@ export async function runMutation<T>(
         }
         const { result, events = [] } = await fn(tx, scope);
         const occurredAt = new Date();
-        for (const event of events) {
-          await appendEvent(tx, {
+        await appendEvents(
+          tx,
+          events.map((event) => ({
             eventId: uuidv7(),
             eventName: event.eventName,
             occurredAt,
@@ -234,8 +235,8 @@ export async function runMutation<T>(
             idempotencyKey: spec.idempotencyKey,
             actor: { type: 'USER', id: scope.userId },
             payload: event.payload,
-          });
-        }
+          })),
+        );
         await recordIdempotentResult(tx, claim, 200, result);
         return result;
       });

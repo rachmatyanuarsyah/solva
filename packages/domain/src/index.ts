@@ -102,10 +102,45 @@ export * from './purchasing/reports.js';
 export * from './purchasing/bills.js';
 export * from './purchasing/payments.js';
 export {
+  OPENING_CSV_MAX_BYTES,
   OPENING_LINE_TYPES,
   OPENING_SPECS,
   openingTemplate,
   readOpeningCsv,
 } from './opening/csv.js';
 export type { OpeningLineType, RowError } from './opening/csv.js';
-export * from './opening/documents.js';
+export { OPENING_STATUSES } from './opening/core.js';
+export type {
+  OpeningActionInput,
+  OpeningBalanceWriteResult,
+  OpeningStatus,
+} from './opening/core.js';
+export { createOpeningOrder, openingBalanceNotice, openingBlocker } from './opening/possible.js';
+export type { OpeningBlocker } from './opening/possible.js';
+export {
+  approveOpeningBalance,
+  cancelOpeningBalance,
+  createOpeningBalance,
+  getOpeningBalance,
+  importOpeningLines,
+  listOpeningBalances,
+  listOpeningLines,
+  postOpeningBalance,
+  previewOpeningBalance,
+  reopenOpeningBalance,
+  setOpeningCutOverDate,
+  setOpeningLines,
+  validateOpeningBalance,
+} from './opening/documents.js';
+export type {
+  OpeningBalance,
+  OpeningLineView,
+  OpeningPostResult,
+  OpeningPreview,
+  OpeningProblem,
+  OpeningShortage,
+  OpeningTypeTotal,
+  OpeningWarning,
+  ReplaceLinesResult,
+} from './opening/documents.js';
+export * from './opening/corrections.js';

@@ -1,5 +1,6 @@
 /**
- * `accounting.*` — kontrak R1a `07-kontrak-trpc-akuntansi.md` §2.1 (S6a), §2.2 (S6b).
+ * `accounting.*` — kontrak R1a `07-kontrak-trpc-akuntansi.md` §2.1 (S6a), §2.2 (S6b);
+ * `accounting.openingBalance.*` `14-kontrak-saldo-awal.md` §8 (S10a, impor CSV di `uploads.ts`).
  *
  * Router tipis: permission, validasi, RLS, dan aturan bisnis ada di handler domain
  * (`@solva/domain`, `accounting/admin.ts`).
@@ -32,6 +33,23 @@ import {
   rejectMapping,
   updateAccount,
   updateCashBankAccount,
+  approveOpeningBalance,
+  cancelOpeningBalance,
+  copyReversedOpeningBalance,
+  createOpeningBalance,
+  exportOpeningLines,
+  getOpeningBalance,
+  listOpeningBalances,
+  listOpeningLines,
+  openingBalanceNotice,
+  postOpeningBalance,
+  previewOpeningBalance,
+  reopenOpeningBalance,
+  reverseOpeningBalance,
+  setOpeningCutOverDate,
+  setOpeningLines,
+  validateOpeningBalance,
+  voidOpeningOrder,
   type DomainCall,
   type RequestContext,
 } from '@solva/domain';
@@ -129,6 +147,56 @@ export const accountingRouter = router({
       .input(input)
       .query(({ ctx, input: i }) => trialBalance(call(ctx), i)),
     cashBook: companyProcedure.input(input).query(({ ctx, input: i }) => cashBook(call(ctx), i)),
+  }),
+  // S10a — saldo awal (kontrak 14 §8).
+  openingBalance: router({
+    list: companyProcedure.query(({ ctx }) => listOpeningBalances(call(ctx))),
+    get: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => getOpeningBalance(call(ctx), i)),
+    lines: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => listOpeningLines(call(ctx), i)),
+    preview: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => previewOpeningBalance(call(ctx), i)),
+    notice: companyProcedure.query(({ ctx }) => openingBalanceNotice(call(ctx))),
+    create: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => createOpeningBalance(call(ctx), i)),
+    setCutOverDate: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => setOpeningCutOverDate(call(ctx), i)),
+    setLines: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => setOpeningLines(call(ctx), i)),
+    validate: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => validateOpeningBalance(call(ctx), i)),
+    reopen: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => reopenOpeningBalance(call(ctx), i)),
+    approve: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => approveOpeningBalance(call(ctx), i)),
+    cancel: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => cancelOpeningBalance(call(ctx), i)),
+    post: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => postOpeningBalance(call(ctx), i)),
+    reverse: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => reverseOpeningBalance(call(ctx), i)),
+    copyFromReversed: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => copyReversedOpeningBalance(call(ctx), i)),
+    voidOrder: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => voidOpeningOrder(call(ctx), i)),
+    export: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => exportOpeningLines(call(ctx), i)),
   }),
   // Ekspor CSV unduh langsung (DEC-R1A-12): lewat POST, tidak di-cache. Audit `audit_logs` di S10
   // (DEF-R1A-46); sampai itu dicatat di log server terstruktur.

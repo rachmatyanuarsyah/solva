@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { journalPurposeCredit, journalPurposeCredits } from '../accounting/journal.js';
 import { VALUE_SCALE, parseScaled } from '../inventory/decimal.js';
 import { orderShippingCollected } from '../order/payment-ops.js';
+import { openingDeposits } from './opening.js';
 import { CLOSING_REFUND_REASONS } from './refund-reasons.js';
 
 const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
@@ -24,7 +25,7 @@ interface Tenancy {
 export interface OrderShippingBasis {
   /** Σ titipan `COLLECTED` (Fulfillment, lewat Order). */
   readonly collected: bigint;
-  /** Σ kredit `SHIPPING_PASS_THROUGH` jurnal P-01 semua receipt. */
+  /** Σ kredit `SHIPPING_PASS_THROUGH` jurnal P-01 semua receipt, ditambah porsi saldo awal. */
   readonly allocated: bigint;
   readonly received: bigint;
 }
@@ -39,20 +40,26 @@ export async function readShippingBasis(
     `SELECT amount::text, journal_entry_id FROM payment_receipts WHERE payment_id = $1`,
     [input.paymentId],
   );
+  // Satu jurnal P-16 memuat semua order, jadi porsinya dibaca dari depositnya (`14` §4.3).
+  const opening = await openingDeposits(tx, { paymentIds: [input.paymentId] });
+  const credited = await journalPurposeCredit(
+    tx,
+    scope,
+    rows.map((r) => r.journal_entry_id),
+    'SHIPPING_PASS_THROUGH',
+  );
   return {
     collected: await orderShippingCollected(tx, input.orderId),
     // Dari jurnal, bukan dihitung ulang: rumus alokasi receipt pernah berubah (DEF-R1A-89).
-    allocated: await journalPurposeCredit(
-      tx,
-      scope,
-      rows.map((r) => r.journal_entry_id),
-      'SHIPPING_PASS_THROUGH',
+    allocated: opening.reduce((a, d) => a + d.shipping, credited),
+    received: opening.reduce(
+      (a, d) => a + d.goods + d.shipping,
+      rows.reduce((a, r) => a + v4(r.amount), 0n),
     ),
-    received: rows.reduce((a, r) => a + v4(r.amount), 0n),
   };
 }
 
-/** Porsi ongkir P-01 per order menurut GL; dipakai tagihan kurir (`13` §6.1 butir 4). */
+/** Porsi ongkir penerimaan per order menurut GL; dipakai tagihan kurir (`13` §6.1 butir 4). */
 export async function shippingAllocatedByOrder(
   tx: PoolClient,
   scope: Tenancy,
@@ -75,6 +82,8 @@ export async function shippingAllocatedByOrder(
   const out = new Map<string, bigint>();
   for (const r of rows)
     out.set(r.order_id, (out.get(r.order_id) ?? 0n) + (credits.get(r.journal_entry_id) ?? 0n));
+  for (const d of await openingDeposits(tx, { orderIds }))
+    out.set(d.orderId, (out.get(d.orderId) ?? 0n) + d.shipping);
   return out;
 }
 

@@ -184,6 +184,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0025_purchasing.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0026_supplier_bills.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0027_opening_balances.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0028_opening_deposits.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -253,7 +254,7 @@ jobs:
       # R1a S3a: mesin posting (port uji), reservasi, ketersediaan, provisioning
       # gudang lewat app_rw. Meng-commit posting: hanya di DB sekali pakai CI
       # (kontrak R1a 04 §8). Kredensial LOKAL service container.
-      - name: Integrasi inventory inti (S3a) — WAJIB 22/22
+      - name: Integrasi inventory inti (S3a) — WAJIB 23/23
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -421,8 +422,8 @@ jobs:
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:supplier-bills
 
-      # R1a S10a: dokumen saldo awal, impor CSV, posting P-16 (kontrak r1a 14 §3, §5, AT-OPB).
-      - name: Integrasi saldo awal (S10a) — WAJIB 13/13
+      # R1a S10a: saldo awal, pesanan lama, pembalikan (kontrak r1a 14 §3–§7, AT-OPB-02..12).
+      - name: Integrasi saldo awal (S10a) — WAJIB 23/23
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -449,7 +450,7 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 33/33
+      - name: Integrasi router tRPC (apps/server) — WAJIB 34/34
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

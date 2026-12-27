@@ -8,6 +8,7 @@ import {
   cancelOrder,
   cancelOrderLines,
   createManualOrder,
+  createOpeningOrder,
   discardManualOrderDraft,
   getManualOrderContext,
   getOrder,
@@ -48,9 +49,10 @@ export const orderRouter = router({
     .query(({ ctx, input: i }) => previewCancelOrderLines(call(ctx), i)),
   // Kontrak R1a 10 §7.3: order manual (permission order.createManual, idempotency, audit).
   manualContext: companyProcedure.query(({ ctx }) => getManualOrderContext(call(ctx))),
-  createManual: companyProcedure
-    .input(input)
-    .mutation(({ ctx, input: i }) => createManualOrder(call(ctx), i)),
+  createManual: companyProcedure.input(input).mutation(({ ctx, input: i }) =>
+    // Pesanan lama untuk saldo awal (kontrak 14 §4.1) punya syarat tambahan di modulnya.
+    i?.opening === true ? createOpeningOrder(call(ctx), i) : createManualOrder(call(ctx), i),
+  ),
   updateDraft: companyProcedure
     .input(input)
     .mutation(({ ctx, input: i }) => updateManualOrderDraft(call(ctx), i)),

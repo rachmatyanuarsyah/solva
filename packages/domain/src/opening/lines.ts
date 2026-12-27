@@ -14,6 +14,8 @@ import type { CompanyScope } from '../catalog/mutation.js';
 import { COST_SCALE, QTY_SCALE, VALUE_SCALE, parseScaled, valueOf } from '../inventory/decimal.js';
 import { openingWarehouses } from '../inventory/opening.js';
 import type { OpeningLocation, OpeningWarehouse } from '../inventory/opening.js';
+import { openingOrders } from '../order/opening.js';
+import type { OpeningOrder } from '../order/opening.js';
 import { billKey, openingSuppliers, takenBillNumbers } from '../purchasing/opening.js';
 import type { OpeningSupplier } from '../purchasing/opening.js';
 import { plain, readDate, readNumber } from './csv.js';
@@ -66,6 +68,8 @@ export interface OpeningRefs {
   readonly suppliers: readonly OpeningSupplier[];
   readonly accounts: readonly OpeningAccount[];
   readonly cashBanks: readonly OpeningCashBank[];
+  /** Order saldo awal; SKU barisnya ada di `skus`. */
+  readonly orders: readonly OpeningOrder[];
   /** `billKey` tagihan yang sudah ada. */
   readonly takenBills: ReadonlySet<string>;
 }
@@ -84,14 +88,23 @@ async function loadRefs(
     readonly skus: { readonly ids?: string[]; readonly codes?: string[] };
     readonly suppliers: { readonly ids?: string[]; readonly names?: string[] };
     readonly accounts: { readonly ids?: string[]; readonly codes?: string[] };
+    readonly orders: { readonly ids?: string[]; readonly numbers?: string[] };
   },
 ): Promise<OpeningRefs> {
-  const some = (k: { ids?: string[]; codes?: string[]; names?: string[] }): boolean =>
-    Object.values(k).some((v) => v.length > 0);
+  const some = (k: Readonly<Record<string, readonly string[] | undefined>>): boolean =>
+    Object.values(k).some((v) => (v?.length ?? 0) > 0);
   const suppliers = some(want.suppliers) ? await openingSuppliers(tx, scope, want.suppliers) : [];
+  const orders = some(want.orders) ? await openingOrders(tx, scope, want.orders) : [];
+  const skus = {
+    ...want.skus,
+    ids: [
+      ...new Set([...(want.skus.ids ?? []), ...orders.flatMap((o) => o.lines.map((l) => l.skuId))]),
+    ],
+  };
   return {
+    orders,
     warehouses: want.stock ? await openingWarehouses(tx, scope) : [],
-    skus: some(want.skus) ? await openingSkus(tx, want.skus) : [],
+    skus: some(skus) ? await openingSkus(tx, skus) : [],
     suppliers,
     accounts: some(want.accounts) ? await openingAccounts(tx, scope, want.accounts) : [],
     cashBanks: want.cash ? await openingCashBanks(tx, scope) : [],
@@ -117,9 +130,13 @@ export const refsOfLines = (
     skus: { ids: present(lines.map((l) => l.skuId)) },
     suppliers: { ids: present(lines.map((l) => l.supplierId)) },
     accounts: { ids: present(lines.map((l) => l.accountId)) },
+    orders: { ids: present(lines.map((l) => l.orderId)) },
   });
 
-type Problem = readonly [column: string, message: string];
+type Problem = readonly [column: string, message: string, reason?: RowError['reason']];
+
+const value = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
+const rupiah = (t: string): string => plain(value(t), VALUE_SCALE);
 
 /** Pemeriksaan satu baris yang referensinya sudah ditemukan. */
 function problemsOf(l: OpeningLine, refs: OpeningRefs, cutOverDate: string): Problem[] {
@@ -157,7 +174,25 @@ function problemsOf(l: OpeningLine, refs: OpeningRefs, cutOverDate: string): Pro
       );
       break;
     case 'CUSTOMER_DEPOSIT':
-      need(false, 'nomor_order', 'Deposit customer belum tersedia');
+      {
+        const o = refs.orders.find((x) => x.id === l.orderId);
+        need(o?.draft === true, 'nomor_order', 'Bukan draft pesanan lama');
+        if (o === undefined) break;
+        if (value(l.amount) !== value(o.amount))
+          out.push([
+            'jumlah',
+            `Harus sama dengan total pesanan: ${rupiah(o.amount)}, bukan ${rupiah(l.amount)}`,
+            'AMOUNT_MISMATCH',
+          ]);
+        need(
+          o.lines.every((x) => {
+            const sku = refs.skus.find((k) => k.id === x.skuId);
+            return sku?.active === true && sku.trackInventory === x.trackInventory;
+          }),
+          'nomor_order',
+          'Produk di pesanan ini berubah atau tidak aktif; perbarui draft pesanannya',
+        );
+      }
       break;
     case 'CASH_BANK': {
       const c = refs.cashBanks.find((x) => x.id === l.cashBankAccountId);
@@ -177,19 +212,18 @@ function problemsOf(l: OpeningLine, refs: OpeningRefs, cutOverDate: string): Pro
   return out;
 }
 
+const rowError = (
+  lineType: OpeningLineType,
+  row: number,
+  [column, message, reason]: Problem,
+): RowError => ({ lineType, row, column, message, ...(reason === undefined ? {} : { reason }) });
+
 export const checkOpeningLines = (
   lines: readonly OpeningLine[],
   refs: OpeningRefs,
   cutOverDate: string,
 ): RowError[] =>
-  lines.flatMap((l) =>
-    problemsOf(l, refs, cutOverDate).map(([column, message]) => ({
-      lineType: l.lineType,
-      row: l.row,
-      column,
-      message,
-    })),
-  );
+  lines.flatMap((l) => problemsOf(l, refs, cutOverDate).map((p) => rowError(l.lineType, l.row, p)));
 
 /** Karakter kendali dan tak terlihat: dua nomor yang tampak sama tidak boleh berbeda. */
 const CONTROL_RE = /[\p{Cc}\p{Cf}]/u;
@@ -210,6 +244,10 @@ export async function resolveOpeningRows(
     skus: lineType === 'STOCK' ? { codes: [...new Set(col('kode_sku'))] } : {},
     suppliers: supplierRows ? { names: [...new Set(col('nama_supplier').map(lower))] } : {},
     accounts: lineType === 'OTHER' ? { codes: [...new Set(col('kode_akun'))] } : {},
+    orders:
+      lineType === 'CUSTOMER_DEPOSIT'
+        ? { numbers: [...new Set(col('nomor_order').map((n) => n.toUpperCase()))] }
+        : {},
   });
   const errors: RowError[] = [];
   const lines: OpeningLine[] = [];
@@ -344,9 +382,19 @@ export async function resolveOpeningRows(
         }
         break;
       }
-      case 'CUSTOMER_DEPOSIT':
-        bad('nomor_order', 'Deposit customer belum tersedia');
+      case 'CUSTOMER_DEPOSIT': {
+        const o =
+          filled('nomor_order') === null
+            ? null
+            : (refs.orders.find((x) => x.orderNumber === cell('nomor_order').toUpperCase()) ??
+              bad('nomor_order', 'Draft pesanan lama tidak ditemukan'));
+        const n = amount('jumlah', VALUE_SCALE, 'positive');
+        if (o !== null && n !== null) {
+          line = { ...base, orderId: o.id, amount: money(n), side: 'CR' };
+          key = ['nomor_order', o.id];
+        }
         break;
+      }
       case 'CASH_BANK': {
         const c =
           filled('kode_kas_bank') === null
@@ -398,7 +446,7 @@ export async function resolveOpeningRows(
       found.push(...problemsOf(line, refs, cutOverDate));
       if (found.length === 0) lines.push(line);
     }
-    for (const [column, message] of found) errors.push({ lineType, row: r.row, column, message });
+    for (const f of found) errors.push(rowError(lineType, r.row, f));
   }
   return { lines, errors };
 }
@@ -499,7 +547,10 @@ export function openingCells(l: OpeningLine, refs: OpeningRefs): Record<string, 
         nilai: amount,
       };
     case 'CUSTOMER_DEPOSIT':
-      return { nomor_order: '', jumlah: amount };
+      return {
+        nomor_order: refs.orders.find((x) => x.id === l.orderId)?.orderNumber ?? '',
+        jumlah: amount,
+      };
     case 'CASH_BANK':
       return {
         kode_kas_bank: refs.cashBanks.find((x) => x.id === l.cashBankAccountId)?.code ?? '',
@@ -517,3 +568,13 @@ export function openingCells(l: OpeningLine, refs: OpeningRefs): Record<string, 
 /** Σ nilai (skala 4) baris-baris yang lolos `pick`. */
 export const sumOf = (lines: readonly OpeningLine[], pick: (l: OpeningLine) => boolean): bigint =>
   lines.reduce((a, l) => (pick(l) ? a + (parseScaled(l.amount, VALUE_SCALE) ?? 0n) : a), 0n);
+
+/** Gudang dan SKU baris stok. */
+export const stockPools = (
+  lines: readonly OpeningLine[],
+): { readonly warehouseId: string; readonly skuId: string }[] =>
+  lines.flatMap((l) =>
+    l.warehouseId === null || l.skuId === null
+      ? []
+      : [{ warehouseId: l.warehouseId, skuId: l.skuId }],
+  );

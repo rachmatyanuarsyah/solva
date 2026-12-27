@@ -414,32 +414,34 @@ async function insertFulfillment(
   );
 }
 
-async function insertLine(
+interface FulfillmentLineInsert {
+  readonly fulfillmentId: string;
+  readonly orderId: string;
+  readonly orderLineId: string;
+  readonly skuId: string;
+  readonly qty: string;
+  readonly reservationId: string | null;
+}
+
+async function insertLines(
   tx: PoolClient,
   scope: FulfillmentScope,
-  input: {
-    readonly fulfillmentId: string;
-    readonly orderId: string;
-    readonly orderLineId: string;
-    readonly skuId: string;
-    readonly qty: string;
-    readonly reservationId: string | null;
-  },
+  lines: readonly FulfillmentLineInsert[],
 ): Promise<void> {
+  if (lines.length === 0) return;
   await tx.query(
     `INSERT INTO fulfillment_lines (id, tenant_id, company_id, fulfillment_id, order_id,
         order_line_id, sku_id, qty, reservation_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+     SELECT r.id, $1, $2, r."fulfillmentId", r."orderId", r."orderLineId", r."skuId", r.qty,
+            r."reservationId"
+       FROM jsonb_to_recordset($3::jsonb)
+         AS r (ord int, id uuid, "fulfillmentId" uuid, "orderId" uuid, "orderLineId" uuid,
+               "skuId" uuid, qty numeric, "reservationId" uuid)
+      ORDER BY r.ord`,
     [
-      uuidv7(),
       scope.tenantId,
       scope.companyId,
-      input.fulfillmentId,
-      input.orderId,
-      input.orderLineId,
-      input.skuId,
-      input.qty,
-      input.reservationId,
+      JSON.stringify(lines.map((l, ord) => ({ ...l, ord, id: uuidv7() }))),
     ],
   );
 }
@@ -557,6 +559,7 @@ export async function createFulfillmentsForOrder(
       actor: input.actor,
     });
     const seen = new Set<string>();
+    const lines: FulfillmentLineInsert[] = [];
     for (const r of reservations.filter((x) => x.warehouseId === warehouseId)) {
       // Satu reservasi per (line, gudang) dari alokasi (`allocateReservations`); lebih dari satu
       // = data tidak konsisten, dan konfirmasi ditolak. Perubahan alokator wajib menjaga ini.
@@ -566,7 +569,7 @@ export async function createFulfillmentsForOrder(
         });
       }
       seen.add(r.sourceId);
-      await insertLine(tx, scope, {
+      lines.push({
         fulfillmentId: id,
         orderId: input.orderId,
         orderLineId: r.sourceId,
@@ -577,7 +580,7 @@ export async function createFulfillmentsForOrder(
     }
     if (i === untrackedAt) {
       for (const l of untracked) {
-        await insertLine(tx, scope, {
+        lines.push({
           fulfillmentId: id,
           orderId: input.orderId,
           orderLineId: l.orderLineId,
@@ -587,6 +590,7 @@ export async function createFulfillmentsForOrder(
         });
       }
     }
+    await insertLines(tx, scope, lines);
     await appendFulfillmentEvent(tx, scope, {
       fulfillmentId: id,
       eventType: 'STATUS',
@@ -700,14 +704,16 @@ export async function splitFulfillment(
       `UPDATE fulfillment_lines SET qty = qty - $2, updated_at = clock_timestamp() WHERE id = $1`,
       [line.id, qty],
     );
-    await insertLine(tx, scope, {
-      fulfillmentId: id,
-      orderId: f.orderId,
-      orderLineId: line.orderLineId,
-      skuId: line.skuId,
-      qty,
-      reservationId: line.reservationId,
-    });
+    await insertLines(tx, scope, [
+      {
+        fulfillmentId: id,
+        orderId: f.orderId,
+        orderLineId: line.orderLineId,
+        skuId: line.skuId,
+        qty,
+        reservationId: line.reservationId,
+      },
+    ]);
     moved.push({ orderLineId: line.orderLineId, qty });
   }
   await tx.query(`UPDATE fulfillments SET updated_at = ${NEXT_VERSION} WHERE id = $1`, [f.id]);

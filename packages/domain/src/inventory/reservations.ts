@@ -11,7 +11,7 @@
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
 import { lockSkusForInventory } from '../catalog/inventory-lock.js';
-import { appendEvent } from '../outbox/outbox.js';
+import { appendEvent, appendEvents } from '../outbox/outbox.js';
 import { QTY_SCALE, formatScaled, parseScaled } from './decimal.js';
 import type { PostingScope } from './posting.js';
 
@@ -60,21 +60,58 @@ async function lockPools(
   tx: PoolClient,
   keys: readonly string[],
 ): Promise<Map<string, { onHand: bigint; reserved: bigint }>> {
+  // Satu statement; `FOR UPDATE` mengunci menurut `ORDER BY` (warehouse_id, sku_id).
+  const sorted = [...keys].sort();
+  const { rows } = await tx.query<{
+    warehouse_id: string;
+    sku_id: string;
+    quantity_on_hand: string;
+    quantity_reserved: string;
+  }>(
+    `SELECT b.warehouse_id, b.sku_id, b.quantity_on_hand::text, b.quantity_reserved::text
+       FROM inventory_balances b
+       JOIN unnest($1::uuid[], $2::uuid[]) AS x(warehouse_id, sku_id)
+         ON x.warehouse_id = b.warehouse_id AND x.sku_id = b.sku_id
+      ORDER BY b.warehouse_id, b.sku_id FOR UPDATE OF b`,
+    [sorted.map((k) => k.slice(0, k.indexOf('|'))), sorted.map((k) => k.slice(k.indexOf('|') + 1))],
+  );
+  const found = new Map(rows.map((r) => [poolKey(r.warehouse_id, r.sku_id), r]));
   const out = new Map<string, { onHand: bigint; reserved: bigint }>();
-  for (const k of [...keys].sort()) {
-    const [warehouseId, skuId] = k.split('|') as [string, string];
-    const { rows } = await tx.query<{ quantity_on_hand: string; quantity_reserved: string }>(
-      `SELECT quantity_on_hand::text, quantity_reserved::text FROM inventory_balances
-        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
-      [warehouseId, skuId],
-    );
-    const r = rows[0];
+  for (const k of sorted) {
+    const r = found.get(k);
     out.set(k, {
       onHand: r === undefined ? 0n : (parseScaled(r.quantity_on_hand, QTY_SCALE) ?? 0n),
       reserved: r === undefined ? 0n : (parseScaled(r.quantity_reserved, QTY_SCALE) ?? 0n),
     });
   }
   return out;
+}
+
+/**
+ * Kunci gudang, SKU, lalu semua pool sekaligus menurut urutan mesin, untuk transaksi yang memproses
+ * banyak order: melepas atau mengalokasikan per order akan mengambil pool tidak berurutan (`14` §1).
+ */
+export async function lockStockPools(
+  tx: PoolClient,
+  scope: Pick<ReservationScope, 'tenantId' | 'companyId'>,
+  pools: readonly { readonly warehouseId: string; readonly skuId: string }[],
+): Promise<void> {
+  if (pools.length === 0) return;
+  const warehouses = pools.map((p) => p.warehouseId);
+  const skus = pools.map((p) => p.skuId);
+  await tx.query(
+    `SELECT id FROM warehouses WHERE tenant_id = $1 AND company_id = $2 AND id = ANY($3::uuid[])
+      ORDER BY id FOR SHARE`,
+    [scope.tenantId, scope.companyId, [...new Set(warehouses)]],
+  );
+  await lockSkusForInventory(tx, [...new Set(skus)]);
+  await tx.query(
+    `SELECT 1 FROM inventory_balances
+      WHERE tenant_id = $1 AND company_id = $2
+        AND (warehouse_id, sku_id) IN (SELECT * FROM unnest($3::uuid[], $4::uuid[]))
+      ORDER BY warehouse_id, sku_id FOR UPDATE`,
+    [scope.tenantId, scope.companyId, warehouses, skus],
+  );
 }
 
 /**
@@ -194,43 +231,45 @@ export async function reserve(
     p.reserved += l.qty;
   }
 
-  const refs: ReservationRef[] = [];
-  const actor = scope.userId ?? SYSTEM_ACTOR_ID;
-  for (const l of lines) {
-    const id = uuidv7();
-    await tx.query(
-      `INSERT INTO inventory_reservations (id, tenant_id, company_id, warehouse_id, sku_id, source_type,
-         source_id, quantity, expires_at, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        id,
-        scope.tenantId,
-        scope.companyId,
-        l.warehouseId,
-        l.skuId,
-        input.sourceType,
-        l.sourceId,
-        formatScaled(l.qty, QTY_SCALE),
-        input.expiresAt ?? null,
-        actor,
-      ],
-    );
-    refs.push({
-      reservationId: id,
-      sourceId: l.sourceId,
-      warehouseId: l.warehouseId,
-      skuId: l.skuId,
-      qty: formatScaled(l.qty, QTY_SCALE),
-    });
-  }
-  for (const [k, p] of pools) {
-    const [warehouseId, skuId] = k.split('|') as [string, string];
-    await tx.query(
-      `UPDATE inventory_balances SET quantity_reserved = $3, version = version + 1, updated_at = now()
-        WHERE warehouse_id = $1 AND sku_id = $2`,
-      [warehouseId, skuId, formatScaled(p.reserved, QTY_SCALE)],
-    );
-  }
+  const refs: ReservationRef[] = lines.map((l) => ({
+    reservationId: uuidv7(),
+    sourceId: l.sourceId,
+    warehouseId: l.warehouseId,
+    skuId: l.skuId,
+    qty: formatScaled(l.qty, QTY_SCALE),
+  }));
+  await tx.query(
+    `INSERT INTO inventory_reservations (id, tenant_id, company_id, warehouse_id, sku_id, source_type,
+       source_id, quantity, expires_at, created_by)
+     SELECT r."reservationId", $1, $2, r."warehouseId", r."skuId", $3, r."sourceId", r.qty, $4, $5
+       FROM jsonb_to_recordset($6::jsonb)
+         AS r ("reservationId" uuid, "warehouseId" uuid, "skuId" uuid, "sourceId" uuid, qty numeric)`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      input.sourceType,
+      input.expiresAt ?? null,
+      scope.userId ?? SYSTEM_ACTOR_ID,
+      JSON.stringify(refs),
+    ],
+  );
+  await tx.query(
+    `UPDATE inventory_balances b
+        SET quantity_reserved = r.reserved, version = b.version + 1, updated_at = now()
+       FROM jsonb_to_recordset($3::jsonb) AS r (w uuid, s uuid, reserved numeric)
+      WHERE b.tenant_id = $1 AND b.company_id = $2 AND b.warehouse_id = r.w AND b.sku_id = r.s`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      JSON.stringify(
+        [...pools].map(([k, p]) => ({
+          w: k.slice(0, k.indexOf('|')),
+          s: k.slice(k.indexOf('|') + 1),
+          reserved: formatScaled(p.reserved, QTY_SCALE),
+        })),
+      ),
+    ],
+  );
   await appendEvent(tx, {
     eventId: uuidv7(),
     eventName: 'inventory.reserved',
@@ -251,40 +290,43 @@ export async function reserve(
 
 /** Reserved pool = SUM sisa reservasi `ACTIVE`; pool sudah dikunci pemanggil. */
 async function refreshReserved(tx: PoolClient, keys: Iterable<string>): Promise<void> {
-  for (const k of keys) {
-    const [warehouseId, skuId] = k.split('|') as [string, string];
-    await tx.query(
-      `UPDATE inventory_balances b
-          SET quantity_reserved = COALESCE((
-                SELECT SUM(r.quantity_remaining) FROM inventory_reservations r
-                 WHERE r.warehouse_id = b.warehouse_id AND r.sku_id = b.sku_id AND r.status = 'ACTIVE'), 0),
-              version = version + 1, updated_at = now()
-        WHERE b.warehouse_id = $1 AND b.sku_id = $2`,
-      [warehouseId, skuId],
-    );
-  }
+  const all = [...keys];
+  await tx.query(
+    `UPDATE inventory_balances b
+        SET quantity_reserved = COALESCE((
+              SELECT SUM(r.quantity_remaining) FROM inventory_reservations r
+               WHERE r.warehouse_id = b.warehouse_id AND r.sku_id = b.sku_id AND r.status = 'ACTIVE'), 0),
+            version = version + 1, updated_at = now()
+       FROM unnest($1::uuid[], $2::uuid[]) AS x(warehouse_id, sku_id)
+      WHERE b.warehouse_id = x.warehouse_id AND b.sku_id = x.sku_id`,
+    [all.map((k) => k.slice(0, k.indexOf('|'))), all.map((k) => k.slice(k.indexOf('|') + 1))],
+  );
 }
 
-async function appendReleasedEvent(
+async function appendReleasedEvents(
   tx: PoolClient,
   scope: ReservationScope,
-  input: { readonly id: string; readonly qty: string; readonly reason: string },
+  released: readonly { readonly id: string; readonly qty: string }[],
+  reason: string,
 ): Promise<void> {
-  await appendEvent(tx, {
-    eventId: uuidv7(),
-    eventName: 'inventory.reservation_released',
-    occurredAt: new Date(),
-    tenantId: scope.tenantId,
-    companyId: scope.companyId,
-    aggregateType: 'inventory_reservation',
-    aggregateId: input.id,
-    correlationId: scope.correlationId,
-    actor:
-      scope.userId === null
-        ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
-        : { type: 'USER', id: scope.userId },
-    payload: { reservationId: input.id, qty: input.qty, reason: input.reason },
-  });
+  await appendEvents(
+    tx,
+    released.map((input) => ({
+      eventId: uuidv7(),
+      eventName: 'inventory.reservation_released',
+      occurredAt: new Date(),
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      aggregateType: 'inventory_reservation',
+      aggregateId: input.id,
+      correlationId: scope.correlationId,
+      actor:
+        scope.userId === null
+          ? { type: 'SYSTEM', id: SYSTEM_ACTOR_ID }
+          : { type: 'USER', id: scope.userId },
+      payload: { reservationId: input.id, qty: input.qty, reason },
+    })),
+  );
 }
 
 /**
@@ -315,28 +357,25 @@ export async function releaseReservations(
     ...new Set(meta.map((m) => poolKey(m.warehouse_id, m.sku_id))),
   ]);
 
-  // Lepas per reservasi, urut id. RETURNING memberi jumlah yang dilepas.
-  const released: { id: string; qty: string }[] = [];
-  for (const id of [...ids].sort()) {
-    const { rows } = await tx.query<{ released_qty: string }>(
-      `WITH before AS (
-         SELECT id, quantity_remaining FROM inventory_reservations WHERE id = $1 AND status = 'ACTIVE'
-       )
-       UPDATE inventory_reservations r
-          SET quantity_released = r.quantity_released + before.quantity_remaining,
-              status = 'CLOSED', updated_at = now()
-         FROM before
-        WHERE r.id = before.id
-        RETURNING before.quantity_remaining::text AS released_qty`,
-      [id],
-    );
-    const row = rows[0];
-    if (row === undefined)
-      throw new AppError('CONFLICT', 'Reservasi tidak ditemukan atau sudah dilepas', cid);
-    released.push({ id, qty: row.released_qty });
-  }
+  // Baris dikunci urut id; RETURNING memberi jumlah yang dilepas.
+  const { rows: released } = await tx.query<{ id: string; qty: string }>(
+    `WITH before AS (
+       SELECT id, quantity_remaining FROM inventory_reservations
+        WHERE id = ANY($1::uuid[]) AND status = 'ACTIVE' ORDER BY id FOR UPDATE
+     )
+     UPDATE inventory_reservations r
+        SET quantity_released = r.quantity_released + before.quantity_remaining,
+            status = 'CLOSED', updated_at = now()
+       FROM before
+      WHERE r.id = before.id
+      RETURNING r.id, before.quantity_remaining::text AS qty`,
+    [ids],
+  );
+  if (released.length !== ids.length)
+    throw new AppError('CONFLICT', 'Reservasi tidak ditemukan atau sudah dilepas', cid);
+  released.sort((a, b) => (a.id < b.id ? -1 : 1));
   await refreshReserved(tx, pools.keys());
-  for (const r of released) await appendReleasedEvent(tx, scope, { ...r, reason: input.reason });
+  await appendReleasedEvents(tx, scope, released, input.reason);
 }
 
 /**
@@ -381,13 +420,12 @@ export async function releaseReservationQty(
     if (res.rowCount !== 1) throw mismatch();
   }
   await refreshReserved(tx, pools.keys());
-  for (const l of lines) {
-    await appendReleasedEvent(tx, scope, {
-      id: l.reservationId,
-      qty: formatScaled(l.qty, QTY_SCALE),
-      reason: input.reason,
-    });
-  }
+  await appendReleasedEvents(
+    tx,
+    scope,
+    lines.map((l) => ({ id: l.reservationId, qty: formatScaled(l.qty, QTY_SCALE) })),
+    input.reason,
+  );
 }
 
 /**

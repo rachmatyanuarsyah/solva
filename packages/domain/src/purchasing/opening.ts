@@ -2,7 +2,8 @@
  * Layanan Purchasing untuk modul Saldo awal — kontrak R1a `14` §2, §5 (S10a).
  */
 import type { PoolClient } from 'pg';
-import { uuidv7 } from '@solva/shared';
+import { AppError, uuidv7 } from '@solva/shared';
+import { NEXT_VERSION } from '../catalog/mutation.js';
 import type { CompanyScope } from '../catalog/mutation.js';
 import type { SupplierType } from './suppliers.js';
 
@@ -93,6 +94,65 @@ export async function createOpeningBills(
         posted_at = now(), updated_at = now()
       WHERE tenant_id = $1 AND company_id = $2 AND id = ANY($5::uuid[])`,
     [scope.tenantId, scope.companyId, journalEntryId, scope.userId, rows.map((r) => r.id)],
+  );
+}
+
+/** Kunci bill dokumen ini dan pastikan belum dibayar atau dibatalkan (`14` §6). */
+export async function lockOpeningBills(
+  tx: PoolClient,
+  scope: CompanyScope,
+  journalEntryId: string,
+): Promise<void> {
+  const { rows } = await tx.query<{ bill_number: string; status: string }>(
+    `SELECT bill_number, status FROM supplier_bills
+      WHERE tenant_id = $1 AND company_id = $2 AND bill_type = 'OPENING' AND journal_entry_id = $3
+      ORDER BY id FOR UPDATE`,
+    [scope.tenantId, scope.companyId, journalEntryId],
+  );
+  const changed = rows.find((r) => r.status !== 'POSTED');
+  if (changed !== undefined)
+    throw new AppError(
+      'REVERSAL_NOT_ALLOWED',
+      `Tagihan ${changed.bill_number} sudah dibayar atau dibatalkan`,
+      scope.correlationId,
+      { reason: 'BILL_CHANGED', billNumber: changed.bill_number },
+    );
+}
+
+/** Semua bill dokumen → `VOID` dengan jurnal pembalik dokumennya; bill sudah dikunci. */
+export async function voidOpeningBills(
+  tx: PoolClient,
+  scope: CompanyScope,
+  input: {
+    readonly journalEntryId: string;
+    readonly voidJournalId: string;
+    readonly reason: string;
+  },
+): Promise<void> {
+  await tx.query(
+    `UPDATE supplier_bills SET status = 'VOID', void_journal_id = $4, voided_by = $5,
+        voided_at = now(), void_reason = $6, updated_at = ${NEXT_VERSION}
+      WHERE tenant_id = $1 AND company_id = $2 AND bill_type = 'OPENING' AND journal_entry_id = $3`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      input.journalEntryId,
+      input.voidJournalId,
+      scope.userId,
+      input.reason,
+    ],
+  );
+}
+
+export async function reverseOpeningGrni(
+  tx: PoolClient,
+  scope: Tenancy,
+  openingBalanceId: string,
+): Promise<void> {
+  await tx.query(
+    `UPDATE opening_grni_items SET reversed_at = now()
+      WHERE tenant_id = $1 AND company_id = $2 AND opening_balance_id = $3`,
+    [scope.tenantId, scope.companyId, openingBalanceId],
   );
 }
 

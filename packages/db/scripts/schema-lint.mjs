@@ -192,6 +192,7 @@ const TRANSACTION_TABLES = new Set([
   'opening_balances',
   'opening_balance_lines',
   'opening_grni_items',
+  'opening_deposits',
 ]);
 
 /**
@@ -262,6 +263,7 @@ const CREATED_BY_REQUIRED = new Set([
   // R1a S10a (kontrak r1a 14 §2).
   'opening_balances',
   'opening_grni_items',
+  'opening_deposits',
 ]);
 
 /**

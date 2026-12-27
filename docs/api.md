@@ -103,6 +103,7 @@ Seluruh mutation di atas wajib membawa `idempotencyKey` (UUID dari klien) kecual
 |---|---|---|
 | `GET /internal/tls/ask?domain=` | Izin penerbitan sertifikat Caddy | Hanya domain `VERIFIED`/`ACTIVE`; hanya dari jaringan internal |
 | `POST /uploads/refund-proof` | Bukti transfer refund (R1a S9, kontrak R1a `12` §3) | Session staf, permission `refund.markPaid`, Origin, isi dan ukuran file |
+| `POST /uploads/opening-balance` | Impor CSV saldo awal per jenis baris (R1a S10a, kontrak R1a `14` §8) | Session staf, permission `accounting.openingBalance.import`, Origin, ≤ 1 MB, UTF-8 |
 | `POST /webhooks/<provider>` [R3] | Webhook gateway, marketplace, kurir | Signature, replay protection, idempotent per ID event provider |
 | `GET /oauth/<provider>/callback` [R3] | OAuth Accurate/Mekari/marketplace | `state` + PKCE |
 | `GET /healthz`, `GET /readyz` | Health check | Tanpa data tenant |

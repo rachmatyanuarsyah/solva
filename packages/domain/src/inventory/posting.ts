@@ -15,7 +15,7 @@
 import type { PoolClient } from 'pg';
 import { AppError, requestHash, uuidv7 } from '@solva/shared';
 import { lockSkusForInventory } from '../catalog/inventory-lock.js';
-import { appendEvent } from '../outbox/outbox.js';
+import { appendEvents } from '../outbox/outbox.js';
 import { PRODUCTION_PORTS } from './gl-ports.js';
 import {
   COST_SCALE,
@@ -597,26 +597,105 @@ export function createInventoryPoster(ports: InventoryPostingPorts) {
 }
 
 /**
- * Average sesudah baris ledger terakhir pool yang bukan reversal dan belum dibalik; `null` bila
- * tidak ada (pool dianggap belum pernah punya average cost).
+ * Per pool: average sesudah baris ledger terakhir yang bukan reversal dan belum dibalik; pool tanpa
+ * baris seperti itu dianggap belum pernah punya average cost dan tidak ada di hasil.
  */
-async function averageBeforeReversed(
+async function averagesBeforeReversed(
   tx: PoolClient,
-  pool: Pool6,
+  pools: readonly Pool6[],
   reversing: readonly { readonly costLedgerId: string }[],
-): Promise<bigint | null> {
-  const { rows } = await tx.query<{ average_cost_after: string }>(
-    `SELECT c.average_cost_after::text FROM inventory_cost_ledger c
-      WHERE c.company_id = nullif(current_setting('app.company_id', true), '')::uuid
-        AND c.warehouse_id = $1 AND c.sku_id = $2 AND c.transaction_type <> 'REVERSAL'
-        AND c.id <> ALL($3::bigint[])
-        AND NOT EXISTS (SELECT 1 FROM inventory_cost_ledger r
-                         WHERE r.company_id = c.company_id AND r.warehouse_id = c.warehouse_id
-                           AND r.sku_id = c.sku_id AND r.reversal_of_id = c.id)
-      ORDER BY c.id DESC LIMIT 1`,
-    [pool.warehouseId, pool.skuId, reversing.map((r) => r.costLedgerId)],
+): Promise<Map<string, bigint>> {
+  if (pools.length === 0) return new Map();
+  const { rows } = await tx.query<{ warehouse_id: string; sku_id: string; avg: string }>(
+    `SELECT x.warehouse_id, x.sku_id, prior.average_cost_after::text AS avg
+       FROM unnest($1::uuid[], $2::uuid[]) AS x(warehouse_id, sku_id)
+      CROSS JOIN LATERAL (
+        SELECT c.average_cost_after FROM inventory_cost_ledger c
+         WHERE c.company_id = nullif(current_setting('app.company_id', true), '')::uuid
+           AND c.warehouse_id = x.warehouse_id AND c.sku_id = x.sku_id
+           AND c.transaction_type <> 'REVERSAL' AND c.id <> ALL($3::bigint[])
+           AND NOT EXISTS (SELECT 1 FROM inventory_cost_ledger r
+                            WHERE r.company_id = c.company_id AND r.warehouse_id = c.warehouse_id
+                              AND r.sku_id = c.sku_id AND r.reversal_of_id = c.id)
+         ORDER BY c.id DESC LIMIT 1) prior`,
+    [
+      pools.map((p) => p.warehouseId),
+      pools.map((p) => p.skuId),
+      reversing.map((r) => r.costLedgerId),
+    ],
   );
-  return rows[0] === undefined ? null : parseScaled(rows[0].average_cost_after, COST_SCALE);
+  return new Map(
+    rows.map((r) => [poolKey(r.warehouse_id, r.sku_id), parseScaled(r.avg, COST_SCALE) ?? 0n]),
+  );
+}
+
+interface LocationDelta {
+  readonly warehouseId: string;
+  readonly locationId: string;
+  readonly skuId: string;
+  readonly qty: string;
+}
+const isOut = (r: LocationDelta): boolean => r.qty.startsWith('-');
+
+/**
+ * Saldo per lokasi untuk baris searah dengan lokasi + SKU unik. Keluar memakai UPDATE: baris INSERT
+ * ber-qty negatif akan melanggar CHECK sebelum ON CONFLICT dievaluasi.
+ */
+async function applyLocationDeltas(
+  tx: PoolClient,
+  scope: PostingScope,
+  group: readonly LocationDelta[],
+): Promise<void> {
+  const args = [
+    scope.tenantId,
+    scope.companyId,
+    group.map((r) => r.warehouseId),
+    group.map((r) => r.locationId),
+    group.map((r) => r.skuId),
+    group.map((r) => r.qty),
+  ];
+  if (!isOut(group[0] as LocationDelta)) {
+    await tx.query(
+      `INSERT INTO inventory_balance_details (id, tenant_id, company_id, warehouse_id, location_id,
+         sku_id, quantity_on_hand)
+       SELECT x.id, $1, $2, x.warehouse_id, x.location_id, x.sku_id, x.qty
+         FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::numeric[], $7::uuid[])
+           AS x(warehouse_id, location_id, sku_id, qty, id)
+       ON CONFLICT ON CONSTRAINT inventory_balance_details_grain_uq
+         DO UPDATE SET quantity_on_hand = inventory_balance_details.quantity_on_hand + EXCLUDED.quantity_on_hand,
+                       updated_at = now()`,
+      [...args, group.map(() => uuidv7())],
+    );
+    return;
+  }
+  // Diperiksa lebih dulu, di bawah lock pool, supaya galat menyebut baris pertama yang kurang.
+  const { rows } = await tx.query<{ location_id: string; sku_id: string; q: string }>(
+    `SELECT d.location_id, d.sku_id, d.quantity_on_hand::text AS q FROM inventory_balance_details d
+       JOIN unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS x(warehouse_id, location_id, sku_id)
+         ON d.warehouse_id = x.warehouse_id AND d.location_id = x.location_id
+        AND d.sku_id = x.sku_id
+      WHERE d.tenant_id = $1 AND d.company_id = $2
+        AND d.lot_id IS NULL AND d.stock_transfer_id IS NULL`,
+    args.slice(0, 5),
+  );
+  const held = new Map(
+    rows.map((r) => [`${r.location_id}|${r.sku_id}`, parseScaled(r.q, QTY_SCALE) ?? 0n]),
+  );
+  const short = group.find(
+    (r) =>
+      (held.get(`${r.locationId}|${r.skuId}`) ?? 0n) + (parseScaled(r.qty, QTY_SCALE) ?? 0n) < 0n,
+  );
+  if (short !== undefined) throw insufficient(scope.correlationId, short.warehouseId, short.skuId);
+  await tx.query(
+    `UPDATE inventory_balance_details d
+        SET quantity_on_hand = d.quantity_on_hand + x.qty, updated_at = now()
+       FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::numeric[])
+         AS x(warehouse_id, location_id, sku_id, qty)
+      WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.warehouse_id = x.warehouse_id
+        AND d.location_id = x.location_id AND d.sku_id = x.sku_id
+        AND d.lot_id IS NULL AND d.stock_transfer_id IS NULL`,
+    args,
+  );
 }
 
 async function execute(
@@ -760,82 +839,112 @@ async function execute(
   // 6. Siapkan dan kunci pool, urut (warehouse_id, sku_id) (ADR-010).
   const pools = new Map<string, Pool6>();
   const keys = [...new Set(lines.map((l) => poolKey(l.warehouseId, l.skuId)))].sort();
-  for (const k of keys) {
-    const [warehouseId, skuId] = k.split('|') as [string, string];
+  const poolIds = [
+    keys.map((k) => k.slice(0, k.indexOf('|'))),
+    keys.map((k) => k.slice(k.indexOf('|') + 1)),
+  ];
+  for (const table of ['inventory_balances', 'inventory_cost_balances']) {
     await tx.query(
-      `INSERT INTO inventory_balances (id, tenant_id, company_id, warehouse_id, sku_id)
-       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id) DO NOTHING`,
-      [uuidv7(), scope.tenantId, scope.companyId, warehouseId, skuId],
-    );
-    await tx.query(
-      `INSERT INTO inventory_cost_balances (id, tenant_id, company_id, warehouse_id, sku_id)
-       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id) DO NOTHING`,
-      [uuidv7(), scope.tenantId, scope.companyId, warehouseId, skuId],
+      `INSERT INTO ${table} (id, tenant_id, company_id, warehouse_id, sku_id)
+       SELECT id, $1, $2, warehouse_id, sku_id
+         FROM unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS x(id, warehouse_id, sku_id)
+        ORDER BY warehouse_id, sku_id
+       ON CONFLICT (tenant_id, company_id, warehouse_id, sku_id) DO NOTHING`,
+      [scope.tenantId, scope.companyId, keys.map(() => uuidv7()), ...poolIds],
     );
   }
+  // Satu statement; `FOR UPDATE` mengunci menurut `ORDER BY`, sama dengan urutan `keys`.
+  const lockPoolRows = async <T extends { warehouse_id: string; sku_id: string }>(
+    table: string,
+    columns: string,
+  ): Promise<Map<string, T>> => {
+    const { rows } = await tx.query<T>(
+      `SELECT b.warehouse_id, b.sku_id, ${columns}
+         FROM ${table} b
+         JOIN unnest($3::uuid[], $4::uuid[]) AS x(warehouse_id, sku_id)
+           ON x.warehouse_id = b.warehouse_id AND x.sku_id = b.sku_id
+        WHERE b.tenant_id = $1 AND b.company_id = $2
+        ORDER BY b.warehouse_id, b.sku_id FOR UPDATE OF b`,
+      [scope.tenantId, scope.companyId, ...poolIds],
+    );
+    return new Map(rows.map((r) => [poolKey(r.warehouse_id, r.sku_id), r]));
+  };
+  const stock = await lockPoolRows<{
+    warehouse_id: string;
+    sku_id: string;
+    quantity_on_hand: string;
+    quantity_reserved: string;
+  }>('inventory_balances', 'b.quantity_on_hand::text, b.quantity_reserved::text');
+  const costs = await lockPoolRows<{
+    warehouse_id: string;
+    sku_id: string;
+    id: string;
+    inventory_value: string;
+    average_cost: string;
+    last_cost_ledger_id: string | null;
+  }>(
+    'inventory_cost_balances',
+    'b.id, b.inventory_value::text, b.average_cost::text, b.last_cost_ledger_id::text',
+  );
   for (const k of keys) {
     const [warehouseId, skuId] = k.split('|') as [string, string];
-    const { rows: b } = await tx.query<{ quantity_on_hand: string; quantity_reserved: string }>(
-      `SELECT quantity_on_hand::text, quantity_reserved::text FROM inventory_balances
-        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
-      [warehouseId, skuId],
-    );
+    const b = stock.get(k);
+    const c = costs.get(k);
+    const avg = parseScaled(c?.average_cost ?? '0', COST_SCALE) ?? 0n;
+    const hasCostHistory = (c?.last_cost_ledger_id ?? null) !== null;
     pools.set(k, {
       key: k,
       warehouseId,
       skuId,
-      onHand: parseScaled(b[0]?.quantity_on_hand ?? '0', QTY_SCALE) ?? 0n,
-      reserved: parseScaled(b[0]?.quantity_reserved ?? '0', QTY_SCALE) ?? 0n,
-      value: 0n,
-      avg: 0n,
-      avgBefore: 0n,
-      hasCostHistory: false,
-      hadCostHistoryAtLock: false,
+      onHand: parseScaled(b?.quantity_on_hand ?? '0', QTY_SCALE) ?? 0n,
+      reserved: parseScaled(b?.quantity_reserved ?? '0', QTY_SCALE) ?? 0n,
+      value: parseScaled(c?.inventory_value ?? '0', VALUE_SCALE) ?? 0n,
+      avg,
+      avgBefore: avg,
+      hasCostHistory,
+      hadCostHistoryAtLock: hasCostHistory,
       costHistoryReset: false,
       isTransit: whById.get(warehouseId)?.warehouse_type === 'IN_TRANSIT',
-      costBalanceId: '',
+      costBalanceId: c?.id ?? '',
     });
-  }
-  for (const k of keys) {
-    const p = pools.get(k) as Pool6;
-    const { rows: c } = await tx.query<{
-      id: string;
-      inventory_value: string;
-      average_cost: string;
-      last_cost_ledger_id: string | null;
-    }>(
-      `SELECT id, inventory_value::text, average_cost::text, last_cost_ledger_id::text FROM inventory_cost_balances
-        WHERE warehouse_id = $1 AND sku_id = $2 FOR UPDATE`,
-      [p.warehouseId, p.skuId],
-    );
-    p.value = parseScaled(c[0]?.inventory_value ?? '0', VALUE_SCALE) ?? 0n;
-    p.avg = parseScaled(c[0]?.average_cost ?? '0', COST_SCALE) ?? 0n;
-    p.avgBefore = p.avg;
-    p.hasCostHistory = (c[0]?.last_cost_ledger_id ?? null) !== null;
-    p.hadCostHistoryAtLock = p.hasCostHistory;
-    p.costBalanceId = c[0]?.id ?? '';
   }
 
   // Reversal masuk: tidak boleh ada keluar dari pool sejak posting asal (3.1.14.6). Reversal
   // lain yang keluar tidak dihitung: ia mengeluarkan persis qty dan nilai yang dimasukkan
   // transaksi asalnya, jadi nilai posting ini tetap utuh di pool (`13` §5.3).
   if (reversalSource !== null) {
-    for (const src of reversalSource.values()) {
-      if (src.qty <= 0n) continue;
-      const { rows } = await tx.query(
-        `SELECT 1 FROM inventory_cost_ledger c
-          JOIN inventory_cost_ledger o ON o.id = $1::bigint
-         WHERE c.warehouse_id = o.warehouse_id AND c.sku_id = o.sku_id
-           AND c.id > o.id AND c.quantity_delta < 0 AND c.transaction_type <> 'REVERSAL'
-           AND c.inventory_posting_id <> o.inventory_posting_id
-         LIMIT 1`,
-        [src.costLedgerId],
-      );
-      if (rows.length > 0) {
-        throw new AppError('REVERSAL_NOT_ALLOWED', 'Sudah ada pengeluaran sejak posting asal', cid);
-      }
+    const { rows } = await tx.query(
+      `SELECT 1 FROM unnest($1::bigint[]) AS x(id)
+         JOIN inventory_cost_ledger o ON o.id = x.id
+        WHERE EXISTS (
+          SELECT 1 FROM inventory_cost_ledger c
+           WHERE c.company_id = o.company_id AND c.warehouse_id = o.warehouse_id
+             AND c.sku_id = o.sku_id AND c.id > o.id AND c.quantity_delta < 0
+             AND c.transaction_type <> 'REVERSAL'
+             AND c.inventory_posting_id <> o.inventory_posting_id)
+        LIMIT 1`,
+      [[...reversalSource.values()].filter((r) => r.qty > 0n).map((r) => r.costLedgerId)],
+    );
+    if (rows.length > 0) {
+      throw new AppError('REVERSAL_NOT_ALLOWED', 'Sudah ada pengeluaran sejak posting asal', cid);
     }
   }
+
+  // Hanya pool yang dapat menjadi kosong; kuerinya membaca seluruh ledger pool itu.
+  const leaving = new Map<string, bigint>();
+  for (const l of lines) {
+    if (isInbound(l.movementType)) continue;
+    const k = poolKey(l.warehouseId, l.skuId);
+    leaving.set(k, (leaving.get(k) ?? 0n) + (parseScaled(l.quantity, QTY_SCALE) ?? 0n));
+  }
+  const averagesBefore =
+    reversalSource === null
+      ? null
+      : await averagesBeforeReversed(
+          tx,
+          [...pools.values()].filter((p) => (leaving.get(p.key) ?? 0n) >= p.onHand),
+          [...reversalSource.values()],
+        );
 
   // 7. Hitung baris (WAC 3.1.14.3) dan validasi stok, berurutan per pool.
   const planned: PlannedLine[] = [];
@@ -1005,9 +1114,9 @@ async function execute(
       if (p.value < 0n) throw new AppError('INTERNAL_ERROR', 'Nilai persediaan negatif', cid);
       if (src !== null && p.onHand === 0n) {
         // Pool kosong karena pembalikan: harga yang dibalik tidak boleh tertinggal (`13` §5.3).
-        const prior = await averageBeforeReversed(tx, p, [...(reversalSource?.values() ?? [])]);
+        const prior = averagesBefore?.get(p.key);
         p.avg = prior ?? 0n;
-        p.costHistoryReset = prior === null;
+        p.costHistoryReset = prior === undefined;
       }
       planned.push({
         line,
@@ -1024,120 +1133,108 @@ async function execute(
     }
   }
 
-  // 8. Ledger (keadaan setelah tiap baris sudah dihitung di langkah 7).
+  // 8. Ledger (keadaan setelah tiap baris sudah dihitung di langkah 7), satu statement per tabel.
+  //    `ORDER BY ord` menjaga id ledger naik menurut urutan baris.
+  const rows8 = planned.map((pl, ord) => ({
+    ord,
+    movementId: uuidv7(),
+    warehouseId: pl.line.warehouseId,
+    locationId: pl.line.locationId,
+    skuId: pl.line.skuId,
+    movementType: pl.movementType,
+    qty: formatScaled(pl.qtyDelta, QTY_SCALE),
+    reversalOfMovementId: pl.reversalOfMovementId,
+    sourceLineId: req.postingType === 'REVERSAL' ? null : (pl.line.sourceLineId ?? null),
+    value: formatScaled(pl.valueDelta, VALUE_SCALE),
+    unitCost: pl.unitCost === null ? null : formatScaled(pl.unitCost, COST_SCALE),
+    qtyAfter: formatScaled(pl.qtyAfter, QTY_SCALE),
+    valueAfter: formatScaled(pl.valueAfter, VALUE_SCALE),
+    avgAfter: formatScaled(pl.avgAfter, COST_SCALE),
+    reversalOfCostLedgerId: pl.reversalOfCostLedgerId,
+  }));
+  const json8 = JSON.stringify(rows8);
+  await tx.query(
+    `INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id, warehouse_id,
+       location_id, sku_id, movement_type, quantity_delta, reversal_of_id, source_type, source_id,
+       source_line_id, document_date, created_by, correlation_id)
+     SELECT r."movementId", $1, $2, $3, r."warehouseId", r."locationId", r."skuId",
+            r."movementType", r.qty, r."reversalOfMovementId", $4, $5, r."sourceLineId", $6, $7, $8
+       FROM jsonb_to_recordset($9::jsonb)
+         AS r (ord int, "movementId" uuid, "warehouseId" uuid, "locationId" uuid, "skuId" uuid,
+               "movementType" text, qty numeric, "reversalOfMovementId" uuid, "sourceLineId" uuid)
+      ORDER BY r.ord`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      postingId,
+      req.sourceType,
+      req.sourceId,
+      req.documentDate,
+      scope.userId,
+      scope.correlationId,
+      json8,
+    ],
+  );
+  const { rows: ledger } = await tx.query<{ id: string; movement_id: string }>(
+    `INSERT INTO inventory_cost_ledger (tenant_id, company_id, warehouse_id, sku_id,
+       inventory_posting_id, inventory_movement_id, quantity_delta, value_delta, unit_cost,
+       balance_quantity_after, balance_value_after, average_cost_after, transaction_type,
+       reversal_of_id, created_by)
+     SELECT $1, $2, r."warehouseId", r."skuId", $3, r."movementId", r.qty, r.value, r."unitCost",
+            r."qtyAfter", r."valueAfter", r."avgAfter", $4, r."reversalOfCostLedgerId", $5
+       FROM jsonb_to_recordset($6::jsonb)
+         AS r (ord int, "movementId" uuid, "warehouseId" uuid, "skuId" uuid, qty numeric,
+               value numeric, "unitCost" numeric, "qtyAfter" numeric, "valueAfter" numeric,
+               "avgAfter" numeric, "reversalOfCostLedgerId" bigint)
+      ORDER BY r.ord
+     RETURNING id::text, inventory_movement_id AS movement_id`,
+    [scope.tenantId, scope.companyId, postingId, req.postingType, scope.userId, json8],
+  );
+  const ledgerOf = new Map(ledger.map((l) => [l.movement_id, l.id]));
+  const lastLedger = new Map<string, string>();
   const posted: PostedLine[] = [];
   const resultLines: InventoryPostingResultLine[] = [];
-  const lastLedger = new Map<string, string>();
-  for (const pl of planned) {
-    const k = poolKey(pl.line.warehouseId, pl.line.skuId);
-    const avgAfter = pl.avgAfter;
-    const movementId = uuidv7();
-    await tx.query(
-      `INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id, warehouse_id,
-         location_id, sku_id, movement_type, quantity_delta, reversal_of_id, source_type, source_id,
-         source_line_id, document_date, created_by, correlation_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-      [
-        movementId,
-        scope.tenantId,
-        scope.companyId,
-        postingId,
-        pl.line.warehouseId,
-        pl.line.locationId,
-        pl.line.skuId,
-        pl.movementType,
-        formatScaled(pl.qtyDelta, QTY_SCALE),
-        pl.reversalOfMovementId,
-        req.sourceType,
-        req.sourceId,
-        req.postingType === 'REVERSAL' ? null : (pl.line.sourceLineId ?? null),
-        req.documentDate,
-        scope.userId,
-        scope.correlationId,
-      ],
-    );
-    const { rows: cl } = await tx.query<{ id: string }>(
-      `INSERT INTO inventory_cost_ledger (tenant_id, company_id, warehouse_id, sku_id, inventory_posting_id,
-         inventory_movement_id, quantity_delta, value_delta, unit_cost, balance_quantity_after,
-         balance_value_after, average_cost_after, transaction_type, reversal_of_id, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-       RETURNING id::text`,
-      [
-        scope.tenantId,
-        scope.companyId,
-        pl.line.warehouseId,
-        pl.line.skuId,
-        postingId,
-        movementId,
-        formatScaled(pl.qtyDelta, QTY_SCALE),
-        formatScaled(pl.valueDelta, VALUE_SCALE),
-        pl.unitCost === null ? null : formatScaled(pl.unitCost, COST_SCALE),
-        formatScaled(pl.qtyAfter, QTY_SCALE),
-        formatScaled(pl.valueAfter, VALUE_SCALE),
-        formatScaled(avgAfter, COST_SCALE),
-        req.postingType,
-        pl.reversalOfCostLedgerId,
-        scope.userId,
-      ],
-    );
-    const costLedgerId = (cl[0] as { id: string }).id;
-    lastLedger.set(k, costLedgerId);
+  for (const r of rows8) {
+    const costLedgerId = ledgerOf.get(r.movementId) as string;
+    lastLedger.set(poolKey(r.warehouseId, r.skuId), costLedgerId);
     posted.push({
-      movementId,
+      movementId: r.movementId,
       costLedgerId,
-      warehouseId: pl.line.warehouseId,
-      skuId: pl.line.skuId,
-      movementType: pl.movementType,
-      quantityDelta: formatScaled(pl.qtyDelta, QTY_SCALE),
-      valueDelta: formatScaled(pl.valueDelta, VALUE_SCALE),
+      warehouseId: r.warehouseId,
+      skuId: r.skuId,
+      movementType: r.movementType,
+      quantityDelta: r.qty,
+      valueDelta: r.value,
     });
     resultLines.push({
-      movementId,
+      movementId: r.movementId,
       costLedgerId,
-      warehouseId: pl.line.warehouseId,
-      locationId: pl.line.locationId,
-      skuId: pl.line.skuId,
-      quantityDelta: formatScaled(pl.qtyDelta, QTY_SCALE),
-      valueDelta: formatScaled(pl.valueDelta, VALUE_SCALE),
-      averageCostAfter: formatScaled(avgAfter, COST_SCALE),
+      warehouseId: r.warehouseId,
+      locationId: r.locationId,
+      skuId: r.skuId,
+      quantityDelta: r.qty,
+      valueDelta: r.value,
+      averageCostAfter: r.avgAfter,
     });
-
-    // 9a. Proyeksi detail per lokasi. Keluar memakai UPDATE: baris INSERT
-    //     ber-qty negatif akan melanggar CHECK sebelum ON CONFLICT dievaluasi.
-    if (pl.qtyDelta > 0n) {
-      await tx.query(
-        `INSERT INTO inventory_balance_details (id, tenant_id, company_id, warehouse_id, location_id, sku_id,
-           quantity_on_hand)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT ON CONSTRAINT inventory_balance_details_grain_uq
-           DO UPDATE SET quantity_on_hand = inventory_balance_details.quantity_on_hand + EXCLUDED.quantity_on_hand,
-                         updated_at = now()`,
-        [
-          uuidv7(),
-          scope.tenantId,
-          scope.companyId,
-          pl.line.warehouseId,
-          pl.line.locationId,
-          pl.line.skuId,
-          formatScaled(pl.qtyDelta, QTY_SCALE),
-        ],
-      );
-    } else {
-      const upd = await tx.query(
-        `UPDATE inventory_balance_details
-            SET quantity_on_hand = quantity_on_hand + $4, updated_at = now()
-          WHERE warehouse_id = $1 AND location_id = $2 AND sku_id = $3
-            AND lot_id IS NULL AND stock_transfer_id IS NULL`,
-        [
-          pl.line.warehouseId,
-          pl.line.locationId,
-          pl.line.skuId,
-          formatScaled(pl.qtyDelta, QTY_SCALE),
-        ],
-      );
-      if (upd.rowCount === 0) throw insufficient(cid, pl.line.warehouseId, pl.line.skuId);
-    }
   }
+
+  // 9a. Proyeksi detail per lokasi, menurut urutan baris. Satu kelompok = arah sama dan setiap
+  //     lokasi + SKU sekali, supaya saldo antara tetap diperiksa CHECK seperti baris per baris.
+  let group: typeof rows8 = [];
+  let grains = new Set<string>();
+  const flush = async (): Promise<void> => {
+    if (group.length > 0) await applyLocationDeltas(tx, scope, group);
+    group = [];
+    grains = new Set();
+  };
+  for (const r of rows8) {
+    const grain = `${r.locationId}|${r.skuId}`;
+    if (grains.has(grain) || (group[0] !== undefined && isOut(group[0]) !== isOut(r)))
+      await flush();
+    group.push(r);
+    grains.add(grain);
+  }
+  await flush();
 
   // 9b. Proyeksi pool + konsumsi reservasi.
   for (const [resId, qty] of consumed) {
@@ -1156,29 +1253,40 @@ async function execute(
       throw new AppError('CONFLICT', 'Reservasi sudah tidak aktif', cid);
     }
   }
-  for (const k of keys) {
-    const p = pools.get(k) as Pool6;
-    const [warehouseId, skuId] = k.split('|') as [string, string];
-    await tx.query(
-      `UPDATE inventory_balances
-          SET quantity_on_hand = $3, quantity_reserved = $4, version = version + 1, updated_at = now()
-        WHERE warehouse_id = $1 AND sku_id = $2`,
-      [warehouseId, skuId, formatScaled(p.onHand, QTY_SCALE), formatScaled(p.reserved, QTY_SCALE)],
-    );
-    await tx.query(
-      `UPDATE inventory_cost_balances
-          SET inventory_value = $3, average_cost = $4, last_cost_ledger_id = $5::bigint,
-              version = version + 1, updated_at = now()
-        WHERE warehouse_id = $1 AND sku_id = $2`,
-      [
-        warehouseId,
-        skuId,
-        formatScaled(p.value, VALUE_SCALE),
-        formatScaled(p.avg, COST_SCALE),
-        p.costHistoryReset ? null : (lastLedger.get(k) ?? null),
-      ],
-    );
-  }
+  const after = JSON.stringify(
+    keys.map((k) => {
+      const p = pools.get(k) as Pool6;
+      return {
+        warehouseId: p.warehouseId,
+        skuId: p.skuId,
+        onHand: formatScaled(p.onHand, QTY_SCALE),
+        reserved: formatScaled(p.reserved, QTY_SCALE),
+        value: formatScaled(p.value, VALUE_SCALE),
+        avg: formatScaled(p.avg, COST_SCALE),
+        lastLedgerId: p.costHistoryReset ? null : (lastLedger.get(k) ?? null),
+      };
+    }),
+  );
+  await tx.query(
+    `UPDATE inventory_balances b
+        SET quantity_on_hand = r."onHand", quantity_reserved = r.reserved,
+            version = b.version + 1, updated_at = now()
+       FROM jsonb_to_recordset($3::jsonb)
+         AS r ("warehouseId" uuid, "skuId" uuid, "onHand" numeric, reserved numeric)
+      WHERE b.tenant_id = $1 AND b.company_id = $2
+        AND b.warehouse_id = r."warehouseId" AND b.sku_id = r."skuId"`,
+    [scope.tenantId, scope.companyId, after],
+  );
+  await tx.query(
+    `UPDATE inventory_cost_balances b
+        SET inventory_value = r.value, average_cost = r.avg, last_cost_ledger_id = r."lastLedgerId",
+            version = b.version + 1, updated_at = now()
+       FROM jsonb_to_recordset($3::jsonb)
+         AS r ("warehouseId" uuid, "skuId" uuid, value numeric, avg numeric, "lastLedgerId" bigint)
+      WHERE b.tenant_id = $1 AND b.company_id = $2
+        AND b.warehouse_id = r."warehouseId" AND b.sku_id = r."skuId"`,
+    [scope.tenantId, scope.companyId, after],
+  );
 
   // 10. Jurnal (port) → gl links.
   let originGlOutcomes: GlOutcome[] | undefined;
@@ -1234,10 +1342,12 @@ async function execute(
 
   // 11. Outbox: average cost pool fisik yang berubah.
   const occurredAt = new Date();
-  for (const k of keys) {
-    const p = pools.get(k) as Pool6;
-    if (p.isTransit || p.avg === p.avgBefore) continue;
-    await appendEvent(tx, {
+  const changed = keys
+    .map((k) => pools.get(k) as Pool6)
+    .filter((p) => !p.isTransit && p.avg !== p.avgBefore);
+  await appendEvents(
+    tx,
+    changed.map((p) => ({
       eventId: uuidv7(),
       eventName: 'inventory.cost.updated',
       occurredAt,
@@ -1254,8 +1364,8 @@ async function execute(
         averageCostBefore: formatScaled(p.avgBefore, COST_SCALE),
         averageCostAfter: formatScaled(p.avg, COST_SCALE),
       },
-    });
-  }
+    })),
+  );
 
   return { postingId, effectivePeriodId, replayed: false, lines: resultLines };
 }

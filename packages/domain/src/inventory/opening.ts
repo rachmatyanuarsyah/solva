@@ -72,3 +72,19 @@ export async function hasOperationalStockPosting(
   );
   return rows.length > 0;
 }
+
+/** Reservasi order yang masih aktif atas SKU-SKU ini. */
+export async function activeReservationsOfSkus(
+  tx: PoolClient,
+  scope: Pick<CompanyScope, 'tenantId' | 'companyId'>,
+  skuIds: readonly string[],
+): Promise<{ readonly skuId: string; readonly orderLineId: string }[]> {
+  if (skuIds.length === 0) return [];
+  const { rows } = await tx.query<{ sku_id: string; source_id: string }>(
+    `SELECT sku_id, source_id FROM inventory_reservations
+      WHERE tenant_id = $1 AND company_id = $2 AND sku_id = ANY($3::uuid[])
+        AND source_type = 'ORDER_LINE' AND status = 'ACTIVE' ORDER BY id`,
+    [scope.tenantId, scope.companyId, [...new Set(skuIds)]],
+  );
+  return rows.map((r) => ({ skuId: r.sku_id, orderLineId: r.source_id }));
+}

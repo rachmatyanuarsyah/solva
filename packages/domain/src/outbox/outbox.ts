@@ -171,7 +171,67 @@ export interface AppendEventInput {
  * (`recorded_at >= occurred_at`) ditegakkan CHECK di migration 0002, dan jam
  * aplikasi tidak boleh menjadi penentu invariant database.
  */
-export async function appendEvent(tx: PoolClient, input: AppendEventInput): Promise<void> {
+export const appendEvent = (tx: PoolClient, input: AppendEventInput): Promise<void> =>
+  appendEvents(tx, [input]);
+
+/** Beberapa event dalam satu statement, ditulis menurut urutan `inputs`. */
+export async function appendEvents(
+  tx: PoolClient,
+  inputs: readonly AppendEventInput[],
+): Promise<void> {
+  if (inputs.length === 0) return;
+  for (const input of inputs) requireCatalogued(input);
+  // Satu statement: `recorded_at` diambil dari jam DATABASE, lalu envelope
+  // dirakit di SQL dengan nilai itu. Dua statement (INSERT lalu UPDATE) akan
+  // meninggalkan jendela di mana baris berisi envelope tanpa `recorded_at`
+  // yang benar — dan relay bisa membacanya di jendela itu.
+  //
+  // `occurred_at` di-clamp ke `LEAST(e.occurred, clock.recorded_at)`: E-07
+  // (`recorded_at >= occurred_at`) ditegakkan CHECK, dan jam aplikasi bisa
+  // beberapa milidetik di depan jam database. Tanpa clamp, event yang sah
+  // ditolak oleh selisih jam — kegagalan yang terlihat seperti bug data.
+  await tx.query(
+    `WITH clock AS (SELECT now() AS recorded_at)
+     INSERT INTO outbox_events
+       (id, tenant_id, company_id, event_type, event_version, aggregate_type,
+        aggregate_id, payload, headers, occurred_at, recorded_at, status)
+     SELECT e.id, e.tenant, e.company, e.type, e.version, e.aggregate, e."aggregateId",
+            jsonb_set(
+              jsonb_set(e.payload, '{recorded_at}', to_jsonb(clock.recorded_at::text)),
+              '{occurred_at}', to_jsonb(LEAST(e.occurred, clock.recorded_at)::text)
+            ),
+            e.headers, LEAST(e.occurred, clock.recorded_at), clock.recorded_at, 'PENDING'
+       FROM clock, jsonb_to_recordset($1::jsonb)
+         AS e (ord int, id uuid, tenant uuid, company uuid, type text, version int, aggregate text,
+               "aggregateId" uuid, payload jsonb, headers jsonb, occurred timestamptz)
+      ORDER BY e.ord`,
+    [
+      JSON.stringify(
+        inputs.map((input, ord) => ({
+          ord,
+          id: input.eventId,
+          tenant: input.tenantId,
+          company: input.companyId,
+          type: input.eventName,
+          version: input.eventVersion ?? 1,
+          aggregate: input.aggregateType,
+          aggregateId: input.aggregateId,
+          // Payload kolom menyimpan envelope utuh: relay mengirim kolom ini apa
+          // adanya, sehingga tidak ada perakitan ulang yang bisa menyimpang.
+          payload: buildEnvelope(input, new Date(0)),
+          headers: {
+            correlation_id: input.correlationId,
+            causation_id: input.causationId ?? null,
+            actor: input.actor,
+          },
+          occurred: input.occurredAt,
+        })),
+      ),
+    ],
+  );
+}
+
+function requireCatalogued(input: AppendEventInput): void {
   if (!isCataloguedEvent(input.eventName)) {
     // E-02. Ditolak sebelum INSERT supaya pesannya jelas; CHECK di DB tidak ada
     // untuk nama event, jadi ini satu-satunya penegak.
@@ -182,47 +242,6 @@ export async function appendEvent(tx: PoolClient, input: AppendEventInput): Prom
       { fieldErrors: { event_name: [`tidak terdaftar: ${input.eventName}`] } },
     );
   }
-
-  // Satu statement: `recorded_at` diambil dari jam DATABASE, lalu envelope
-  // dirakit di SQL dengan nilai itu. Dua statement (INSERT lalu UPDATE) akan
-  // meninggalkan jendela di mana baris berisi envelope tanpa `recorded_at`
-  // yang benar — dan relay bisa membacanya di jendela itu.
-  //
-  // `occurred_at` di-clamp ke `LEAST($10, clock.recorded_at)`: E-07
-  // (`recorded_at >= occurred_at`) ditegakkan CHECK, dan jam aplikasi bisa
-  // beberapa milidetik di depan jam database. Tanpa clamp, event yang sah
-  // ditolak oleh selisih jam — kegagalan yang terlihat seperti bug data.
-  await tx.query(
-    `WITH clock AS (SELECT now() AS recorded_at)
-     INSERT INTO outbox_events
-       (id, tenant_id, company_id, event_type, event_version, aggregate_type,
-        aggregate_id, payload, headers, occurred_at, recorded_at, status)
-     SELECT $1, $2, $3, $4, $5, $6, $7,
-            jsonb_set(
-              jsonb_set($8::jsonb, '{recorded_at}', to_jsonb(clock.recorded_at::text)),
-              '{occurred_at}', to_jsonb(LEAST($10::timestamptz, clock.recorded_at)::text)
-            ),
-            $9::jsonb, LEAST($10::timestamptz, clock.recorded_at), clock.recorded_at, 'PENDING'
-       FROM clock`,
-    [
-      input.eventId,
-      input.tenantId,
-      input.companyId,
-      input.eventName,
-      input.eventVersion ?? 1,
-      input.aggregateType,
-      input.aggregateId,
-      // Payload kolom menyimpan envelope utuh: relay mengirim kolom ini apa
-      // adanya, sehingga tidak ada perakitan ulang yang bisa menyimpang.
-      JSON.stringify(buildEnvelope(input, new Date(0))),
-      JSON.stringify({
-        correlation_id: input.correlationId,
-        causation_id: input.causationId ?? null,
-        actor: input.actor,
-      }),
-      input.occurredAt,
-    ],
-  );
 }
 
 function buildEnvelope(input: AppendEventInput, recordedAt: Date): EventEnvelope {

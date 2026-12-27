@@ -122,6 +122,8 @@ export interface OrderListItem {
   readonly customerName: string;
   /** `null` untuk scope gudang: total memuat line gudang lain yang disembunyikan. */
   readonly totalAmount: string | null;
+  /** Pesanan lama yang masuk lewat saldo awal (`14` §8). */
+  readonly isOpening: boolean;
   /** `null` tanpa `payment.read`. */
   readonly paymentStatus: string | null;
 }
@@ -184,9 +186,11 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
       storefront_id: string;
       full_name: string | null;
       total_amount: string;
+      is_opening: boolean;
     }>(
       `SELECT o.id, o.order_number, o.status, o.placed_at, o.payment_deadline_at,
-                o.storefront_id, o.snapshot #>> '{customer,fullName}' AS full_name, o.total_amount
+                o.storefront_id, o.snapshot #>> '{customer,fullName}' AS full_name, o.total_amount,
+                o.is_opening
            FROM orders o
           WHERE ${where.join(' AND ')}
           ORDER BY o.placed_at DESC, o.id DESC
@@ -212,6 +216,7 @@ export function listOrders(call: DomainCall, input: OrderListInput): Promise<Ord
         storefrontId: r.storefront_id,
         customerName: canCustomer ? (r.full_name ?? '') : maskName(r.full_name ?? ''),
         totalAmount: wh === null ? r.total_amount : null,
+        isOpening: r.is_opening,
         paymentStatus: canPay ? (payments.get(r.id)?.status ?? null) : null,
       })),
       nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
@@ -297,6 +302,8 @@ export interface OrderDetail {
   readonly placedAt: string | null;
   readonly paymentDeadlineAt: string | null;
   readonly createdActorType: string;
+  /** Pesanan lama yang masuk lewat saldo awal (`14` §8). */
+  readonly isOpening: boolean;
   /** Versi baris untuk `order.updateDraft` (`expectedUpdatedAt`, `10` §7.3). */
   readonly updatedAt: string;
   readonly customer: {
@@ -351,6 +358,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       placed_at: Date | null;
       payment_deadline_at: Date | null;
       created_actor_type: string;
+      is_opening: boolean;
       subtotal_amount: string;
       discount_amount: string;
       tax_amount: string;
@@ -365,7 +373,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       };
     }>(
       `SELECT id, order_number, status, storefront_id, channel_id, placed_at, payment_deadline_at,
-              created_actor_type, subtotal_amount, discount_amount, tax_amount, shipping_amount,
+              created_actor_type, is_opening, subtotal_amount, discount_amount, tax_amount, shipping_amount,
               total_amount, prices_include_tax, snapshot, updated_at
          FROM orders WHERE company_id = $1 AND id = $2`,
       [scope.companyId, id],
@@ -436,6 +444,7 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       placedAt: iso(o.placed_at),
       paymentDeadlineAt: iso(o.payment_deadline_at),
       createdActorType: o.created_actor_type,
+      isOpening: o.is_opening,
       updatedAt: o.updated_at.toISOString(),
       customer: canCustomer
         ? { fullName: c.fullName ?? '', email: c.email ?? '', phone: c.phone ?? '', unmasked: true }

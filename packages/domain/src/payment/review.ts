@@ -41,6 +41,8 @@ import type { OrderForPayment } from '../order/payment-ops.js';
 import { reReserveOrderInTx, restoreLateOrderInTx } from '../order/lifecycle.js';
 import { allocateReceipt } from './allocation.js';
 import { createClosingRefund, dbNow, lateWindowOpen, paymentClosed } from './lifecycle.js';
+import { openingDepositView } from './payments.js';
+import type { OpeningDepositView, PaymentMethod } from './payments.js';
 import { readPaymentParameters } from '../registry/parameters.js';
 import { PROOF_VIEW_TTL_SECONDS } from '../storage/object-store.js';
 import type { ObjectStore } from '../storage/object-store.js';
@@ -239,10 +241,13 @@ export interface PaymentDetail {
   readonly id: string;
   readonly orderId: string;
   readonly orderNumber: string;
+  readonly method: PaymentMethod;
   readonly status: string;
   readonly amountDue: string;
   readonly amountReceived: string;
   readonly partiallyReceived: boolean;
+  /** Pengganti receipt untuk pesanan saldo awal (`14` §4.3). */
+  readonly openingDeposit: OpeningDepositView | null;
   readonly deadlineAt: string;
   readonly underReviewSince: string | null;
   readonly paidAt: string | null;
@@ -284,6 +289,7 @@ export async function loadPaymentDetail(
   const { rows } = await tx.query<{
     id: string;
     order_id: string;
+    method: PaymentMethod;
     status: string;
     amount_due: string;
     amount_received: string;
@@ -292,7 +298,7 @@ export async function loadPaymentDetail(
     under_review_since: Date | null;
     paid_at: Date | null;
   }>(
-    `SELECT id, order_id, status, amount_due::text, amount_received::text, partially_received,
+    `SELECT id, order_id, method, status, amount_due::text, amount_received::text, partially_received,
             deadline_at, under_review_since, paid_at
        FROM payments WHERE ${where.paymentId !== undefined ? 'id' : 'order_id'} = $1`,
     [where.paymentId ?? where.orderId],
@@ -367,6 +373,8 @@ export async function loadPaymentDetail(
     id: p.id,
     orderId: p.order_id,
     orderNumber: numbers.get(p.order_id) ?? '',
+    method: p.method,
+    openingDeposit: await openingDepositView(tx, p.id),
     status: p.status,
     amountDue: p.amount_due,
     amountReceived: p.amount_received,
