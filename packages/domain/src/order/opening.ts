@@ -13,7 +13,12 @@ import { cancelOrderFulfillments, lockOrderFulfillments } from '../fulfillment/f
 import { recordOpeningShipping, reverseOpeningShipping } from '../fulfillment/pass-through.js';
 import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js';
 import { getEstimatedUnitCosts } from '../inventory/estimates.js';
-import { allocateReservations, resolveSellableWarehouses } from '../inventory/reservations.js';
+import {
+  allocateReservations,
+  listActiveReservationIdsForSource,
+  releaseReservations,
+  resolveSellableWarehouses,
+} from '../inventory/reservations.js';
 import { lockPaymentForOrder } from '../payment/lifecycle.js';
 import type { LockedPaymentRow } from '../payment/lifecycle.js';
 import { createOpeningDeposits, hasRefund, reverseOpeningDeposit } from '../payment/opening.js';
@@ -356,11 +361,23 @@ export async function cancelOpeningOrders(
   locked: readonly LockedOpeningOrder[],
   reason: 'OPENING_BALANCE_REVERSED' | 'OPENING_DEPOSIT_VOIDED',
 ): Promise<void> {
-  for (const { order } of locked) {
+  for (const { order } of locked)
     await cancelOrderFulfillments(tx, scope, {
       orderId: order.id,
       actor: { type: 'USER', id: scope.userId },
     });
+  // Semua reservasi sekali jalan; `cancelOrderInTx` lalu tidak menemukan yang tersisa.
+  const { rows: lines } = await tx.query<{ id: string }>(
+    `SELECT id FROM order_lines WHERE tenant_id = $1 AND company_id = $2 AND order_id = ANY($3::uuid[])`,
+    [scope.tenantId, scope.companyId, locked.map((l) => l.order.id)],
+  );
+  const reservationIds = await listActiveReservationIdsForSource(tx, {
+    sourceType: 'ORDER_LINE',
+    sourceIds: lines.map((l) => l.id),
+  });
+  if (reservationIds.length > 0)
+    await releaseReservations(tx, scope, { reservationIds, reason: 'ORDER_CANCELLED' });
+  for (const { order } of locked) {
     await cancelOrderInTx(tx, scope, {
       order,
       actor: { type: 'STAFF', id: scope.userId },
