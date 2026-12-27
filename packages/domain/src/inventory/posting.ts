@@ -605,6 +605,7 @@ async function averagesBeforeReversed(
   pools: readonly Pool6[],
   reversing: readonly { readonly costLedgerId: string }[],
 ): Promise<Map<string, bigint>> {
+  if (pools.length === 0) return new Map();
   const { rows } = await tx.query<{ warehouse_id: string; sku_id: string; avg: string }>(
     `SELECT x.warehouse_id, x.sku_id, prior.average_cost_after::text AS avg
        FROM unnest($1::uuid[], $2::uuid[]) AS x(warehouse_id, sku_id)
@@ -667,21 +668,34 @@ async function applyLocationDeltas(
     );
     return;
   }
-  const { rows } = await tx.query<{ location_id: string; sku_id: string }>(
+  // Diperiksa lebih dulu, di bawah lock pool, supaya galat menyebut baris pertama yang kurang.
+  const { rows } = await tx.query<{ location_id: string; sku_id: string; q: string }>(
+    `SELECT d.location_id, d.sku_id, d.quantity_on_hand::text AS q FROM inventory_balance_details d
+       JOIN unnest($3::uuid[], $4::uuid[], $5::uuid[]) AS x(warehouse_id, location_id, sku_id)
+         ON d.warehouse_id = x.warehouse_id AND d.location_id = x.location_id
+        AND d.sku_id = x.sku_id
+      WHERE d.tenant_id = $1 AND d.company_id = $2
+        AND d.lot_id IS NULL AND d.stock_transfer_id IS NULL`,
+    args.slice(0, 5),
+  );
+  const held = new Map(
+    rows.map((r) => [`${r.location_id}|${r.sku_id}`, parseScaled(r.q, QTY_SCALE) ?? 0n]),
+  );
+  const short = group.find(
+    (r) =>
+      (held.get(`${r.locationId}|${r.skuId}`) ?? 0n) + (parseScaled(r.qty, QTY_SCALE) ?? 0n) < 0n,
+  );
+  if (short !== undefined) throw insufficient(scope.correlationId, short.warehouseId, short.skuId);
+  await tx.query(
     `UPDATE inventory_balance_details d
         SET quantity_on_hand = d.quantity_on_hand + x.qty, updated_at = now()
        FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::numeric[])
          AS x(warehouse_id, location_id, sku_id, qty)
       WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.warehouse_id = x.warehouse_id
         AND d.location_id = x.location_id AND d.sku_id = x.sku_id
-        AND d.lot_id IS NULL AND d.stock_transfer_id IS NULL
-      RETURNING d.location_id, d.sku_id`,
+        AND d.lot_id IS NULL AND d.stock_transfer_id IS NULL`,
     args,
   );
-  const done = new Set(rows.map((r) => `${r.location_id}|${r.sku_id}`));
-  const missing = group.find((r) => !done.has(`${r.locationId}|${r.skuId}`));
-  if (missing !== undefined)
-    throw insufficient(scope.correlationId, missing.warehouseId, missing.skuId);
 }
 
 async function execute(
@@ -916,10 +930,21 @@ async function execute(
     }
   }
 
+  // Hanya pool yang dapat menjadi kosong; kuerinya membaca seluruh ledger pool itu.
+  const leaving = new Map<string, bigint>();
+  for (const l of lines) {
+    if (isInbound(l.movementType)) continue;
+    const k = poolKey(l.warehouseId, l.skuId);
+    leaving.set(k, (leaving.get(k) ?? 0n) + (parseScaled(l.quantity, QTY_SCALE) ?? 0n));
+  }
   const averagesBefore =
     reversalSource === null
       ? null
-      : await averagesBeforeReversed(tx, [...pools.values()], [...reversalSource.values()]);
+      : await averagesBeforeReversed(
+          tx,
+          [...pools.values()].filter((p) => (leaving.get(p.key) ?? 0n) >= p.onHand),
+          [...reversalSource.values()],
+        );
 
   // 7. Hitung baris (WAC 3.1.14.3) dan validasi stok, berurutan per pool.
   const planned: PlannedLine[] = [];

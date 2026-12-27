@@ -1846,6 +1846,12 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
     await sku(co, codes);
     const { rows } = await q(`SELECT id, sku_code FROM skus WHERE company_id = $1`, [co.companyId]);
     co.sku = Object.fromEntries(rows.map((r) => [r.sku_code, r.id]));
+    const plain = await createManualOrder(call(co), {
+      ...oldInput(co, [], null),
+      opening: undefined,
+      shippingFee: undefined,
+      lines: [{ skuId: co.sku.JASA, qty: 1 }],
+    });
     const orders = [];
     for (let i = 0; i < 200; i += 1)
       orders.push(
@@ -1855,6 +1861,12 @@ describe('S10a pesanan lama, koreksi, dan peringatan', () => {
           i % 2 === 0 ? '9000' : null,
         ),
       );
+    const { drafts } = await getManualOrderContext(call(co));
+    assert.equal(drafts.filter((x) => x.isOpening).length, 200);
+    assert.ok(
+      drafts.some((x) => x.orderNumber === plain.orderNumber),
+      'draft order biasa tidak tergusur pesanan lama',
+    );
     let d = await create(co);
     const rowsOf = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
     d = await load(

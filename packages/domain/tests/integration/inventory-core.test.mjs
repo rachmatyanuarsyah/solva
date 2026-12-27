@@ -914,6 +914,56 @@ describe('S3a mesin posting', () => {
     assert.equal(s.qty, '1.000000');
   });
 
+  it('AT-DET-02: baris campuran di satu lokasi, urutan ledger, dan galat baris pertama', async () => {
+    const co = await companyFixture();
+    const loc2 = randomUUID();
+    await admin.query(
+      `INSERT INTO warehouse_locations (id, tenant_id, company_id, warehouse_id, code, name, created_by)
+       VALUES ($1, $2, $3, $4, 'RAK-2', 'Rak 2', $5)`,
+      [loc2, co.tenantId, co.companyId, co.w1, co.userId],
+    );
+    const line = (movementType, quantity, extra = {}) => ({
+      warehouseId: co.w1,
+      skuId: co.skus[0],
+      movementType,
+      quantity,
+      ...extra,
+    });
+    await runPost(co, req([line('ADJUSTMENT_IN', '5', { unitCost: '10' })]));
+    const { lines } = await runPost(
+      co,
+      req([line('ADJUSTMENT_OUT', '4'), line('ADJUSTMENT_IN', '3')]),
+    );
+    const { rows } = await admin.query(
+      `SELECT d.quantity_on_hand::float8 AS q, c.last_cost_ledger_id::text AS last
+         FROM inventory_balance_details d
+         JOIN inventory_cost_balances c ON c.warehouse_id = d.warehouse_id AND c.sku_id = d.sku_id
+        WHERE d.warehouse_id = $1 AND d.sku_id = $2`,
+      [co.w1, co.skus[0]],
+    );
+    assert.deepEqual(rows, [{ q: 4, last: lines[1].costLedgerId }]);
+    assert.ok(BigInt(lines[0].costLedgerId) < BigInt(lines[1].costLedgerId), 'urutan baris');
+
+    // SKU kedua ada di lokasi utama saja; kedua baris gagal, galat menyebut yang pertama.
+    await runPost(
+      co,
+      req([
+        line('ADJUSTMENT_IN', '9', { skuId: co.skus[1], unitCost: '1' }),
+        line('ADJUSTMENT_IN', '9', { locationId: loc2 }),
+      ]),
+    );
+    await assert.rejects(
+      runPost(
+        co,
+        req([
+          line('ADJUSTMENT_OUT', '1', { skuId: co.skus[1], locationId: loc2 }),
+          line('ADJUSTMENT_OUT', '10', { locationId: loc2 }),
+        ]),
+      ),
+      (e) => e.code === 'INSUFFICIENT_STOCK' && e.details?.skuId === co.skus[1],
+    );
+  });
+
   it('AT-DET-01: proyeksi detail per lokasi mengikuti movement; keluar dari lokasi tanpa saldo ditolak', async () => {
     const co = await companyFixture();
     const loc2 = randomUUID();
