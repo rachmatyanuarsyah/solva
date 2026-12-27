@@ -31,6 +31,7 @@ import { formatDateTime, formatDocumentDate, formatQuantity, formatRupiah } from
 import { parseQuantityInput } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { OpeningBalanceWarning } from '../components/opening-notice.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
@@ -762,34 +763,40 @@ function AdjustmentDetail({
               )}
 
               {pending === 'submit' && (
-                <ConfirmBar
-                  title="Ajukan adjustment?"
-                  impact={[
-                    'Draf terkunci; perubahan berikutnya hanya lewat tolak lalu buat baru.',
-                    'Bila persetujuan tidak diwajibkan untuk company, stok dan jurnal langsung diposting.',
-                  ]}
-                  confirmLabel="Ajukan"
-                  pendingLabel="Mengajukan…"
-                  pending={submitM.pending}
-                  error={submitM.error}
-                  onConfirm={() => void act(submitM)}
-                  onCancel={() => setPending(null)}
-                />
+                <div className="stack-sm">
+                  <OpeningBalanceWarning />
+                  <ConfirmBar
+                    title="Ajukan adjustment?"
+                    impact={[
+                      'Draf terkunci; perubahan berikutnya hanya lewat tolak lalu buat baru.',
+                      'Bila persetujuan tidak diwajibkan untuk company, stok dan jurnal langsung diposting.',
+                    ]}
+                    confirmLabel="Ajukan"
+                    pendingLabel="Mengajukan…"
+                    pending={submitM.pending}
+                    error={submitM.error}
+                    onConfirm={() => void act(submitM)}
+                    onCancel={() => setPending(null)}
+                  />
+                </div>
               )}
               {pending === 'approve' && (
-                <ConfirmBar
-                  title="Setujui dan posting?"
-                  impact={[
-                    `Stok berubah di gudang ${whLabel(a.warehouseId)} untuk ${a.lines.length} baris.`,
-                    'Jurnal sistem P-12/P-13 dibuat di periode berjalan. Koreksi hanya lewat adjustment baru.',
-                  ]}
-                  confirmLabel="Setujui"
-                  pendingLabel="Memposting…"
-                  pending={approveM.pending}
-                  error={approveM.error}
-                  onConfirm={() => void act(approveM)}
-                  onCancel={() => setPending(null)}
-                />
+                <div className="stack-sm">
+                  <OpeningBalanceWarning />
+                  <ConfirmBar
+                    title="Setujui dan posting?"
+                    impact={[
+                      `Stok berubah di gudang ${whLabel(a.warehouseId)} untuk ${a.lines.length} baris.`,
+                      'Jurnal sistem P-12/P-13 dibuat di periode berjalan. Koreksi hanya lewat adjustment baru.',
+                    ]}
+                    confirmLabel="Setujui"
+                    pendingLabel="Memposting…"
+                    pending={approveM.pending}
+                    error={approveM.error}
+                    onConfirm={() => void act(approveM)}
+                    onCancel={() => setPending(null)}
+                  />
+                </div>
               )}
               {pending === 'reject' && (
                 <ReasonConfirm

@@ -446,6 +446,7 @@ describe('S10a saldo awal', () => {
     assert.equal(ev.length, 1);
     const list = await listOpeningBalances(call(co));
     assert.equal(list.blocker, 'ALREADY_POSTED');
+    assert.deepEqual([list.firstPeriodStart, list.locked], [monthOf(CUT), true], 'kalender layar');
     assert.equal(list.items[0].approvedByName, 'Budi');
     await rejectsCode(create(co), 'OPENING_BALANCE_NOT_ALLOWED', 'dokumen kedua', 'ALREADY_POSTED');
     const again = { ...act(d), idempotencyKey: key() };

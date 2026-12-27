@@ -33,6 +33,7 @@ import {
 } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
+import { OpeningBalanceWarning } from '../components/opening-notice.js';
 import { ConfirmBar, Field } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
@@ -472,33 +473,36 @@ function ReceiveCard({
           </p>
         )}
         {confirming ? (
-          <ConfirmBar
-            title="Posting penerimaan?"
-            impact={[
-              ...filled.map(
-                (l) =>
-                  `Baris ${String(l.lineNo)}, ${l.skuName}: stok bertambah ${baseText(l) ?? ''}.`,
-              ),
-              'Nilai persediaan dan GRNI bertambah sesuai harga PO (jurnal P-08).',
-              'Salah input hanya dapat dibalik selama barangnya belum keluar dari gudang.',
-            ]}
-            confirmLabel="Posting penerimaan"
-            pendingLabel="Memposting…"
-            pending={post.pending}
-            focusOnMount
-            error={post.error}
-            fields={[
-              'documentDate',
-              'deliveryNote',
-              'note',
-              ...filled.flatMap((_, i) => [
-                `lines.${String(i)}.quantity`,
-                `lines.${String(i)}.locationId`,
-              ]),
-            ]}
-            onConfirm={() => void run()}
-            onCancel={back}
-          />
+          <div className="stack-sm">
+            <OpeningBalanceWarning />
+            <ConfirmBar
+              title="Posting penerimaan?"
+              impact={[
+                ...filled.map(
+                  (l) =>
+                    `Baris ${String(l.lineNo)}, ${l.skuName}: stok bertambah ${baseText(l) ?? ''}.`,
+                ),
+                'Nilai persediaan dan GRNI bertambah sesuai harga PO (jurnal P-08).',
+                'Salah input hanya dapat dibalik selama barangnya belum keluar dari gudang.',
+              ]}
+              confirmLabel="Posting penerimaan"
+              pendingLabel="Memposting…"
+              pending={post.pending}
+              focusOnMount
+              error={post.error}
+              fields={[
+                'documentDate',
+                'deliveryNote',
+                'note',
+                ...filled.flatMap((_, i) => [
+                  `lines.${String(i)}.quantity`,
+                  `lines.${String(i)}.locationId`,
+                ]),
+              ]}
+              onConfirm={() => void run()}
+              onCancel={back}
+            />
+          </div>
         ) : (
           <div className="row">
             <button type="submit" className="btn btn-primary">

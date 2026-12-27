@@ -1043,6 +1043,10 @@ export const listOpeningBalances = (
 ): Promise<{
   readonly items: readonly OpeningBalance[];
   readonly blocker: OpeningBlocker | null;
+  /** Hari ini di zona company, awal periode pertama, dan apakah tahun buku sudah terkunci (§7). */
+  readonly today: string;
+  readonly firstPeriodStart: string;
+  readonly locked: boolean;
 }> =>
   runQuery(call, READ, async (tx, scope) => {
     const { rows } = await tx.query<Row>(
@@ -1050,7 +1054,14 @@ export const listOpeningBalances = (
         ORDER BY id DESC LIMIT 50`,
       [scope.tenantId, scope.companyId],
     );
-    return { items: await describe(tx, rows), blocker: await openingBlocker(tx, scope) };
+    const { today, firstPeriodStart, locked } = await openingCalendar(tx, scope);
+    return {
+      items: await describe(tx, rows),
+      blocker: await openingBlocker(tx, scope),
+      today,
+      firstPeriodStart,
+      locked,
+    };
   });
 
 /** `accounting.openingBalance.get`. */

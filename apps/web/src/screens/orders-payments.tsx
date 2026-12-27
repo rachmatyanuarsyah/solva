@@ -33,6 +33,7 @@ import { isApiError } from '../lib/errors.js';
 import { formatDateTime, formatRupiah, isoToZonedLocal, parseRupiahInput } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { OpeningBalanceWarning } from '../components/opening-notice.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { Field, FormError, SubmitButton } from '../components/form.js';
 import { useProofViewer } from '../components/proof.js';
@@ -443,6 +444,7 @@ function ReceiptForm({
     };
   return (
     <form className="stack-sm" onSubmit={(e) => void submit(e)} noValidate>
+      <OpeningBalanceWarning />
       {accounts.length === 0 && (
         <Banner tone="warning" title="Belum ada rekening bank aktif">
           <p>Tambahkan rekening di Akuntansi → Kas/bank sebelum mencatat receipt.</p>

@@ -40,6 +40,7 @@ import {
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import type { QueryState } from '../lib/use-procedure.js';
+import { OpeningBalanceWarning } from '../components/opening-notice.js';
 import { ConfirmBar, Field } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 import { AsyncBoundary, Badge, Banner, Spinner } from '../components/states.js';
@@ -157,6 +158,7 @@ export function SupplierBillsTab({
                         >
                           {b.billNumber}
                         </button>
+                        {b.billType === 'OPENING' && <Badge tone="info">Saldo awal</Badge>}
                       </td>
                       <td>{b.supplierName}</td>
                       <td className="small">{formatDocumentDate(b.billDate)}</td>
@@ -391,16 +393,18 @@ function BillCard({
                       Catat pembayaran
                     </button>
                   )}
-                  {(isDraft || b.status === 'POSTED') && canManage && b.billType === 'COURIER' && (
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      disabled={locked}
-                      onClick={() => start({ kind: 'void' })}
-                    >
-                      Batalkan tagihan
-                    </button>
-                  )}
+                  {(isDraft || b.status === 'POSTED') &&
+                    canManage &&
+                    (b.billType === 'COURIER' || canPay) && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={locked}
+                        onClick={() => start({ kind: 'void' })}
+                      >
+                        Batalkan tagihan
+                      </button>
+                    )}
                 </div>
               ) : action.kind === 'post' && preview.data !== null ? (
                 <PostPanel
@@ -460,6 +464,7 @@ function BillSummary({
     <>
       <div className="row">
         <Badge tone={TONE[b.status]}>{BILL_STATUS_LABEL[b.status]}</Badge>
+        {b.billType === 'OPENING' && <Badge tone="info">Saldo awal</Badge>}
         <strong>{formatRupiah(b.total)}</strong>
       </div>
       <dl className="kv">
@@ -728,21 +733,24 @@ function PostPanel({
   };
   return (
     <FocusPanel label={`Posting ${b.billNumber}`}>
-      <ConfirmBar
-        title={`Posting tagihan ${b.billNumber}?`}
-        impact={[
-          `Utang ke ${b.supplierName} bertambah ${formatRupiah(b.total)}, jatuh tempo ${formatDocumentDate(b.dueDate)}.`,
-          `${formatRupiah(preview.passThroughTotal)} memakai titipan ongkir customer dan ${formatRupiah(preview.sellerTotal)} menjadi beban penjual (jurnal P-09).`,
-          'Isi tagihan terkunci. Selama belum dibayar, tagihan dapat dibatalkan.',
-        ]}
-        confirmLabel="Posting"
-        confirmDisabled={!ready}
-        pendingLabel="Memposting…"
-        pending={m.pending}
-        error={m.error}
-        onConfirm={() => void run()}
-        onCancel={onCancel}
-      />
+      <div className="stack-sm">
+        <OpeningBalanceWarning />
+        <ConfirmBar
+          title={`Posting tagihan ${b.billNumber}?`}
+          impact={[
+            `Utang ke ${b.supplierName} bertambah ${formatRupiah(b.total)}, jatuh tempo ${formatDocumentDate(b.dueDate)}.`,
+            `${formatRupiah(preview.passThroughTotal)} memakai titipan ongkir customer dan ${formatRupiah(preview.sellerTotal)} menjadi beban penjual (jurnal P-09).`,
+            'Isi tagihan terkunci. Selama belum dibayar, tagihan dapat dibatalkan.',
+          ]}
+          confirmLabel="Posting"
+          confirmDisabled={!ready}
+          pendingLabel="Memposting…"
+          pending={m.pending}
+          error={m.error}
+          onConfirm={() => void run()}
+          onCancel={onCancel}
+        />
+      </div>
     </FocusPanel>
   );
 }
@@ -772,11 +780,16 @@ function VoidPanel({
         impact={
           b.status === 'DRAFT'
             ? ['Draf tidak dapat dipakai lagi. Jurnal dan titipan tidak berubah.']
-            : [
-                `Utang ${formatRupiah(b.total)} dibalik dengan jurnal pembalik.`,
-                'Titipan ongkir yang dipakai kembali terbuka, termasuk yang sudah ditutup menjadi surplus.',
-                'Nomor tagihan yang sama dapat dicatat ulang dengan isi yang benar.',
-              ]
+            : b.billType === 'OPENING'
+              ? [
+                  `Utang ${formatRupiah(b.total)} dari saldo awal dihapus dan menambah Ekuitas Saldo Awal di periode berjalan.`,
+                  'Tagihan ini tidak dapat dimasukkan lagi. Bila sebagian tetap harus dibayar, catat dengan jurnal manual: debit Ekuitas Saldo Awal, kredit bank.',
+                ]
+              : [
+                  `Utang ${formatRupiah(b.total)} dibalik dengan jurnal pembalik.`,
+                  'Titipan ongkir yang dipakai kembali terbuka, termasuk yang sudah ditutup menjadi surplus.',
+                  'Nomor tagihan yang sama dapat dicatat ulang dengan isi yang benar.',
+                ]
         }
         confirmLabel="Batalkan tagihan"
         pendingLabel="Membatalkan…"

@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./opening-balance": {
+      "types": "./dist/opening-balance.d.ts",
+      "import": "./dist/opening-balance.js"
     }
   },
   "files": [

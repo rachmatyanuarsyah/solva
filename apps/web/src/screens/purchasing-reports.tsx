@@ -164,8 +164,16 @@ export function OpenGrniTab(): JSX.Element {
       }
       row={(r) => (
         <tr key={r.goodsReceiptId}>
-          <td className="mono">{r.receiptNumber}</td>
-          <td className="mono">{r.poNumber}</td>
+          <td>
+            <span className="mono">{r.receiptNumber}</span>
+            {r.opening && (
+              <>
+                {' '}
+                <Badge tone="info">Saldo awal</Badge>
+              </>
+            )}
+          </td>
+          <td className="mono">{r.poNumber === '' ? '—' : r.poNumber}</td>
           <td>{r.supplierName}</td>
           <td className="small">{formatDocumentDate(r.documentDate)}</td>
           <td className="num">{r.ageDays} hari</td>
@@ -212,6 +220,7 @@ export function OpenPayablesTab({
             >
               {r.billNumber}
             </button>
+            {r.opening && <Badge tone="info">Saldo awal</Badge>}
           </td>
           <td>{r.supplierName}</td>
           <td className="small">

@@ -239,11 +239,14 @@ export interface OpenGrniReport {
   readonly items: readonly {
     readonly goodsReceiptId: string;
     readonly receiptNumber: string;
+    /** Kosong untuk baris saldo awal. */
     readonly poNumber: string;
     readonly supplierName: string;
     readonly documentDate: string;
     readonly ageDays: number;
     readonly value: string;
+    /** Dari saldo awal (kontrak R1a `14` §6). */
+    readonly opening: boolean;
   }[];
   readonly nextCursor: string | null;
   readonly total: string;
@@ -399,6 +402,7 @@ export interface OpenPayablesReport {
     readonly daysOverdue: number;
     readonly total: string;
     readonly remaining: string;
+    readonly opening: boolean;
   }[];
   readonly nextCursor: string | null;
   readonly total: string;

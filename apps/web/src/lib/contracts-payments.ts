@@ -71,10 +71,22 @@ export interface ReceiptBankAccount {
   readonly accountNumberLast4: string | null;
 }
 
+/** `OPENING_DEPOSIT` = pesanan lama yang dibayar sebelum memakai Solva (kontrak R1a `14` §4). */
+export type PaymentMethod = 'MANUAL_TRANSFER' | 'OPENING_DEPOSIT';
+
+/** Pengganti receipt untuk pesanan lama. */
+export interface OpeningDepositView {
+  readonly goods: string;
+  readonly shipping: string;
+  readonly recordedAt: string;
+}
+
 export interface PaymentDetail {
   readonly id: string;
   readonly orderId: string;
   readonly orderNumber: string;
+  readonly method: PaymentMethod;
+  readonly openingDeposit: OpeningDepositView | null;
   readonly status: string;
   readonly amountDue: string;
   readonly amountReceived: string;
@@ -145,6 +157,7 @@ export interface RecordReceiptResult {
 /** Ringkasan bukti + receipt di `order.get` (`null` tanpa `payment.read`). */
 export interface OrderPaymentProofs {
   readonly paymentId: string;
+  readonly openingDeposit: OpeningDepositView | null;
   readonly amountReceived: string;
   readonly partiallyReceived: boolean;
   readonly proofs: readonly {

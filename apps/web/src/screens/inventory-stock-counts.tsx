@@ -32,6 +32,7 @@ import {
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { OpeningBalanceWarning } from '../components/opening-notice.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { fieldErrorsOf, isApiError } from '../lib/errors.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
@@ -854,19 +855,22 @@ function StockCountDetail({
                 />
               )}
               {pending === 'post' && (
-                <ConfirmBar
-                  title="Posting selisih?"
-                  impact={[
-                    'Selisih diposting sebagai delta terhadap stok terkini; jurnal sistem P-12/P-13 dibuat di periode berjalan.',
-                    'Tidak dapat dibatalkan; koreksi lewat adjustment.',
-                  ]}
-                  confirmLabel="Posting"
-                  pendingLabel="Memposting…"
-                  pending={postM.pending}
-                  error={postM.error}
-                  onConfirm={() => void act(postM)}
-                  onCancel={() => setPending(null)}
-                />
+                <div className="stack-sm">
+                  <OpeningBalanceWarning />
+                  <ConfirmBar
+                    title="Posting selisih?"
+                    impact={[
+                      'Selisih diposting sebagai delta terhadap stok terkini; jurnal sistem P-12/P-13 dibuat di periode berjalan.',
+                      'Tidak dapat dibatalkan; koreksi lewat adjustment.',
+                    ]}
+                    confirmLabel="Posting"
+                    pendingLabel="Memposting…"
+                    pending={postM.pending}
+                    error={postM.error}
+                    onConfirm={() => void act(postM)}
+                    onCancel={() => setPending(null)}
+                  />
+                </div>
               )}
               {pending === 'cancel' && (
                 <ReasonConfirm

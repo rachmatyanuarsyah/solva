@@ -22,6 +22,7 @@ import {
 } from '../lib/format.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useSession } from '../lib/session.js';
+import { FirstJournalWarning } from '../components/opening-notice.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
@@ -815,19 +816,22 @@ function JournalDetail({
                 />
               )}
               {pending === 'approve' && (
-                <ConfirmBar
-                  title="Setujui dan posting?"
-                  impact={[
-                    'Jurnal diberi nomor dan diposting ke periode berjalan (tanpa backdating).',
-                    'Jurnal yang diposting tidak dapat diubah; koreksi lewat reversal.',
-                  ]}
-                  confirmLabel="Setujui"
-                  pendingLabel="Memposting…"
-                  pending={approveM.pending}
-                  error={approveM.error}
-                  onConfirm={() => void act(approveM)}
-                  onCancel={() => setPending(null)}
-                />
+                <div className="stack-sm">
+                  <FirstJournalWarning />
+                  <ConfirmBar
+                    title="Setujui dan posting?"
+                    impact={[
+                      'Jurnal diberi nomor dan diposting ke periode berjalan (tanpa backdating).',
+                      'Jurnal yang diposting tidak dapat diubah; koreksi lewat reversal.',
+                    ]}
+                    confirmLabel="Setujui"
+                    pendingLabel="Memposting…"
+                    pending={approveM.pending}
+                    error={approveM.error}
+                    onConfirm={() => void act(approveM)}
+                    onCancel={() => setPending(null)}
+                  />
+                </div>
               )}
               {pending === 'reject' && (
                 <ReasonConfirm
