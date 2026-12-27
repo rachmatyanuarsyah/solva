@@ -112,12 +112,15 @@ a:hover {
   text-decoration: underline;
 }
 
-:focus-visible,
-/* Tombol berupa label dengan input berkas tersembunyi. */
-.btn:has(> .sr-only:focus-visible) {
+:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
   border-radius: var(--radius-sm);
+}
+/* Label tombol dengan input berkas tersembunyi. Terpisah: peramban tanpa `:has()` membuang
+   seluruh aturan yang memuatnya. */
+.btn:has(> .sr-only:focus-visible) {
+  box-shadow: var(--focus-ring);
 }
 
 /* ---------- Kerangka halaman ---------- */

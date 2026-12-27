@@ -65,6 +65,8 @@ export function OpeningTab({
   const list = useQueryProcedure<OpeningList>(OPENING_PROCEDURES.list, {});
   const [picked, setPicked] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  /** Ada isian ketik yang terbuka: aksi dokumen menunggu supaya ketikan tidak hilang. */
+  const [typing, setTyping] = useState(false);
   // Muat ulang yang gagal tidak membuang kartu beserta ketikannya.
   const last = useRef<OpeningList | null>(null);
   if (list.data !== null) last.current = list.data;
@@ -122,6 +124,7 @@ export function OpeningTab({
               <DocumentList
                 items={items}
                 selected={current?.openingBalanceId ?? null}
+                disabled={typing}
                 timeZone={timeZone}
                 onOpen={(id) => {
                   setNotice('');
@@ -135,6 +138,8 @@ export function OpeningTab({
                 d={current}
                 list={data}
                 timeZone={timeZone}
+                typing={typing}
+                onTyping={setTyping}
                 onOpenJournal={onOpenJournal}
                 onChanged={changed}
                 onReload={list.reload}
@@ -249,11 +254,13 @@ function CreateCard({
 function DocumentList({
   items,
   selected,
+  disabled,
   timeZone,
   onOpen,
 }: {
   readonly items: readonly OpeningBalance[];
   readonly selected: string | null;
+  readonly disabled: boolean;
   readonly timeZone: string;
   readonly onOpen: (id: string) => void;
 }): JSX.Element {
@@ -290,7 +297,7 @@ function DocumentList({
                     type="button"
                     className="btn btn-sm"
                     aria-label={`Buka dokumen ${formatDateTime(d.createdAt, timeZone)}`}
-                    disabled={selected === d.openingBalanceId}
+                    disabled={disabled || selected === d.openingBalanceId}
                     onClick={() => onOpen(d.openingBalanceId)}
                   >
                     Buka
@@ -315,6 +322,8 @@ function DocumentCard({
   d,
   list,
   timeZone,
+  typing,
+  onTyping,
   onOpenJournal,
   onChanged,
   onReload,
@@ -322,6 +331,8 @@ function DocumentCard({
   readonly d: OpeningBalance;
   readonly list: OpeningList;
   readonly timeZone: string;
+  readonly typing: boolean;
+  readonly onTyping: (open: boolean) => void;
   readonly onOpenJournal: (id: string) => void;
   readonly onChanged: (message: string, id: string | null) => void;
   readonly onReload: () => void;
@@ -331,8 +342,6 @@ function DocumentCard({
     openingBalanceId: d.openingBalanceId,
   });
   const [action, setAction] = useState<Action | null>(null);
-  /** Ada isian ketik yang terbuka: aksi dokumen menunggu supaya ketikan tidak hilang. */
-  const [typing, setTyping] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   // Versi berganti (juga oleh orang lain): pratinjau dihitung ulang dan panel lama ditutup.
   const seen = useRef(d.updatedAt);
@@ -347,6 +356,10 @@ function DocumentCard({
   const canApprove = hasPermission(APPROVE);
   const isOpen = OPEN.has(d.status);
   const p = preview.data;
+  // Panel yang terbuka memakai pratinjau terakhir: muat ulang yang gagal tidak membuang galat,
+  // alasan ketikan, dan kunci idempotency-nya. Versi berganti menutup panel.
+  const kept = useRef<OpeningPreview | null>(null);
+  if (p !== null) kept.current = p;
   /** Pratinjau versi ini sudah tiba; tanpa itu dampak aksi tidak dapat disebut. */
   const fresh = p !== null && !preview.loading;
   const ready = fresh && p.blocker === null && p.problems.length === 0 && p.errorCount === 0;
@@ -401,7 +414,7 @@ function DocumentCard({
           <Summary d={d} timeZone={timeZone} />
           <PreviewBlock d={d} preview={preview} isOpen={isOpen} onOpenJournal={onOpenJournal} />
           {typing && <p className="small muted">Simpan atau batalkan isian di bawah lebih dulu.</p>}
-          {action === null || p === null ? (
+          {action === null ? (
             <div className="row">
               {buttons
                 .filter(([, , shown]) => shown)
@@ -423,7 +436,7 @@ function DocumentCard({
               action={action}
               d={d}
               list={list}
-              preview={p}
+              preview={kept.current}
               onDone={done}
               onStale={() => done('Dokumen ini sudah diubah. Data terbaru dimuat; periksa ulang.')}
               onRefused={preview.reload}
@@ -445,7 +458,8 @@ function DocumentCard({
         d={d}
         totals={p?.totals ?? null}
         loading={preview.loading}
-        onTyping={setTyping}
+        onTyping={onTyping}
+        locked={action !== null}
         onRefresh={onReload}
         editable={d.status === 'DRAFT' && canImport}
         onSaved={(message) => onChanged(message, d.openingBalanceId)}

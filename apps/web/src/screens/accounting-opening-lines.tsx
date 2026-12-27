@@ -86,6 +86,7 @@ export function OpeningLinesCard({
   totals,
   loading,
   editable,
+  locked,
   onTyping,
   onRefresh,
   onSaved,
@@ -96,6 +97,8 @@ export function OpeningLinesCard({
   readonly totals: OpeningPreview['totals'] | null;
   readonly loading: boolean;
   readonly editable: boolean;
+  /** Panel aksi dokumen sedang terbuka. */
+  readonly locked: boolean;
   readonly onTyping: (open: boolean) => void;
   readonly onRefresh: () => void;
   readonly onSaved: (message: string) => void;
@@ -132,7 +135,10 @@ export function OpeningLinesCard({
     notify.current(typing);
     return () => notify.current(false);
   }, [typing]);
-  const busy = upload?.pending === true || typing || totals === null;
+  /** Versi sebelum penyimpanan terakhir: menunggu daftar memuat versi barunya. */
+  const [savedFrom, setSavedFrom] = useState<string | null>(null);
+  const busy =
+    upload?.pending === true || typing || locked || totals === null || savedFrom === d.updatedAt;
   /** Berkas, jenis, dan versi yang sama = niat yang sama: kunci dipakai ulang. */
   const intent = useRef({ signature: '', key: '' });
 
@@ -156,6 +162,7 @@ export function OpeningLinesCard({
         intent.current.key,
       );
       setUpload(null);
+      setSavedFrom(d.updatedAt);
       onSaved(`${OPENING_TYPES[type].label}: ${String(r.lineCount)} baris tersimpan.`);
     } catch (error) {
       setUpload({ type, pending: false, error });
@@ -173,6 +180,7 @@ export function OpeningLinesCard({
   };
   const saved = (message: string): void => {
     setPanel(null);
+    setSavedFrom(d.updatedAt);
     onSaved(message);
   };
   return (
@@ -251,7 +259,7 @@ export function OpeningLinesCard({
                         className="btn btn-sm"
                         aria-label={`Ketik ${spec.label}`}
                         aria-expanded={shown === 'type'}
-                        disabled={busy && shown !== 'type'}
+                        disabled={busy}
                         onClick={() => toggle('type')}
                       >
                         Ketik di sini
