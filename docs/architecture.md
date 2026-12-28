@@ -117,7 +117,7 @@ flowchart TB
 | Accounting | COA, mapping, jurnal, periode | `accounts`, `journal_*` | — |
 | Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Catalog, Inventory, Purchasing, Order, Payment, Accounting (kontrak R1a `14` §1) |
 | Rekonsiliasi | Run rekonsiliasi inventory dan control account | `inventory_reconciliation_*` | Inventory, Costing, Order, Payment, Fulfillment, Purchasing, Accounting (kontrak R1a `15` §1) |
-| Audit & ekspor | Membaca audit log tenant, pekerjaan ekspor data company | `export_jobs` | Service baca semua modul bisnis (kontrak R1a `16` §1) |
+| Audit & ekspor | Membaca audit log tenant, pekerjaan ekspor data company | `export_jobs`, `export_objects` | Service baca semua modul bisnis (kontrak R1a `16` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
 | Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |
