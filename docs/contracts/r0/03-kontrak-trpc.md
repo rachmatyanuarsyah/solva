@@ -176,7 +176,7 @@ Aturan yang mengikat:
 | `auth.session.list` | `tenantProcedure` | — | `{}` | `{ sessions: [{ id, audience, issuedAt, lastSeenAt, current }] }` |
 | `auth.session.revoke` | `tenantProcedure` | — | `{ sessionId }` | `{ ok: true }` |
 | `context.switchCompany` | `tenantProcedure` | — | `{ companyId }` | `{ companyId, permissions }` |
-| `context.me` | `tenantProcedure` | — | `{}` | `{ user, tenant, companies[], activeCompanyId, permissions[], mfaSatisfied, singleOwnerWarning }` |
+| `context.me` | `tenantProcedure` | — | `{}` | `{ user, tenant, companies[], activeCompanyId, permissions[], mfaSatisfied, mfaRequired, mfaEnrolled, singleOwnerWarning }` (ADR-0049) |
 | `rbac.role.list` | `tenantProcedure` + `permission('role.read','TENANT')` | `role.read` | `{ includeTemplates? }` | `{ roles: [{ id, key, name, isTemplate, permissions[] }] }` |
 | `rbac.role.create` | `tenantProcedure` + `permission('role.manage','TENANT')` | `role.manage` | `{ key, name, permissions: [{ key, scope }] }` | `{ roleId }` |
 | `rbac.role.update` | idem | `role.manage` | `{ roleId, name?, permissions? }` | `{ roleId }` |
@@ -190,6 +190,7 @@ Aturan yang mengikat:
 - Mengembalikan 10 recovery code **plaintext sekali**, lalu hanya hash yang disimpan. Tidak ada procedure yang bisa membacanya kembali.
 - Enrolment ulang **mencabut** batch lama (`mfa_recovery_codes` batch sebelumnya ditandai tidak berlaku) — bukan menambah 10 kode baru di samping yang lama.
 - **ADR-0044:** `auth.mfa.enroll` hanya membuat enrolment **tertunda**. Secret baru dan batch recovery code baru berlaku setelah `auth.mfa.confirm` menerima kode dari secret baru (berlaku 15 menit); sampai itu, secret dan batch lama tetap berlaku dan `users.mfa_enrolled_at` tidak berubah. Bila MFA sudah aktif, `auth.mfa.enroll` wajib membawa `currentTotpCode` yang sah (step-up) — cookie session saja tidak cukup untuk mengganti faktor.
+- **ADR-0049:** sesi staf yang belum memenuhi MFA dan memegang role wajib MFA hanya boleh memanggil `context.me`, `auth.mfa.enroll`, `auth.mfa.confirm`, dan `auth.logout`; selebihnya `FORBIDDEN` dengan `details.reason` `MFA_ENROLLMENT_REQUIRED` atau `MFA_VERIFICATION_REQUIRED`. `auth.mfa.confirm` membuat sesi itu memenuhi MFA.
 - **ADR-0045:** enrolment MFA pertama wajib `currentPassword`; `auth.login`, `auth.mfa.verify`, `auth.mfa.useRecoveryCode` juga dibatasi per alamat klien (100 / 5 menit), alamat dari `X-Forwarded-For` hanya bila datang dari proxy tepercaya.
 - **ADR-0044:** kode TOTP yang sudah dipakai ditolak (anti-replay). Kegagalan faktor kedua berturut-turut (TOTP atau recovery code) mengunci MFA user sementara; jawaban tetap `UNAUTHORIZED` yang sama.
 - `auth.mfa.useRecoveryCode` menandai `used_at` pada kode yang cocok, dalam transaksi yang sama dengan pembuatan session. Kode yang sudah dipakai → `UNAUTHORIZED` (bukan `FORBIDDEN`; jangan membedakan "salah" dari "sudah dipakai").
@@ -267,6 +268,7 @@ COMMIT;
 | T-16 | Non-anggota memanggil procedure pada tenant `SUSPENDED` | `FORBIDDEN` (bukan `TENANT_SUSPENDED`) — tidak membocorkan status tenant (m3) |
 | T-17 | Exception tak tertangani | `INTERNAL_ERROR` 500 dengan `correlationId`, tanpa stack trace di `details` (M1) |
 | T-18 | 11 panggilan `auth.login` berturut-turut | `RATE_LIMITED` 429 dengan `Retry-After` (M1) |
+| T-19…T-23 | Penegakan MFA wajib | ADR-0049, bagian Acceptance test |
 
 ## 8. Ambiguitas
 
