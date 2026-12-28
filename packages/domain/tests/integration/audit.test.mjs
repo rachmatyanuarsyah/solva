@@ -20,6 +20,7 @@ import { Pool } from 'pg';
 import {
   AUDIT_ACTIONS,
   AUDIT_FIELDS,
+  CHANGED_LABELS,
   STRICT_POLICY_GATE,
   activatePriceList,
   approveAdjustment,
@@ -33,6 +34,7 @@ import {
   cancelManualJournal,
   cancelMapping,
   cancelStockCount,
+  codeLabel,
   configurePolicyGate,
   createAccount,
   createAdjustment,
@@ -74,8 +76,10 @@ import {
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
-const TODAY = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-const RANGE = { from: TODAY, to: TODAY };
+/** Tanggal WIB relatif hari ini; rentangnya longgar supaya uji tahan melewati tengah malam. */
+const wib = (days) =>
+  new Date(Date.now() + 7 * 3600_000 + days * 86_400_000).toISOString().slice(0, 10);
+const RANGE = { from: wib(-1), to: wib(1) };
 /** Penanda data pribadi dan teks bebas: tidak boleh ada di snapshot mana pun. */
 const MARK = 'PENANDA-RAHASIA';
 const REASON = `alasan ${MARK}`;
@@ -190,6 +194,19 @@ async function tenant() {
   return { tenantId: p.tenantId, a: p.companyId, b, owner, storefrontId: p.storefrontId, input };
 }
 
+/** Hapus baris uji; trigger append-only dimatikan hanya di transaksi ini (superuser). */
+async function dropAudit(where, params) {
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SET LOCAL session_replication_role = replica`);
+    await c.query(`DELETE FROM audit_logs WHERE ${where}`, params);
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+}
+
 const rowsFor = async (id) =>
   (
     await q(
@@ -238,11 +255,77 @@ const accountId = async (companyId, code) =>
   (await q(`SELECT id FROM accounts WHERE company_id = $1 AND code = $2`, [companyId, code]))
     .rows[0].id;
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const TEXT_SHAPES = {
+  number: /^(ADJ|CNT|JU)-\d{4}-\d{6}$/,
+  orderNumber: /^SO-\d{4}-\d{6}$/,
+  invoiceNumber: /^INV-\d{4}-\d{6}$/,
+  code: /^[A-Z0-9][A-Z0-9_-]{0,31}$/,
+  accountCode: /^\d-\d{4}$/,
+  accountNumberLast4: /^\d{1,4}$/,
+  transferredOn: DAY,
+  paidOn: DAY,
+  deliveredOn: DAY,
+  cutOverDate: DAY,
+  from: DAY,
+  to: DAY,
+  planCode: /^[A-Z0-9][A-Za-z0-9_-]{0,31}$/,
+};
+
+/** Bentuk nilai yang diizinkan per kunci registry. */
+function validValue(k, v) {
+  const kind = AUDIT_FIELDS[k]?.kind;
+  const list = Array.isArray(v) ? v : [v];
+  const str = (re) => typeof v === 'string' && re.test(v);
+  if (k === 'courierCode') return str(/^[A-Z][A-Z_]{1,19}$/);
+  switch (kind) {
+    case 'internal':
+      return (
+        k === 'parameterKey' ||
+        (k === 'lastCostLedgerId' ? str(/^\d+$/) : list.every((x) => UUID.test(x)))
+      );
+    case 'warehouse':
+    case 'sku':
+      return list.every((x) => UUID.test(x));
+    case 'bool':
+      return typeof v === 'boolean';
+    case 'number':
+      return typeof v === 'number' || str(/^-?\d+\.\d{6}$/);
+    case 'money':
+      return str(/^-?\d+\.\d{4}$/);
+    case 'cost':
+      return str(/^-?\d+\.(\d{4}|\d{8})$/);
+    case 'instant':
+      return str(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+    case 'count':
+      return Array.isArray(v) && v.every((x) => !/[\s@]/.test(JSON.stringify(x)));
+    case 'fields':
+      return Array.isArray(v) && v.every((x) => Object.hasOwn(CHANGED_LABELS, x));
+    case 'totals':
+      return Object.entries(v).every(([n, x]) =>
+        n === 'lines' ? typeof x === 'number' : /^\d+\.\d{4}$/.test(x),
+      );
+    case 'text':
+      return TEXT_SHAPES[k] !== undefined && str(TEXT_SHAPES[k]);
+    default:
+      return typeof v === 'string' && codeLabel(kind, v) !== undefined;
+  }
+}
+
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 4 });
   pool = new Pool({ connectionString: APP_URL, max: 8 });
   configurePolicyGate(STRICT_POLICY_GATE);
   await seedRegistry(admin);
+  // Gerbang tenant kedua (DEF-R1A-30): data uji, bukan review akuntan sungguhan.
+  await q(
+    `UPDATE posting_policy_versions
+        SET review_status = 'ACCOUNTANT_REVIEWED', accountant_name = 'Akuntan Sintetis (uji)',
+            accountant_reviewed_at = coalesce(accountant_reviewed_at, now()),
+            accountant_report_ref = 'test-fixture'
+      WHERE version_no = 1`,
+  );
   await q(`INSERT INTO plans (id, code, name) VALUES ($1, $2, 'Audit')`, [key(), PLAN]);
   T = await tenant();
 });
@@ -262,6 +345,11 @@ describe('S10c audit: penulisan', () => {
       [rows[0].action, rows[0].actor_type, rows[0].actor_id, rows[0].company_id, rows[0].after],
       ['tenant.provisioned', 'PLATFORM_OPERATOR', null, null, { planCode: PLAN }],
     );
+    // Tenant dari sebelum rilis ini belum punya baris itu; mengulang tidak mengarang riwayat.
+    const old = await tenant();
+    await dropAudit(`tenant_id = $1`, [old.tenantId]);
+    await provisionTenant(admin, { ...old.input, idempotencyKey: key() });
+    assert.deepEqual(await rowsFor(old.tenantId), []);
   });
 
   it('AT-AUD-01: akun, kas/bank, mapping, dan kebijakan', async () => {
@@ -279,6 +367,15 @@ describe('S10c audit: penulisan', () => {
       status: 'ACTIVE',
       changed: ['name'],
     });
+    // Nilai yang sama dikirim ulang → tanpa audit.
+    await updateAccount(o, {
+      accountId: id,
+      name: `Bank ${MARK}`,
+      status: 'ACTIVE',
+      expectedUpdatedAt: await version('accounts', id),
+      idempotencyKey: key(),
+    });
+    assert.equal((await rowsFor(id)).length, 1);
     const parent = (await listAccounts(o)).find((x) => x.code === '1-0000');
     const acc = await createAccount(o, {
       code: '1-1209',
@@ -293,7 +390,7 @@ describe('S10c audit: penulisan', () => {
       kind: 'BANK',
       name: `Bank ${MARK}`,
       bankName: `Bank ${MARK}`,
-      accountNumber: '7788990011',
+      accountNumber: '77-8899-0011',
       accountId: acc.id,
       reason: REASON,
       idempotencyKey: key(),
@@ -580,6 +677,7 @@ describe('S10c audit: penulisan', () => {
     // Tanpa perubahan → tanpa audit.
     await updateWarehouse(o, {
       warehouseId: w.id,
+      isSellable: true,
       expectedUpdatedAt: u.updatedAt,
       idempotencyKey: key(),
     });
@@ -662,16 +760,31 @@ describe('S10c audit: penulisan', () => {
     );
     const missing = keys.rows.filter((r) => !AUDIT_ACTIONS[r.action]?.keys.includes(r.k));
     assert.deepEqual(missing, [], 'kunci atau aksi di luar registry');
-    // Nilai berspasi atau ber-@ berarti teks bebas; hanya alasan hitung ulang yang boleh (§2.1).
-    const free = await q(
-      `SELECT DISTINCT action, e.key FROM audit_logs a
-         CROSS JOIN LATERAL jsonb_each(coalesce(a.before_snapshot, '{}') || coalesce(a.after_snapshot, '{}')) e
-        WHERE jsonb_typeof(e.value) = 'string' AND e.value #>> '{}' ~ '[[:space:]@]'`,
+    // Bentuk nilai per kunci: nama, telepon, atau nomor rekening di kunci yang sah pun tertangkap.
+    const values = await q(
+      `SELECT DISTINCT action, e.key, e.value FROM audit_logs a
+         CROSS JOIN LATERAL (
+           SELECT * FROM jsonb_each(a.before_snapshot) WHERE jsonb_typeof(a.before_snapshot) = 'object'
+           UNION ALL
+           SELECT * FROM jsonb_each(a.after_snapshot) WHERE jsonb_typeof(a.after_snapshot) = 'object'
+         ) e WHERE e.value <> 'null'`,
     );
-    assert.deepEqual(
-      free.rows.filter((r) => !(r.action === 'inventory.projection.rebuilt' && r.key === 'reason')),
-      [],
+    const odd = values.rows.filter(
+      (r) =>
+        !(r.action === 'inventory.projection.rebuilt' && r.key === 'reason') &&
+        !validValue(r.key, r.value),
     );
+    assert.deepEqual(odd, [], 'nilai tidak sesuai bentuk kuncinya, atau kode tanpa label awam');
+    // Di CI suite ini berjalan terakhir: setiap aksi registry wajib pernah ditulis suite mana pun.
+    if (process.env.AUDIT_EXPECT_ALL === '1') {
+      const seen = new Set(
+        (await q(`SELECT DISTINCT action FROM audit_logs`)).rows.map((r) => r.action),
+      );
+      assert.deepEqual(
+        Object.keys(AUDIT_ACTIONS).filter((a) => !seen.has(a)),
+        [],
+      );
+    }
     for (const spec of Object.values(AUDIT_ACTIONS))
       for (const k of spec.keys) assert.ok(Object.hasOwn(AUDIT_FIELDS, k), k);
   });
@@ -712,17 +825,7 @@ describe('S10c audit: pembacaan', () => {
   }
 
   // Baris buatan dihapus supaya AT-AUD-02 tetap berlaku bila suite diulang di database yang sama.
-  after(async () => {
-    const c = await admin.connect();
-    try {
-      await c.query('BEGIN');
-      await c.query(`SET LOCAL session_replication_role = replica`);
-      await c.query(`DELETE FROM audit_logs WHERE id = ANY($1::uuid[])`, [planted]);
-      await c.query('COMMIT');
-    } finally {
-      c.release();
-    }
-  });
+  after(() => dropAudit(`id = ANY($1::uuid[])`, [planted]));
 
   before(async () => {
     t = await tenant();
@@ -776,6 +879,14 @@ describe('S10c audit: pembacaan', () => {
       await rejectsCode(list(u[who], { companyId: t.b }), 'FORBIDDEN', `${who} ke company lain`);
       assert.equal((await list(u[who], { companyId: t.a })).items.length, r.items.length);
     }
+    // Owner: provisioning memberinya assignment COMPANY (DEF-R1A-138); dengan TENANT → semuanya.
+    const own = await list(t.owner);
+    assert.deepEqual([own.tenantWide, own.items.every((i) => i.companyId === t.a)], [false, true]);
+    const co = await makeUser('Oki Owner');
+    await join(t, co, [t.a]);
+    await assign(t, co, 'OWNER');
+    const wide = await list(co);
+    assert.ok(wide.tenantWide && wide.items.some((i) => i.id === b));
     await rejectsCode(list(u.inventory), 'FORBIDDEN', 'tanpa audit.read');
     await rejectsCode(list(u.inventory, { from: 'x' }), 'FORBIDDEN', 'izin sebelum validasi');
 
@@ -876,7 +987,7 @@ describe('S10c audit: pembacaan', () => {
 
     // CSV: penyamaran yang sama, dan dicatat.
     const csv = await exportAudit(await as(t, u.admin), RANGE);
-    assert.ok(csv.content.startsWith('\uFEFFwaktu,company,'));
+    assert.ok(csv.content.startsWith('\uFEFFwaktu_utc,company,'));
     assert.ok(!/4\.321|43\.210|888\.000|BOCOR/.test(csv.content));
     assert.match(csv.content, /Rincian disembunyikan/);
     assert.match(csv.content, /Nilai persediaan disembunyikan/);
@@ -928,13 +1039,25 @@ describe('S10c audit: pembacaan', () => {
     assert.deepEqual((await only({ category: 'REFUND' })).sort(), [flagged, byFina].sort());
     assert.deepEqual(await only({ action: 'refund.failed' }), [byFina]);
     assert.deepEqual(await only({ action: 'refund.failed', category: 'ORDER' }), []);
+    // Waktu di rincian memakai zona company, bukan UTC.
+    const due = await row(t.a, 'order.manual.placed', {
+      at,
+      after: { status: 'PLACED', paymentDeadlineAt: '2026-12-28T17:30:00.000Z' },
+    });
+    const placed = (await list(u.admin, { ...R, action: 'order.manual.placed' })).items;
+    assert.equal(placed[0].id, due);
+    const { fields } = placed[0];
+    assert.equal(
+      fields.find((f) => f.key === 'paymentDeadlineAt').after.replace(/\s/g, ' '),
+      '29 Des 2026, 00.30',
+    );
     const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
     assert.deepEqual(await only({ from: next, to: next }), []);
     const bounds = async (from, to) => list(u.admin, { from, to });
     await rejectsCode(bounds('2026-01-01', '2027-01-02'), 'VALIDATION_FAILED', '367 hari');
     await bounds('2026-01-01', '2027-01-01');
     await rejectsCode(bounds('2026-02-30', '2026-03-01'), 'VALIDATION_FAILED', 'tanggal salah');
-    await rejectsCode(bounds(TODAY, '2026-01-01'), 'VALIDATION_FAILED', 'terbalik');
+    await rejectsCode(bounds('2026-01-02', '2026-01-01'), 'VALIDATION_FAILED', 'terbalik');
     await rejectsCode(list(u.admin, { flag: 'X' }), 'VALIDATION_FAILED', 'tanda asing');
 
     // Pelaku yang aksesnya dicabut tetap dapat dipilih; undangan tidak.

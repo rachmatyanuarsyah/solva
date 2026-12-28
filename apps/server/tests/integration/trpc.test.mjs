@@ -1785,6 +1785,16 @@ describe('Router tRPC', () => {
       proofId: second.body.proofId,
     });
     assert.deepEqual([paid.status, paid.paymentStatus], ['PAID', 'REFUNDED']);
+
+    // Audit menyebut pesanannya (kontrak `16` §6), walau refund tidak bernomor.
+    const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const log = await ok(owner, 'audit.list', { from: day(-1), to: day(1), category: 'REFUND' });
+    const { rows: numbers } = await admin.query(
+      `SELECT order_number FROM orders WHERE company_id = $1`,
+      [o.companyId],
+    );
+    assert.ok(log.items.length >= 5);
+    assert.deepEqual([...new Set(log.items.map((i) => i.orderNumber))], [numbers[0].order_number]);
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

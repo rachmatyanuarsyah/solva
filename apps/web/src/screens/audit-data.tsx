@@ -1,10 +1,9 @@
 /** SCR-033 — "Audit & data": audit log tenant (kontrak R1a `16` §3, §6). */
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   AUDIT_CATEGORY_OPTIONS,
   AUDIT_PROCEDURES,
   detailNote,
-  documentLabel,
   lastWeek,
   previousMonth,
   rangeError,
@@ -15,13 +14,13 @@ import {
 } from '../lib/contracts-audit.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { download } from '../lib/download.js';
+import { describeError } from '../lib/errors.js';
 import { formatDateTime } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
-import { FormError } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 import type { ReportExport } from '../components/report-card.js';
-import { AsyncBoundary, Badge, LoadingState, Spinner } from '../components/states.js';
+import { AsyncBoundary, Badge, Banner, LoadingState, Spinner } from '../components/states.js';
 
 export function AuditDataScreen(): JSX.Element {
   const tz = useCompanyTimeZone();
@@ -64,11 +63,16 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
   const invalid = rangeError(filter.from, filter.to);
   const [open, setOpen] = useState<string | null>(null);
   const [saved, setSaved] = useState<ReportExport | null>(null);
+  const exp = useMutationProcedure<Record<string, unknown>, ReportExport>(
+    AUDIT_PROCEDURES.exportCsv,
+    { idempotent: false },
+  );
   const set = (patch: Partial<Filter>): void => {
     const next = { ...filter, ...patch };
     setFilter(next);
     setOpen(null);
     setSaved(null);
+    exp.clearError();
     if (rangeError(next.from, next.to) === null) setRange({ from: next.from, to: next.to });
   };
   const query = {
@@ -85,10 +89,6 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
     ...(pager.cursor === undefined ? {} : { cursor: pager.cursor }),
   });
   const actors = useQueryProcedure<AuditActors>(AUDIT_PROCEDURES.actors, {});
-  const exp = useMutationProcedure<Record<string, unknown>, ReportExport>(
-    AUDIT_PROCEDURES.exportCsv,
-    { idempotent: false },
-  );
   const save = async (): Promise<void> => {
     setSaved(null);
     const result = await exp.run(query);
@@ -97,8 +97,12 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
     setSaved(result);
   };
   const items = page.data?.items ?? [];
-  const companies = page.data?.companies ?? [];
-  const showCompany = page.data?.tenantWide === true && companies.length > 1;
+  // Disimpan terpisah: pilihan company tidak hilang selama memuat atau saat galat.
+  const [companies, setCompanies] = useState<AuditPage['companies']>([]);
+  useEffect(() => {
+    if (page.data !== null) setCompanies(page.data.tenantWide ? page.data.companies : []);
+  }, [page.data]);
+  const showCompany = companies.length > 1;
   return (
     <section className="card">
       <div className="card-head">
@@ -224,13 +228,25 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
             />
             Hanya yang disetujui sendiri
           </label>
-          <button type="button" className="btn btn-sm" onClick={() => set(lastWeek(today))}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => set({ ...lastWeek(today), selfApproved: false })}
+          >
             7 hari terakhir
           </button>
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => set({ ...previousMonth(today), selfApproved: true })}
+            onClick={() =>
+              set({
+                ...previousMonth(today),
+                selfApproved: true,
+                category: '',
+                actorId: '',
+                companyId: '',
+              })
+            }
           >
             Laporan bulan lalu
           </button>
@@ -240,7 +256,11 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
           tidak ada penyetuju lain. PO dan bukti bayar yang diunggah sendiri tidak termasuk, karena
           memang diizinkan.
         </p>
-        <FormError error={exp.error} fields={[]} />
+        {exp.error !== null && (
+          <Banner tone="danger" title="Gagal mengunduh">
+            <p>{describeError(exp.error)}</p>
+          </Banner>
+        )}
         {saved !== null && exp.error === null && (
           <p className="small" role="status">
             Berkas <span className="mono">{saved.filename}</span> diunduh ({saved.rowCount} baris).
@@ -273,7 +293,7 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
                     <tr>
                       <td className="small nowrap">{formatDateTime(i.at, tz)}</td>
                       <td>
-                        {sentence(i)} <span className="mono">{documentLabel(i)}</span>{' '}
+                        {sentence(i)}{' '}
                         {i.flags.map((f) => (
                           <Badge key={f.code} tone="warning">
                             {f.label}
@@ -287,7 +307,7 @@ function AuditLog({ tz }: { readonly tz: string }): JSX.Element {
                           type="button"
                           className="btn btn-sm"
                           aria-expanded={open === i.id}
-                          aria-label={`Rincian: ${sentence(i)} ${documentLabel(i) ?? ''}`}
+                          aria-label={`Rincian: ${sentence(i)}`}
                           onClick={() => setOpen(open === i.id ? null : i.id)}
                         >
                           {open === i.id ? 'Tutup' : 'Rincian'}

@@ -15,6 +15,7 @@ export interface AuditItem {
   readonly actionLabel: string;
   readonly resourceId: string | null;
   readonly resourceNumber: string | null;
+  readonly orderNumber: string | null;
   readonly companyName: string | null;
   readonly flags: readonly { readonly code: string; readonly label: string }[];
   readonly detailVisible: boolean;
@@ -51,12 +52,20 @@ export const AUDIT_CATEGORY_OPTIONS = [
   ['DATA', 'Data & ekspor'],
 ] as const;
 
-/** Dokumen tanpa nomor memakai potongan id. */
-export const documentLabel = (i: AuditItem): string | null =>
-  i.resourceNumber ?? (i.resourceId === null ? null : `…${i.resourceId.slice(-8)}`);
-
-/** "Fina menyetujui refund untuk …" — kalimat satu baris audit (`16` §6). */
-export const sentence = (i: AuditItem): string => `${i.actorName} ${i.actionLabel}`;
+/** Kalimat satu baris audit (`16` §6): "Fina menyetujui refund untuk SO-2026-000123". */
+export function sentence(i: AuditItem): string {
+  const document =
+    i.resourceNumber ??
+    (i.orderNumber !== null || i.resourceId === null ? null : `…${i.resourceId.slice(-8)}`);
+  return [
+    i.actorName,
+    i.actionLabel,
+    document,
+    i.orderNumber === null ? null : `untuk ${i.orderNumber}`,
+  ]
+    .filter((x) => x !== null)
+    .join(' ');
+}
 
 /** Apa yang ditulis di rincian bila tidak ada nilainya. */
 export function detailNote(i: AuditItem): string | null {

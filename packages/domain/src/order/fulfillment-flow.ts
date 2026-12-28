@@ -61,6 +61,7 @@ import {
 import { goodsDeposit } from '../payment/allocation.js';
 import { lockPaymentForOrder } from '../payment/lifecycle.js';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import { loadActorWarehouseScopes } from '../rbac/enforce.js';
 import { readWarehousePriority } from '../registry/parameters.js';
@@ -273,8 +274,8 @@ async function audit(
   scope: CompanyScope,
   action: AuditAction,
   fulfillmentId: string,
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
+  before: AuditSnapshot,
+  after: AuditSnapshot,
 ): Promise<void> {
   await writeAudit(tx, {
     tenantId: scope.tenantId,

@@ -472,4 +472,5 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+          AUDIT_EXPECT_ALL: '1'
         run: pnpm --filter @solva/domain test:audit

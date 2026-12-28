@@ -14,6 +14,7 @@ import { lockJournalMappings, postSystemJournal } from '../accounting/journal.js
 import type { JournalSide, SystemJournalLine } from '../accounting/journal.js';
 import { resolvePeriod } from '../accounting/periods.js';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import {
   FieldErrors,
@@ -673,8 +674,8 @@ async function audit(
   scope: CompanyScope,
   name: AuditAction,
   refundId: string,
-  before: Record<string, unknown> | null,
-  after: Record<string, unknown>,
+  before: AuditSnapshot | null,
+  after: AuditSnapshot,
   flags: readonly string[] = [],
 ): Promise<void> {
   await writeAudit(tx, {

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   detailNote,
-  documentLabel,
   lastWeek,
   previousMonth,
   rangeError,
+  sentence,
   type AuditItem,
 } from '../src/lib/contracts-audit.js';
 
@@ -20,6 +20,7 @@ const item: AuditItem = {
   actionLabel: 'menyetujui refund',
   resourceId: '01a2bc31-741d-7001-a54a-34fd6fce810a',
   resourceNumber: null,
+  orderNumber: null,
   companyName: 'Toko A',
   flags: [],
   detailVisible: true,
@@ -42,8 +43,12 @@ describe('audit log', () => {
   });
 
   it('nomor dokumen, potongan id, dan alasan rincian disembunyikan', () => {
-    assert.equal(documentLabel(item), '…6fce810a');
-    assert.equal(documentLabel({ ...item, resourceNumber: 'SO-1' }), 'SO-1');
+    assert.equal(sentence(item), 'Fina menyetujui refund …6fce810a');
+    assert.equal(
+      sentence({ ...item, orderNumber: 'SO-2026-000123' }),
+      'Fina menyetujui refund untuk SO-2026-000123',
+    );
+    assert.equal(sentence({ ...item, resourceNumber: 'SO-1' }), 'Fina menyetujui refund SO-1');
     assert.equal(detailNote(item), null);
     assert.match(detailNote({ ...item, detailVisible: false }) ?? '', /izin membaca/);
     assert.match(detailNote({ ...item, costHidden: true }) ?? '', /harga pokok/);

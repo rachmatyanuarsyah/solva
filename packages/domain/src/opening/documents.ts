@@ -12,6 +12,7 @@ import {
   lockJournalMappings,
   postSystemJournal,
 } from '../accounting/journal.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { SystemJournalLine } from '../accounting/journal.js';
 import {
   alignFirstPeriod,
@@ -549,7 +550,7 @@ async function requireValid(
 }
 
 /** Ringkasan untuk audit: jumlah baris dan total per jenis, tanpa rincian. */
-const summary = (lines: readonly OpeningLine[]): Record<string, unknown> =>
+const summary = (lines: readonly OpeningLine[]): AuditSnapshot =>
   Object.fromEntries(
     totalsOf(lines)
       .totals.filter((t) => t.lineCount > 0)

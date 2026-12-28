@@ -18,6 +18,7 @@ import type { CompanyScope, DomainCall, PendingEvent } from '../catalog/mutation
 import { withResolvedContext } from '../context/resolve.js';
 import type { RequestContext } from '../context/resolve.js';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import {
   effectiveQty,
@@ -151,8 +152,8 @@ async function audit(
   scope: CompanyScope,
   action: AuditAction,
   resource: { readonly type: 'shipment' | 'fulfillment'; readonly id: string },
-  before: Record<string, unknown> | null,
-  after: Record<string, unknown>,
+  before: AuditSnapshot | null,
+  after: AuditSnapshot,
 ): Promise<void> {
   await writeAudit(tx, {
     tenantId: scope.tenantId,

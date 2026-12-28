@@ -178,10 +178,11 @@ export async function provisionTenant(
     await assertTenantProvisioningAllowed(client, input.slug, input.correlationId);
 
     // 3. Tenant — idempotent lewat ON CONFLICT (slug).
-    await client.query(
+    const { rows: tenants } = await client.query<{ created: boolean }>(
       `INSERT INTO tenants (id, slug, name, plan_id, status, deployment_mode)
        VALUES ($1, $2, $3, $4, 'ACTIVE', 'SAAS_SHARED')
-       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, updated_at = now()
+       RETURNING (xmax = 0) AS created`,
       [tenantId, input.slug, input.tenantName, plan.id],
     );
 
@@ -413,13 +414,9 @@ export async function provisionTenant(
       replayed: false,
     };
 
-    // 10b. Audit tingkat tenant (`16` §2.2): sekali per tenant, juga bila provisioning
-    //      dijalankan lagi dengan kunci lain.
-    const { rowCount: audited } = await client.query(
-      `SELECT 1 FROM audit_logs WHERE tenant_id = $1 AND action = 'tenant.provisioned' LIMIT 1`,
-      [tenantId],
-    );
-    if (!audited) {
+    // 10b. Audit tingkat tenant (`16` §2.2): hanya saat tenant benar-benar dibuat. Menjalankan
+    //      ulang, juga untuk tenant dari sebelum rilis ini, tidak menulis riwayat baru.
+    if (tenants[0]?.created === true) {
       await writeAudit(client, {
         tenantId,
         companyId: null,

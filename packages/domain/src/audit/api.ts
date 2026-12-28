@@ -23,7 +23,9 @@ import { withResolvedContext } from '../context/resolve.js';
 import { fulfillmentNumbers } from '../fulfillment/fulfillments.js';
 import { DATE_RE, inventoryDocumentNumbers, pageArgs } from '../inventory/doc-common.js';
 import { warehouseLabels } from '../inventory/reservations.js';
+import { orderIdsOfDeliveries } from '../fulfillment/shipments.js';
 import { getOrderNumbers } from '../order/payment-ops.js';
+import { orderIdsOfPaymentDocuments } from '../payment/payments.js';
 import { purchasingDocumentNumbers } from '../purchasing/common.js';
 import { userNames } from '../rbac/enforce.js';
 import { auditStaff } from './audit.js';
@@ -33,7 +35,7 @@ import {
   AUDIT_FIELDS,
   AUDIT_FLAGS,
   CHANGED_LABELS,
-  STATUS_LABELS,
+  codeLabel,
 } from './registry.js';
 import type { AuditActionSpec, AuditCategory, AuditFieldKey } from './registry.js';
 
@@ -74,6 +76,8 @@ export interface AuditItem {
   readonly resourceType: string;
   readonly resourceId: string | null;
   readonly resourceNumber: string | null;
+  /** Pesanan di balik payment, refund, bukti, atau pengiriman; `null` bila tidak ada. */
+  readonly orderNumber: string | null;
   readonly companyId: string | null;
   readonly companyName: string | null;
   readonly flags: readonly { readonly code: string; readonly label: string }[];
@@ -256,6 +260,7 @@ interface AuditRow {
 interface Bounds {
   readonly start: string;
   readonly end: string;
+  readonly timezone: string;
 }
 
 /**
@@ -270,7 +275,7 @@ async function prepareRange(tx: PoolClient, scope: CompanyScope, f: AuditFilter)
   await tx.query('SET LOCAL jit = off');
   const { rows } = await tx.query<Bounds>(
     `SELECT (($3::date)::timestamp AT TIME ZONE timezone)::text AS start,
-            (($4::date + 1)::timestamp AT TIME ZONE timezone)::text AS "end"
+            (($4::date + 1)::timestamp AT TIME ZONE timezone)::text AS "end", timezone
        FROM companies WHERE tenant_id = $1 AND id = $2`,
     [scope.tenantId, scope.companyId, f.from, f.to],
   );
@@ -338,7 +343,10 @@ async function findRows(
 // ---------------------------------------------------------------------------
 
 interface Labels {
+  readonly timeZone: string;
   readonly numbers: Map<string, string>;
+  /** Id dokumen → nomor pesanannya. */
+  readonly orders: Map<string, string>;
   readonly warehouses: Map<string, { readonly code: string; readonly name: string }>;
   readonly skus: Map<string, { readonly skuCode: string; readonly name: string }>;
 }
@@ -368,8 +376,15 @@ async function loadLabels(
   tx: PoolClient,
   rows: readonly AuditRow[],
   tenantWide: boolean,
+  timeZone: string,
 ): Promise<Labels> {
-  const labels: Labels = { numbers: new Map(), warehouses: new Map(), skus: new Map() };
+  const labels: Labels = {
+    timeZone,
+    numbers: new Map(),
+    orders: new Map(),
+    warehouses: new Map(),
+    skus: new Map(),
+  };
   const byCompany = new Map<string, AuditRow[]>();
   for (const r of rows) {
     if (r.company_id === null) continue;
@@ -391,13 +406,28 @@ async function loadLabels(
     ];
     merge(labels.numbers, await getOrderNumbers(tx, of('order')));
     merge(labels.numbers, await fulfillmentNumbers(tx, of('fulfillment')));
+    const orderOf = new Map([
+      ...(await orderIdsOfPaymentDocuments(
+        tx,
+        of('payment', 'payment_proof', 'refund', 'refund_proof'),
+      )),
+      ...(await orderIdsOfDeliveries(tx, of('shipment', 'fulfillment'))),
+    ]);
+    const orderNumbers = await getOrderNumbers(tx, [...new Set(orderOf.values())]);
+    for (const [id, orderId] of orderOf) {
+      const number = orderNumbers.get(orderId);
+      if (number !== undefined) labels.orders.set(id, number);
+    }
     merge(
       labels.numbers,
       await inventoryDocumentNumbers(tx, of('inventory_adjustment', 'stock_count')),
     );
     merge(
       labels.numbers,
-      await purchasingDocumentNumbers(tx, of('purchase_order', 'goods_receipt', 'supplier_bill')),
+      await purchasingDocumentNumbers(
+        tx,
+        of('purchase_order', 'goods_receipt', 'supplier_bill', 'supplier_payment'),
+      ),
     );
     merge(labels.numbers, await journalNumbersOf(tx, companyId, of('journal_entry')));
     merge(labels.warehouses, await warehouseLabels(tx, idsOf(own, 'warehouse')));
@@ -417,6 +447,18 @@ function decimal(v: string): string {
 }
 
 const money = (v: string): string => decimal(v).replace(/^(-?)/, '$1Rp');
+/** `29 Des 2026, 00.30` di zona waktu company aktif. */
+function localTime(iso: string, timeZone: string): string {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime())
+    ? iso
+    : new Intl.DateTimeFormat('id-ID', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone,
+      }).format(at);
+}
+
 const shortId = (id: string): string => id.slice(-8);
 
 /** Nilai snapshot → teks. Objek yang tidak dikenal tidak pernah keluar mentah. */
@@ -436,7 +478,14 @@ function render(key: AuditFieldKey, value: unknown, labels: Labels): string | nu
     case 'bool':
       return value === true ? 'Ya' : value === false ? 'Tidak' : null;
     case 'status':
-      return scalar === undefined ? null : (STATUS_LABELS[scalar] ?? scalar);
+    case 'purpose':
+    case 'report':
+    case 'lineType':
+    case 'category':
+    case 'action':
+      return scalar === undefined ? null : (codeLabel(kind, scalar) ?? scalar);
+    case 'instant':
+      return scalar === undefined ? null : localTime(scalar, labels.timeZone);
     case 'number':
       return scalar === undefined ? null : decimal(scalar);
     case 'money':
@@ -508,6 +557,7 @@ function present(
     resourceType: r.resource_type,
     resourceId: r.resource_id,
     resourceNumber: r.resource_id === null ? null : (labels.numbers.get(r.resource_id) ?? null),
+    orderNumber: r.resource_id === null ? null : (labels.orders.get(r.resource_id) ?? null),
     companyId: r.company_id,
     companyName: r.company_id === null ? null : (companies.get(r.company_id) ?? null),
     flags: r.flags.map((code) => ({ code, label: AUDIT_FLAGS[code] ?? code })),
@@ -535,8 +585,9 @@ async function presentAll(
   rows: readonly AuditRow[],
   access: Access,
   companies: ReadonlyMap<string, string>,
+  timeZone: string,
 ): Promise<AuditItem[]> {
-  const labels = await loadLabels(tx, rows, access.tenantWide);
+  const labels = await loadLabels(tx, rows, access.tenantWide, timeZone);
   const names = await userNames(
     tx,
     rows.map((r) => r.actor_id),
@@ -565,7 +616,13 @@ export function listAudit(
       const companies = await companyNames(tx, scope, access);
       const bounds = await prepareRange(tx, scope, input);
       const rows = await findRows(tx, scope, companyId, input, bounds, page.cursor, page.limit + 1);
-      const items = await presentAll(tx, rows.slice(0, page.limit), access, companies);
+      const items = await presentAll(
+        tx,
+        rows.slice(0, page.limit),
+        access,
+        companies,
+        bounds.timezone,
+      );
       return {
         tenantWide: access.tenantWide,
         companies: [...companies].map(([id, name]) => ({ id, name })),
@@ -605,7 +662,7 @@ export function listAuditActors(
 }
 
 const CSV_HEADER = [
-  'waktu',
+  'waktu_utc',
   'company',
   'jenis_pelaku',
   'pelaku',
@@ -615,6 +672,7 @@ const CSV_HEADER = [
   'jenis_dokumen',
   'nomor_dokumen',
   'id_dokumen',
+  'nomor_pesanan',
   'tanda',
   'sebelum',
   'sesudah',
@@ -638,6 +696,7 @@ const csvRow = (i: AuditItem): string[] => [
   text(i.resourceType),
   text(i.resourceNumber),
   text(i.resourceId),
+  text(i.orderNumber),
   text(i.flags.map((f) => f.label).join(', ')),
   text(side(i, 'before')),
   text(side(i, 'after')),
@@ -669,12 +728,18 @@ export function exportAudit(call: DomainCall, input: AuditFilter): Promise<Repor
       do {
         const rows = await findRows(tx, scope, companyId, input, bounds, cursor, EXPORT_BATCH);
         if (lines.length + rows.length > MAX_EXPORT_ROWS) {
-          throw new AppError('VALIDATION_FAILED', 'Audit log terlalu besar', scope.correlationId, {
-            reason: 'EXPORT_TOO_LARGE',
-            maxRows: MAX_EXPORT_ROWS,
-          });
+          throw new AppError(
+            'VALIDATION_FAILED',
+            'Audit log lebih dari 50.000 baris; persempit tanggal atau filternya',
+            scope.correlationId,
+            {
+              reason: 'EXPORT_TOO_LARGE',
+              maxRows: MAX_EXPORT_ROWS,
+            },
+          );
         }
-        for (const item of await presentAll(tx, rows, access, companies)) lines.push(csvRow(item));
+        for (const item of await presentAll(tx, rows, access, companies, bounds.timezone))
+          lines.push(csvRow(item));
         cursor = rows.length === EXPORT_BATCH ? (rows.at(-1) as AuditRow).id : null;
       } while (cursor !== null);
       await auditStaff(

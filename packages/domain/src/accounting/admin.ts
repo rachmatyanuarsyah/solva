@@ -432,8 +432,9 @@ export function updateAccount(call: DomainCall, input: AccountUpdateInput): Prom
         is_header: boolean;
         code: string;
         account_type: string;
+        name: string;
       }>(
-        `SELECT updated_at, status, is_header, code, account_type FROM accounts
+        `SELECT updated_at, status, is_header, code, account_type, name FROM accounts
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE`,
         [scope.tenantId, scope.companyId, id],
       );
@@ -457,22 +458,22 @@ export function updateAccount(call: DomainCall, input: AccountUpdateInput): Prom
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, id, input.name?.trim() ?? null, input.status ?? null],
       );
-      const facts = { code: current.code, accountType: current.account_type };
-      await auditStaff(
-        tx,
-        scope,
-        'accounting.account.updated',
-        { type: 'account', id },
-        {
-          before: { ...facts, status: current.status },
-          after: {
-            ...facts,
-            status: input.status ?? current.status,
-            changed: (['name', 'status'] as const).filter((k) => input[k] !== undefined),
+      const updated = await loadAccount(tx, scope, id);
+      const changed = (['name', 'status'] as const).filter((k) => current[k] !== updated[k]);
+      if (changed.length > 0) {
+        const facts = { code: current.code, accountType: current.account_type };
+        await auditStaff(
+          tx,
+          scope,
+          'accounting.account.updated',
+          { type: 'account', id },
+          {
+            before: { ...facts, status: current.status },
+            after: { ...facts, status: updated.status, changed },
           },
-        },
-      );
-      return { result: await loadAccount(tx, scope, id) };
+        );
+      }
+      return { result: updated };
     },
   );
 }
@@ -753,7 +754,17 @@ async function mappingAudit(
   };
 }
 
-const last4 = (v: string | null): string | null => (v === null ? null : v.slice(-4));
+const CASH_BANK_FIELDS = [
+  'name',
+  'bankName',
+  'accountNumber',
+  'accountHolder',
+  'showForTransfer',
+  'status',
+] as const;
+
+const last4 = (v: string | null): string | null =>
+  v === null ? null : v.replace(/\D/g, '').slice(-4);
 
 /** Snapshot kas/bank: nomor rekening 4 digit terakhir, tanpa nama pemilik (`16` §2.2). */
 const cashBankAudit = (c: CashBankAccount) => ({
@@ -954,28 +965,16 @@ export function updateCashBankAccount(
         throw error;
       }
       const after = await loadCashBank(tx, scope, id);
-      await auditStaff(
-        tx,
-        scope,
-        'accounting.cash_bank.updated',
-        { type: 'cash_bank_account', id },
-        {
-          before: cashBankAudit(before),
-          after: {
-            ...cashBankAudit(after),
-            changed: (
-              [
-                'name',
-                'bankName',
-                'accountNumber',
-                'accountHolder',
-                'showForTransfer',
-                'status',
-              ] as const
-            ).filter((k) => before[k] !== after[k]),
-          },
-        },
-      );
+      const changed = CASH_BANK_FIELDS.filter((k) => before[k] !== after[k]);
+      if (changed.length > 0) {
+        await auditStaff(
+          tx,
+          scope,
+          'accounting.cash_bank.updated',
+          { type: 'cash_bank_account', id },
+          { before: cashBankAudit(before), after: { ...cashBankAudit(after), changed } },
+        );
+      }
       return { result: after };
     },
   );

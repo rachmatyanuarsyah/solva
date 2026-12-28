@@ -391,21 +391,20 @@ export function updateWarehouse(call: DomainCall, input: WarehouseUpdateInput): 
           WHERE id = $1 RETURNING ${WAREHOUSE_COLUMNS}`,
         params,
       );
-      await auditStaff(
-        tx,
-        scope,
-        'inventory.warehouse.updated',
-        { type: 'warehouse', id: current.id },
-        {
-          before: warehouseAudit(current),
-          after: {
-            ...warehouseAudit(rows[0] as WarehouseRow),
-            changed: ['name', 'branchId', 'address', 'isSellable', 'status'].filter((k) =>
-              has(input, k),
-            ),
-          },
-        },
+      const updated = rows[0] as WarehouseRow;
+      const [old, now] = [toWarehouse(current), toWarehouse(updated)];
+      const changed = (['name', 'branchId', 'address', 'isSellable', 'status'] as const).filter(
+        (k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]),
       );
+      if (changed.length > 0) {
+        await auditStaff(
+          tx,
+          scope,
+          'inventory.warehouse.updated',
+          { type: 'warehouse', id: current.id },
+          { before: warehouseAudit(current), after: { ...warehouseAudit(updated), changed } },
+        );
+      }
       return { result: toWarehouse(rows[0] as WarehouseRow) };
     },
   );

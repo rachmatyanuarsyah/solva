@@ -400,21 +400,18 @@ export function updateShippingMethod(
         ],
       );
       const after = await load(tx, scope, id);
-      await auditStaff(
-        tx,
-        scope,
-        'shipping.method.updated',
-        { type: 'shipping_method', id },
-        {
-          before: methodAudit(before),
-          after: {
-            ...methodAudit(after),
-            changed: (['name', 'flatFee', 'pickupNote', 'status', 'sortOrder'] as const).filter(
-              (k) => before[k] !== after[k],
-            ),
-          },
-        },
+      const changed = (['name', 'flatFee', 'pickupNote', 'status', 'sortOrder'] as const).filter(
+        (k) => before[k] !== after[k],
       );
+      if (changed.length > 0) {
+        await auditStaff(
+          tx,
+          scope,
+          'shipping.method.updated',
+          { type: 'shipping_method', id },
+          { before: methodAudit(before), after: { ...methodAudit(after), changed } },
+        );
+      }
       return { result: after };
     },
   );

@@ -38,7 +38,14 @@ export type AuditFieldKind =
   | 'fields'
   | 'totals'
   | 'warehouse'
-  | 'sku';
+  | 'sku'
+  /** Waktu, ditulis di zona waktu company aktif. */
+  | 'instant'
+  | 'purpose'
+  | 'report'
+  | 'lineType'
+  | 'category'
+  | 'action';
 
 const F = (label: string, kind: AuditFieldKind = 'text') => ({ label, kind });
 const INTERNAL = F('', 'internal');
@@ -79,31 +86,31 @@ export const AUDIT_FIELDS = {
   hasToken: F('Tautan pesanan aktif', 'bool'),
   showForTransfer: F('Tampil di instruksi transfer', 'bool'),
   isSellable: F('Dapat dijual', 'bool'),
-  paymentDeadlineAt: F('Batas bayar'),
+  paymentDeadlineAt: F('Batas bayar', 'instant'),
   transferredOn: F('Tanggal transfer'),
   paidOn: F('Tanggal bayar'),
   deliveredOn: F('Tanggal diterima'),
   deliveryBasis: F('Dasar tanggal diterima', 'status'),
   cutOverDate: F('Tanggal mulai'),
-  courierCode: F('Kurir'),
+  courierCode: F('Kurir', 'status'),
   supplierType: F('Jenis supplier', 'status'),
   paymentTermDays: F('Termin (hari)', 'number'),
   accountType: F('Tipe akun', 'status'),
   accountCode: F('Kode akun'),
   accountNumberLast4: F('4 digit terakhir rekening'),
   kind: F('Jenis', 'status'),
-  purpose: F('Kegunaan mapping'),
+  purpose: F('Kegunaan akun', 'purpose'),
   approvalKind: F('Jenis pengesahan', 'status'),
   from: F('Dari tanggal'),
   to: F('Sampai tanggal'),
-  report: F('Laporan'),
-  lineType: F('Jenis baris', 'status'),
+  report: F('Laporan', 'report'),
+  lineType: F('Jenis baris', 'lineType'),
   upserted: F('Harga ditambah atau diubah', 'number'),
   closed: F('Harga ditutup', 'number'),
   resumed: F('Harga dilanjutkan', 'number'),
   planCode: F('Paket'),
-  category: F('Kelompok'),
-  filterAction: F('Aksi'),
+  category: F('Kelompok', 'category'),
+  filterAction: F('Tindakan', 'action'),
   flag: F('Tanda', 'status'),
   allCompanies: F('Semua company', 'bool'),
   warehouseId: F('Gudang', 'warehouse'),
@@ -677,4 +684,70 @@ export const STATUS_LABELS: Readonly<Record<string, string>> = {
   REVENUE: 'Pendapatan',
   COGS: 'Harga pokok penjualan',
   EXPENSE: 'Beban',
+  OTHER: 'Lainnya',
+  VOID: 'Dibatalkan',
+  RETURN_TO_SENDER: 'Kembali ke pengirim',
+  ACTUAL: 'Bukti dari kurir',
+  ASSUMED: 'Perkiraan',
+  GOODS: 'Barang',
+  COURIER: 'Kurir',
+  SELF: 'Diantar sendiri',
 };
+
+export const PURPOSE_LABELS: Readonly<Record<string, string>> = {
+  BANK: 'Kas dan bank',
+  INVENTORY: 'Persediaan',
+  INVENTORY_IN_TRANSIT: 'Persediaan dalam perjalanan',
+  VAT_INPUT: 'PPN masukan',
+  ACCOUNTS_PAYABLE: 'Utang supplier',
+  GRNI: 'Barang diterima, belum ditagih',
+  CUSTOMER_DEPOSIT: 'Deposit customer',
+  UNIQUE_CODE_CLEARING: 'Kode unik',
+  SHIPPING_PASS_THROUGH: 'Titipan ongkir',
+  REFUND_PAYABLE: 'Utang refund',
+  VAT_OUTPUT: 'PPN keluaran',
+  OPENING_BALANCE_EQUITY: 'Ekuitas saldo awal',
+  SALES_REVENUE: 'Penjualan',
+  SALES_RETURNS: 'Retur penjualan',
+  COGS: 'Harga pokok penjualan',
+  SHIPPING_EXPENSE_SELLER: 'Ongkir ditanggung toko',
+  INVENTORY_ADJUSTMENT: 'Selisih persediaan',
+  PAYMENT_DIFFERENCE: 'Selisih pembayaran',
+  INVENTORY_TRANSFER_LOSS: 'Kehilangan saat transfer stok',
+  PURCHASE_PRICE_VARIANCE: 'Selisih harga pembelian',
+  PAYMENT_UNIQUE_CODE_INCOME: 'Pendapatan kode unik',
+  SHIPPING_PASS_THROUGH_SURPLUS: 'Kelebihan titipan ongkir',
+  ROUNDING_DIFFERENCE: 'Selisih pembulatan',
+};
+
+export const REPORT_LABELS: Readonly<Record<string, string>> = {
+  OPENING_BALANCE: 'Saldo awal',
+  OPEN_DEPOSITS: 'Deposit customer terbuka',
+  OPEN_GRNI: 'Barang diterima, belum ditagih',
+  OPEN_PASS_THROUGH: 'Titipan ongkir terbuka',
+  OPEN_PAYABLES: 'Utang supplier terbuka',
+  VALUATION: 'Valuasi persediaan',
+};
+
+export const LINE_TYPE_LABELS: Readonly<Record<string, string>> = {
+  STOCK: 'Stok awal',
+  CASH_BANK: 'Kas dan bank',
+  CUSTOMER_DEPOSIT: 'Deposit customer',
+  AP_OPEN: 'Utang supplier',
+  GRNI_OPEN: 'Barang diterima, belum ditagih',
+  OTHER: 'Saldo lain',
+};
+
+/** Kata awam untuk satu nilai kode; `undefined` = kode tanpa label (diuji, AT-AUD-02). */
+export function codeLabel(kind: AuditFieldKind, value: string): string | undefined {
+  const map = {
+    status: STATUS_LABELS,
+    purpose: PURPOSE_LABELS,
+    report: REPORT_LABELS,
+    lineType: LINE_TYPE_LABELS,
+  }[kind as string];
+  if (map !== undefined) return map[value];
+  if (kind === 'category') return AUDIT_CATEGORIES[value as AuditCategory]?.label;
+  if (kind === 'action') return AUDIT_ACTIONS[value as AuditAction]?.label;
+  return undefined;
+}
