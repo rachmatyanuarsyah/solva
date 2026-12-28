@@ -62,6 +62,8 @@ export async function withTenantContext<T>(
   pool: Pool,
   ctx: TenantContext,
   fn: (tx: PoolClient) => Promise<T>,
+  /** `snapshot`: semua query membaca satu keadaan database, tanpa menulis. */
+  mode: 'write' | 'snapshot' = 'write',
 ): Promise<T> {
   if (!ctx?.tenantId) throw new TenantContextError('tenantId wajib diisi');
   assertUuid(ctx.tenantId, 'tenantId');
@@ -69,7 +71,9 @@ export async function withTenantContext<T>(
 
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query(
+      mode === 'snapshot' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN',
+    );
     // set_config(..., true) = SET LOCAL: berlaku sampai COMMIT/ROLLBACK.
     await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', ctx.tenantId]);
     if (isSet(ctx.companyId)) {

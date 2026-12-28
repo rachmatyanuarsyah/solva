@@ -1578,6 +1578,40 @@ describe('Router tRPC', () => {
     assert.equal((await ok(`${P}.list`)).items.length, 1);
   });
 
+  it('RTR-36: rekonsiliasi dan hitung ulang S10b lewat router', async () => {
+    const o = await makeOwner('rekon');
+    const own = client();
+    const login = await own.call('auth.login', { email: o.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const ok = async (path, input = {}) => {
+      const r = await own.call(path, input);
+      assert.equal(r.status, 200, `${path}: ${JSON.stringify(r.error)}`);
+      return r.data;
+    };
+    assert.deepEqual((await ok('inventory.reconciliation.listRuns')).items, []);
+    const input = { idempotencyKey: randomUUID() };
+    const { runId } = await ok('inventory.reconciliation.run', input);
+    assert.deepEqual(await ok('inventory.reconciliation.run', input), { runId });
+    const run = await ok('inventory.reconciliation.getRun', { runId });
+    assert.deepEqual([run.trigger, run.status, run.exceptionCount], ['MANUAL', 'WAITING', null]);
+    assert.deepEqual((await ok('inventory.reconciliation.listExceptions', { runId })).items, []);
+    const pool = { warehouseId: randomUUID(), skuId: randomUUID() };
+    for (const [path, body] of [
+      ['inventory.reconciliation.getRun', { runId: randomUUID() }],
+      ['inventory.reconciliation.listExceptions', { runId: randomUUID() }],
+      ['inventory.admin.previewRebuild', pool],
+      [
+        'inventory.admin.rebuildProjections',
+        { ...pool, reason: 'uji router', idempotencyKey: randomUUID() },
+      ],
+    ]) {
+      const r = await own.call(path, body);
+      assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
+    }
+    const bad = await own.call('inventory.reconciliation.listExceptions', { runId, check: 'R-10' });
+    assert.equal(bad.status, 422, JSON.stringify(bad.error));
+  });
+
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
     const o = await makeOwner('refund2');
     const { refundId, bankId, financeEmail } = await seedRefund(o);

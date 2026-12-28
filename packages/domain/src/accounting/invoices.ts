@@ -238,3 +238,16 @@ export async function invoicedDepositTotal(tx: PoolClient, orderId: string): Pro
   );
   return v4((rows[0] as { s: string }).s);
 }
+
+/** Σ deposit yang sudah menjadi penjualan di seluruh company (`15` §3.1). */
+export async function invoicedDepositCompanyTotal(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+): Promise<string> {
+  const { rows } = await tx.query<{ s: string }>(
+    `SELECT coalesce(sum(subtotal_net + rounding_settlement), 0)::numeric(19, 4)::text AS s
+       FROM sales_invoices WHERE tenant_id = $1 AND company_id = $2`,
+    [scope.tenantId, scope.companyId],
+  );
+  return (rows[0] as { s: string }).s;
+}

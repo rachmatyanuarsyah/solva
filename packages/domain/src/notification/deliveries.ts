@@ -40,6 +40,8 @@ export function recipientRef(type: RecipientType, id: string, hash: Buffer): str
 interface Target {
   readonly template: NotificationTemplate;
   readonly to: 'CUSTOMER' | 'ADMIN';
+  /** Penerima `ADMIN`: pemegang permission ini; default `ADMIN_NOTIFICATION_PERMISSION`. */
+  readonly permission?: string;
 }
 
 /** Tabel `10` §7.1: event outbox → template → penerima. */
@@ -61,6 +63,14 @@ export const NOTIFICATION_EVENTS: Readonly<Record<string, readonly Target[]>> = 
   'shipment.booked': [{ template: 'order_shipped', to: 'CUSTOMER' }],
   'shipment.status_changed': [{ template: 'order_delivered', to: 'CUSTOMER' }],
   'storefront.expired_ratio_spiked': [{ template: 'expired_ratio_spiked', to: 'ADMIN' }],
+  // S10b (`15` §4): hanya bila `notify`; penerimanya yang dapat menjalankan pemeriksaan.
+  'inventory.reconciliation.failed': [
+    {
+      template: 'reconciliation_failed',
+      to: 'ADMIN',
+      permission: 'inventory.reconciliation.run',
+    },
+  ],
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -148,6 +158,9 @@ export async function handleNotificationEvent(
   if (envelope.event_name === 'shipment.status_changed' && payload['to'] !== 'DELIVERED') {
     return 'SKIPPED';
   }
+  if (envelope.event_name === 'inventory.reconciliation.failed' && payload['notify'] !== true) {
+    return 'SKIPPED';
+  }
   const rawShipmentId = payload['shipmentId'];
   const shipmentId =
     typeof rawShipmentId === 'string' && UUID_RE.test(rawShipmentId) ? rawShipmentId : undefined;
@@ -198,7 +211,7 @@ export async function handleNotificationEvent(
             tx,
             envelope.tenant_id,
             companyId,
-            ADMIN_NOTIFICATION_PERMISSION,
+            t.permission ?? ADMIN_NOTIFICATION_PERMISSION,
           );
           for (const u of users) {
             if (u.userId.toLowerCase() === uploader) continue;

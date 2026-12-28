@@ -101,6 +101,33 @@ async function readOpen(
   }));
 }
 
+type Tenancy = Pick<CompanyScope, 'tenantId' | 'companyId'>;
+
+/** Seluruh GRNI terbuka = saldo GL `GRNI` (`13` §8). */
+export async function openGrniTotal(tx: PoolClient, scope: Tenancy): Promise<string> {
+  const { rows } = await tx.query<{ total: string }>(
+    `SELECT (
+        (SELECT coalesce(sum(total_value), 0) FROM goods_receipts
+          WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED')
+      + (SELECT coalesce(sum(value), 0) FROM opening_grni_items
+          WHERE tenant_id = $1 AND company_id = $2 AND reversed_at IS NULL)
+      )::numeric(19, 4)::text AS total`,
+    [scope.tenantId, scope.companyId],
+  );
+  return (rows[0] as { total: string }).total;
+}
+
+/** Seluruh utang terbuka = saldo GL `ACCOUNTS_PAYABLE` (`13` §8). */
+export async function openPayablesTotal(tx: PoolClient, scope: Tenancy): Promise<string> {
+  const { rows } = await tx.query<{ total: string }>(
+    `SELECT coalesce(sum(total - amount_paid), 0)::numeric(19, 4)::text AS total
+       FROM supplier_bills
+      WHERE tenant_id = $1 AND company_id = $2 AND status IN ('POSTED', 'PARTIALLY_PAID')`,
+    [scope.tenantId, scope.companyId],
+  );
+  return (rows[0] as { total: string }).total;
+}
+
 /** `purchasing.report.openGrni` — penerimaan terlama dulu. */
 export function openGrniReport(
   call: DomainCall,
@@ -115,22 +142,14 @@ export function openGrniReport(
       const rows = await readOpen(tx, scope, cursor, limit + 1);
       const items = rows.slice(0, limit);
       const last = items.at(-1);
-      const { rows: sum } = await tx.query<{ total: string }>(
-        `SELECT (
-            (SELECT coalesce(sum(total_value), 0) FROM goods_receipts
-              WHERE tenant_id = $1 AND company_id = $2 AND status = 'POSTED')
-          + (SELECT coalesce(sum(value), 0) FROM opening_grni_items
-              WHERE tenant_id = $1 AND company_id = $2 AND reversed_at IS NULL)
-          )::numeric(19, 4)::text AS total`,
-        [scope.tenantId, scope.companyId],
-      );
+      const total = await openGrniTotal(tx, scope);
       return {
         items,
         nextCursor:
           rows.length > limit && last !== undefined
             ? encode({ date: last.documentDate, id: last.goodsReceiptId })
             : null,
-        total: (sum[0] as { total: string }).total,
+        total,
       };
     },
     (errors) => {
@@ -285,19 +304,14 @@ export function openPayablesReport(
       const rows = await readPayables(tx, scope, cursor, limit + 1);
       const items = rows.slice(0, limit);
       const last = items.at(-1);
-      const { rows: sum } = await tx.query<{ total: string }>(
-        `SELECT coalesce(sum(total - amount_paid), 0)::numeric(19, 4)::text AS total
-           FROM supplier_bills
-          WHERE tenant_id = $1 AND company_id = $2 AND status IN ('POSTED', 'PARTIALLY_PAID')`,
-        [scope.tenantId, scope.companyId],
-      );
+      const total = await openPayablesTotal(tx, scope);
       return {
         items,
         nextCursor:
           rows.length > limit && last !== undefined
             ? encode({ date: last.dueDate, id: last.supplierBillId })
             : null,
-        total: (sum[0] as { total: string }).total,
+        total,
       };
     },
     (errors) => {

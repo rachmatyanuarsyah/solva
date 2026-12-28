@@ -474,6 +474,19 @@ export async function warehouseLabels(
   return new Map(rows.map((r) => [r.id, { code: r.code, name: r.name }]));
 }
 
+/** Kode lokasi untuk ditampilkan (konteks company, RLS; tanpa permission). */
+export async function locationLabels(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; code: string }>(
+    `SELECT id, code FROM warehouse_locations WHERE id = ANY($1::uuid[])`,
+    [[...new Set(ids)]],
+  );
+  return new Map(rows.map((r) => [r.id, r.code]));
+}
+
 /** Reservasi aktif beserta sisa qty (`quantity_remaining`), untuk pembuatan fulfillment (`11` §4.2). */
 export interface ActiveReservation {
   readonly reservationId: string;

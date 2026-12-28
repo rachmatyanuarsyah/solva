@@ -681,10 +681,13 @@ export function approveManualJournal(
       );
       const period = await resolvePeriod(tx, scope, { mode: 'CURRENT' });
       const number = await nextJournalNumber(tx, scope, period.fiscalYear);
+      // Waktu posting diambil sesudah akunnya terkunci, sehingga urutannya terhadap perubahan
+      // mapping pasti (`15` §3.1).
       await tx.query(
         `UPDATE journal_entries
             SET status = 'POSTED', approved_by = $4, approval_flag = $5, decided_by = $4,
-                decided_at = now(), journal_number = $6, effective_period_id = $7, posted_at = now(),
+                decided_at = now(), journal_number = $6, effective_period_id = $7,
+                posted_at = clock_timestamp(),
                 updated_at = now()
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, e.id, scope.userId, flag, number, period.periodId],
