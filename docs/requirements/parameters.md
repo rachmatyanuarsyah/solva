@@ -35,7 +35,7 @@ Hanya parameter berikut yang dapat dikonfigurasi. Field entitas (mis. `pricing_r
 | `tax.prices_include_tax` | Company | `true` | Boolean; perubahan memicu job konversi | R1b | 3.1.7.3 |
 | `promotion.floor_policy` | Company | `CAP` | `CAP`, `ALLOW_FLAGGED` | R1b | 3.1.6 |
 | `inventory.adjustment_requires_approval` | Company | `true` | Boolean | R1a | 3.1.12.1 |
-| `inventory.reconciliation.schedule` | Company | Harian 01:00 waktu company | Interval ≤ 24 jam | R1a | 3.1.12.10 |
+| `inventory.reconciliation.schedule` | Company | Harian 01:00 waktu company | Interval ≤ 24 jam; cron `menit jam * * *` dengan jam berupa angka, daftar, atau `*/n` | R1a | 3.1.12.10 |
 | `transfer.allow_partial_receipt` | Company | `true` | Boolean | R1b | 3.1.12.9 |
 | `transfer.discrepancy_requires_approval` | Company | `true` | Boolean; approver ≠ pelapor kecuali 3.1.2.4 | R1b | 3.1.12.9 |
 | `transfer.in_transit_aging_alert_days` | Company | 14 | 1–365 | R1b | 3.1.12.9 |

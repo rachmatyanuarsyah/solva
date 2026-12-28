@@ -260,7 +260,7 @@ Rekonsiliasi berjalan per company sesuai jadwal 3.1.12.9, setelah setiap rebuild
 
 Tindak lanjut:
 
-- Run `FAILED` → alert ke owner Inventory dan Finance, status ditampilkan di dashboard, dan **period close diblokir** untuk company tersebut.
+- Run `FAILED` → alert ke owner Inventory dan Finance (run terjadwal selalu; run lain hanya bila run sebelumnya tidak gagal, DEF-R1A-127), status ditampilkan di dashboard, dan **period close diblokir** untuk company tersebut.
 - Sistem **dilarang memperbaiki saldo secara otomatis atau diam-diam**.
 - Jika exception berasal dari proyeksi (ledger konsisten tetapi balance berbeda), user dengan permission `inventory.projection.rebuild` dapat menjalankan rebuild per pool: proyeksi dihitung ulang dari ledger di bawah row lock dalam satu transaksi, nilai sebelum/sesudah dicatat di audit log, lalu rekonsiliasi dijalankan ulang. Ledger tidak pernah diubah.
 - Jika exception berasal dari ledger atau GL (R-06, R-07, R-10, R-11), koreksi hanya melalui transaksi adjustment atau reversal yang disetujui Finance.
