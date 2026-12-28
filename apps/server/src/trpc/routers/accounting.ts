@@ -8,6 +8,8 @@
 import {
   approveManualJournal,
   cashBook,
+  exportOpenDeposits,
+  openDepositsReport,
   exportAccounting,
   generalLedger,
   trialBalance,
@@ -147,6 +149,11 @@ export const accountingRouter = router({
       .input(input)
       .query(({ ctx, input: i }) => trialBalance(call(ctx), i)),
     cashBook: companyProcedure.input(input).query(({ ctx, input: i }) => cashBook(call(ctx), i)),
+    // S10b — deposit customer (kontrak 15 §6.1).
+    openDeposits: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => openDepositsReport(call(ctx), i)),
+    exportOpenDeposits: companyProcedure.mutation(({ ctx }) => exportOpenDeposits(call(ctx))),
   }),
   // S10a — saldo awal (kontrak 14 §8).
   openingBalance: router({

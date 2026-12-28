@@ -11,6 +11,7 @@
  *   AT-REC-04      Jadwal, klaim, percobaan ulang, INTERNAL, dan pagar percobaan lama.
  *   AT-REC-05 [K]  Hitung ulang: penolakan, langkah §5.3, bersamaan dengan posting, izin, audit.
  *   AT-REC-06      Penerima dan frekuensi email; angka tersembunyi tanpa izin.
+ *   AT-REC-07      Laporan valuasi dan deposit saldo awal = GL.
  *   AT-REC-08      100 ribu movement < 60 detik.
  *
  * Data sintetis. Prasyarat: migration 0001…0029, role app_rw.
@@ -41,6 +42,7 @@ import {
   createStockCount,
   createSupplier,
   ensureCompanyWarehouses,
+  exportValuation,
   getFulfillment,
   getOrder,
   getReconciliationRun,
@@ -48,9 +50,11 @@ import {
   handOverFulfillment,
   handleNotificationEvent,
   importOpeningLines,
+  inventoryValuation,
   listReconciliationExceptions,
   listReconciliationRuns,
   markRefundPaid,
+  openDepositsReport,
   parseReconciliationSchedule,
   postGoodsReceipt,
   postInventory,
@@ -970,6 +974,70 @@ describe('S10b rekonsiliasi', () => {
     for (let i = 0; i < 5; i += 1) await passes(co, `run ${String(i)}`);
     stop = true;
     assert.ok((await posting) > 0);
+  });
+});
+
+describe('S10b laporan', () => {
+  const inventoryGl = async (co) =>
+    (
+      await q(
+        `SELECT coalesce(sum(debit - credit), 0)::float8 AS v FROM journal_lines
+          WHERE company_id = $1 AND posting_purpose_line = 'INVENTORY'`,
+        [co.companyId],
+      )
+    ).rows[0].v;
+
+  it('AT-REC-07: valuasi = GL persediaan; deposit saldo awal bertanda; halaman, ekspor, izin', async () => {
+    const { co, b, c } = await busy();
+    const v = await inventoryValuation(call(co));
+    assert.equal(Number(v.total), await inventoryGl(co));
+    assert.equal(
+      v.items.reduce((a, i) => a + Number(i.value), 0),
+      Number(v.total),
+    );
+    assert.deepEqual(v.warehouses, [
+      {
+        warehouseId: co.wh,
+        code: v.items[0].warehouseCode,
+        name: v.items[0].warehouseName,
+        value: v.total,
+      },
+    ]);
+    assert.deepEqual(
+      v.items.map((i) => i.skuCode).sort(),
+      ['KOPI-A', 'KOPI-B'],
+      'pool kosong tidak tampil',
+    );
+    const first = await inventoryValuation(call(co), { limit: 1 });
+    const second = await inventoryValuation(call(co), { limit: 1, cursor: first.nextCursor });
+    assert.deepEqual([...first.items, ...second.items], v.items);
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual([second.total, second.warehouses], [v.total, v.warehouses], 'seluruh laporan');
+    // Stok 0 dengan sisa nilai tetap tampil.
+    await setPool(co, 'Kopi-a', 'inventory_value = 5', 'inventory_cost_balances');
+    assert.ok((await inventoryValuation(call(co))).items.some((i) => i.skuCode === 'Kopi-a'));
+    await setPool(co, 'Kopi-a', 'inventory_value = 0', 'inventory_cost_balances');
+
+    const COST = 'inventory.cost.read';
+    await rejectsCode(
+      inventoryValuation(call(co, co.u1, ['inventory.read'])),
+      'FORBIDDEN',
+      'nilai',
+    );
+    await rejectsCode(exportValuation(call(co, co.u1, [COST])), 'FORBIDDEN', 'ekspor');
+    const file = await exportValuation(call(co, co.u1, [COST, 'accounting.export.create']));
+    assert.equal(file.rowCount, 2);
+    assert.match(file.content, /KOPI-A/);
+
+    const d = await openDepositsReport(call(co));
+    assert.deepEqual(
+      d.items.map((i) => [i.orderId, Number(i.balance), i.waitingFor, i.opening]).sort(),
+      [
+        [b.orderId, 30000, ['HANDOVER'], true],
+        [c.orderId, 55555, ['HANDOVER'], true],
+      ].sort(),
+    );
+    assert.equal(Number(d.total), 85555);
   });
 });
 

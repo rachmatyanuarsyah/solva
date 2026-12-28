@@ -182,6 +182,9 @@ export const ACCOUNTING_PROCEDURES = {
   reportTrialBalance: 'accounting.report.trialBalance',
   reportCashBook: 'accounting.report.cashBook',
   exportCreate: 'accounting.export.create',
+  // S10b (kontrak 15 §6.1)
+  reportOpenDeposits: 'accounting.report.openDeposits',
+  exportOpenDeposits: 'accounting.report.exportOpenDeposits',
 } as const;
 
 export const JOURNAL_STATUS_LABEL: Record<string, string> = {
@@ -308,3 +311,33 @@ export const SIGNOFF_CHECKLIST: readonly ChecklistItem[] = [
     text: 'Laporan review agen AI atas cakupan C.2 dilampirkan; setiap catatan agen AI sudah ditanggapi Owner (diterima atau ditolak dengan alasan).',
   },
 ];
+
+// --- S10b: deposit customer terbuka (kontrak R1a 15 §6.1) ------------------------
+
+export type DepositWait = 'PAYMENT' | 'HANDOVER' | 'REFUND' | 'ROUNDING';
+
+export interface OpenDepositRow {
+  readonly orderId: string;
+  readonly orderNumber: string;
+  readonly receivedOn: string;
+  readonly ageDays: number;
+  readonly received: string;
+  readonly invoiced: string;
+  readonly refunded: string;
+  readonly balance: string;
+  readonly waitingFor: readonly DepositWait[];
+  readonly opening: boolean;
+}
+
+const DEPOSIT_WAIT_LABEL: Readonly<Record<DepositWait, string>> = {
+  PAYMENT: 'Pelunasan customer atau verifikasi buktinya',
+  HANDOVER: 'Penyerahan barang',
+  REFUND: 'Refund',
+  ROUNDING: 'Sisa pembulatan (tidak perlu tindakan)',
+};
+
+/** Yang ditunggu; daftar kosong = saldo yang tidak cocok dengan status pesanannya. */
+export const depositWaitText = (waits: readonly DepositWait[]): string =>
+  waits.length === 0
+    ? 'Tidak cocok dengan status pesanan; jalankan Rekonsiliasi'
+    : waits.map((w) => DEPOSIT_WAIT_LABEL[w]).join(', ');

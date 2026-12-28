@@ -119,6 +119,9 @@ export const INVENTORY_PROCEDURES = {
   stockCountApprove: 'inventory.stockCount.approve',
   stockCountPost: 'inventory.stockCount.post',
   stockCountCancel: 'inventory.stockCount.cancel',
+  // S10b (kontrak 15 §6.2)
+  valuation: 'inventory.report.valuation',
+  exportValuation: 'inventory.report.exportValuation',
 } as const;
 
 export const POSTING_TYPE_LABEL: Record<string, string> = {
@@ -261,3 +264,29 @@ export type StockCountSummary = Omit<StockCount, 'lines' | 'journals'> & {
   readonly lineCount: number;
   readonly countedLineCount: number;
 };
+
+// --- S10b: valuasi persediaan saat ini (kontrak R1a 15 §6.2) ---------------------
+
+export interface ValuationRow {
+  readonly warehouseId: string;
+  readonly warehouseCode: string;
+  readonly warehouseName: string;
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly skuName: string;
+  readonly quantity: string;
+  readonly averageCost: string;
+  readonly value: string;
+}
+
+export interface ValuationReport {
+  readonly items: readonly ValuationRow[];
+  readonly nextCursor: string | null;
+  readonly warehouses: readonly {
+    readonly warehouseId: string;
+    readonly code: string;
+    readonly name: string;
+    readonly value: string;
+  }[];
+  readonly total: string;
+}

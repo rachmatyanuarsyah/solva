@@ -204,6 +204,20 @@ export async function collectedShippingTotal(tx: PoolClient, scope: Tenancy): Pr
   return (rows[0] as { total: string }).total;
 }
 
+/** Σ ongkir yang diterima per order, dikurangi yang dibalik, seluruh company (`15` §6.1). */
+export async function collectedShippingByOrder(
+  tx: PoolClient,
+  scope: Tenancy,
+): Promise<Map<string, string>> {
+  const { rows } = await tx.query<{ order_id: string; s: string }>(
+    `SELECT order_id, coalesce(${COLLECTED}, 0)::text AS s
+       FROM shipping_pass_through_entries WHERE tenant_id = $1 AND company_id = $2
+      GROUP BY order_id`,
+    [scope.tenantId, scope.companyId],
+  );
+  return new Map(rows.map((r) => [r.order_id, r.s]));
+}
+
 export interface CourierBilledEntry {
   readonly billLineId: string;
   readonly orderId: string;

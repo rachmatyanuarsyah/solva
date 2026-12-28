@@ -125,6 +125,8 @@ export async function runQuery<T>(
   permission: string,
   fn: (tx: PoolClient, scope: CompanyScope) => Promise<T>,
   validate?: (errors: FieldErrors) => void,
+  /** `snapshot`: angka dari beberapa query pasti berasal dari satu keadaan database. */
+  isolation: 'default' | 'snapshot' = 'default',
 ): Promise<T> {
   // Urutan kontrak R0 `03` §2.1: konteks & permission (langkah 1–7) SEBELUM
   // validasi input (langkah 9) — pemanggil tanpa hak tidak boleh belajar
@@ -133,7 +135,7 @@ export async function runQuery<T>(
   requirePermission(call.ctx, permission);
   runValidation(validate, scope.correlationId);
   try {
-    return await withResolvedContext(call.pool, call.ctx, (tx) => fn(tx, scope));
+    return await withResolvedContext(call.pool, call.ctx, (tx) => fn(tx, scope), isolation);
   } catch (error) {
     return mapDatabaseError(error, scope.correlationId);
   }

@@ -32,13 +32,15 @@ import {
   configurePolicyGate,
   ensureCompanyAccounting,
   ensureCompanyWarehouses,
+  exportOpenDeposits,
   getFulfillment,
   getRefund,
-  handleNotificationEvent,
   handOverFulfillment,
+  handleNotificationEvent,
   listRefunds,
   markRefundFailed,
   markRefundPaid,
+  openDepositsReport,
   placeGuestOrder,
   recordReceipt,
   refundDestination,
@@ -391,7 +393,11 @@ async function force(sql, params) {
 }
 
 /** Order (beberapa line) dibuat lalu dibayar lunas → CONFIRMED. */
-async function paidOrder(fx, lines, { flat = false, receipts = null, late = false } = {}) {
+async function paidOrder(
+  fx,
+  lines,
+  { flat = false, receipts = null, late = false, status = 'CONFIRMED' } = {},
+) {
   let token;
   for (const [skuId, qty] of lines.map((l) => [l.skuId, l.qty])) {
     ({ cartToken: token } = await setCartLine(sfCall(fx.site), {
@@ -429,7 +435,7 @@ async function paidOrder(fx, lines, { flat = false, receipts = null, late = fals
     const up = await upload(fx, res.orderToken, jpeg());
     r = await recordReceipt(staff(fx), receiptInput(o, up.proofId, fx, { amount: String(amount) }));
   }
-  assert.equal(r.orderStatus, 'CONFIRMED');
+  assert.equal(r.orderStatus, status);
   return o;
 }
 
@@ -1654,3 +1660,147 @@ async function lateRefund(fx, amount, { flat = false, unreservable = false } = {
   );
   return o;
 }
+
+describe('AT-REC-07 laporan deposit customer', () => {
+  const REPORT = ['accounting.read@COMPANY'];
+  const report = (fx, input = {}, perms = REPORT) => openDepositsReport(staff(fx, perms), input);
+
+  /** Total laporan = Σ baris = saldo GL; mengembalikan baris per order. */
+  async function reconciled(fx, label) {
+    const r = await report(fx);
+    const { rows } = await q(
+      `SELECT coalesce(sum(l.credit - l.debit), 0)::float8 AS v FROM journal_lines l
+        WHERE l.company_id = $1 AND l.posting_purpose_line = 'CUSTOMER_DEPOSIT'`,
+      [fx.co],
+    );
+    assert.ok(Math.abs(Number(r.total) - rows[0].v) < 1e-6, `${label}: ${r.total} vs GL`);
+    const sum = r.items.reduce((a, i) => a + Number(i.balance), 0);
+    assert.ok(Math.abs(Number(r.total) - sum) < 1e-6, `${label}: total vs baris`);
+    return new Map(r.items.map((i) => [i.orderId, i]));
+  }
+  const brief = (i) =>
+    i && [
+      Number(i.received),
+      Number(i.invoiced),
+      Number(i.refunded),
+      Number(i.balance),
+      i.waitingFor,
+    ];
+
+  async function handOver(fx, orderId, qty) {
+    const call = staff(fx, FUL);
+    const [row] = (await fulfillmentsOf(orderId)).filter((f) => f.status !== 'HANDED_OVER');
+    let f = await getFulfillment(call, { fulfillmentId: row.id });
+    if (f.status === 'PENDING') f = await allocateFulfillment(call, mut(f));
+    if (qty !== undefined)
+      f = await splitFulfillmentFlow(
+        call,
+        mut(f, { lines: [{ fulfillmentLineId: f.lines[0].id, qty }] }),
+      );
+    await handOverFulfillment(call, mut(f));
+  }
+
+  it('Total = GL dan yang ditunggu benar di setiap langkah; halaman, ekspor, izin', async () => {
+    const fx = await refundCompany();
+    const empty = await report(fx);
+    assert.deepEqual([empty.items, empty.nextCursor, empty.total], [[], null, '0.0000']);
+
+    // Bayar sebagian, lunas berongkir, lebih bayar.
+    const partial = await order(fx, { receipts: [10000], status: 'PLACED' });
+    const paid = await order(fx, { flat: true, qty: 2 });
+    const over = await order(fx, { receipts: [30000] });
+    let rows = await reconciled(fx, 'pembayaran');
+    assert.deepEqual(brief(rows.get(partial.orderId)), [10000, 0, 0, 10000, ['PAYMENT']]);
+    assert.deepEqual(brief(rows.get(paid.orderId)), [50000, 0, 0, 50000, ['HANDOVER']]);
+    assert.deepEqual(brief(rows.get(over.orderId)), [30000, 0, 0, 30000, ['HANDOVER', 'REFUND']]);
+    const any = rows.get(paid.orderId);
+    assert.deepEqual([any.orderNumber, any.ageDays, any.opening], [paid.orderNumber, 0, false]);
+
+    // Kirim sebagian, lalu sisanya.
+    await handOver(fx, paid.orderId, '1');
+    rows = await reconciled(fx, 'kirim sebagian');
+    assert.deepEqual(brief(rows.get(paid.orderId)), [50000, 25000, 0, 25000, ['HANDOVER']]);
+    await handOver(fx, paid.orderId);
+    rows = await reconciled(fx, 'kirim semua');
+    assert.equal(rows.get(paid.orderId), undefined, 'habis');
+
+    // Selesai tetapi kelebihannya belum direfund, lalu direfund.
+    await handOver(fx, over.orderId);
+    rows = await reconciled(fx, 'lebih bayar terkirim');
+    assert.deepEqual(brief(rows.get(over.orderId)), [30000, 25000, 0, 5000, ['REFUND']]);
+    const [extra] = await refundsOf(over.orderId);
+    await setDest(fx.a, extra.id);
+    await approve(fx.b, extra.id);
+    rows = await reconciled(fx, 'refund disetujui');
+    assert.equal(rows.get(over.orderId), undefined);
+    await markPaid(fx, fx.a, extra.id);
+    await reconciled(fx, 'refund dibayar');
+
+    // Batal.
+    const cancelled = await cancelledOrder(fx, outsider(fx), { flat: true });
+    rows = await reconciled(fx, 'batal');
+    assert.deepEqual(brief(rows.get(cancelled.orderId)), [25000, 0, 0, 25000, ['REFUND']]);
+    await setDest(fx.a, cancelled.refundId);
+    await approve(fx.b, cancelled.refundId);
+    rows = await reconciled(fx, 'batal direfund');
+    assert.equal(rows.get(cancelled.orderId), undefined);
+
+    // Sisa pembulatan: 2 × 3.333,3333 ditagih 6.667; satu diserahkan, satu batal (refund 3.333).
+    const odd = await order(fx, { price: '3333.3333', qty: 2 });
+    await handOver(fx, odd.orderId, '1');
+    const [line] = await lineOf(odd.orderId);
+    await cancelLines(fx, outsider(fx), odd.orderId, [[line, '1']]);
+    rows = await reconciled(fx, 'pembulatan');
+    assert.deepEqual(brief(rows.get(odd.orderId)), [
+      6667,
+      3333.3333,
+      0,
+      3333.6667,
+      ['REFUND', 'ROUNDING'],
+    ]);
+
+    // Halaman: kursor melanjutkan tanpa baris hilang atau ganda.
+    const all = (await report(fx)).items.map((i) => i.orderId);
+    const paged = [];
+    let cursor;
+    do {
+      const page = await report(fx, { limit: 1, ...(cursor ? { cursor } : {}) });
+      paged.push(...page.items.map((i) => i.orderId));
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    assert.deepEqual(paged, all);
+    assert.ok(all.length >= 2);
+    await rejectsCode(report(fx, { cursor: 'bukan' }), 'VALIDATION_FAILED', 'cursor');
+
+    await rejectsCode(report(fx, {}, ['order.read@COMPANY']), 'FORBIDDEN', 'tanpa izin');
+    await rejectsCode(exportOpenDeposits(staff(fx, REPORT)), 'FORBIDDEN', 'ekspor tanpa izin');
+    const file = await exportOpenDeposits(
+      staff(fx, [...REPORT, 'accounting.export.create@COMPANY']),
+    );
+    assert.equal(file.rowCount, all.length);
+    assert.match(file.content, /nomor_order,diterima_pada/);
+    assert.ok(file.content.includes(partial.orderNumber) && file.content.includes('pelunasan'));
+    assert.ok(!/Budi|@contoh/.test(file.content), 'tanpa data customer');
+    const { rows: log } = await q(
+      `SELECT after_snapshot AS a FROM audit_logs WHERE company_id = $1 AND action = 'report.exported'`,
+      [fx.co],
+    );
+    assert.deepEqual(log, [{ a: { report: 'OPEN_DEPOSITS', rowCount: all.length } }]);
+  });
+
+  it('Saldo yang tidak cocok dengan status pesanan tidak diberi sebab', async () => {
+    const fx = await refundCompany();
+    const o = await order(fx);
+    await handOver(fx, o.orderId);
+    await force(
+      `UPDATE sales_invoices SET subtotal_net = subtotal_net - 5000, total = total - 5000 WHERE order_id = $1`,
+      [o.orderId],
+    );
+    const [row] = (await report(fx)).items;
+    assert.deepEqual([Number(row.balance), row.waitingFor], [5000, []]);
+    const file = await exportOpenDeposits(
+      staff(fx, [...REPORT, 'accounting.export.create@COMPANY']),
+    );
+    assert.match(file.content, /tidak cocok dengan status pesanan/);
+  });
+});

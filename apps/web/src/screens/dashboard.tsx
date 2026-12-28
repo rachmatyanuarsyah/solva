@@ -16,6 +16,8 @@
 import { useCallback, useState } from 'react';
 import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner, EmptyState, Spinner } from '../components/states.js';
+import { LatestRun, useLatestRun } from '../components/reconciliation-status.js';
+import { useCompanyTimeZone } from '../lib/company.js';
 import { describeError, isApiError } from '../lib/errors.js';
 
 interface QueueItem {
@@ -32,8 +34,26 @@ interface QueueItem {
  */
 const ACTION_QUEUE: readonly QueueItem[] | null = null;
 
+/** Status pemeriksaan terakhir (S10b, kontrak R1a `15` §7). */
+function ReconciliationSummary({ timeZone }: { readonly timeZone: string }): JSX.Element {
+  const latest = useLatestRun();
+  const failed = latest.data?.items[0]?.status === 'FAILED';
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2 className="card-title">Pemeriksaan stok dan pembukuan</h2>
+      </div>
+      <div className="card-body stack-sm">
+        <LatestRun latest={latest} timeZone={timeZone} />
+        {failed && <p className="small">Buka Stok &amp; gudang, lalu tab Rekonsiliasi.</p>}
+      </div>
+    </section>
+  );
+}
+
 export function DashboardScreen(): JSX.Element {
-  const { status, me, error, refresh, switchCompany } = useSession();
+  const { status, me, error, refresh, switchCompany, hasPermission } = useSession();
+  const timeZone = useCompanyTimeZone();
   const [switching, setSwitching] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<unknown>(null);
 
@@ -171,6 +191,12 @@ export function DashboardScreen(): JSX.Element {
                 )}
               </div>
             </section>
+
+            {activeCompany !== null &&
+              timeZone !== null &&
+              hasPermission('inventory.reconciliation.read') && (
+                <ReconciliationSummary timeZone={timeZone} />
+              )}
 
             <section className="card">
               <div className="card-head">

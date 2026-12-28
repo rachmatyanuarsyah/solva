@@ -10,6 +10,7 @@ import { VALUE_SCALE, formatScaled, parseScaled } from '../inventory/decimal.js'
 import { INVENTORY_CHECK_CODES, countPools, inventoryCheck } from '../inventory/projection.js';
 import type { InventoryCheckCode } from '../inventory/projection.js';
 import { paymentSubledgerTotals } from '../payment/subledger.js';
+import type { PaymentSubledgerTotals } from '../payment/subledger.js';
 import { openGrniTotal, openPayablesTotal } from '../purchasing/reports.js';
 
 interface Tenancy {
@@ -41,11 +42,31 @@ export interface ReconciliationResult {
 
 const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
 
+type Step = () => Promise<void>;
+const noStep: Step = () => Promise.resolve();
+
+/** Seluruh deposit customer terbuka = saldo GL `CUSTOMER_DEPOSIT` (`15` §3.1). */
+export async function openDepositTotal(
+  tx: PoolClient,
+  scope: Tenancy,
+  payment: PaymentSubledgerTotals,
+  step: Step = noStep,
+): Promise<string> {
+  await step();
+  const collected = await collectedShippingTotal(tx, scope);
+  await step();
+  const invoiced = await invoicedDepositCompanyTotal(tx, scope);
+  return formatScaled(
+    v4(payment.received) - v4(collected) - v4(invoiced) - v4(payment.refundedDeposit),
+    VALUE_SCALE,
+  );
+}
+
 /** Subledger per purpose non-persediaan (`15` §3.1), saldo kredit. */
 export async function subledgerTotals(
   tx: PoolClient,
   scope: Tenancy,
-  step: () => Promise<void> = () => Promise.resolve(),
+  step: Step = noStep,
 ): Promise<ReadonlyMap<string, string>> {
   const total = async (
     read: (tx: PoolClient, scope: Tenancy) => Promise<string>,
@@ -55,13 +76,8 @@ export async function subledgerTotals(
   };
   await step();
   const payment = await paymentSubledgerTotals(tx, scope);
-  const deposit =
-    v4(payment.received) -
-    v4(await total(collectedShippingTotal)) -
-    v4(await total(invoicedDepositCompanyTotal)) -
-    v4(payment.refundedDeposit);
   return new Map([
-    ['CUSTOMER_DEPOSIT', formatScaled(deposit, VALUE_SCALE)],
+    ['CUSTOMER_DEPOSIT', await openDepositTotal(tx, scope, payment, step)],
     ['SHIPPING_PASS_THROUGH', await total(openPassThroughTotal)],
     ['REFUND_PAYABLE', payment.refundPayable],
     ['ACCOUNTS_PAYABLE', await total(openPayablesTotal)],
@@ -75,7 +91,7 @@ export async function subledgerTotals(
 export async function runChecks(
   tx: PoolClient,
   scope: Tenancy,
-  step: () => Promise<void> = () => Promise.resolve(),
+  step: Step = noStep,
 ): Promise<ReconciliationResult> {
   const counts: Record<string, number> = {};
   const items: Mismatch[] = [];

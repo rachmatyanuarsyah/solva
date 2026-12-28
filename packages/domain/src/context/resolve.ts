@@ -410,10 +410,14 @@ export async function withResolvedContext<T>(
   pool: Pool,
   ctx: RequestContext,
   fn: (tx: PoolClient) => Promise<T>,
+  /** `snapshot`: semua query membaca satu keadaan database. */
+  isolation: 'default' | 'snapshot' = 'default',
 ): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query(
+      isolation === 'snapshot' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN',
+    );
     await client.query('SELECT set_config($1, $2, true)', ['app.tenant_id', ctx.tenantId ?? '']);
     await client.query('SELECT set_config($1, $2, true)', ['app.company_id', ctx.companyId ?? '']);
     await client.query('SELECT set_config($1, $2, true)', ['app.actor_id', ctx.userId ?? '']);
