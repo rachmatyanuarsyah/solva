@@ -324,5 +324,6 @@ Keputusan pemilik produk:
 | Kontrak S10c (`16`): audit log tenant dengan rincian menurut izin modulnya, audit untuk aksi sensitif yang belum tercatat, ekspor data company sebagai ZIP lewat worker; modul Audit & ekspor; DEF-R1A-129–137; DEC-R1A-108–122 (pemilik produk, 2026-12-28); AT-AUD-01–05, AT-EXP-01–08 | `16`, `00`, `03`; 3.1.1.9; R0 `03` §5.4; architecture 7.4, 7.7.4; api.md 10.5 |
 | Perbaikan #179: late payment mereservasi ulang stok sebelum posting P-01, sehingga tidak lagi dapat deadlock dengan handover atau adjustment; hasil dan jurnalnya tidak berubah | `10` §6.2 |
 | Implementasi S10c PR 1: migration `0030` (indeks audit), aksi §2.2 dicatat, registry aksi dan kunci snapshot, `audit.*`, SCR-033 tab audit log, `ip_hash`/`user_agent_hash` diisi dari permintaan HTTP; `companyId` pada `audit.*` diterima sebagai data filter; laporan bulanan = tombol "Laporan bulan lalu"; DEF-R1A-138 | `16` §2–§3, §6, §8 |
+| DEC-R1A-123 (pemilik produk, 2026-12-28): provisioning memberi Owner role dengan assignment `TENANT`, supaya ia melihat audit log seluruh tenant (DEF-R1A-138); keanggotaan company tetap diperlukan untuk data company | 3.1.1.5, `03` |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 
