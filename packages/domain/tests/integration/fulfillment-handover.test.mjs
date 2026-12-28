@@ -10,7 +10,8 @@
  *   AT-FUL-07   INSUFFICIENT_STOCK, RESERVATION_MISMATCH, kebijakan belum disahkan → tanpa sisa.
  *   AT-FUL-08   Batal per qty (§6): urutan gudang, reservasi, refund, ongkir, status order.
  *   AT-FUL-09   Permission, scope gudang, nilai invoice/COGS tersembunyi, RLS company lain [K].
- *   AT-FUL-10   Handover bersamaan: fulfillment sama, dua fulfillment order sama.
+ *   AT-FUL-10   Handover bersamaan: fulfillment sama, dua fulfillment order sama; late payment vs
+ *               posting stok (#179).
  *
  * Data sintetis. Prasyarat: migration 0001…0022, role app_rw.
  */

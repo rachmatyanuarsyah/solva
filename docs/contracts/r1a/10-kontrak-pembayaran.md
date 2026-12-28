@@ -240,7 +240,7 @@ Galat lock/timeout (`55P03`, `57014`, `40P01`) → `CONFLICT`, sama dengan check
 
 ### 6.2 Late payment (DEC-R1A-32)
 
-Untuk payment `EXPIRED`, `recordReceipt` mencatat receipt + P-01 seperti §5 (`late_payment = true`), lalu:
+Untuk payment `EXPIRED`, `recordReceipt` mencoba reservasi ulang bila lunas dan masih dalam jendela, mencatat receipt + P-01 seperti §5 (`late_payment = true`), lalu menetapkan hasilnya:
 
 - **Lunas dan masih dalam jendela** (`payments.manual_transfer.late_payment_window_days` sejak `expired_at`): coba reservasi ulang semua line tracked lewat alokasi berprioritas storefront order (`11` §3; daftar gudang efektif saat ini, boleh berbeda dari `order_lines.warehouse_id` yang immutable), dalam transaksi yang sama. Tidak ada gudang sellable atau stok kurang → tidak dapat direservasi (butir berikut).
   - Urutan kunci: reservasi ulang dijalankan **sebelum** P-01, sesudah periode dan `assertPolicyApproved`, supaya stok selalu dikunci sebelum mapping dan counter jurnal (`06` §5.3, `11` §1.2). Hasil dan isi jurnalnya sama.

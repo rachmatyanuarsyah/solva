@@ -657,7 +657,7 @@ async function reserveLatePayment(
  * Late payment (10 §6.2, DEC-R1A-32): receipt untuk payment `EXPIRED` sudah dicatat
  * (P-01, `late_payment = true`) dan reservasi ulangnya sudah dicoba (`reserveLatePayment`).
  * Payment tetap terkunci; order terkunci.
- * - lunas + jendela terbuka: reservasi ulang semua line tracked di gudang snapshot. Berhasil
+ * - lunas + jendela terbuka: reservasi ulang semua line tracked di gudang efektif. Berhasil
  *   → payment `PAID`, order `CONFIRMED` (`LATE_PAYMENT`), kelebihan → refund `OVERPAYMENT`.
  *   Gagal → order tetap `EXPIRED`, refund penutup `LATE_PAYMENT_UNRESERVABLE`.
  * - parsial + jendela terbuka: tetap `EXPIRED`, `partially_received`.
