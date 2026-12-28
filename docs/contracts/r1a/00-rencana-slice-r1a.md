@@ -25,8 +25,8 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S8a | Supplier, PO, penerimaan barang + pembalikan (P-08), laporan GRNI terbuka | FR-098, FR-099 | S3, S6 | `13` (dirinci 2026-12-25) | **Selesai** (#202, #203) |
 | S8b | Tagihan kurir (P-09), penutupan titipan ongkir (P-15), pembayaran supplier (P-10), laporan utang dan titipan terbuka | FR-079 (sisa), FR-080, FR-101, FR-116 (sebagian) | S8a, S7b | `13` (dirinci 2026-12-25) | **Selesai** (#204, #205) |
 | S9 | Refund sebelum handover, maker-checker | FR-018, FR-082, FR-086 | S5, S6, S7b | `12` (dirinci 2026-12-25) | **Selesai** (#195–#199) |
-| S10a | Saldo awal: dokumen, impor CSV, dua orang, posting P-16, pembalikan | FR-121–FR-124 | S3, S6, S7b, S8 | `14` (dirinci 2026-12-25) | belum |
-| S10b | Rekonsiliasi R-01–R-09/R-11 atas seluruh riwayat, rebuild proyeksi, laporan deposit customer | FR-094 (checkpoint R1b, DEC-R1A-82), FR-116 (sisa) | S10a | belum | belum |
+| S10a | Saldo awal: dokumen, impor CSV, dua orang, posting P-16, pembalikan | FR-121–FR-124 | S3, S6, S7b, S8 | `14` (dirinci 2026-12-25) | **Selesai** (#206–#209) |
+| S10b | Rekonsiliasi R-01–R-09/R-11 atas seluruh riwayat, rebuild proyeksi, laporan deposit customer dan valuasi persediaan | FR-094 (checkpoint R1b, DEC-R1A-82), FR-116 (sisa) | S10a | `15` (dirinci 2026-12-28, menunggu persetujuan) | belum |
 | S10c | Audit log tenant dan ekspor data company | FR-008, FR-009 | S10b | belum | belum |
 | S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5 | belum | belum |
 
