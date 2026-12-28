@@ -61,6 +61,7 @@ Sebelum R1b, semua tenant berstatus `ACTIVE` dan perubahan status dilakukan lewa
 ##### 3.1.1.5 Provisioning [R0]
 
 - R0–R1a: provisioning lewat skrip CLI idempotent yang dijalankan operator platform dan tercatat di audit log. Provisioning tenant selain tenant pertama ditolak `POLICY_REVIEW_REQUIRED` sampai versi kebijakan posting aktif berstatus `ACCOUNTANT_REVIEWED` (3.1.15.11). R1b: lewat platform console. R6: self-service.
+- **Provisioning tenant** memberi Owner role `OWNER` dengan assignment `TENANT` (DEC-R1A-123), dan keanggotaan di company yang dibuat. Assignment `TENANT` tidak menggantikan keanggotaan company: data operasional sebuah company tetap hanya terbuka bagi anggotanya.
 - **Provisioning company** membuat: COA dari template, accounting period tahun fiskal berjalan, sequence penomoran, warehouse `IN_TRANSIT` dan lokasi sistemnya, mapping akun default, profil pajak (modul `tax.vat` `DISABLED`), modul default, satu storefront dengan subdomain platform, serta channel `MANUAL` dengan storefront internal "Order manual" tanpa domain (DEC-R1A-34).
 
 ##### 3.1.1.6 Paket dan entitlement [R1b]
