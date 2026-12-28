@@ -48,7 +48,7 @@ Ketentuan:
 2. Movement yang sudah diposting dilarang diubah atau dihapus. Koreksi hanya melalui movement baru (reversal atau adjustment) yang mereferensikan movement asal.
 3. `inventory_balances.quantity_reserved` adalah `SUM(quantity_remaining)` reservasi berstatus `ACTIVE` di `inventory_reservations` (3.1.12.5), bukan sumber independen.
 4. `inventory_cost_balances` **tidak memiliki kolom quantity**. Quantity sebuah cost pool adalah `inventory_balances.quantity_on_hand` pada key `(tenant_id, company_id, warehouse_id, sku_id)` yang sama.
-5. `inventory_cost_ledger.quantity_delta` dan `balance_quantity_after` hanya bukti; nilainya wajib sama dengan movement terkait dan saldo `inventory_balances` setelah posting. Ketidaksamaan adalah exception rekonsiliasi, bukan sumber koreksi.
+5. `inventory_cost_ledger.quantity_delta` dan `balance_quantity_after` hanya bukti; nilainya wajib sama dengan movement terkait dan saldo `inventory_balances` setelah posting. Ketidaksamaan adalah exception rekonsiliasi, bukan sumber koreksi. Setelah rebuild sebuah pool, `balance_quantity_after` hanya diperiksa untuk baris sesudah rebuild itu, karena bukti lama tidak dapat diubah (DEF-R1A-126).
 6. **Larangan untuk fase berikutnya:** jika kelak quantity ditambahkan ke `inventory_cost_balances` demi performa, kolom itu wajib bernama `quantity_cache`, ditandai derived di schema comment, diperbarui dalam transaksi posting yang sama, tercakup rekonsiliasi R-06, dan dilarang dibaca oleh logika posting. Penambahan kolom tersebut memerlukan ADR.
 
 ##### 3.1.12.3 Grain (tingkat rincian) proyeksi
