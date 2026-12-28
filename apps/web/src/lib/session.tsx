@@ -19,7 +19,7 @@ import {
   useState,
 } from 'react';
 import type { ReactNode } from 'react';
-import { callProcedure } from '../lib/trpc.js';
+import { callProcedure, onMfaHeld } from '../lib/trpc.js';
 import { R0_12_PROCEDURES } from '../lib/contracts.js';
 import type { ContextMe, SwitchCompanyResult } from '../lib/contracts.js';
 import { isApiError } from '../lib/errors.js';
@@ -88,6 +88,8 @@ export function SessionProvider({ children }: { readonly children: ReactNode }):
 
   useEffect(() => {
     void refresh();
+    onMfaHeld(() => void refresh());
+    return () => onMfaHeld(null);
   }, [refresh]);
 
   const switchCompany = useCallback(async (companyId: string): Promise<void> => {

@@ -110,13 +110,6 @@ export function DashboardScreen(): JSX.Element {
               </Banner>
             )}
 
-            {!me.mfaSatisfied && (
-              <Banner tone="warning" title="MFA belum terverifikasi pada sesi ini">
-                Sebagian aksi akan ditolak sampai MFA terpenuhi. Keluar lalu masuk kembali dengan
-                kode autentikator.
-              </Banner>
-            )}
-
             <section className="card">
               <div className="card-head">
                 <h2 className="card-title">Company aktif</h2>

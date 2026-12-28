@@ -120,11 +120,11 @@ const errorBoundary = t.middleware(async ({ ctx, next, path }) => {
 
 export const publicProcedure = t.procedure.use(errorBoundary);
 
-function contextMiddleware(kind: ContextBuilderKind) {
+function contextMiddleware(kind: ContextBuilderKind, allowMfaPending = false) {
   return t.middleware(async ({ ctx, next }) => {
     let request: RequestContext;
     try {
-      request = await resolveRequestContext(ctx, kind);
+      request = await resolveRequestContext(ctx, kind, { allowMfaPending });
     } catch (error) {
       if (error instanceof AppError) throw toTrpcError(error);
       throw error;
@@ -157,6 +157,9 @@ export const storefrontProcedure = publicProcedure.use(
 
 /** Builder 3 — session STAFF + membership tenant ACTIVE + tenant ACTIVE. */
 export const tenantProcedure = publicProcedure.use(contextMiddleware('tenant'));
+
+/** Seperti builder 3, terbuka juga bagi sesi yang belum memenuhi MFA wajib (ADR-0049 §3). */
+export const mfaPendingProcedure = publicProcedure.use(contextMiddleware('tenant', true));
 
 /** Builder 4 — tenantProcedure + company terverifikasi (langkah 5 dan 6). */
 export const companyProcedure = publicProcedure.use(contextMiddleware('company'));

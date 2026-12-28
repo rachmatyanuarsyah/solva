@@ -104,6 +104,7 @@ function headerValue(req: IncomingMessage, name: string): string | null {
 export async function resolveRequestContext(
   ctx: ServerContext,
   kind: ContextBuilderKind,
+  options: { readonly allowMfaPending?: boolean } = {},
 ): Promise<RequestContext> {
   const token = readCookie(ctx.req, SESSION_COOKIE);
   if (token === null || token === '') {
@@ -131,6 +132,7 @@ export async function resolveRequestContext(
       builder: kind,
       requestedCompanyId,
       correlationId: ctx.correlationId,
+      allowMfaPending: options.allowMfaPending === true,
     });
     await client.query('COMMIT');
     const userAgent = headerValue(ctx.req, 'user-agent');

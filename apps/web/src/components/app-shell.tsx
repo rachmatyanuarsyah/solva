@@ -11,6 +11,7 @@ import { useSession } from '../lib/session.js';
 import { describeError, isApiError, isPermissionError } from '../lib/errors.js';
 import { Badge, Banner, ErrorState, LoadingState, PermissionState, Spinner } from './states.js';
 import { LoginScreen } from '../screens/login.js';
+import { MfaGateScreen } from '../screens/mfa-gate.js';
 import { DashboardScreen } from '../screens/dashboard.js';
 import { UsersScreen } from '../screens/users.js';
 import { CatalogScreen } from '../screens/catalog.js';
@@ -105,6 +106,18 @@ export function AppShell(): JSX.Element {
           )}
         </div>
       </div>
+    );
+  }
+
+  if (me.mfaRequired && !me.mfaSatisfied) {
+    return (
+      <MfaGateScreen
+        me={me}
+        onDone={() => void refresh()}
+        onLogout={() => void handleLogout()}
+        logoutError={logoutError}
+        loggingOut={loggingOut}
+      />
     );
   }
 

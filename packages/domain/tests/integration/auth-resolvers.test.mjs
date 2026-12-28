@@ -244,6 +244,14 @@ describe('Session dari cookie (ADR-0044)', () => {
   });
 });
 
+/** Sesi yang sudah memenuhi MFA: `confirm` tidak menerbitkan sesi baru. */
+const satisfiedSession = (userId) => ({
+  userId,
+  tenantId: randomUUID(),
+  audience: 'STAFF',
+  mfaSatisfied: true,
+});
+
 async function enrollAndConfirm(userId, email) {
   const enrolled = await enrollMfa(deps(), {
     userId,
@@ -257,7 +265,7 @@ async function enrollAndConfirm(userId, email) {
   await awayFromTotpBoundary();
   const prev = Math.floor(Date.now() / 1000) - TOTP_PERIOD_SECONDS;
   await confirmMfaEnrollment(deps(), {
-    userId,
+    session: satisfiedSession(userId),
     totpCode: totpCodeAt(secret, prev),
     correlationId: 'c',
   });
@@ -450,7 +458,7 @@ describe('Secret TOTP (ADR-0044, DEF-41)', () => {
     );
 
     await confirmMfaEnrollment(deps(), {
-      userId,
+      session: satisfiedSession(userId),
       totpCode: nowCode(newSecret),
       correlationId: 'c',
     });

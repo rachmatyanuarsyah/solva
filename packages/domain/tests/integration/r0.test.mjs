@@ -332,7 +332,7 @@ describe('R0-09 — identity & session', () => {
       new URL(enrollment.otpauthUri).searchParams.get('secret'),
     );
     await confirmMfaEnrollment(deps, {
-      userId,
+      session: { userId, tenantId: provisioned.tenantId, audience: 'STAFF', mfaSatisfied: true },
       totpCode: totpCodeAt(enrolledSecret, Math.floor(Date.now() / 1000)),
       correlationId: CORRELATION_ID,
     });

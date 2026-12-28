@@ -82,6 +82,10 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
   const appPool = new Pool({ connectionString: appUrl, max });
   const authPool = new Pool({ connectionString: authUrl, max: 4 });
   const mfaSecretKey = parseMfaSecretKey(env['MFA_SECRET_KEY']);
+  // ADR-0049: tanpa kunci tidak ada yang dapat mendaftar MFA, dan semua Owner tertahan.
+  if (env['NODE_ENV'] === 'production' && mfaSecretKey === undefined) {
+    throw new Error('MFA_SECRET_KEY wajib disetel di production (ADR-0049)');
+  }
   const trustedProxies = parseTrustedProxies(env['TRUSTED_PROXY_CIDRS']);
   // ADR-0045: tanpa daftar proxy, semua klien terlihat sebagai alamat Caddy dan
   // satu sumber dapat mengunci login seluruh platform (bucket auth.ip bersama).
