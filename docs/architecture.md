@@ -111,11 +111,12 @@ flowchart TB
 | Payment | Payment, receipt, bukti, impor mutasi, refund | `payments`, `refunds`, `bank_statement_*` | Order, Tax, Accounting |
 | Fulfillment | Fulfillment, shipment, titipan ongkir | `fulfillments`, `shipments`, `shipping_pass_through_entries`, `shipment_charges` | Inventory, Costing, Accounting |
 | Returns | Return request, credit note | `return_requests`, `sales_credit_notes` | Inventory, Payment, Accounting |
-| Inventory | Movement, balance, reservasi, transfer, rekonsiliasi | Bagian 9.6 | Costing, Accounting |
+| Inventory | Movement, balance, reservasi, transfer, rebuild proyeksi | Bagian 9.6 | Costing, Accounting |
 | Purchasing | Supplier, PO, GR, bill, pembayaran supplier | `suppliers`, `purchase_orders`, `supplier_bills` | Catalog, Inventory, Costing, Accounting, Order (kunci order dan titipan ongkir; Order meneruskan ke Fulfillment — kontrak R1a `13` §1) |
 | Costing | Cost pool, cost ledger, snapshot | `inventory_cost_*`, `cost_snapshots` | — |
 | Accounting | COA, mapping, jurnal, periode | `accounts`, `journal_*` | — |
 | Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Catalog, Inventory, Purchasing, Order, Payment, Accounting (kontrak R1a `14` §1) |
+| Rekonsiliasi | Run rekonsiliasi inventory dan control account | `inventory_reconciliation_*` | Inventory, Costing, Order, Payment, Fulfillment, Purchasing, Accounting (kontrak R1a `15` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
 | Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |

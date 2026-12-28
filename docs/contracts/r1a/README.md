@@ -24,6 +24,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 12 | [`12-kontrak-refund.md`](12-kontrak-refund.md) | Kontrak S9: rekening tujuan, persetujuan dua orang + P-04/S-03, pembayaran manual + P-07, gagal dan proses ulang, acceptance AT-RFD | DISETUJUI (2026-12-25) |
 | 13 | [`13-kontrak-purchasing.md`](13-kontrak-purchasing.md) | Kontrak S8a/S8b: supplier, PO, penerimaan + P-08, tagihan kurir + P-09, titipan + P-15, pembayaran supplier + P-10, acceptance AT-PUR/AT-BIL | DISETUJUI (2026-12-25) |
 | 14 | [`14-kontrak-saldo-awal.md`](14-kontrak-saldo-awal.md) | Kontrak S10a: dokumen saldo awal, impor CSV, dua orang, order saldo awal, posting P-16, pembalikan, acceptance AT-OPB | DISETUJUI (2026-12-25) |
+| 15 | [`15-kontrak-rekonsiliasi.md`](15-kontrak-rekonsiliasi.md) | Kontrak S10b: rekonsiliasi R-01–R-09/R-11, rebuild proyeksi, laporan deposit customer dan valuasi, acceptance AT-REC | DISETUJUI (2026-12-28) |
 
 ## Yang dikunci slice 1
 

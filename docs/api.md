@@ -87,8 +87,8 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `inventory.getBalance` | `warehouseId`, `skuId` | `inventory.read` | Mengembalikan `onHand`, `reserved`, `available`; `inventoryValue` dan `averageCost` hanya jika user punya `inventory.cost.read` |
 | `inventory.getAvailability` | `skuId`, channel | publik/terbatas | Hanya warehouse `PHYSICAL` dengan `is_sellable = true` |
 | `inventoryCosting.getBalance` | `warehouseId`, `skuId` | `inventory.cost.read` | `quantity` diambil dari `inventory_balances` |
-| `inventory.reconciliation.run` / `.getRun` / `.listExceptions` | `companyId` dari context | `inventory.reconciliation.run` / `.read` | Run berjalan sebagai job; kembalikan `runId` |
-| `inventory.admin.rebuildProjections` | `warehouseId`, `skuId`, `reason`, `idempotencyKey` | `inventory.projection.rebuild` (default hanya Owner) | 3.1.12.10 |
+| `inventory.reconciliation.run` / `.listRuns` / `.getRun` / `.listExceptions` | `companyId` dari context | `inventory.reconciliation.run` / `.read` | Run berjalan sebagai job; kembalikan `runId` |
+| `inventory.admin.rebuildProjections` | `warehouseId`, `skuId`, `reason`, `idempotencyKey` | `inventory.projection.rebuild` (default hanya Owner) dan `inventory.cost.read` | 3.1.12.10; pratinjau lewat `.previewRebuild` (kontrak R1a `15` §5) |
 
 Procedure adjustment dan stock opname (`inventory.adjustment.create/approve`, `inventory.stockCount.create/submit/approve/post`) mengikuti aturan idempotency dan permission yang sama.
 

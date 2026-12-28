@@ -242,8 +242,9 @@ stock_transfer_discrepancies(
   -- syarat terakhir ditegakkan application service karena bergantung parameter company
 )
 
-inventory_reconciliation_runs(id, tenant_id, company_id, trigger, status, started_at, finished_at, checked_pools, exception_count)
-inventory_reconciliation_exceptions(id, run_id, check_code, warehouse_id, sku_id, expected, actual, detail JSONB)
+inventory_reconciliation_runs(id, tenant_id, company_id, trigger, status, started_at, finished_at, checked_pools, exception_count)  -- kolom antrean: kontrak R1a 15 §2
+inventory_projection_rebuilds(id, tenant_id, company_id, warehouse_id, sku_id, last_cost_ledger_id, before JSONB, after JSONB, reason, created_by, created_at)  -- insert-only, kontrak R1a 15 §2
+inventory_reconciliation_exceptions(id, tenant_id, company_id, run_id, check_code, warehouse_id, sku_id, expected, actual, detail JSONB)
 ```
 
 Trigger wajib (di luar check constraint):
