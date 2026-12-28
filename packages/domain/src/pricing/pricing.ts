@@ -21,6 +21,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, isMoneyAmount, uuidv7 } from '@solva/shared';
+import { auditStaff } from '../audit/audit.js';
 import {
   checkInstant,
   checkUuid,
@@ -359,6 +360,13 @@ export function setPriceListItems(
           resumed += 1;
         }
       }
+      await auditStaff(
+        tx,
+        scope,
+        'pricing.price_list.items_changed',
+        { type: 'price_list', id: list.id },
+        { after: { status: list.status, upserted, closed, resumed } },
+      );
       return {
         result: { upserted, closed, resumed },
         events: list.status === 'ACTIVE' ? [priceListActivatedEvent(list, null)] : [],
@@ -434,6 +442,22 @@ export function activatePriceList(
         [list.id],
       );
       const activated = toPriceList(rows[0]);
+      for (const p of previous.rows) {
+        await auditStaff(
+          tx,
+          scope,
+          'pricing.price_list.archived',
+          { type: 'price_list', id: p.id },
+          { before: { status: 'ACTIVE' }, after: { status: 'ARCHIVED', replacedBy: list.id } },
+        );
+      }
+      await auditStaff(
+        tx,
+        scope,
+        'pricing.price_list.activated',
+        { type: 'price_list', id: list.id },
+        { before: { status: list.status }, after: { status: 'ACTIVE' } },
+      );
       return {
         result: activated,
         events: [priceListActivatedEvent(activated, previous.rows[0]?.id ?? null)],
@@ -468,6 +492,13 @@ export function archivePriceList(
         `UPDATE price_lists SET status = 'ARCHIVED', updated_at = now() WHERE id = $1
          RETURNING ${LIST_COLUMNS}`,
         [list.id],
+      );
+      await auditStaff(
+        tx,
+        scope,
+        'pricing.price_list.archived',
+        { type: 'price_list', id: list.id },
+        { before: { status: list.status }, after: { status: 'ARCHIVED' } },
       );
       return { result: toPriceList(rows[0]) };
     },

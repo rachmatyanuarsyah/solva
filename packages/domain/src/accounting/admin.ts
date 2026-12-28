@@ -20,6 +20,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, SOLVA_RELEASE, SOLVA_VERSION, forbidden, uuidv7 } from '@solva/shared';
+import { auditStaff, selfApprovedFlags } from '../audit/audit.js';
 import {
   type FieldErrors,
   checkInstant,
@@ -384,6 +385,13 @@ export function createAccount(call: DomainCall, input: AccountCreateInput): Prom
           scope.userId,
         ],
       );
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.account.created',
+        { type: 'account', id },
+        { after: { code: input.code, accountType: GROUP_TYPE[group], status: 'ACTIVE' } },
+      );
       return { result: await loadAccount(tx, scope, id) };
     },
   );
@@ -418,8 +426,14 @@ export function updateAccount(call: DomainCall, input: AccountUpdateInput): Prom
     async (tx, scope) => {
       const cid = scope.correlationId;
       const id = input.accountId.toLowerCase();
-      const { rows } = await tx.query<{ updated_at: Date; status: string; is_header: boolean }>(
-        `SELECT updated_at, status, is_header FROM accounts
+      const { rows } = await tx.query<{
+        updated_at: Date;
+        status: string;
+        is_header: boolean;
+        code: string;
+        account_type: string;
+      }>(
+        `SELECT updated_at, status, is_header, code, account_type FROM accounts
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE`,
         [scope.tenantId, scope.companyId, id],
       );
@@ -442,6 +456,21 @@ export function updateAccount(call: DomainCall, input: AccountUpdateInput): Prom
         `UPDATE accounts SET name = coalesce($4, name), status = coalesce($5, status), updated_at = now()
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, id, input.name?.trim() ?? null, input.status ?? null],
+      );
+      const facts = { code: current.code, accountType: current.account_type };
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.account.updated',
+        { type: 'account', id },
+        {
+          before: { ...facts, status: current.status },
+          after: {
+            ...facts,
+            status: input.status ?? current.status,
+            changed: (['name', 'status'] as const).filter((k) => input[k] !== undefined),
+          },
+        },
       );
       return { result: await loadAccount(tx, scope, id) };
     },
@@ -671,8 +700,69 @@ async function insertChangeRequest(
       scope.userId,
     ],
   );
+  await auditStaff(
+    tx,
+    scope,
+    'accounting.mapping.proposed',
+    { type: 'account_mapping_change_request', id },
+    await mappingAudit(tx, scope, key, 'PENDING'),
+  );
   return id;
 }
+
+/** Akun lama (versi aktif) dan akun usulan untuk snapshot audit (`16` §2.2). */
+async function mappingAudit(
+  tx: PoolClient,
+  scope: CompanyScope,
+  key: {
+    readonly purpose: string;
+    readonly accountId: string;
+    readonly warehouseId: string | null;
+    readonly cashBankAccountId: string | null;
+  },
+  status: string,
+) {
+  const { rows } = await tx.query<{ old_code: string | null; new_code: string | null }>(
+    `SELECT (SELECT a.code FROM account_mappings m
+               JOIN accounts a ON a.tenant_id = m.tenant_id AND a.company_id = m.company_id
+                              AND a.id = m.account_id
+              WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.purpose = $3 AND m.valid_to IS NULL
+                AND m.warehouse_id IS NOT DISTINCT FROM $4::uuid
+                AND m.cash_bank_account_id IS NOT DISTINCT FROM $5::uuid) AS old_code,
+            (SELECT code FROM accounts
+              WHERE tenant_id = $1 AND company_id = $2 AND id = $6) AS new_code`,
+    [
+      scope.tenantId,
+      scope.companyId,
+      key.purpose,
+      key.warehouseId,
+      key.cashBankAccountId,
+      key.accountId,
+    ],
+  );
+  const r = rows[0] as { old_code: string | null; new_code: string | null };
+  return {
+    before: { accountCode: r.old_code },
+    after: {
+      status,
+      purpose: key.purpose,
+      accountCode: r.new_code,
+      warehouseId: key.warehouseId,
+      cashBankAccountId: key.cashBankAccountId,
+    },
+  };
+}
+
+const last4 = (v: string | null): string | null => (v === null ? null : v.slice(-4));
+
+/** Snapshot kas/bank: nomor rekening 4 digit terakhir, tanpa nama pemilik (`16` §2.2). */
+const cashBankAudit = (c: CashBankAccount) => ({
+  code: c.code,
+  kind: c.kind,
+  status: c.status,
+  showForTransfer: c.showForTransfer,
+  accountNumberLast4: last4(c.accountNumber),
+});
 
 export interface CashBankCreateInput {
   code: string;
@@ -741,7 +831,15 @@ export function createCashBankAccount(
       const key = { purpose: 'BANK', accountId, warehouseId: null, cashBankAccountId: id };
       await checkMappingTarget(tx, scope, key);
       await insertChangeRequest(tx, scope, key, input.reason);
-      return { result: await loadCashBank(tx, scope, id) };
+      const created = await loadCashBank(tx, scope, id);
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.cash_bank.created',
+        { type: 'cash_bank_account', id },
+        { after: cashBankAudit(created) },
+      );
+      return { result: created };
     },
   );
 }
@@ -761,8 +859,7 @@ export interface CashBankUpdateInput {
 /**
  * `accounting.cashBank.update`. Menonaktifkan rekening sekaligus mengosongkan
  * `show_for_transfer` (09 §2.8). Tanda transfer hanya untuk rekening BANK ACTIVE dengan
- * nama bank, nomor, dan nama pemilik (CHECK 0016).
- * Audit perubahan rekening tujuan transfer menyusul audit log tenant (S10, DEF-R1A-64).
+ * nama bank, nomor, dan nama pemilik (CHECK 0016). Perubahannya diaudit (`16` §2.2).
  */
 export function updateCashBankAccount(
   call: DomainCall,
@@ -816,6 +913,7 @@ export function updateCashBankAccount(
           fieldErrors: { showForTransfer: ['Rekening nonaktif tidak dapat ditampilkan'] },
         });
       }
+      const before = await loadCashBank(tx, scope, id);
       const has = (k: keyof CashBankUpdateInput) => Object.prototype.hasOwnProperty.call(input, k);
       try {
         await tx.query(
@@ -855,7 +953,30 @@ export function updateCashBankAccount(
         }
         throw error;
       }
-      return { result: await loadCashBank(tx, scope, id) };
+      const after = await loadCashBank(tx, scope, id);
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.cash_bank.updated',
+        { type: 'cash_bank_account', id },
+        {
+          before: cashBankAudit(before),
+          after: {
+            ...cashBankAudit(after),
+            changed: (
+              [
+                'name',
+                'bankName',
+                'accountNumber',
+                'accountHolder',
+                'showForTransfer',
+                'status',
+              ] as const
+            ).filter((k) => before[k] !== after[k]),
+          },
+        },
+      );
+      return { result: after };
     },
   );
 }
@@ -1201,6 +1322,7 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
       );
       const effectiveAt = (clock[0] as { at: string }).at;
       await checkMappingTarget(tx, scope, key, true);
+      const snapshot = await mappingAudit(tx, scope, key, 'APPLIED');
       const { rows: closed } = await tx.query<{ version: number }>(
         `UPDATE account_mappings SET valid_to = $6::timestamptz
           WHERE tenant_id = $1 AND company_id = $2 AND purpose = $3 AND valid_to IS NULL
@@ -1254,6 +1376,13 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
           mappingId,
         ],
       );
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.mapping.approved',
+        { type: 'account_mapping_change_request', id: input.requestId.toLowerCase() },
+        { ...snapshot, flags: selfApprovedFlags(flag !== null) },
+      );
       const { rows } = await tx.query<MappingRow>(
         `${MAPPING_SELECT} WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.id = $3`,
         [scope.tenantId, scope.companyId, mappingId],
@@ -1302,6 +1431,23 @@ export function decideMappingRequest(
           scope.userId,
           input.reason.trim(),
         ],
+      );
+      await auditStaff(
+        tx,
+        scope,
+        decision === 'REJECTED' ? 'accounting.mapping.rejected' : 'accounting.mapping.cancelled',
+        { type: 'account_mapping_change_request', id: input.requestId.toLowerCase() },
+        await mappingAudit(
+          tx,
+          scope,
+          {
+            purpose: r.purpose,
+            accountId: r.account_id,
+            warehouseId: r.warehouse_id,
+            cashBankAccountId: r.cash_bank_account_id,
+          },
+          decision,
+        ),
       );
       return { result: await loadRequest(tx, scope, input.requestId.toLowerCase()) };
     },
@@ -1579,6 +1725,13 @@ export function approvePolicy(
         ],
       );
       const approval = toApproval(ins[0] as ApprovalRow);
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.policy.approved',
+        { type: 'posting_policy_version', id: versionId },
+        { after: { versionNo: v.version_no, approvalKind: input.approvalKind } },
+      );
       return { result: approval };
     },
   );

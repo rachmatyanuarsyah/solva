@@ -1,12 +1,12 @@
 /**
- * Penulis `audit_logs` minimal — kontrak R1a `10` §8 (S5a). Audit log tenant lengkap
- * (pencarian, ekspor, retensi) di S10 (DEF-R1A-46, DEF-R1A-64).
+ * Penulis `audit_logs` — kontrak R1a `10` §8 dan `16` §2. Pembacanya di `audit/api.ts`.
  *
- * Snapshot tidak memuat PII (email, telepon, nama, nomor rekening): hanya ID, status, dan
- * nominal. `audit_logs` append-only (trigger R0).
+ * Snapshot tidak memuat PII (email, telepon, nama, nomor rekening) atau teks alasan: hanya ID,
+ * status, dan nominal. `audit_logs` append-only (trigger R0).
  */
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
+import type { AuditFieldKey } from './registry.js';
 
 export type AuditAction =
   | 'payment.receipt.recorded'
@@ -66,18 +66,56 @@ export type AuditAction =
   | 'opening_balance.reversed'
   | 'opening_balance.order_voided'
   | 'inventory.reconciliation.requested'
-  | 'inventory.projection.rebuilt';
+  | 'inventory.projection.rebuilt'
+  | 'inventory.adjustment.submitted'
+  | 'inventory.adjustment.approved'
+  | 'inventory.adjustment.rejected'
+  | 'inventory.adjustment.cancelled'
+  | 'inventory.stock_count.submitted'
+  | 'inventory.stock_count.approved'
+  | 'inventory.stock_count.posted'
+  | 'inventory.stock_count.cancelled'
+  | 'inventory.warehouse.created'
+  | 'inventory.warehouse.updated'
+  | 'inventory.warehouse.default_changed'
+  | 'journal.manual.submitted'
+  | 'journal.manual.approved'
+  | 'journal.manual.rejected'
+  | 'journal.manual.cancelled'
+  | 'journal.manual.reversal_submitted'
+  | 'journal.manual.reversed'
+  | 'accounting.mapping.proposed'
+  | 'accounting.mapping.approved'
+  | 'accounting.mapping.rejected'
+  | 'accounting.mapping.cancelled'
+  | 'accounting.policy.approved'
+  | 'accounting.account.created'
+  | 'accounting.account.updated'
+  | 'accounting.cash_bank.created'
+  | 'accounting.cash_bank.updated'
+  | 'accounting.exported'
+  | 'pricing.price_list.activated'
+  | 'pricing.price_list.archived'
+  | 'pricing.price_list.items_changed'
+  | 'shipping.method.created'
+  | 'shipping.method.updated'
+  | 'audit.exported'
+  | 'tenant.provisioned';
+
+/** Hanya kunci yang dikenal registry (`16` §3.2 [K]); kunci baru wajib didaftarkan dulu. */
+export type AuditSnapshot = { readonly [K in AuditFieldKey]?: unknown };
 
 export interface AuditEntry {
   readonly tenantId: string;
-  readonly companyId: string;
-  readonly actorType: 'USER' | 'SYSTEM' | 'CUSTOMER';
+  /** `null` = tindakan tingkat tenant. */
+  readonly companyId: string | null;
+  readonly actorType: 'USER' | 'SYSTEM' | 'CUSTOMER' | 'PLATFORM_OPERATOR';
   readonly actorId: string | null;
   readonly action: AuditAction;
   readonly resourceType: string;
   readonly resourceId: string;
-  readonly before?: Readonly<Record<string, unknown>> | null;
-  readonly after?: Readonly<Record<string, unknown>> | null;
+  readonly before?: AuditSnapshot | null;
+  readonly after?: AuditSnapshot | null;
   readonly flags?: readonly string[];
   readonly correlationId: string;
 }
@@ -85,8 +123,11 @@ export interface AuditEntry {
 export async function writeAudit(tx: PoolClient, e: AuditEntry): Promise<void> {
   await tx.query(
     `INSERT INTO audit_logs (id, tenant_id, company_id, actor_type, actor_id, action,
-        resource_type, resource_id, before_snapshot, after_snapshot, flags, correlation_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        resource_type, resource_id, before_snapshot, after_snapshot, flags, correlation_id,
+        ip_hash, user_agent_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+        nullif(current_setting('app.ip_hash', true), ''),
+        nullif(current_setting('app.user_agent_hash', true), ''))`,
     [
       uuidv7(),
       e.tenantId,
@@ -103,3 +144,33 @@ export async function writeAudit(tx: PoolClient, e: AuditEntry): Promise<void> {
     ],
   );
 }
+
+/** Audit tindakan staf di company konteks. */
+export function auditStaff(
+  tx: PoolClient,
+  scope: {
+    readonly tenantId: string;
+    readonly companyId: string;
+    readonly userId: string;
+    readonly correlationId: string;
+  },
+  action: AuditAction,
+  resource: { readonly type: string; readonly id: string },
+  detail: Pick<AuditEntry, 'before' | 'after' | 'flags'> = {},
+): Promise<void> {
+  return writeAudit(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    actorType: 'USER',
+    actorId: scope.userId,
+    action,
+    resourceType: resource.type,
+    resourceId: resource.id,
+    correlationId: scope.correlationId,
+    ...detail,
+  });
+}
+
+/** `SELF_APPROVED` hanya bila pengecualian satu-penyetuju dipakai (`16` §2.1). */
+export const selfApprovedFlags = (self: boolean): readonly string[] =>
+  self ? ['SELF_APPROVED'] : [];

@@ -428,3 +428,18 @@ export function pageArgs(
   }
   return { cursor, limit };
 }
+
+/** Nomor adjustment dan opname untuk label audit (`16` §3.2); konteks company, tanpa permission. */
+export async function inventoryDocumentNumbers(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; number: string }>(
+    `SELECT id, adjustment_number AS number FROM inventory_adjustments WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, count_number FROM stock_counts WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.number]));
+}

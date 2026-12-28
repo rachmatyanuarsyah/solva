@@ -157,3 +157,20 @@ export const event = (
   aggregateId: string,
   payload: Readonly<Record<string, unknown>>,
 ): PendingEvent => ({ eventName, aggregateType, aggregateId, payload });
+
+/** Nomor PO, penerimaan, dan tagihan untuk label audit (`16` §3.2); konteks company. */
+export async function purchasingDocumentNumbers(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; number: string }>(
+    `SELECT id, po_number AS number FROM purchase_orders WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, receipt_number FROM goods_receipts WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, bill_number FROM supplier_bills WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.number]));
+}

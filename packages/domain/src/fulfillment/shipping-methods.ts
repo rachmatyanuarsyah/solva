@@ -6,6 +6,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, isMoneyAmount, isUuid, toScaledInteger, uuidv7 } from '@solva/shared';
+import { auditStaff } from '../audit/audit.js';
 import {
   FieldErrors,
   checkInstant,
@@ -214,6 +215,12 @@ export function listShippingMethods(
   );
 }
 
+const methodAudit = (m: ShippingMethod) => ({
+  code: m.code,
+  status: m.status,
+  flatFee: m.flatFee,
+});
+
 export interface ShippingMethodCreateInput {
   storefrontId: string;
   code: string;
@@ -293,7 +300,15 @@ export function createShippingMethod(
           scope.userId,
         ],
       );
-      return { result: await load(tx, scope, id) };
+      const created = await load(tx, scope, id);
+      await auditStaff(
+        tx,
+        scope,
+        'shipping.method.created',
+        { type: 'shipping_method', id },
+        { after: methodAudit(created) },
+      );
+      return { result: created };
     },
   );
 }
@@ -363,6 +378,7 @@ export function updateShippingMethod(
         errors.add('pickupNote', 'Hanya untuk PICKUP');
       }
       errors.throwIfAny(cid);
+      const before = await load(tx, scope, id);
       await tx.query(
         `UPDATE shipping_methods
             SET name = coalesce($4, name),
@@ -383,7 +399,23 @@ export function updateShippingMethod(
           input.sortOrder ?? null,
         ],
       );
-      return { result: await load(tx, scope, id) };
+      const after = await load(tx, scope, id);
+      await auditStaff(
+        tx,
+        scope,
+        'shipping.method.updated',
+        { type: 'shipping_method', id },
+        {
+          before: methodAudit(before),
+          after: {
+            ...methodAudit(after),
+            changed: (['name', 'flatFee', 'pickupNote', 'status', 'sortOrder'] as const).filter(
+              (k) => before[k] !== after[k],
+            ),
+          },
+        },
+      );
+      return { result: after };
     },
   );
 }

@@ -11,6 +11,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Pool } from 'pg';
 import {
+  auditClientHash,
   createSqlContextRepository,
   type CaptchaVerifier,
   type CheckoutSecrets,
@@ -25,7 +26,7 @@ import { AppError, isUuid } from '@solva/shared';
 export const SESSION_COOKIE = 'solva_session';
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
 
-import type { TrustedProxies } from './client-ip.js';
+import { clientAddress, type TrustedProxies } from './client-ip.js';
 
 export interface ServerDeps {
   readonly appPool: Pool;
@@ -132,7 +133,16 @@ export async function resolveRequestContext(
       correlationId: ctx.correlationId,
     });
     await client.query('COMMIT');
-    return request;
+    const userAgent = headerValue(ctx.req, 'user-agent');
+    const secrets = ctx.deps.checkoutSecrets;
+    return {
+      ...request,
+      client: {
+        ipHash: auditClientHash(secrets, 'IP', clientAddress(ctx.req, ctx.deps.trustedProxies)),
+        userAgentHash:
+          userAgent === null ? null : auditClientHash(secrets, 'USER_AGENT', userAgent),
+      },
+    };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;

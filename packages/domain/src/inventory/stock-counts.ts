@@ -23,6 +23,8 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
+import { auditStaff, selfApprovedFlags } from '../audit/audit.js';
+import type { AuditAction } from '../audit/audit.js';
 import { countOtherWarehouseHolders } from '../rbac/enforce.js';
 import { normalizeDecimal, parseScaled } from './decimal.js';
 import { postInventory } from './posting.js';
@@ -661,6 +663,39 @@ export function recordStockCounts(
 
 // --- submit / approve / post / cancel -------------------------------------------
 
+/** Audit transisi (`16` §2.2). */
+async function auditCount(
+  tx: PoolClient,
+  scope: CompanyScope,
+  h: HeaderRow,
+  action: AuditAction,
+  status: StockCountStatus,
+  extra: { readonly postingId?: string | null; readonly self?: boolean } = {},
+): Promise<void> {
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM stock_count_lines
+      WHERE stock_count_id = $1 AND company_id = $2 AND variance_qty <> 0`,
+    [h.id, scope.companyId],
+  );
+  await auditStaff(
+    tx,
+    scope,
+    action,
+    { type: 'stock_count', id: h.id },
+    {
+      before: { status: h.status },
+      after: {
+        status,
+        number: h.count_number,
+        warehouseId: h.warehouse_id,
+        varianceLineCount: (rows[0] as { n: number }).n,
+        ...(extra.postingId === undefined ? {} : { postingId: extra.postingId }),
+      },
+      flags: selfApprovedFlags(extra.self === true),
+    },
+  );
+}
+
 /** `inventory.stockCount.submit` — COUNTING → SUBMITTED; semua baris wajib dihitung. */
 export function submitStockCount(
   call: DomainCall,
@@ -712,6 +747,7 @@ export function submitStockCount(
         `status = 'SUBMITTED', submitted_by = $3, submitted_at = now()`,
         [scope.userId],
       );
+      await auditCount(tx, scope, h, 'inventory.stock_count.submitted', 'SUBMITTED');
       return { result: await reread(tx, call, scope, h.id) };
     },
   );
@@ -768,6 +804,7 @@ export function approveStockCount(
         `status = 'APPROVED', approved_by = $3, approved_at = now(), self_approved = $4`,
         [scope.userId, self],
       );
+      await auditCount(tx, scope, h, 'inventory.stock_count.approved', 'APPROVED', { self });
       return { result: await reread(tx, call, scope, h.id) };
     },
   );
@@ -836,6 +873,7 @@ export function postStockCount(
         `status = 'POSTED', posted_by = $3, posted_at = now(), inventory_posting_id = $4`,
         [scope.userId, postingId],
       );
+      await auditCount(tx, scope, h, 'inventory.stock_count.posted', 'POSTED', { postingId });
       return {
         result: await reread(tx, call, scope, h.id),
         events: [
@@ -891,6 +929,7 @@ export function cancelStockCount(
         `status = 'CANCELLED', cancelled_by = $3, cancelled_at = now(), cancel_reason = $4`,
         [scope.userId, reason],
       );
+      await auditCount(tx, scope, h, 'inventory.stock_count.cancelled', 'CANCELLED');
       return { result: await reread(tx, call, scope, h.id) };
     },
   );

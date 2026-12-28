@@ -22,6 +22,8 @@ import {
   type CompanyScope,
   type DomainCall,
 } from '../catalog/mutation.js';
+import { auditStaff, selfApprovedFlags } from '../audit/audit.js';
+import type { AuditAction } from '../audit/audit.js';
 import { countOtherWarehouseHolders } from '../rbac/enforce.js';
 import { postInventory } from './posting.js';
 import { adjustmentRequiresApproval } from './adjustment-approval.js';
@@ -559,12 +561,46 @@ export function cancelAdjustment(
           WHERE id = $1 AND company_id = $2`,
         [h.id, scope.companyId, reason],
       );
+      await auditAdjustment(tx, scope, h, 'inventory.adjustment.cancelled', 'CANCELLED');
       return { result: await reread(tx, call, scope, h.id) };
     },
   );
 }
 
 // --- submit / approve / reject ----------------------------------------------
+
+/** Audit transisi (`16` §2.2). */
+async function auditAdjustment(
+  tx: PoolClient,
+  scope: CompanyScope,
+  h: HeaderRow,
+  action: AuditAction,
+  status: AdjustmentStatus,
+  extra: { readonly postingId?: string; readonly self?: boolean } = {},
+): Promise<void> {
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM inventory_adjustment_lines
+      WHERE adjustment_id = $1 AND company_id = $2`,
+    [h.id, scope.companyId],
+  );
+  await auditStaff(
+    tx,
+    scope,
+    action,
+    { type: 'inventory_adjustment', id: h.id },
+    {
+      before: { status: h.status },
+      after: {
+        status,
+        number: h.adjustment_number,
+        warehouseId: h.warehouse_id,
+        lineCount: (rows[0] as { n: number }).n,
+        ...(extra.postingId === undefined ? {} : { postingId: extra.postingId }),
+      },
+      flags: selfApprovedFlags(extra.self === true),
+    },
+  );
+}
 
 /** Posting dokumen (transaksi approve/submit), lalu event (kontrak 05 §3). */
 async function postAdjustment(
@@ -673,6 +709,7 @@ export function submitAdjustment(
             WHERE id = $1 AND company_id = $2`,
           [h.id, scope.companyId, scope.userId],
         );
+        await auditAdjustment(tx, scope, h, 'inventory.adjustment.submitted', 'PENDING_APPROVAL');
         return { result: await reread(tx, call, scope, h.id) };
       }
       const posted = await postAdjustment(tx, scope, h);
@@ -683,6 +720,9 @@ export function submitAdjustment(
           WHERE id = $1 AND company_id = $2`,
         [h.id, scope.companyId, scope.userId, posted.postingId],
       );
+      await auditAdjustment(tx, scope, h, 'inventory.adjustment.submitted', 'POSTED', {
+        postingId: posted.postingId,
+      });
       return {
         result: await reread(tx, call, scope, h.id),
         events: [postedEvent(h, posted)],
@@ -752,6 +792,10 @@ export function approveAdjustment(
           WHERE id = $1 AND company_id = $2`,
         [h.id, scope.companyId, scope.userId, self, posted.postingId],
       );
+      await auditAdjustment(tx, scope, h, 'inventory.adjustment.approved', 'POSTED', {
+        postingId: posted.postingId,
+        self,
+      });
       return {
         result: await reread(tx, call, scope, h.id),
         events: [postedEvent(h, posted)],
@@ -793,6 +837,7 @@ export function rejectAdjustment(
           WHERE id = $1 AND company_id = $2`,
         [h.id, scope.companyId, scope.userId, self, reason],
       );
+      await auditAdjustment(tx, scope, h, 'inventory.adjustment.rejected', 'REJECTED');
       return { result: await reread(tx, call, scope, h.id) };
     },
   );

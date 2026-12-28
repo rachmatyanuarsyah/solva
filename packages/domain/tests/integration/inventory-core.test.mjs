@@ -56,6 +56,7 @@ import {
 } from '../../dist/index.js';
 import { createInventoryPoster } from '../../dist/testing.js';
 
+const CORRELATION_ID = randomUUID();
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
 // S3b (0013): effective_period_id ber-FK ke accounting_periods → port uji membaca
@@ -1434,7 +1435,7 @@ describe('S3a provisioning gudang', () => {
       company: { legalName: 'PT WH', displayName: 'WH' },
       owner: { userId },
       storefront: { name: 'Toko WH', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     };
     const first = await provisionTenant(admin, input);
     await provisionTenant(admin, { ...input, idempotencyKey: randomUUID() });

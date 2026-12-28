@@ -60,6 +60,20 @@ export function identityHash(
     .digest();
 }
 
+/**
+ * HMAC identitas permintaan untuk audit (`16` §2.1), dipisah dari hash checkout dengan awalan
+ * `audit`. Heksadesimal, 64 karakter.
+ */
+export function auditClientHash(
+  secrets: CheckoutSecrets,
+  dimension: 'IP' | 'USER_AGENT',
+  value: string,
+): string {
+  return createHmac('sha256', secrets.identityKey)
+    .update(`audit:${dimension}:${value}`, 'utf8')
+    .digest('hex');
+}
+
 /** Token order guest: base64url(HMAC(orderTokenKey, `{tenant}:{order}`)), 43 karakter. */
 export function orderAccessToken(
   secrets: CheckoutSecrets,

@@ -36,6 +36,7 @@ import {
   allocateDocumentNumbers,
 } from '../../dist/index.js';
 
+const CORRELATION_ID = randomUUID();
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
 const AUTH_URL =
@@ -107,6 +108,7 @@ after(async () => {
           'company_policy_approvals',
           'cash_bank_accounts',
           'accounting_periods',
+          'audit_logs',
           'accounts',
         ]) {
           await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
@@ -254,7 +256,7 @@ describe('R0-09 — identity & session', () => {
       company: { legalName: 'PT Login', displayName: 'Login' },
       owner: { userId },
       storefront: { name: 'Toko Login', subdomain: `login-${randomUUID().slice(0, 8)}` },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(provisioned.tenantId);
 
@@ -263,7 +265,7 @@ describe('R0-09 — identity & session', () => {
       email,
       password: 'KataSandiBenar123!',
       audience: 'STAFF',
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
 
     assert.equal(result.mfaRequired, false);
@@ -293,7 +295,7 @@ describe('R0-09 — identity & session', () => {
       email,
       password: 'KataSandiBenar123!',
       audience: 'STAFF',
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     }).catch((e) => e);
 
     assert.equal(error.code, 'UNAUTHORIZED');
@@ -311,7 +313,7 @@ describe('R0-09 — identity & session', () => {
       company: { legalName: 'PT Rec', displayName: 'Rec' },
       owner: { userId },
       storefront: { name: 'Toko Rec', subdomain: `rec-${randomUUID().slice(0, 8)}` },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(provisioned.tenantId);
 
@@ -320,7 +322,7 @@ describe('R0-09 — identity & session', () => {
     const enrollment = await enrollMfa(deps, {
       userId,
       accountName: email,
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
       currentPassword: 'KataSandiBenar123!',
     });
     assert.equal(enrollment.recoveryCodes.length, 10);
@@ -332,14 +334,14 @@ describe('R0-09 — identity & session', () => {
     await confirmMfaEnrollment(deps, {
       userId,
       totpCode: totpCodeAt(enrolledSecret, Math.floor(Date.now() / 1000)),
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
 
     const first = await login(deps, {
       email,
       password: 'KataSandiBenar123!',
       audience: 'STAFF',
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     assert.equal(first.mfaRequired, true);
 
@@ -347,7 +349,7 @@ describe('R0-09 — identity & session', () => {
     const used = await useRecoveryCode(deps, {
       challengeToken: first.challengeToken,
       recoveryCode: code,
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     assert.ok(used.sessionToken);
     assert.equal(used.remainingCodes, 9);
@@ -357,12 +359,12 @@ describe('R0-09 — identity & session', () => {
       email,
       password: 'KataSandiBenar123!',
       audience: 'STAFF',
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     const replay = await useRecoveryCode(deps, {
       challengeToken: second.challengeToken,
       recoveryCode: code,
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     }).catch((e) => e);
 
     assert.equal(replay.code, 'UNAUTHORIZED');
@@ -419,7 +421,7 @@ describe('R0-13 — registry modul & parameter', () => {
       company: { legalName: 'PT Registry', displayName: 'Registry' },
       owner: { userId: owner },
       storefront: { name: 'Toko', subdomain: `reg-${randomUUID().slice(0, 8)}` },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(result.tenantId);
     tenantId = result.tenantId;
@@ -435,7 +437,7 @@ describe('R0-13 — registry modul & parameter', () => {
         moduleKey: 'modul.karangan',
         state: 'ACTIVE',
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       }).catch((e) => e);
       assert.equal(error.code, 'VALIDATION_FAILED');
     } finally {
@@ -452,7 +454,7 @@ describe('R0-13 — registry modul & parameter', () => {
         moduleKey: 'accounting.basic',
         state: 'DISABLED',
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       }).catch((e) => e);
       assert.equal(error.code, 'FORBIDDEN');
     } finally {
@@ -469,7 +471,7 @@ describe('R0-13 — registry modul & parameter', () => {
         moduleKey: 'cms',
         state: 'DISABLED',
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       });
       assert.equal(result.state, 'DISABLED');
     } finally {
@@ -487,7 +489,7 @@ describe('R0-13 — registry modul & parameter', () => {
         parameterKey: 'parameter.karangan',
         value: 1,
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       }).catch((e) => e);
       assert.equal(error.code, 'VALIDATION_FAILED');
     } finally {
@@ -505,7 +507,7 @@ describe('R0-13 — registry modul & parameter', () => {
         parameterKey: 'payments.manual_transfer.deadline_hours',
         value: 999,
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       }).catch((e) => e);
       assert.equal(error.code, 'VALIDATION_FAILED');
       assert.ok(Array.isArray(error.details.fieldErrors.value));
@@ -525,7 +527,7 @@ describe('R0-13 — registry modul & parameter', () => {
         parameterKey: 'payments.manual_transfer.deadline_hours',
         value: 24,
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       });
       const second = await setParameter(client, {
         tenantId,
@@ -534,7 +536,7 @@ describe('R0-13 — registry modul & parameter', () => {
         parameterKey: 'payments.manual_transfer.deadline_hours',
         value: 48,
         updatedBy: null,
-        correlationId: 'c',
+        correlationId: CORRELATION_ID,
       });
       assert.equal(second.version, first.version + 1);
       assert.equal(second.value, 48);
@@ -557,7 +559,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT Prov', displayName: 'Prov' },
       owner: { userId: owner },
       storefront: { name: 'Toko Prov', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     };
 
     const first = await provisionTenant(admin, input);
@@ -593,7 +595,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT A', displayName: 'A' },
       owner: { userId: owner },
       storefront: { name: 'Toko A', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(first.tenantId);
 
@@ -605,7 +607,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT A', displayName: 'A' },
       owner: { userId: owner },
       storefront: { name: 'Toko A', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     }).catch((e) => e);
 
     assert.equal(error.code, 'IDEMPOTENCY_CONFLICT');
@@ -623,7 +625,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT RB', displayName: 'RB' },
       owner: { userId: owner },
       storefront: { name: 'Toko RB', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     }).catch((e) => e);
 
     assert.equal(error.code, 'VALIDATION_FAILED');
@@ -651,7 +653,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT Ver', displayName: 'Ver' },
       owner: { userId: owner },
       storefront: { name: 'Toko Ver', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(result.tenantId);
 
@@ -675,7 +677,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT P01', displayName: 'P01' },
       owner: { userId: owner },
       storefront: { name: 'Toko P01', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     };
     const result = await provisionTenant(admin, input);
     createdTenants.push(result.tenantId);
@@ -728,7 +730,7 @@ describe('R0-15 — provisioning idempotent', () => {
       company: { legalName: 'PT Seq', displayName: 'Seq' },
       owner: { userId: owner },
       storefront: { name: 'Toko Seq', subdomain: slug },
-      correlationId: 'c',
+      correlationId: CORRELATION_ID,
     });
     createdTenants.push(result.tenantId);
 

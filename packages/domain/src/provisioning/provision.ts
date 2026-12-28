@@ -26,6 +26,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, conflict, idempotencyConflict, requestHash } from '@solva/shared';
+import { writeAudit } from '../audit/audit.js';
 import { MODULE_DEFINITIONS } from '../registry/modules.js';
 import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
 import { TENANT_ROLE_TEMPLATES } from '../rbac/catalog.generated.js';
@@ -411,6 +412,26 @@ export async function provisionTenant(
       roleIds,
       replayed: false,
     };
+
+    // 10b. Audit tingkat tenant (`16` §2.2): sekali per tenant, juga bila provisioning
+    //      dijalankan lagi dengan kunci lain.
+    const { rowCount: audited } = await client.query(
+      `SELECT 1 FROM audit_logs WHERE tenant_id = $1 AND action = 'tenant.provisioned' LIMIT 1`,
+      [tenantId],
+    );
+    if (!audited) {
+      await writeAudit(client, {
+        tenantId,
+        companyId: null,
+        actorType: 'PLATFORM_OPERATOR',
+        actorId: null,
+        action: 'tenant.provisioned',
+        resourceType: 'tenant',
+        resourceId: tenantId,
+        after: { planCode: input.planCode },
+        correlationId: input.correlationId,
+      });
+    }
 
     // 11. Tutup idempotency record — dalam transaksi yang sama.
     await client.query(
