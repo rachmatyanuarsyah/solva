@@ -464,7 +464,14 @@ export async function verifyProvisionedTenant(
     { label: 'tenant_membership', sql: 'SELECT 1 FROM tenant_memberships WHERE tenant_id = $1' },
     { label: 'company_membership', sql: 'SELECT 1 FROM company_memberships WHERE tenant_id = $1' },
     { label: 'roles', sql: 'SELECT 1 FROM roles WHERE tenant_id = $1' },
-    { label: 'role_assignment', sql: 'SELECT 1 FROM role_assignments WHERE tenant_id = $1' },
+    // DEC-R1A-123: minimal satu Owner aktif di seluruh tenant.
+    {
+      label: 'owner_tenant_assignment',
+      sql: `SELECT 1 FROM role_assignments ra
+              JOIN roles r ON r.tenant_id = ra.tenant_id AND r.id = ra.role_id
+             WHERE ra.tenant_id = $1 AND r.key = 'OWNER' AND ra.scope_type = 'TENANT'
+               AND ra.revoked_at IS NULL`,
+    },
     { label: 'storefront', sql: 'SELECT 1 FROM storefronts WHERE tenant_id = $1' },
     {
       label: 'storefront_manual_order',

@@ -42,6 +42,7 @@ import {
   createManualJournal,
   createPriceList,
   createShippingMethod,
+  createSqlContextRepository,
   createStockCount,
   createWarehouse,
   ensureCompanyAccounting,
@@ -49,6 +50,7 @@ import {
   exportAccounting,
   exportAudit,
   getPolicyStatus,
+  hashToken,
   listAccounts,
   listAudit,
   listAuditActors,
@@ -60,6 +62,7 @@ import {
   rejectAdjustment,
   rejectManualJournal,
   rejectMapping,
+  resolveContext,
   reverseManualJournal,
   seedRegistry,
   setDefaultWarehouse,
@@ -72,6 +75,7 @@ import {
   updateCashBankAccount,
   updateShippingMethod,
   updateWarehouse,
+  verifyProvisionedTenant,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -369,15 +373,48 @@ describe('S10c audit: penulisan', () => {
       `UPDATE role_assignments SET scope_type = 'COMPANY', company_id = $2 WHERE tenant_id = $1`,
       [old.tenantId, old.a],
     );
+    const verify = async () => {
+      const c = await admin.connect();
+      try {
+        return await verifyProvisionedTenant(c, old.tenantId);
+      } finally {
+        c.release();
+      }
+    };
+    // Kunci lama hanya diputar ulang; verifikasi harus melaporkan yang belum ada.
+    await provisionTenant(admin, old.input);
+    assert.ok((await verify()).includes('owner_tenant_assignment'));
     for (let i = 0; i < 2; i += 1)
       await provisionTenant(admin, { ...old.input, idempotencyKey: key() });
+    assert.ok(!(await verify()).includes('owner_tenant_assignment'));
     assert.deepEqual(await held(), [{ scope_type: 'COMPANY', company_id: old.a }, whole]);
-    // Assignment TENANT bukan keanggotaan: konteks company B tetap ditolak (R0 `03` §2.1).
-    const { rowCount } = await q(
-      `SELECT 1 FROM company_memberships WHERE user_id = $1 AND company_id = $2`,
-      [old.owner, old.b],
+    // Assignment TENANT bukan keanggotaan: konteks company B ditolak sampai ia menjadi anggota.
+    const open = async (companyId) => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        return await resolveContext(c, createSqlContextRepository(), {
+          builder: 'company',
+          correlationId: key(),
+          sessionToken: token,
+          requestedCompanyId: companyId,
+        });
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+    };
+    const token = randomBytes(32).toString('hex');
+    await q(
+      `INSERT INTO sessions (id, user_id, audience, tenant_id, company_id, token_hash,
+                             csrf_secret_hash, mfa_satisfied, expires_at)
+       VALUES ($1, $2, 'STAFF', $3, $4, $5, 'x', true, now() + interval '1 hour')`,
+      [key(), old.owner, old.tenantId, old.a, hashToken(token)],
     );
-    assert.equal(rowCount, 0);
+    assert.equal((await open(old.a)).companyId, old.a);
+    await rejectsCode(open(old.b), 'FORBIDDEN', 'company tanpa keanggotaan');
+    await join(old, old.owner, [old.b]);
+    assert.ok((await open(old.b)).permissions.has('order.read@TENANT'));
   });
 
   it('AT-AUD-01: akun, kas/bank, mapping, dan kebijakan', async () => {
