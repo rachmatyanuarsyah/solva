@@ -37,25 +37,24 @@ export interface CheckResult<T> {
  * baris lain yang bukan pembalikan dan belum dibalik = belum pernah punya average cost (`13` §5.3).
  */
 const LEDGER_POOL = (where: string): string => `
-  SELECT t.warehouse_id, t.sku_id, t.qty, t.value, l.id AS last_id,
-         CASE WHEN t.qty > 0 THEN round(t.value / t.qty, 8) ELSE l.average_cost_after END AS average,
-         CASE WHEN l.transaction_type = 'REVERSAL' AND t.qty = 0 AND NOT EXISTS (
-                SELECT 1 FROM inventory_cost_ledger c
-                 WHERE c.tenant_id = $1 AND c.company_id = $2
-                   AND c.warehouse_id = t.warehouse_id AND c.sku_id = t.sku_id
-                   AND c.transaction_type <> 'REVERSAL'
-                   AND NOT EXISTS (SELECT 1 FROM inventory_cost_ledger r
-                                    WHERE r.tenant_id = $1 AND r.company_id = $2
-                                      AND r.warehouse_id = t.warehouse_id AND r.sku_id = t.sku_id
-                                      AND r.reversal_of_id = c.id))
-              THEN NULL ELSE l.id END AS cost_history_id
-    FROM (SELECT warehouse_id, sku_id, sum(quantity_delta) AS qty, sum(value_delta) AS value,
-                 max(id) AS last_id
-            FROM inventory_cost_ledger WHERE tenant_id = $1 AND company_id = $2 ${where}
-           GROUP BY warehouse_id, sku_id) t
-   -- LIMIT 1: selalu satu pencarian per pool, bukan pembacaan seluruh ledger.
-   CROSS JOIN LATERAL (SELECT id, average_cost_after, transaction_type FROM inventory_cost_ledger
-                        WHERE tenant_id = $1 AND company_id = $2 AND id = t.last_id LIMIT 1) l`;
+  SELECT warehouse_id, sku_id, qty, value, last_id,
+         CASE WHEN qty > 0 THEN round(value / qty, 8) ELSE last_average END AS average,
+         CASE WHEN last_is_reversal AND qty = 0 AND NOT has_live_row THEN NULL
+              ELSE last_id END AS cost_history_id
+    FROM (SELECT l.warehouse_id, l.sku_id, sum(l.quantity_delta) AS qty, sum(l.value_delta) AS value,
+                 max(l.id) AS last_id,
+                 max(l.average_cost_after) FILTER (WHERE l.newest = 1) AS last_average,
+                 bool_or(l.newest = 1 AND l.transaction_type = 'REVERSAL') AS last_is_reversal,
+                 bool_or(l.transaction_type <> 'REVERSAL' AND r.id IS NULL) AS has_live_row
+            FROM (SELECT id, warehouse_id, sku_id, quantity_delta, value_delta, average_cost_after,
+                         transaction_type,
+                         row_number() OVER (PARTITION BY warehouse_id, sku_id ORDER BY id DESC) AS newest
+                    FROM inventory_cost_ledger
+                   WHERE tenant_id = $1 AND company_id = $2 ${where}) l
+            LEFT JOIN (SELECT DISTINCT reversal_of_id AS id FROM inventory_cost_ledger
+                        WHERE tenant_id = $1 AND company_id = $2 AND reversal_of_id IS NOT NULL
+                              ${where}) r ON r.id = l.id
+           GROUP BY l.warehouse_id, l.sku_id) p`;
 
 /** Baris ledger biaya yang tidak cocok dengan movement-nya. */
 const ROW_MISMATCH = `

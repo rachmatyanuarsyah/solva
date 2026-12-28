@@ -45,19 +45,27 @@ const v4 = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
 export async function subledgerTotals(
   tx: PoolClient,
   scope: Tenancy,
+  step: () => Promise<void> = () => Promise.resolve(),
 ): Promise<ReadonlyMap<string, string>> {
+  const total = async (
+    read: (tx: PoolClient, scope: Tenancy) => Promise<string>,
+  ): Promise<string> => {
+    await step();
+    return read(tx, scope);
+  };
+  await step();
   const payment = await paymentSubledgerTotals(tx, scope);
   const deposit =
     v4(payment.received) -
-    v4(await collectedShippingTotal(tx, scope)) -
-    v4(await invoicedDepositCompanyTotal(tx, scope)) -
+    v4(await total(collectedShippingTotal)) -
+    v4(await total(invoicedDepositCompanyTotal)) -
     v4(payment.refundedDeposit);
   return new Map([
     ['CUSTOMER_DEPOSIT', formatScaled(deposit, VALUE_SCALE)],
-    ['SHIPPING_PASS_THROUGH', await openPassThroughTotal(tx, scope)],
+    ['SHIPPING_PASS_THROUGH', await total(openPassThroughTotal)],
     ['REFUND_PAYABLE', payment.refundPayable],
-    ['ACCOUNTS_PAYABLE', await openPayablesTotal(tx, scope)],
-    ['GRNI', await openGrniTotal(tx, scope)],
+    ['ACCOUNTS_PAYABLE', await total(openPayablesTotal)],
+    ['GRNI', await total(openGrniTotal)],
     // Kode unik baru ada di R1b (DEC-R1A-24–32).
     ['UNIQUE_CODE_CLEARING', '0.0000'],
   ]);
@@ -82,8 +90,7 @@ export async function runChecks(
     counts[check] = r.count;
     items.push(...r.items);
   }
-  await step();
-  const subledger = await subledgerTotals(tx, scope);
+  const subledger = await subledgerTotals(tx, scope, step);
   await step();
   const gl = await controlCreditBalances(tx, scope, [...subledger.keys()]);
   counts['R-11'] = 0;
@@ -100,6 +107,7 @@ export async function runChecks(
       detail: { purpose },
     });
   }
+  await step();
   return {
     checkedPools: await countPools(tx, scope),
     counts,

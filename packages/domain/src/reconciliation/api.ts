@@ -88,6 +88,11 @@ export function requestReconciliation(
       payload: {},
     },
     async (tx, scope) => {
+      // Permintaan bersamaan diantrekan, sehingga yang kedua melihat run milik yang pertama.
+      await tx.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('reconciliation-request:' || $1, 0))`,
+        [scope.companyId],
+      );
       // Baris terkunci: worker yang sedang mengklaimnya selesai dulu, lalu ia bukan lagi menunggu.
       const { rows } = await tx.query<{ id: string }>(
         `SELECT id FROM inventory_reconciliation_runs

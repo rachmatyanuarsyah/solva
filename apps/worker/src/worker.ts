@@ -258,6 +258,7 @@ export async function runReconciliationLoop(
   while (!signal.aborted) {
     try {
       const report = await runReconciliationJob(pool, {
+        signal,
         onError: companyErrorLogger('inventory.reconciliation', log),
         // Sekali per proses, bukan setiap putaran.
         onInvalidSchedule: (c) => {

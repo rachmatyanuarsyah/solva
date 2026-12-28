@@ -15,7 +15,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0029, role app_rw.
  */
-/* global process, performance, console */
+/* global process, performance, console, AbortController */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Buffer } from 'node:buffer';
@@ -423,11 +423,11 @@ const errors = [];
 const job = (options = {}) =>
   runReconciliationJob(pool, { onError: (c, e) => errors.push([c.companyId, e]), ...options });
 
-/** Jadwal hari ini dianggap sudah lewat supaya `run` di uji hanya yang diminta. */
+/** Jadwal sampai besok dianggap sudah ada supaya `run` di uji hanya yang diminta. */
 async function quiet(co) {
   await q(
     `INSERT INTO inventory_reconciliation_runs (id, tenant_id, company_id, trigger, scheduled_for)
-     VALUES ($1, $2, $3, 'SCHEDULED', now())`,
+     VALUES ($1, $2, $3, 'SCHEDULED', now() + interval '1 day')`,
     [key(), tenantId, co.companyId],
   );
 }
@@ -805,7 +805,7 @@ describe('S10b rekonsiliasi', () => {
     );
     await corrupt(`DELETE FROM inventory_cost_ledger WHERE company_id = $1`, [lost.companyId]);
     const r07 = await check(lost);
-    assert.ok(codes(r07).includes('R-07'));
+    assert.deepEqual(codes(r07), ['R-05', 'R-06 TOTAL', 'R-07']);
     assert.equal(r07.items.find((i) => i.check === 'R-07').movementIds.length, 1);
     await rejectsCode(rebuild(lost, 'KOPI-A'), 'CONFLICT', 'ledger hilang', 'LEDGER_INCONSISTENT');
 
@@ -827,7 +827,12 @@ describe('S10b rekonsiliasi', () => {
         WHERE company_id = $1 AND warehouse_type = 'IN_TRANSIT'`,
       [transit.companyId, transit.sku['KOPI-A']],
     );
-    assert.ok(codes(await check(transit)).includes('R-09 QUANTITY'));
+    assert.deepEqual(codes(await check(transit)), [
+      'R-01',
+      'R-02 TOTAL',
+      'R-06 TOTAL',
+      'R-09 QUANTITY',
+    ]);
   });
 
   it('AT-REC-02: setiap purpose R-11', async () => {
@@ -857,6 +862,15 @@ describe('S10b rekonsiliasi', () => {
              amount, source_type, source_id)
          SELECT gen_random_uuid(), tenant_id, company_id, order_id, 'REFUNDED', 1, 'REFUND', gen_random_uuid()
            FROM shipping_pass_through_entries WHERE company_id = $1 LIMIT 1`,
+      ],
+      // Belum dipakai di R1a: setiap baris jurnalnya adalah selisih.
+      [
+        'UNIQUE_CODE_CLEARING',
+        `INSERT INTO journal_lines (id, tenant_id, company_id, journal_entry_id, line_no, account_id,
+             credit, posting_purpose_line, created_by)
+         SELECT gen_random_uuid(), tenant_id, company_id, journal_entry_id, 99, account_id, 1,
+                'UNIQUE_CODE_CLEARING', created_by
+           FROM journal_lines WHERE company_id = $1 LIMIT 1`,
       ],
     ];
     const seen = new Set();
@@ -925,6 +939,16 @@ describe('S10b rekonsiliasi', () => {
     if (results[1].status === 'rejected')
       assert.equal(results[1].reason.code, 'CONTROL_ACCOUNT_LOCKED');
     await passes(co, 'setelah mapping pindah');
+    // Jurnal manual yang masuk selama akunnya sudah menjadi control account (penjaga dilewati).
+    await corrupt(
+      `UPDATE journal_entries SET posted_at = clock_timestamp()
+        WHERE id = (SELECT id FROM journal_entries WHERE company_id = $1 AND entry_type = 'MANUAL'
+                       AND status = 'POSTED' ORDER BY posted_at LIMIT 1)`,
+      [co.companyId],
+    );
+    const locked = await check(co);
+    assert.deepEqual(codes(locked), ['R-11 GRNI']);
+    assert.deepEqual([locked.items[0].expected, locked.items[0].actual], ['0.0000', '1000.0000']);
   });
 
   it('AT-REC-03 [K]: posting yang selesai di tengah run tidak menimbulkan selisih', async () => {
@@ -1015,7 +1039,9 @@ describe('S10b antrean', () => {
     const co = await small();
     await job();
     const ask = () => requestReconciliation(call(co), { idempotencyKey: key() });
-    const { runId } = await ask();
+    const asked = await Promise.all([ask(), ask(), ask(), ask()]);
+    const { runId } = asked[0];
+    assert.equal(new Set(asked.map((a) => a.runId)).size, 1, 'permintaan bersamaan');
     assert.equal((await ask()).runId, runId, 'masih menunggu');
     const boom = () => Promise.reject(new Error('uji gagal'));
     const state = async () => (await runs(co)).find((r) => r.id === runId);
@@ -1050,7 +1076,12 @@ describe('S10b antrean', () => {
     );
     assert.equal(ev[0].n, 0, 'tanpa event');
     await expire();
+    errors.length = 0;
     await job();
+    assert.ok(
+      errors.some(([id]) => id === co.companyId),
+      'run yang habis percobaannya dilaporkan',
+    );
     const done = await getReconciliationRun(call(co), { runId });
     assert.deepEqual(
       [done.status, done.errorCode, done.exceptionCount, done.exceptionsByCheck],
@@ -1061,6 +1092,27 @@ describe('S10b antrean', () => {
     assert.equal(list.items[0].runId, other.runId, 'terbaru dulu');
     const next = await listReconciliationRuns(call(co), { limit: 1, cursor: list.nextCursor });
     assert.equal(next.items[0].runId, runId);
+  });
+
+  it('AT-REC-04: proses yang berhenti tidak mengklaim run berikutnya', async () => {
+    const co = await small();
+    await job();
+    const { runId } = await requestReconciliation(call(co), { idempotencyKey: key() });
+    const controller = new AbortController();
+    const stop = () => {
+      controller.abort();
+      return Promise.resolve();
+    };
+    await job({ signal: controller.signal, afterSnapshot: stop });
+    const next = await requestReconciliation(call(co), { idempotencyKey: key() });
+    await job({ signal: controller.signal });
+    const state = async (id) => (await runs(co)).find((r) => r.id === id);
+    assert.deepEqual(
+      [(await state(runId)).status, (await state(runId)).attempts],
+      ['RUNNING', 1],
+      'dihentikan di antara kueri',
+    );
+    assert.equal((await state(next.runId)).attempts, 0, 'tidak diklaim');
   });
 
   it('AT-REC-06: email untuk run terjadwal dan saat berubah gagal; penerima; angka tersembunyi', async () => {
@@ -1221,12 +1273,28 @@ describe('S10b hitung ulang', () => {
     const co = await small();
     await setPool(co, 'KOPI-A', 'quantity_on_hand = 30');
     await setPool(co, 'KOPI-A', 'quantity_on_hand = 30', 'inventory_balance_details');
+    // Pool sendiri: penghitung deadlock lengkap setelah semua koneksinya ditutup.
+    const deadlocks = async () =>
+      (
+        await q(
+          `SELECT deadlocks::int AS n FROM pg_stat_database WHERE datname = current_database()`,
+        )
+      ).rows[0].n;
+    const was = await deadlocks();
+    const shared = pool;
+    pool = new Pool({ connectionString: APP_URL, max: 10 });
     const work = [];
     for (let i = 0; i < 12; i += 1) {
       work.push(adjust(co, 'KOPI-A', i % 3 === 0 ? -1 : 2));
       if (i % 3 === 0) work.push(rebuild(co, 'KOPI-A'));
     }
-    await Promise.all(work);
+    try {
+      await Promise.all(work);
+    } finally {
+      await pool.end();
+      pool = shared;
+    }
+    assert.equal(await deadlocks(), was, 'tanpa deadlock, juga yang tertutup percobaan ulang');
     await rebuild(co, 'KOPI-A');
     const [p] = await projection(co);
     assert.equal(p.on_hand, '22.000000', '10 + 8×2 − 4×1');
@@ -1290,13 +1358,16 @@ describe('S10b hitung ulang', () => {
 
   it('AT-REC-08: 100 ribu movement < 60 detik', async () => {
     const co = await small();
-    const N = Number(process.env.RECONCILE_ROWS ?? 100_000);
-    // 200 SKU, masing-masing masuk 1 senilai 10 berulang kali.
+    const N = 100_000;
+    const SKUS = 2_000;
+    // Statistik diambil sebelum data masuk: planner mengira tabelnya masih kecil.
+    await q('ANALYZE inventory_movements, inventory_cost_ledger, inventory_balances');
+    // Setiap SKU masuk 1 senilai 10 berulang kali.
     await sku(
       co,
-      Array.from({ length: 200 }, (_, i) => `BIG-${String(i)}`),
+      Array.from({ length: SKUS }, (_, i) => `BIG-${String(i)}`),
     );
-    // Satu posting per 200 movement (satu per SKU).
+    // Satu movement per SKU di setiap posting.
     await corrupt(
       `INSERT INTO inventory_postings (id, tenant_id, company_id, posting_type, source_type, source_id,
               idempotency_key, request_hash, occurred_at, document_date, effective_period_id,
@@ -1304,8 +1375,8 @@ describe('S10b hitung ulang', () => {
        SELECT gen_random_uuid(), p.tenant_id, p.company_id, 'ADJUSTMENT', 'BIG', p.source_id,
               'big-' || g, p.request_hash, p.occurred_at, p.document_date, p.effective_period_id,
               p.created_by, p.correlation_id
-         FROM inventory_postings p, generate_series(1, $2::int / 200) g WHERE p.company_id = $1`,
-      [co.companyId, N],
+         FROM inventory_postings p, generate_series(1, $2::int) g WHERE p.company_id = $1`,
+      [co.companyId, N / SKUS],
     );
     await corrupt(
       `WITH m AS (INSERT INTO inventory_movements (id, tenant_id, company_id, inventory_posting_id,

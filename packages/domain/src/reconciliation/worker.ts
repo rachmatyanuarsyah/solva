@@ -176,6 +176,8 @@ async function finish(
 export interface ReconciliationJobOptions {
   readonly onError?: (company: CompanyRef, error: unknown) => void;
   readonly onInvalidSchedule?: (company: CompanyRef) => void;
+  /** Proses akan berhenti: run berikutnya tidak diklaim, run berjalan dihentikan antar-kueri. */
+  readonly signal?: AbortSignal;
   /** Uji: dipanggil di dalam transaksi snapshot, sesudah keadaannya ditetapkan. */
   readonly afterSnapshot?: () => Promise<void>;
 }
@@ -192,6 +194,7 @@ async function runOne(
     c,
     async (tx) => {
       const step = async (): Promise<void> => {
+        if (options.signal?.aborted === true) throw new Error('Rekonsiliasi dihentikan');
         const left = Math.min(RECONCILIATION_STATEMENT_MS, deadline - Date.now());
         if (left <= 0) throw new Error('Rekonsiliasi melewati batas waktu');
         await tx.query(`SET LOCAL statement_timeout = ${String(left)}`);
@@ -215,19 +218,24 @@ export function runReconciliationJob(
   return forEachCompany(
     pool,
     async (c) => {
+      const stopped = (): boolean => options.signal?.aborted === true;
+      if (stopped()) return 0;
       const { invalid } = await withTenantContext(pool, c, (tx) => ensureScheduled(tx, c));
       if (invalid) options.onInvalidSchedule?.(c);
       let done = 0;
       for (;;) {
+        if (stopped()) return done;
         const claim = await withTenantContext(pool, c, (tx) => claimNext(tx, c));
         if (claim === null) return done;
-        if (claim !== 'EXHAUSTED') {
+        if (claim === 'EXHAUSTED')
+          options.onError?.(c, new Error('Rekonsiliasi tidak selesai setelah percobaan terakhir'));
+        else {
           try {
             await runOne(pool, c, claim, options);
           } catch (error) {
             // Percobaan berikutnya sebentar lagi; percobaan terakhir langsung ditutup.
             await withTenantContext(pool, c, async (tx) => {
-              if (claim.attempt >= MAX_ATTEMPTS) await finish(tx, c, claim, null);
+              if (claim.attempt >= MAX_ATTEMPTS && !stopped()) await finish(tx, c, claim, null);
               else
                 await tx.query(
                   `UPDATE inventory_reconciliation_runs
