@@ -17,6 +17,8 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, forbidden, uuidv7 } from '@solva/shared';
+import { auditStaff, selfApprovedFlags } from '../audit/audit.js';
+import type { AuditAction } from '../audit/audit.js';
 import {
   type FieldErrors,
   requirePermission,
@@ -489,6 +491,44 @@ async function linesOf(tx: PoolClient, scope: CompanyScope, id: string): Promise
   return rows;
 }
 
+/** Audit transisi (`16` §2.2): total debit, tanpa keterangan jurnal. */
+async function auditManual(
+  tx: PoolClient,
+  scope: CompanyScope,
+  e: { readonly id: string; readonly reversalOf: string | null; readonly from: string },
+  action: AuditAction,
+  status: string,
+  extra: { readonly number?: string; readonly self?: boolean } = {},
+): Promise<void> {
+  const { rows } = await tx.query<{ total: string }>(
+    `SELECT coalesce(sum(debit), 0)::text AS total FROM journal_lines
+      WHERE tenant_id = $1 AND company_id = $2 AND journal_entry_id = $3`,
+    [scope.tenantId, scope.companyId, e.id],
+  );
+  await auditStaff(
+    tx,
+    scope,
+    action,
+    { type: 'journal_entry', id: e.id },
+    {
+      before: { status: e.from },
+      after: {
+        status,
+        total: (rows[0] as { total: string }).total,
+        ...(extra.number === undefined ? {} : { number: extra.number }),
+        ...(e.reversalOf === null ? {} : { reversalOfEntryId: e.reversalOf }),
+      },
+      flags: selfApprovedFlags(extra.self === true),
+    },
+  );
+}
+
+const auditRow = (e: EntryRow) => ({
+  id: e.id,
+  reversalOf: e.reversal_of_entry_id,
+  from: e.status,
+});
+
 /** `accounting.journal.submit` — seimbang, ≥ 2 baris, akun divalidasi ulang → PENDING_APPROVAL. */
 export function submitManualJournal(
   call: DomainCall,
@@ -548,6 +588,7 @@ export function submitManualJournal(
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, e.id, scope.userId],
       );
+      await auditManual(tx, scope, auditRow(e), 'journal.manual.submitted', 'PENDING_APPROVAL');
       return { result: await reload(tx, scope, e.id) };
     },
   );
@@ -583,6 +624,7 @@ export function cancelManualJournal(
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, e.id, scope.userId, input.reason.trim()],
       );
+      await auditManual(tx, scope, auditRow(e), 'journal.manual.cancelled', 'CANCELLED');
       return { result: await reload(tx, scope, e.id) };
     },
   );
@@ -720,6 +762,14 @@ export function approveManualJournal(
           reversalOfEntryId: e.reversal_of_entry_id,
         },
       };
+      await auditManual(
+        tx,
+        scope,
+        auditRow(e),
+        e.reversal_of_entry_id === null ? 'journal.manual.approved' : 'journal.manual.reversed',
+        'POSTED',
+        { number, self: flag !== null },
+      );
       return { result: await reload(tx, scope, e.id), events: [event] };
     },
   );
@@ -753,6 +803,7 @@ export function rejectManualJournal(
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, e.id, scope.userId, input.reason.trim(), flag],
       );
+      await auditManual(tx, scope, auditRow(e), 'journal.manual.rejected', 'REJECTED');
       return { result: await reload(tx, scope, e.id) };
     },
   );
@@ -838,6 +889,13 @@ export function reverseManualJournal(
                 updated_at = now()
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
         [scope.tenantId, scope.companyId, id, scope.userId],
+      );
+      await auditManual(
+        tx,
+        scope,
+        { id, reversalOf: o.id, from: 'DRAFT' },
+        'journal.manual.reversal_submitted',
+        'PENDING_APPROVAL',
       );
       return { result: await reload(tx, scope, id) };
     },

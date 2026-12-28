@@ -50,6 +50,8 @@ export interface RequestContext {
   readonly permissions: ReadonlySet<string>;
   readonly platformRoles: ReadonlySet<string>;
   readonly mfaSatisfied: boolean;
+  /** HMAC alamat IP dan user agent permintaan HTTP, untuk audit (`16` §2.1). */
+  readonly client?: { readonly ipHash: string; readonly userAgentHash: string | null };
 }
 
 /**
@@ -426,6 +428,10 @@ export async function withResolvedContext<T>(
       'app.correlation_id',
       ctx.correlationId,
     ]);
+    await client.query(
+      `SELECT set_config('app.ip_hash', $1, true), set_config('app.user_agent_hash', $2, true)`,
+      [ctx.client?.ipHash ?? '', ctx.client?.userAgentHash ?? ''],
+    );
     const result = await fn(client);
     await client.query('COMMIT');
     return result;

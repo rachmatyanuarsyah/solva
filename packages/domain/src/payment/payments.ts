@@ -254,3 +254,24 @@ export async function hasPaymentReceipt(
   );
   return rows.length > 0;
 }
+
+/** Order di balik payment, bukti, refund, dan bukti refund, untuk label audit (`16` §3.2). */
+export async function orderIdsOfPaymentDocuments(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; order_id: string }>(
+    `SELECT id, order_id FROM payments WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT x.id, p.order_id FROM payment_proofs x JOIN payments p ON p.id = x.payment_id
+      WHERE x.id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, order_id FROM refunds WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT x.id, r.order_id FROM refund_proofs x JOIN refunds r ON r.id = x.refund_id
+      WHERE x.id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.order_id]));
+}

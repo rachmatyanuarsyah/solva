@@ -899,3 +899,16 @@ export async function cancelFulfillmentQty(
     lines: after.lines,
   });
 }
+
+/** Nomor fulfillment untuk label audit (`16` §3.2); konteks company, tanpa permission. */
+export async function fulfillmentNumbers(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; fulfillment_number: string }>(
+    `SELECT id, fulfillment_number FROM fulfillments WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.fulfillment_number]));
+}

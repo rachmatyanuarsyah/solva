@@ -24,6 +24,7 @@ import { assertPolicyApproved } from '../accounting/policy.js';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import { checkInstant, runMutation, runQuery } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall, FieldErrors, PendingEvent } from '../catalog/mutation.js';
@@ -414,8 +415,8 @@ async function audit(
   scope: CompanyScope,
   action: AuditAction,
   orderId: string,
-  before: Record<string, unknown> | null,
-  after: Record<string, unknown>,
+  before: AuditSnapshot | null,
+  after: AuditSnapshot,
 ): Promise<void> {
   await writeAudit(tx, {
     tenantId: scope.tenantId,

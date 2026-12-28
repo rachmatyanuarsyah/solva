@@ -173,8 +173,8 @@ export function objectInput<T extends object>(keepCompanyIdAsData = false) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Input harus berupa objek' });
     }
     const { tenantId: _tenantId, companyId, ...rest } = raw as Record<string, unknown>;
-    // `context.switchCompany` satu-satunya procedure yang menerima companyId
-    // sebagai DATA (company tujuan), lalu memverifikasinya lewat resolveContext.
+    // Hanya `context.switchCompany` (company tujuan) dan filter `audit.*` (`16` §3.1) yang
+    // menerima companyId sebagai DATA; keduanya memverifikasinya di server.
     return (keepCompanyIdAsData ? { ...rest, companyId } : rest) as T;
   };
 }

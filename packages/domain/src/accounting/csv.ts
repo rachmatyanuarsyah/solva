@@ -18,7 +18,16 @@ export function text(v: string | null | undefined): string {
 export const raw = (v: string | number | null | undefined): string =>
   v === null || v === undefined ? '' : String(v);
 
-export function csv(header: readonly string[], rows: readonly string[][]): string {
-  const lines = [text(REPORT_LABEL), header.join(','), ...rows.map((r) => r.join(','))];
+/** `label` = baris pertama; `null` untuk berkas yang bukan laporan akuntansi. */
+export function csv(
+  header: readonly string[],
+  rows: readonly string[][],
+  label: string | null = REPORT_LABEL,
+): string {
+  const lines = [
+    ...(label === null ? [] : [text(label)]),
+    header.join(','),
+    ...rows.map((r) => r.join(',')),
+  ];
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }

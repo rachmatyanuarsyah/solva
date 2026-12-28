@@ -5,6 +5,7 @@
 import type { PoolClient } from 'pg';
 import { AppError, forbidden } from '@solva/shared';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import type { CompanyScope, FieldErrors, PendingEvent } from '../catalog/mutation.js';
 import type { RequestContext } from '../context/resolve.js';
@@ -134,8 +135,8 @@ export function audit(
   scope: CompanyScope,
   action: AuditAction,
   resource: { readonly type: string; readonly id: string },
-  before: Readonly<Record<string, unknown>> | null,
-  after: Readonly<Record<string, unknown>> | null,
+  before: AuditSnapshot | null,
+  after: AuditSnapshot | null,
 ): Promise<void> {
   return writeAudit(tx, {
     tenantId: scope.tenantId,
@@ -157,3 +158,23 @@ export const event = (
   aggregateId: string,
   payload: Readonly<Record<string, unknown>>,
 ): PendingEvent => ({ eventName, aggregateType, aggregateId, payload });
+
+/** Nomor PO, penerimaan, dan tagihan (juga di balik pembayarannya) untuk label audit (`16` §3.2); konteks company. */
+export async function purchasingDocumentNumbers(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; number: string }>(
+    `SELECT id, po_number AS number FROM purchase_orders WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, receipt_number FROM goods_receipts WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT id, bill_number FROM supplier_bills WHERE id = ANY($1::uuid[])
+     UNION ALL
+     SELECT p.id, b.bill_number FROM supplier_payments p
+       JOIN supplier_bills b ON b.id = p.supplier_bill_id WHERE p.id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.number]));
+}

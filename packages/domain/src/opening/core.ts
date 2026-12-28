@@ -4,6 +4,7 @@
 import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
 import { writeAudit } from '../audit/audit.js';
+import type { AuditSnapshot } from '../audit/audit.js';
 import type { AuditAction } from '../audit/audit.js';
 import { NEXT_VERSION, checkInstant, checkUuid, runMutation } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall, MutationSpec, PendingEvent } from '../catalog/mutation.js';
@@ -169,8 +170,8 @@ export function audit(
   scope: CompanyScope,
   action: AuditAction,
   id: string,
-  before: Readonly<Record<string, unknown>> | null,
-  after: Readonly<Record<string, unknown>>,
+  before: AuditSnapshot | null,
+  after: AuditSnapshot,
   flags?: readonly string[],
 ): Promise<void> {
   return writeAudit(tx, {

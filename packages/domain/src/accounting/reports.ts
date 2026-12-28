@@ -12,6 +12,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
+import { auditStaff } from '../audit/audit.js';
 import { runQuery, type CompanyScope, type DomainCall } from '../catalog/mutation.js';
 import { formatScaled, parseScaled, VALUE_SCALE } from '../inventory/decimal.js';
 import { MAX_EXPORT_ROWS, REPORT_LABEL, csv, raw, text } from './csv.js';
@@ -686,6 +687,13 @@ export function exportAccounting(call: DomainCall, input: ExportInput): Promise<
           : await exportGeneralLedger(tx, scope, input.from, input.to, accountId);
       const header = input.kind === 'JOURNAL' ? JOURNAL_HEADER : GL_HEADER;
       const name = input.kind === 'JOURNAL' ? 'jurnal' : 'buku-besar';
+      await auditStaff(
+        tx,
+        scope,
+        'accounting.exported',
+        { type: 'company', id: scope.companyId },
+        { after: { kind: input.kind, from: input.from, to: input.to, rowCount: rows.length } },
+      );
       return {
         filename: `${name}_${input.from}_${input.to}.csv`,
         contentType: 'text/csv' as const,

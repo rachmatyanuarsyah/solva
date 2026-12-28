@@ -38,6 +38,7 @@ import { fulfillmentRouter } from './routers/fulfillment.js';
 import { purchasingRouter } from './routers/purchasing.js';
 import { refundRouter } from './routers/refund.js';
 import { shipmentRouter } from './routers/shipment.js';
+import { auditRouter } from './routers/audit.js';
 import { orderRouter } from './routers/order.js';
 import { paymentRouter } from './routers/payment.js';
 import { loadObjectStore } from '../storage/s3.js';
@@ -59,6 +60,7 @@ export const appRouter = router({
   shipment: shipmentRouter,
   order: orderRouter,
   payment: paymentRouter,
+  audit: auditRouter,
 });
 
 export type AppRouter = typeof appRouter;

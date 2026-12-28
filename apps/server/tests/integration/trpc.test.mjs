@@ -1620,6 +1620,47 @@ describe('Router tRPC', () => {
     assert.equal(bad.status, 422, JSON.stringify(bad.error));
   });
 
+  it('RTR-37: audit log S10c lewat router, dengan hash IP', async () => {
+    const owner = await makeOwner('audit');
+    const c = client();
+    const login = await c.call('auth.login', { email: owner.email, password: PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    const list = await c.call('pricing.priceList.create', {
+      name: 'Audit',
+      idempotencyKey: randomUUID(),
+    });
+    await c.call('pricing.priceList.archive', {
+      priceListId: list.data.id,
+      idempotencyKey: randomUUID(),
+    });
+    const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const range = { from: day(-1), to: day(1) };
+    const page = await c.call('audit.list', { ...range, category: 'PRICING' });
+    assert.equal(page.status, 200, JSON.stringify(page.error));
+    assert.deepEqual(
+      page.data.items.map((i) => [i.action, i.actorName]),
+      [['pricing.price_list.archived', owner.email]],
+    );
+    const { rows } = await admin.query(
+      `SELECT ip_hash, user_agent_hash FROM audit_logs WHERE id = $1`,
+      [page.data.items[0].id],
+    );
+    assert.match(rows[0].ip_hash, /^[0-9a-f]{64}$/);
+    assert.match(rows[0].user_agent_hash, /^[0-9a-f]{64}$/);
+    // companyId adalah data filter yang diverifikasi, bukan dibuang.
+    const foreign = await c.call('audit.list', { ...range, companyId: randomUUID() });
+    assert.equal(foreign.error.code, 'FORBIDDEN');
+    assert.equal(
+      (await c.call('audit.list', { ...range, companyId: owner.companyId })).status,
+      200,
+    );
+    assert.ok((await c.call('audit.actors')).data.items.some((a) => a.id === owner.userId));
+    const csv = await c.call('audit.exportCsv', range);
+    assert.equal(csv.status, 200);
+    assert.match(csv.data.filename, /^audit-log_/);
+    assert.equal((await client().call('audit.list', range)).error.code, 'UNAUTHORIZED');
+  });
+
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
     const o = await makeOwner('refund2');
     const { refundId, bankId, financeEmail } = await seedRefund(o);
@@ -1744,6 +1785,16 @@ describe('Router tRPC', () => {
       proofId: second.body.proofId,
     });
     assert.deepEqual([paid.status, paid.paymentStatus], ['PAID', 'REFUNDED']);
+
+    // Audit menyebut pesanannya (kontrak `16` §6), walau refund tidak bernomor.
+    const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const log = await ok(owner, 'audit.list', { from: day(-1), to: day(1), category: 'REFUND' });
+    const { rows: numbers } = await admin.query(
+      `SELECT order_number FROM orders WHERE company_id = $1`,
+      [o.companyId],
+    );
+    assert.ok(log.items.length >= 5);
+    assert.deepEqual([...new Set(log.items.map((i) => i.orderNumber))], [numbers[0].order_number]);
   });
 
   it('RTR-12: anggota tenant tanpa membership company → companyProcedure 403', async () => {

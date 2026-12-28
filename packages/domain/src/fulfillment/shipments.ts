@@ -614,3 +614,17 @@ export async function listCustomerShipments(
   );
   return rows.map(toRow);
 }
+
+/** Order di balik shipment dan fulfillment, untuk label audit (`16` §3.2). */
+export async function orderIdsOfDeliveries(
+  tx: PoolClient,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await tx.query<{ id: string; order_id: string }>(
+    `SELECT id, order_id FROM shipments WHERE id = ANY($1::uuid[])
+     UNION ALL SELECT id, order_id FROM fulfillments WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.id, r.order_id]));
+}

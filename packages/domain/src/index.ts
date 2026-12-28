@@ -53,6 +53,8 @@ export * from './order/payment-ops.js';
 export * from './order/access.js';
 export * from './storage/object-store.js';
 export * from './audit/audit.js';
+export * from './audit/api.js';
+export * from './audit/registry.js';
 export * from './jobs/scheduled.js';
 export * from './storefront/captcha.js';
 export * from './order/secrets.js';

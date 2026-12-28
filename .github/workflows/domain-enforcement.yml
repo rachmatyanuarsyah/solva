@@ -186,6 +186,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0027_opening_balances.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0028_opening_deposits.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0029_reconciliation.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0030_audit_read.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -347,7 +348,7 @@ jobs:
         run: pnpm --filter @solva/domain test:checkout:order
 
       # R1a S5a: bukti transfer, review, receipt + P-01, SLA (kontrak r1a 10 §3–§5, §9).
-      - name: Integrasi pembayaran (S5a+S5b) — WAJIB 12/12
+      - name: Integrasi pembayaran (S5a+S5b) — WAJIB 13/13
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -458,9 +459,22 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 35/35
+      - name: Integrasi router tRPC (apps/server) — WAJIB 36/36
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
           AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/server test:integration
+
+      # R1a S10c: audit log tenant (kontrak r1a 16 §2–§3, AT-AUD-01…05). Paling akhir: AT-AUD-02
+      # juga memeriksa kunci snapshot dari audit yang ditulis semua suite di atas.
+      - name: Integrasi audit log (S10c) — WAJIB 10/10
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:audit
+
+      - name: Setiap aksi audit pernah tercatat (S10c, AT-AUD-02) — WAJIB 1/1
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:audit:coverage

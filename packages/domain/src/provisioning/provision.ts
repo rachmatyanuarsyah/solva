@@ -26,6 +26,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, conflict, idempotencyConflict, requestHash } from '@solva/shared';
+import { writeAudit } from '../audit/audit.js';
 import { MODULE_DEFINITIONS } from '../registry/modules.js';
 import { PARAMETER_DEFINITIONS } from '../registry/parameters.js';
 import { TENANT_ROLE_TEMPLATES } from '../rbac/catalog.generated.js';
@@ -177,10 +178,11 @@ export async function provisionTenant(
     await assertTenantProvisioningAllowed(client, input.slug, input.correlationId);
 
     // 3. Tenant — idempotent lewat ON CONFLICT (slug).
-    await client.query(
+    const { rows: tenants } = await client.query<{ created: boolean }>(
       `INSERT INTO tenants (id, slug, name, plan_id, status, deployment_mode)
        VALUES ($1, $2, $3, $4, 'ACTIVE', 'SAAS_SHARED')
-       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, updated_at = now()
+       RETURNING (xmax = 0) AS created`,
       [tenantId, input.slug, input.tenantName, plan.id],
     );
 
@@ -411,6 +413,22 @@ export async function provisionTenant(
       roleIds,
       replayed: false,
     };
+
+    // 10b. Audit tingkat tenant (`16` §2.2): hanya saat tenant benar-benar dibuat. Menjalankan
+    //      ulang, juga untuk tenant dari sebelum rilis ini, tidak menulis riwayat baru.
+    if (tenants[0]?.created === true) {
+      await writeAudit(client, {
+        tenantId,
+        companyId: null,
+        actorType: 'PLATFORM_OPERATOR',
+        actorId: null,
+        action: 'tenant.provisioned',
+        resourceType: 'tenant',
+        resourceId: tenantId,
+        after: { planCode: input.planCode },
+        correlationId: input.correlationId,
+      });
+    }
 
     // 11. Tutup idempotency record — dalam transaksi yang sama.
     await client.query(

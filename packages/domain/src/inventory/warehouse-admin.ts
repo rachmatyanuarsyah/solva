@@ -22,6 +22,7 @@
  */
 import type { PoolClient } from 'pg';
 import { AppError, forbidden, isUuid, uuidv7 } from '@solva/shared';
+import { auditStaff } from '../audit/audit.js';
 import {
   FieldErrors,
   checkInstant,
@@ -303,6 +304,13 @@ export function createWarehouse(call: DomainCall, input: WarehouseCreateInput): 
          VALUES ($1, $2, $3, $4, 'MAIN', 'Utama', true, false, 'ACTIVE', $5)`,
         [uuidv7(), scope.tenantId, scope.companyId, id, scope.userId],
       );
+      await auditStaff(
+        tx,
+        scope,
+        'inventory.warehouse.created',
+        { type: 'warehouse', id },
+        { after: warehouseAudit(rows[0] as WarehouseRow) },
+      );
       return { result: toWarehouse(rows[0] as WarehouseRow) };
     },
   );
@@ -383,6 +391,20 @@ export function updateWarehouse(call: DomainCall, input: WarehouseUpdateInput): 
           WHERE id = $1 RETURNING ${WAREHOUSE_COLUMNS}`,
         params,
       );
+      const updated = rows[0] as WarehouseRow;
+      const [old, now] = [toWarehouse(current), toWarehouse(updated)];
+      const changed = (['name', 'branchId', 'address', 'isSellable', 'status'] as const).filter(
+        (k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]),
+      );
+      if (changed.length > 0) {
+        await auditStaff(
+          tx,
+          scope,
+          'inventory.warehouse.updated',
+          { type: 'warehouse', id: current.id },
+          { before: warehouseAudit(current), after: { ...warehouseAudit(updated), changed } },
+        );
+      }
       return { result: toWarehouse(rows[0] as WarehouseRow) };
     },
   );
@@ -429,9 +451,9 @@ export function setDefaultWarehouse(
       ) {
         throw invalidState(cid, 'Gudang default wajib fisik, dapat dijual, dan aktif');
       }
-      await tx.query(
+      const { rows: previous } = await tx.query<{ id: string }>(
         `UPDATE warehouses SET is_default = false, updated_at = now()
-          WHERE company_id = $1 AND is_default`,
+          WHERE company_id = $1 AND is_default RETURNING id`,
         [scope.companyId],
       );
       const { rows } = await tx.query<WarehouseRow>(
@@ -439,10 +461,27 @@ export function setDefaultWarehouse(
           WHERE id = $1 RETURNING ${WAREHOUSE_COLUMNS}`,
         [current.id],
       );
+      await auditStaff(
+        tx,
+        scope,
+        'inventory.warehouse.default_changed',
+        { type: 'warehouse', id: current.id },
+        {
+          before: { defaultWarehouseId: previous[0]?.id ?? null },
+          after: { defaultWarehouseId: current.id, code: current.code },
+        },
+      );
       return { result: toWarehouse(rows[0] as WarehouseRow) };
     },
   );
 }
+
+/** Alamat tidak masuk snapshot, hanya tandanya (`16` §2.1). */
+const warehouseAudit = (w: WarehouseRow) => ({
+  code: w.code,
+  status: w.status,
+  isSellable: w.is_sellable,
+});
 
 // --- Lokasi ----------------------------------------------------------------
 
