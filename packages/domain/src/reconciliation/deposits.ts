@@ -196,7 +196,11 @@ export const exportOpenDeposits = (call: DomainCall): Promise<ReportExport> =>
       raw(r.invoiced),
       raw(r.refunded),
       raw(r.balance),
-      text(r.waitingFor.map((w) => WAIT_TEXT[w]).join(' ')),
+      text(
+        r.waitingFor.length === 0
+          ? 'tidak cocok dengan status pesanan'
+          : r.waitingFor.map((w) => WAIT_TEXT[w]).join(' '),
+      ),
       raw(r.opening ? 'ya' : 'tidak'),
     ]),
   }));

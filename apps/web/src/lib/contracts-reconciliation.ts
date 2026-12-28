@@ -45,6 +45,7 @@ export interface ProjectionState {
   readonly quantityReserved: string;
   readonly inventoryValue: string;
   readonly averageCost: string;
+  readonly lastCostLedgerId: string | null;
   readonly locations: readonly {
     readonly locationId: string;
     readonly locationCode: string;
@@ -183,6 +184,11 @@ export function problemSteps(p: RebuildPreview): readonly string[] | null {
     `Buat adjustment keluar ${qty}, lalu setujui.`,
   ];
 }
+
+/** Angka saldonya sama; yang berbeda hanya catatan pemeriksaan di baliknya. */
+export const sameBalances = (a: ProjectionState, b: ProjectionState): boolean =>
+  JSON.stringify({ ...a, lastCostLedgerId: null }) ===
+  JSON.stringify({ ...b, lastCostLedgerId: null });
 
 /** Stok 0 yang masih bernilai: hitung ulang tidak mengubahnya (`15` §5.3 baris terakhir). */
 export const hasLeftoverValue = (s: ProjectionState): boolean =>

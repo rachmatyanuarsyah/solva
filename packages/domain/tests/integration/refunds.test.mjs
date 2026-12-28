@@ -1745,18 +1745,19 @@ describe('AT-REC-07 laporan deposit customer', () => {
     rows = await reconciled(fx, 'batal direfund');
     assert.equal(rows.get(cancelled.orderId), undefined);
 
-    // Sisa pembulatan: tagihan 6.667 untuk 6.666,6666, satu unit batal, satu diserahkan.
+    // Sisa pembulatan: 2 × 3.333,3333 ditagih 6.667; satu diserahkan, satu batal (refund 3.333).
     const odd = await order(fx, { price: '3333.3333', qty: 2 });
+    await handOver(fx, odd.orderId, '1');
     const [line] = await lineOf(odd.orderId);
     await cancelLines(fx, outsider(fx), odd.orderId, [[line, '1']]);
-    await handOver(fx, odd.orderId);
     rows = await reconciled(fx, 'pembulatan');
-    const [r] = await refundsOf(odd.orderId);
-    const row = rows.get(odd.orderId);
-    assert.deepEqual(
-      row.waitingFor,
-      Number(row.balance) === Number(r.amount) ? ['REFUND'] : ['REFUND', 'ROUNDING'],
-    );
+    assert.deepEqual(brief(rows.get(odd.orderId)), [
+      6667,
+      3333.3333,
+      0,
+      3333.6667,
+      ['REFUND', 'ROUNDING'],
+    ]);
 
     // Halaman: kursor melanjutkan tanpa baris hilang atau ganda.
     const all = (await report(fx)).items.map((i) => i.orderId);
@@ -1787,15 +1788,19 @@ describe('AT-REC-07 laporan deposit customer', () => {
     assert.deepEqual(log, [{ a: { report: 'OPEN_DEPOSITS', rowCount: all.length } }]);
   });
 
-  it('Sisa pembulatan yang tertinggal ditandai, tanpa menunggu tindakan', async () => {
+  it('Saldo yang tidak cocok dengan status pesanan tidak diberi sebab', async () => {
     const fx = await refundCompany();
-    const o = await order(fx, { price: '3333.3333', qty: 2 });
+    const o = await order(fx);
     await handOver(fx, o.orderId);
     await force(
-      `UPDATE sales_invoices SET rounding_settlement = rounding_settlement - 0.5 WHERE order_id = $1`,
+      `UPDATE sales_invoices SET subtotal_net = subtotal_net - 5000, total = total - 5000 WHERE order_id = $1`,
       [o.orderId],
     );
     const [row] = (await report(fx)).items;
-    assert.deepEqual([Number(row.balance), row.waitingFor], [0.5, ['ROUNDING']]);
+    assert.deepEqual([Number(row.balance), row.waitingFor], [5000, []]);
+    const file = await exportOpenDeposits(
+      staff(fx, [...REPORT, 'accounting.export.create@COMPANY']),
+    );
+    assert.match(file.content, /tidak cocok dengan status pesanan/);
   });
 });

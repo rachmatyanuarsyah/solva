@@ -1,5 +1,5 @@
 /** Status pemeriksaan terakhir (kontrak R1a `15` §7): dipakai SCR-022 dan dashboard. */
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   RECONCILIATION_PROCEDURES,
   isPending,
@@ -8,27 +8,41 @@ import {
   type ReconciliationRun,
 } from '../lib/contracts-reconciliation.js';
 import type { Page } from '../lib/contracts-inventory.js';
+import { isApiError, isPermissionError } from '../lib/errors.js';
 import { formatDateTime } from '../lib/format.js';
 import { useQueryProcedure } from '../lib/use-procedure.js';
 import type { QueryState } from '../lib/use-procedure.js';
 import { AsyncBoundary, Badge } from './states.js';
 
 const POLL_MS = 5_000;
+const MAX_RETRY_MS = 60_000;
 
-/** Run terbaru; dimuat ulang berkala selama masih menunggu atau diperiksa. */
+const isDenied = (error: unknown): boolean =>
+  isPermissionError(error) || (isApiError(error) && error.code === 'UNAUTHORIZED');
+
+/**
+ * Run terbaru; dimuat ulang berkala selama masih menunggu atau diperiksa. Galat sesaat (mis. server
+ * dimulai ulang) tidak menghentikannya: hasil terakhir tetap tampil dan dicoba lagi makin jarang.
+ */
 export function useLatestRun(): QueryState<Page<ReconciliationRun>> {
   const latest = useQueryProcedure<Page<ReconciliationRun>>(RECONCILIATION_PROCEDURES.listRuns, {
     limit: 1,
   });
-  const run = latest.data?.items[0];
+  const last = useRef<Page<ReconciliationRun> | null>(null);
+  const failures = useRef(0);
+  const { reload, loading, error, data } = latest;
+  if (data !== null) last.current = data;
+  const retry = error !== null && !isDenied(error);
+  const run = data?.items[0];
   const waiting = run !== undefined && isPending(run);
-  const { reload, loading } = latest;
   useEffect(() => {
-    if (!waiting || loading) return undefined;
-    const t = setTimeout(reload, POLL_MS);
+    if (loading) return undefined;
+    failures.current = retry ? failures.current + 1 : 0;
+    if (!waiting && !retry) return undefined;
+    const t = setTimeout(reload, Math.min(POLL_MS * 2 ** failures.current, MAX_RETRY_MS));
     return () => clearTimeout(t);
-  }, [waiting, loading, reload]);
-  return latest;
+  }, [waiting, retry, loading, reload]);
+  return retry && last.current !== null ? { ...latest, error: null, data: last.current } : latest;
 }
 
 const outcome = (run: ReconciliationRun): string => {
@@ -72,6 +86,11 @@ export function LatestRun({
             </span>
           </div>
           <p>{outcome(run)}</p>
+          {run.errorCode !== null && (
+            <p className="small muted">
+              Nomor pemeriksaan <span className="mono">{run.runId}</span>
+            </p>
+          )}
         </div>
       )}
     </AsyncBoundary>

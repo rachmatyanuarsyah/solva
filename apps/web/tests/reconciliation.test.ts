@@ -10,6 +10,7 @@ import {
   problemSteps,
   purposeLabel,
   remedy,
+  sameBalances,
   type RebuildPreview,
   type ReconciliationException,
 } from '../src/lib/contracts-reconciliation.js';
@@ -38,6 +39,7 @@ const state = {
   quantityReserved: '0.000000',
   inventoryValue: '0.0000',
   averageCost: '0.00000000',
+  lastCostLedgerId: null,
   locations: [],
 };
 const preview = (problem: RebuildPreview['problem']): RebuildPreview => ({
@@ -132,4 +134,6 @@ it('langkah koreksi §5.3', () => {
   );
   assert.equal(hasLeftoverValue({ ...state, inventoryValue: '5.0000' }), true);
   assert.equal(hasLeftoverValue(state), false);
+  assert.equal(sameBalances(state, { ...state, lastCostLedgerId: '7' }), true);
+  assert.equal(sameBalances(state, { ...state, quantityReserved: '1.000000' }), false);
 });

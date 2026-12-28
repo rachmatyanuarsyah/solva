@@ -330,7 +330,7 @@ export interface OpenDepositRow {
 }
 
 const DEPOSIT_WAIT_LABEL: Readonly<Record<DepositWait, string>> = {
-  PAYMENT: 'Pelunasan customer',
+  PAYMENT: 'Pelunasan customer atau verifikasi buktinya',
   HANDOVER: 'Penyerahan barang',
   REFUND: 'Refund',
   ROUNDING: 'Sisa pembulatan (tidak perlu tindakan)',

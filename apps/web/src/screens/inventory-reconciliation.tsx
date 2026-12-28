@@ -13,6 +13,7 @@ import {
   problemSteps,
   purposeLabel,
   remedy,
+  sameBalances,
   runStatus,
   runTrigger,
   type ProjectionState,
@@ -39,14 +40,30 @@ export function ReconciliationCard({ tz }: { readonly tz: string }): JSX.Element
     { idempotent: true },
   );
   const run = latest.data?.items[0] ?? null;
-  // Setiap hasil baru yang gagal langsung ditampilkan; hasil lulus menutup daftar yang lama.
+  // Hasil baru yang gagal ditampilkan bila belum ada daftar yang terbuka. Daftar yang sedang dibaca
+  // atau dikerjakan tidak diganti sendiri: pengguna memilihnya lewat tombol di daftar itu.
   const seen = useRef<string | null>(null);
   useEffect(() => {
     if (run === null || run.finishedAt === null || seen.current === run.runId) return;
     seen.current = run.runId;
     setNotice('');
-    setShown(run.status === 'FAILED' && run.errorCode === null ? run : null);
+    if (run.status === 'FAILED' && run.errorCode === null) setShown((s) => s ?? run);
   }, [run]);
+  const title = useRef<HTMLHeadingElement>(null);
+  const [focusList, setFocusList] = useState(false);
+  const show = (next: ReconciliationRun): void => {
+    setFocusList(true);
+    const failed = next.status === 'FAILED' && next.errorCode === null;
+    setShown(failed ? next : null);
+    if (!failed) title.current?.focus();
+  };
+  const newer =
+    run !== null &&
+    shown !== null &&
+    run.finishedAt !== null &&
+    run.finishedAt > (shown.finishedAt ?? '')
+      ? run
+      : null;
   const { reload } = latest;
   const queued = useCallback(
     (message: string): void => {
@@ -59,7 +76,9 @@ export function ReconciliationCard({ tz }: { readonly tz: string }): JSX.Element
     <div className="stack">
       <section className="card">
         <div className="card-head">
-          <h2 className="card-title">Rekonsiliasi</h2>
+          <h2 className="card-title" ref={title} tabIndex={-1}>
+            Rekonsiliasi
+          </h2>
           {hasPermission('inventory.reconciliation.run') && (
             <button
               type="button"
@@ -94,14 +113,18 @@ export function ReconciliationCard({ tz }: { readonly tz: string }): JSX.Element
           key={shown.runId}
           run={shown}
           tz={tz}
+          newer={newer}
+          onShowNewer={show}
+          focusOnMount={focusList}
           onRebuilt={(message) => queued(message)}
+          onUncertain={reload}
         />
       )}
       <History
-        key={run?.runId === undefined ? 'none' : `${run.runId}-${run.status}`}
+        refresh={run === null ? '' : `${run.runId}-${run.status}`}
         tz={tz}
         shownId={shown?.runId ?? null}
-        onShow={setShown}
+        onShow={show}
       />
     </div>
   );
@@ -112,10 +135,13 @@ export function ReconciliationCard({ tz }: { readonly tz: string }): JSX.Element
 // ---------------------------------------------------------------------------
 
 function History({
+  refresh,
   tz,
   shownId,
   onShow,
 }: {
+  /** Berubah saat ada run baru atau statusnya berganti: halaman ini dimuat ulang. */
+  readonly refresh: string;
   readonly tz: string;
   readonly shownId: string | null;
   readonly onShow: (run: ReconciliationRun) => void;
@@ -125,6 +151,13 @@ function History({
     limit: 10,
     ...(pager.cursor === undefined ? {} : { cursor: pager.cursor }),
   });
+  const { reload } = page;
+  const seen = useRef(refresh);
+  useEffect(() => {
+    if (seen.current === refresh) return;
+    seen.current = refresh;
+    reload();
+  }, [refresh, reload]);
   const items = page.data?.items ?? [];
   return (
     <section className="card">
@@ -210,11 +243,22 @@ const MAX_STORED = 200;
 function Exceptions({
   run,
   tz,
+  newer,
+  onShowNewer,
+  focusOnMount,
   onRebuilt,
+  onUncertain,
 }: {
   readonly run: ReconciliationRun;
   readonly tz: string;
+  /** Hasil yang selesai sesudah daftar ini. */
+  readonly newer: ReconciliationRun | null;
+  readonly onShowNewer: (run: ReconciliationRun) => void;
+  /** Daftar dibuka pengguna: fokus ke judulnya. */
+  readonly focusOnMount: boolean;
   readonly onRebuilt: (message: string) => void;
+  /** Hitung ulang gagal atau tidak pasti: run baru mungkin sudah dibuat. */
+  readonly onUncertain: () => void;
 }): JSX.Element {
   const { hasPermission } = useSession();
   const canRebuild =
@@ -223,6 +267,10 @@ function Exceptions({
   const [target, setTarget] = useState<ReconciliationException | null>(null);
   const [done, setDone] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusNow = useRef(focusOnMount);
+  useEffect(() => {
+    if (focusNow.current) heading.current?.focus();
+  }, []);
   const pager = useCursorPager(check);
   const page = useQueryProcedure<ExceptionPage>(RECONCILIATION_PROCEDURES.listExceptions, {
     runId: run.runId,
@@ -245,6 +293,16 @@ function Exceptions({
         </h2>
       </div>
       <div className="card-body stack">
+        <div role="status">
+          {newer !== null && (
+            <div className="row">
+              <span>Ada hasil pemeriksaan yang lebih baru: {runStatus(newer).label}.</span>
+              <button type="button" className="btn btn-sm" onClick={() => onShowNewer(newer)}>
+                Tampilkan hasil terbaru
+              </button>
+            </div>
+          )}
+        </div>
         <p className="small muted">
           Satu kerusakan dapat memunculkan beberapa jenis selisih sekaligus. Selisih tanpa jalan
           keluar di layar ini: hubungi dukungan dengan nomor pemeriksaan{' '}
@@ -361,7 +419,7 @@ function Exceptions({
         </AsyncBoundary>
         {target !== null && (
           <RebuildPanel
-            key={`${target.warehouseId ?? ''}|${target.skuId ?? ''}`}
+            key={target.position}
             target={target}
             runId={run.runId}
             onDone={(changed) => {
@@ -373,6 +431,7 @@ function Exceptions({
               );
               if (changed) onRebuilt('Pemeriksaan baru diantrekan setelah hitung ulang.');
             }}
+            onUncertain={onUncertain}
             onCancel={() => close('')}
           />
         )}
@@ -389,11 +448,13 @@ function RebuildPanel({
   target,
   runId,
   onDone,
+  onUncertain,
   onCancel,
 }: {
   readonly target: ReconciliationException;
   readonly runId: string;
   readonly onDone: (changed: boolean) => void;
+  readonly onUncertain: () => void;
   readonly onCancel: () => void;
 }): JSX.Element {
   const pool = { warehouseId: target.warehouseId, skuId: target.skuId };
@@ -407,9 +468,14 @@ function RebuildPanel({
   const box: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), []);
   // Ditolak server (mis. ada posting baru): pratinjau dimuat ulang supaya langkahnya terbaru.
+  // Jawaban yang hilang di jaringan juga berarti run baru mungkin sudah ada.
   const { reload } = preview;
+  const uncertain = useRef(onUncertain);
+  uncertain.current = onUncertain;
   useEffect(() => {
-    if (m.error !== null) reload();
+    if (m.error === null) return;
+    reload();
+    uncertain.current();
   }, [m.error, reload]);
   const p = preview.data;
   const steps = p === null ? [] : problemSteps(p);
@@ -423,6 +489,9 @@ function RebuildPanel({
   return (
     <div role="group" aria-label={title} tabIndex={-1} ref={box} className="stack">
       <h3 className="card-title">{title}</h3>
+      {(p === null || p.problem !== null || !p.changed) && (
+        <FormError error={m.error} fields={[]} />
+      )}
       <AsyncBoundary
         loading={preview.loading && p === null}
         error={preview.error}
@@ -488,9 +557,15 @@ function RebuildPanel({
                   />
                 </Field>
                 <ConfirmBar
-                  title="Ganti saldo dengan hasil hitung ulang?"
+                  title={
+                    sameBalances(p.before, p.after)
+                      ? 'Perbarui catatan pemeriksaan barang ini?'
+                      : 'Ganti saldo dengan hasil hitung ulang?'
+                  }
                   impact={[
-                    'Saldo stok, stok dipesan, nilai, dan harga rata-rata diganti dengan angka di kolom "Sesudah".',
+                    sameBalances(p.before, p.after)
+                      ? 'Saldonya sudah benar dan tidak berubah; yang diperbarui hanya catatan untuk pemeriksaan berikutnya.'
+                      : 'Saldo stok, stok dipesan, nilai, dan harga rata-rata diganti dengan angka di kolom "Sesudah".',
                     'Riwayat stok, reservasi pesanan, dan jurnal tidak berubah.',
                     'Alasan dan kedua angkanya dicatat di audit log, lalu pemeriksaan baru diantrekan.',
                   ]}
@@ -512,6 +587,17 @@ function RebuildPanel({
           </>
         )}
       </AsyncBoundary>
+      {p === null && (
+        <>
+          {preview.error !== null && (
+            <p className="small">
+              Bila berulang, hubungi dukungan dengan nomor pemeriksaan{' '}
+              <span className="mono">{runId}</span>.
+            </p>
+          )}
+          {cancel}
+        </>
+      )}
     </div>
   );
 }
