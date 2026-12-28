@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.12.2 dan 3.1.12.10](../../requirements/12-inventory.md), [3.1.14.3 dan 3.1.14.10](../../requirements/14-costing.md), [3.1.15.5, 3.1.15.6, 3.1.15.8](../../requirements/15-akuntansi.md), [3.1.17](../../requirements/17-notifikasi.md), ADR-009, ADR-019, ADR-025, NFR-012, matriks R0 [`05`](../r0/05-matriks-permission.md), kontrak [`04`](04-erd-inventory.md), [`06`](06-erd-akuntansi.md), [`12`](12-kontrak-refund.md), [`13`](13-kontrak-purchasing.md), [`14`](14-kontrak-saldo-awal.md). FR: FR-094, FR-116. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **menunggu persetujuan pemilik**, termasuk keputusan §8.
+> Status: **disetujui pemilik** 2026-12-28 (#210); §8 disetujui sebagai DEC-R1A-96–106, berurutan dengan nomor barisnya.
 
 ## 0. Lingkup
 
@@ -148,7 +148,7 @@ Laporan ini wajib di R1a tetapi tidak ada di slice mana pun (DEF-R1A-124). `inve
 - **Dashboard** menampilkan status run terakhir untuk pemegang `inventory.reconciliation.read` (3.1.12.10).
 - Deposit di Akuntansi → Laporan; valuasi di Stok & gudang.
 
-## 8. Keputusan kontrak (mohon persetujuan pemilik)
+## 8. Keputusan kontrak (disetujui pemilik DEC-R1A-96–106)
 
 | # | Aturan | Nilai | Alasan |
 |---|---|---|---|
