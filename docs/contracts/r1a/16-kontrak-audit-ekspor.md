@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.1.9](../../requirements/01-platform-tenancy.md), [3.1.2.4](../../requirements/02-identity-akses.md), [security 12.2 dan 12.4](../../security.md), kontrak R0 [`01`](../r0/01-erd-fisik-r0.md), [`03` §5.4](../r0/03-kontrak-trpc.md), dan [`05`](../r0/05-matriks-permission.md), ADR-0041, DEC-R1A-12, DEC-R1A-83, kontrak [`10` §8](10-kontrak-pembayaran.md) dan [`15`](15-kontrak-rekonsiliasi.md). FR: FR-008, FR-009. US-024. Bila kontrak ini bertentangan dengan sumber itu, sumbernya yang berlaku dan pertentangannya dicatat sebagai DEF di [`03`](03-doc-defects-r1a.md).
 >
-> Status: **menunggu persetujuan pemilik**. §7 diajukan sebagai DEC-R1A-108–122, berurutan dengan nomor barisnya.
+> Status: **disetujui pemilik** 2026-12-28 (#213); §7 disetujui sebagai DEC-R1A-108–122, berurutan dengan nomor barisnya.
 
 ## 0. Lingkup
 
@@ -191,7 +191,7 @@ api.md 10.5 menulis `export.create` sebagai nama procedure; itu nama permission.
 
 Menu tampil untuk pemegang `audit.read` atau `export.create`; setiap tab menurut izinnya.
 
-## 7. Keputusan kontrak (diajukan sebagai DEC-R1A-108–122)
+## 7. Keputusan kontrak (disetujui pemilik DEC-R1A-108–122)
 
 | # | Aturan | Nilai | Alasan |
 |---|---|---|---|
