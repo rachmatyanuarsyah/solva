@@ -13,6 +13,7 @@ import {
   runOrderCompletionJob,
   runPassThroughClosureJob,
   runPaymentExpiryJob,
+  runReconciliationJob,
   runReviewSlaJob,
   runShipmentAutoDeliverJob,
   consumersTransport,
@@ -32,6 +33,8 @@ export interface WorkerDeps {
   readonly jobs?: readonly ScheduledJob[];
   /** Notifikasi email (10 §7.1); tanpa ini consumer notifikasi tidak dipasang. */
   readonly notifications?: { readonly identityKey: Buffer };
+  /** Rekonsiliasi (15 §4): loop dan pool sendiri; tanpa ini tidak dijalankan. */
+  readonly reconciliationPool?: Pool;
 }
 
 /**
@@ -225,6 +228,58 @@ function defaultLog(entry: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(entry)}\n`);
 }
 
+const RECONCILIATION_IDLE_MS = 15_000;
+
+/** Tunggu `ms`, atau sampai dibatalkan. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = (): void => {
+      clearTimeout(t);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+/**
+ * Loop rekonsiliasi (kontrak R1a `15` §4), berjalan di samping loop utama supaya pemeriksaan yang
+ * lama tidak menunda kedaluwarsa pesanan atau email.
+ */
+export async function runReconciliationLoop(
+  pool: Pool,
+  log: (entry: Record<string, unknown>) => void,
+  signal: AbortSignal,
+  idleMs = RECONCILIATION_IDLE_MS,
+): Promise<void> {
+  const invalid = new Set<string>();
+  while (!signal.aborted) {
+    try {
+      const report = await runReconciliationJob(pool, {
+        signal,
+        onError: companyErrorLogger('inventory.reconciliation', log),
+        // Sekali per proses, bukan setiap putaran.
+        onInvalidSchedule: (c) => {
+          if (invalid.has(c.companyId)) return;
+          invalid.add(c.companyId);
+          log({ level: 'error', msg: 'job.inventory.reconciliation.invalid_schedule', ...c });
+        },
+      });
+      if (report.processed + report.failures > 0)
+        log({ msg: 'job.inventory.reconciliation', report });
+    } catch (error) {
+      log({
+        level: 'error',
+        msg: 'job.inventory.reconciliation.error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await pause(idleMs, signal);
+  }
+}
+
 /**
  * Jalankan putaran berulang sampai `signal` dibatalkan. Putaran yang kosong menunggu
  * `idleMs`; putaran yang memproses sesuatu langsung lanjut. Galat dicatat lalu dicoba
@@ -235,6 +290,14 @@ export async function runWorkerLoop(
   signal: AbortSignal,
   idleMs = 1000,
 ): Promise<void> {
+  const reconciliation =
+    deps.reconciliationPool === undefined
+      ? Promise.resolve()
+      : runReconciliationLoop(deps.reconciliationPool, deps.log ?? defaultLog, signal);
+  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation]);
+}
+
+async function runMainLoop(deps: WorkerDeps, signal: AbortSignal, idleMs: number): Promise<void> {
   const log = deps.log ?? defaultLog;
   const nextRun = new Map<string, number>();
   while (!signal.aborted) {
@@ -255,17 +318,7 @@ export async function runWorkerLoop(
       });
     }
     if (!busy && !signal.aborted) {
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, idleMs);
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(t);
-            resolve();
-          },
-          { once: true },
-        );
-      });
+      await pause(idleMs, signal);
     }
   }
 }

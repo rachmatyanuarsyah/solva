@@ -144,3 +144,10 @@ export type {
   ReplaceLinesResult,
 } from './opening/documents.js';
 export * from './opening/corrections.js';
+export * from './reconciliation/api.js';
+export {
+  RECONCILIATION_STATEMENT_MS,
+  runReconciliationJob,
+  type ReconciliationJobOptions,
+} from './reconciliation/worker.js';
+export type { ProjectionState, RebuildProblem } from './inventory/projection.js';

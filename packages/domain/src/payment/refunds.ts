@@ -272,10 +272,13 @@ async function approvalAmounts(
   };
 }
 
+/** Porsi `CUSTOMER_DEPOSIT` di P-04, bertanda (`15` §2 `refunds.deposit_amount`). */
+const refundedDeposit = (a: ApprovalAmounts): bigint => a.amount - a.shipping + a.rounding;
+
 function approvalLines(a: ApprovalAmounts): SystemJournalLine[] {
   const side = (n: bigint, positive: JournalSide): JournalSide =>
     n >= 0n ? positive : positive === 'DEBIT' ? 'CREDIT' : 'DEBIT';
-  const deposit = a.amount - a.shipping + a.rounding;
+  const deposit = refundedDeposit(a);
   return [
     { purpose: 'CUSTOMER_DEPOSIT', side: side(deposit, 'DEBIT'), amount: money(abs(deposit)) },
     { purpose: 'SHIPPING_PASS_THROUGH', side: 'DEBIT', amount: money(a.shipping) },
@@ -936,12 +939,14 @@ export function approveRefund(
       const flag = person === 'SELF_APPROVED' ? person : null;
 
       let journalId = refund.approval_journal_id;
+      let deposit: string | null = null;
       if (journalId === null) {
         const state = await getOrderRefundState(tx, refund.order_id);
         const a = await approvalAmounts(tx, scope, {
           refund,
           order: state as OrderRefundState,
         });
+        deposit = money(refundedDeposit(a));
         for (const [id, share] of a.missing) {
           await tx.query(`UPDATE refunds SET shipping_amount = $2 WHERE id = $1`, [
             id,
@@ -966,9 +971,10 @@ export function approveRefund(
       const { rows } = await tx.query<{ updated_at: Date }>(
         `UPDATE refunds SET status = 'APPROVED', destination_id = $2, approved_by = $3,
             approved_at = clock_timestamp(), approval_flag = $4, approval_journal_id = $5,
+            deposit_amount = coalesce(deposit_amount, $6),
             failure_reason = NULL, updated_at = ${NEXT_VERSION}
           WHERE id = $1 RETURNING updated_at`,
-        [refund.id, destination.id, scope.userId, flag, journalId],
+        [refund.id, destination.id, scope.userId, flag, journalId, deposit],
       );
       await insertRefundEvent(tx, scope, {
         refundId: refund.id,

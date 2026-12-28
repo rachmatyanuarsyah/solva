@@ -1177,13 +1177,43 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
         warehouseId: r.warehouse_id,
         cashBankAccountId: r.cash_bank_account_id,
       };
+      // Akun lama dan baru dikunci sebelum waktu berlaku diambil: jurnal manual ke akun itu
+      // tercatat pasti sebelum atau sesudah perubahan ini (`15` §3.1).
+      await tx.query(
+        `SELECT a.id FROM accounts a
+          WHERE a.tenant_id = $1 AND a.company_id = $2 AND (a.id = $3 OR a.id IN (
+            SELECT m.account_id FROM account_mappings m
+             WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.purpose = $4 AND m.valid_to IS NULL
+               AND m.warehouse_id IS NOT DISTINCT FROM $5::uuid
+               AND m.cash_bank_account_id IS NOT DISTINCT FROM $6::uuid))
+          ORDER BY a.id FOR NO KEY UPDATE OF a`,
+        [
+          scope.tenantId,
+          scope.companyId,
+          r.account_id,
+          r.purpose,
+          r.warehouse_id,
+          r.cash_bank_account_id,
+        ],
+      );
+      const { rows: clock } = await tx.query<{ at: string }>(
+        `SELECT clock_timestamp()::text AS at`,
+      );
+      const effectiveAt = (clock[0] as { at: string }).at;
       await checkMappingTarget(tx, scope, key, true);
       const { rows: closed } = await tx.query<{ version: number }>(
-        `UPDATE account_mappings SET valid_to = now()
+        `UPDATE account_mappings SET valid_to = $6::timestamptz
           WHERE tenant_id = $1 AND company_id = $2 AND purpose = $3 AND valid_to IS NULL
             AND warehouse_id IS NOT DISTINCT FROM $4::uuid AND cash_bank_account_id IS NOT DISTINCT FROM $5::uuid
           RETURNING version`,
-        [scope.tenantId, scope.companyId, r.purpose, r.warehouse_id, r.cash_bank_account_id],
+        [
+          scope.tenantId,
+          scope.companyId,
+          r.purpose,
+          r.warehouse_id,
+          r.cash_bank_account_id,
+          effectiveAt,
+        ],
       );
       const { rows: maxv } = await tx.query<{ v: number }>(
         `SELECT coalesce(max(version), 0)::int AS v FROM account_mappings
@@ -1195,8 +1225,8 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
       const mappingId = uuidv7();
       await tx.query(
         `INSERT INTO account_mappings (id, tenant_id, company_id, purpose, warehouse_id, cash_bank_account_id,
-                                       account_id, version, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                                       account_id, version, created_by, valid_from)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz)`,
         [
           mappingId,
           scope.tenantId,
@@ -1207,6 +1237,7 @@ export function approveMapping(call: DomainCall, input: DecideInput): Promise<Ma
           r.account_id,
           (maxv[0]?.v ?? 0) + 1,
           scope.userId,
+          effectiveAt,
         ],
       );
       await tx.query(

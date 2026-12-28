@@ -194,6 +194,16 @@ export async function openPassThroughTotal(tx: PoolClient, scope: Tenancy): Prom
   return (rows[0] as { total: string }).total;
 }
 
+/** Σ ongkir yang diterima company, dikurangi yang dibalik (`15` §3.1). */
+export async function collectedShippingTotal(tx: PoolClient, scope: Tenancy): Promise<string> {
+  const { rows } = await tx.query<{ total: string }>(
+    `SELECT coalesce(${COLLECTED}, 0)::numeric(19, 4)::text AS total
+       FROM shipping_pass_through_entries WHERE tenant_id = $1 AND company_id = $2`,
+    [scope.tenantId, scope.companyId],
+  );
+  return (rows[0] as { total: string }).total;
+}
+
 export interface CourierBilledEntry {
   readonly billLineId: string;
   readonly orderId: string;

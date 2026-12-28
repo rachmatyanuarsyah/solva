@@ -679,15 +679,31 @@ export function approveManualJournal(
         scope,
         rows.map((r) => ({ accountId: r.account_id })),
       );
-      const period = await resolvePeriod(tx, scope, { mode: 'CURRENT' });
+      // Waktu posting diambil sesudah akunnya terkunci, sehingga urutannya terhadap perubahan
+      // mapping pasti (`15` §3.1). Periode memakai waktu yang sama; `text` menjaga mikrodetiknya.
+      const { rows: clock } = await tx.query<{ at: Date; text: string }>(
+        `SELECT at, at::text AS text FROM (SELECT clock_timestamp() AS at) t`,
+      );
+      const postedAt = clock[0] as { at: Date; text: string };
+      const period = await resolvePeriod(tx, scope, { mode: 'CURRENT', postedAt: postedAt.at });
       const number = await nextJournalNumber(tx, scope, period.fiscalYear);
       await tx.query(
         `UPDATE journal_entries
             SET status = 'POSTED', approved_by = $4, approval_flag = $5, decided_by = $4,
-                decided_at = now(), journal_number = $6, effective_period_id = $7, posted_at = now(),
+                decided_at = now(), journal_number = $6, effective_period_id = $7,
+                posted_at = $8::timestamptz,
                 updated_at = now()
           WHERE tenant_id = $1 AND company_id = $2 AND id = $3`,
-        [scope.tenantId, scope.companyId, e.id, scope.userId, flag, number, period.periodId],
+        [
+          scope.tenantId,
+          scope.companyId,
+          e.id,
+          scope.userId,
+          flag,
+          number,
+          period.periodId,
+          postedAt.text,
+        ],
       );
       const event: PendingEvent = {
         eventName: e.reversal_of_entry_id === null ? 'journal.posted' : 'journal.reversed',

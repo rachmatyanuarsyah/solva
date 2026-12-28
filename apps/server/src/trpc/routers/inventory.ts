@@ -39,6 +39,12 @@ import {
   setDefaultWarehouse,
   updateLocation,
   updateWarehouse,
+  getReconciliationRun,
+  listReconciliationExceptions,
+  listReconciliationRuns,
+  previewProjectionRebuild,
+  rebuildProjection,
+  requestReconciliation,
   type DomainCall,
   type RequestContext,
 } from '@solva/domain';
@@ -120,6 +126,29 @@ export const inventoryRouter = router({
     reject: companyProcedure
       .input(input)
       .mutation(({ ctx, input: i }) => rejectAdjustment(call(ctx), i)),
+  }),
+  // Rekonsiliasi dan hitung ulang (kontrak R1a `15` §7).
+  reconciliation: router({
+    run: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => requestReconciliation(call(ctx), i)),
+    listRuns: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => listReconciliationRuns(call(ctx), i)),
+    getRun: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => getReconciliationRun(call(ctx), i)),
+    listExceptions: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => listReconciliationExceptions(call(ctx), i)),
+  }),
+  admin: router({
+    previewRebuild: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => previewProjectionRebuild(call(ctx), i)),
+    rebuildProjections: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => rebuildProjection(call(ctx), i)),
   }),
   stockCount: router({
     list: companyProcedure.input(input).query(({ ctx, input: i }) => listStockCounts(call(ctx), i)),

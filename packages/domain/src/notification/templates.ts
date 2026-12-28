@@ -21,6 +21,7 @@ export const NOTIFICATION_TEMPLATES = [
   'order_delivered',
   'review_sla_breached',
   'expired_ratio_spiked',
+  'reconciliation_failed',
 ] as const;
 
 export type NotificationTemplate = (typeof NOTIFICATION_TEMPLATES)[number];
@@ -381,6 +382,17 @@ export function renderNotification(
             // Tanpa nama storefront: delivery tidak menyimpan referensinya (DEF-R1A-81).
             p: 'Jumlah pesanan yang kedaluwarsa di salah satu toko Anda dalam 24 jam terakhir melewati ambang. Periksa daftar pesanan di admin; mungkin ada masalah di instruksi pembayaran atau checkout.',
           },
+        ],
+        adminFooter,
+      );
+    case 'reconciliation_failed':
+      return build(
+        'Pemeriksaan stok dan pembukuan tidak lulus',
+        [
+          {
+            p: 'Pemeriksaan otomatis menemukan selisih, atau tidak dapat diselesaikan. Buka Stok & gudang, lalu tab Rekonsiliasi di admin, untuk melihat barang atau akun yang perlu diperiksa.',
+          },
+          { p: 'Tidak ada data yang diubah otomatis.' },
         ],
         adminFooter,
       );

@@ -41,6 +41,11 @@ export interface ParameterDefinition {
   readonly availableFrom: string;
 }
 
+/** Kontrak R1a `15` §4: `M H * * *`; jam boleh daftar atau langkah. */
+const DEFAULT_RECONCILIATION_SCHEDULE = '0 1 * * *';
+const HOUR = '(?:[01]?\\d|2[0-3])';
+const RECONCILIATION_SCHEDULE_PATTERN = `^[0-5]?\\d (?:\\*/(?:[1-9]|1\\d|2[0-3])|${HOUR}(?:,${HOUR})*) \\* \\* \\*$`;
+
 /**
  * Registry parameter — disalin dari `docs/requirements/parameters.md` (3.3).
  *
@@ -253,8 +258,9 @@ export const PARAMETER_DEFINITIONS: readonly ParameterDefinition[] = [
     parameterKey: 'inventory.reconciliation.schedule',
     scope: 'COMPANY',
     valueType: 'STRING',
-    defaultValue: '0 1 * * *',
-    validation: {},
+    defaultValue: DEFAULT_RECONCILIATION_SCHEDULE,
+    // Menit dan jam saja, sehingga jarak antar-run ≤ 24 jam (`15` §4).
+    validation: { pattern: RECONCILIATION_SCHEDULE_PATTERN },
     availableFrom: 'R1a',
   },
   {
@@ -635,6 +641,41 @@ export async function readPaymentParameters(tx: PoolClient): Promise<PaymentPara
     paymentReminderHoursBefore: value('notifications.payment_reminder_hours_before') as number,
     manualTransferDeadlineHours: value('payments.manual_transfer.deadline_hours') as number,
   };
+}
+
+export interface ReconciliationSchedule {
+  readonly minute: number;
+  readonly hours: readonly number[];
+  /** Nilai tersimpan tidak sah; jadwal ini default. */
+  readonly invalid: boolean;
+}
+
+/** `M H * * *` → menit dan jam; `null` bila formatnya tidak didukung (`15` §4). */
+export function parseReconciliationSchedule(
+  value: unknown,
+): { readonly minute: number; readonly hours: readonly number[] } | null {
+  if (typeof value !== 'string' || !new RegExp(RECONCILIATION_SCHEDULE_PATTERN).test(value))
+    return null;
+  const [minute = '', hour = ''] = value.split(' ');
+  const step = hour.startsWith('*/') ? Number(hour.slice(2)) : null;
+  const hours =
+    step === null
+      ? [...new Set(hour.split(',').map(Number))].sort((a, b) => a - b)
+      : Array.from({ length: Math.ceil(24 / step) }, (_, i) => i * step);
+  return { minute: Number(minute), hours };
+}
+
+/** `inventory.reconciliation.schedule` company konteks (RLS). */
+export async function readReconciliationSchedule(tx: PoolClient): Promise<ReconciliationSchedule> {
+  const { rows } = await tx.query<{ value: unknown }>(
+    `SELECT value FROM config_parameters
+      WHERE parameter_key = 'inventory.reconciliation.schedule' AND storefront_id IS NULL
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid`,
+  );
+  const stored = rows[0] === undefined ? null : parseReconciliationSchedule(rows[0].value);
+  const used = stored ?? parseReconciliationSchedule(DEFAULT_RECONCILIATION_SCHEDULE);
+  if (used === null) throw new Error('Jadwal rekonsiliasi default tidak sah');
+  return { ...used, invalid: rows[0] !== undefined && stored === null };
 }
 
 /** `purchasing.over_receipt_tolerance_pct` company konteks sebagai desimal (`13` §5.1). */

@@ -9,7 +9,7 @@
 import process from 'node:process';
 import pg from 'pg';
 import { Redis } from 'ioredis';
-import { readCheckoutSecrets } from '@solva/domain';
+import { RECONCILIATION_STATEMENT_MS, readCheckoutSecrets } from '@solva/domain';
 import { loadEmailSender } from './email-config.js';
 import { redisHtmlInvalidator } from './redis-invalidator.js';
 import { DEFAULT_SCHEDULED_JOBS, notificationJobs, runWorkerLoop } from './worker.js';
@@ -48,13 +48,18 @@ const pool = new pg.Pool({
   statement_timeout: 30_000,
   query_timeout: 35_000,
 });
+// Rekonsiliasi membaca seluruh riwayat: batas waktunya sendiri, di database dan di klien (15 §4).
+const reconciliationPool = new pg.Pool({
+  connectionString: required('APP_DATABASE_URL'),
+  max: 1,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: RECONCILIATION_STATEMENT_MS,
+  query_timeout: RECONCILIATION_STATEMENT_MS + 5_000,
+});
 // Client idle yang putus (restart/failover DB) memancarkan 'error'; tanpa listener
 // proses worker mati.
-pool.on('error', (error) => {
-  process.stdout.write(
-    `${JSON.stringify({ level: 'error', msg: 'pg.pool.error', error: error.message })}\n`,
-  );
-});
+for (const p of [pool, reconciliationPool])
+  p.on('error', (error) => log({ level: 'error', msg: 'pg.pool.error', error: error.message }));
 const redis = new Redis(required('REDIS_URL'), { lazyConnect: false, maxRetriesPerRequest: 3 });
 const controller = new AbortController();
 
@@ -66,6 +71,7 @@ try {
   await runWorkerLoop(
     {
       pool,
+      reconciliationPool,
       cache: redisHtmlInvalidator(redis),
       notifications: { identityKey: secrets.identityKey },
       jobs: [
@@ -78,6 +84,6 @@ try {
     controller.signal,
   );
 } finally {
-  await pool.end();
+  await Promise.all([pool.end(), reconciliationPool.end()]);
   redis.disconnect();
 }
