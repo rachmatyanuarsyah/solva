@@ -468,7 +468,7 @@ jobs:
 
       # R1a S10c: audit log tenant (kontrak r1a 16 §2–§3, AT-AUD-01…05). Paling akhir: AT-AUD-02
       # juga memeriksa kunci snapshot dari audit yang ditulis semua suite di atas.
-      - name: Integrasi audit log (S10c) — WAJIB 10/10
+      - name: Integrasi audit log (S10c) — WAJIB 11/11
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
