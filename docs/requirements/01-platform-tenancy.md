@@ -116,5 +116,5 @@ Setiap parameter yang dapat diubah wajib terdaftar (key, scope, tipe, default, v
 
 ##### 3.1.1.9 Export data dan audit log tenant [R1a]
 
-- Owner dapat meng-export data per company (master data, order, pembayaran, inventory movement, cost ledger, jurnal) dalam CSV + manifest JSON sebagai job; hasil lewat signed URL yang kedaluwarsa dalam 24 jam; setiap export diaudit.
-- Owner, Tenant Administrator, dan Read-only Auditor dapat membaca audit log tenant, termasuk aktivitas support platform dan break-glass.
+- Owner dapat meng-export data per company (master data, order, pembayaran, inventory movement, cost ledger, jurnal) dalam CSV + manifest JSON sebagai job; hasilnya kedaluwarsa dalam 24 jam dan diunduh lewat signed URL berumur ≤ 5 menit yang dibuat setiap kali mengunduh (12.4); setiap export dan unduhan diaudit. Role lain yang memegang `export.create` hanya meng-export jenis data yang boleh ia baca (DEC-R1A-83, kontrak R1a `16`).
+- Owner, Tenant Administrator, dan Read-only Auditor dapat membaca audit log tenant, termasuk aktivitas support platform dan break-glass; Finance membaca audit log company-nya (ADR-0041). Rincian perubahan mengikuti izin baca modulnya (kontrak R1a `16` §3.2).

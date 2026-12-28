@@ -117,6 +117,7 @@ flowchart TB
 | Accounting | COA, mapping, jurnal, periode | `accounts`, `journal_*` | — |
 | Saldo awal | Dokumen saldo awal, impor, posting, dan pembalikannya | `opening_balances`, `opening_balance_lines` | Catalog, Inventory, Purchasing, Order, Payment, Accounting (kontrak R1a `14` §1) |
 | Rekonsiliasi | Run rekonsiliasi inventory dan control account | `inventory_reconciliation_*` | Inventory, Costing, Order, Payment, Fulfillment, Purchasing, Accounting (kontrak R1a `15` §1) |
+| Audit & ekspor | Membaca audit log tenant, pekerjaan ekspor data company | `export_jobs` | Service baca semua modul bisnis (kontrak R1a `16` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
 | Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |
@@ -221,6 +222,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Penyelesaian order | Setiap jam | 3.1.8.1 |
 | Penutupan titipan ongkir | Setiap jam | 3.1.10.5 |
 | Rekonsiliasi inventory dan control account | `inventory.reconciliation.schedule` | 3.1.12.10 |
+| Hapus berkas ekspor kedaluwarsa | Setiap jam | 3.1.1.9 |
 | Alert transfer menua [R1b] | Harian | 3.1.12.9 |
 | Verifikasi ulang custom domain | Harian | 3.1.3.1 |
 | Alert rasio order kedaluwarsa | Setiap jam | 3.1.3.4 |

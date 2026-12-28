@@ -42,8 +42,8 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `platform.supportGrant.request` / `.approve` | Platform Support / Owner | FR-019 |
 | `platform.breakGlass.resetMfa` | Dua Platform Super Admin | FR-015 |
 | `modules.setState`, `config.setParameter` | Owner, Tenant Administrator | FR-006, FR-007 |
-| `export.create` | Owner | FR-008 |
-| `audit.list` | Owner, Tenant Administrator, Auditor | FR-009 |
+| `export.request` / `.list` / `.downloadUrl` (permission `export.create`; kontrak R1a `16` §6) | Owner; role lain menurut matriks, terbatas pada jenis data yang boleh dibaca (DEC-R1A-83) | FR-008 |
+| `audit.list` / `.actors` / `.exportCsv` (kontrak R1a `16` §3, §6) | Owner, Tenant Administrator, Auditor; Finance untuk company aktif (ADR-0041) | FR-009 |
 | `auth.mfa.enroll` / `.useRecoveryCode` | Staf | FR-013, FR-014 |
 | `storefront.domain.add` / `.verify` | Tenant Administrator | FR-022 |
 | `catalog.search`, `catalog.bySlug` | Publik | FR-023, FR-024 |

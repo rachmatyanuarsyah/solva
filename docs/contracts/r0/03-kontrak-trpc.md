@@ -207,6 +207,8 @@ Aturan yang mengikat:
 |---|---|---|---|---|
 | `audit.list` | `tenantProcedure` + `permission('audit.read','TENANT')` | `audit.read` | `{ companyId?, actorId?, action?, from, to, cursor?, limit? }` | `{ items[], nextCursor }` |
 
+> Sejak R1a: scope `COMPANY` (Finance) diterima dan dibatasi ke company aktif (ADR-0041); bentuk lengkapnya di kontrak R1a [`16`](../r1a/16-kontrak-audit-ekspor.md) §3.
+
 `audit.list` **tidak** mengembalikan `before_snapshot`/`after_snapshot` mentah; snapshot di-redact di service sebelum keluar (12.2). Field yang di-redact: hash password, hash recovery code, token, secret integrasi.
 
 ## 6. Idempotency — bentuk record dan alur
