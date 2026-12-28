@@ -38,6 +38,7 @@ import {
   recordOrderShippingCollected,
 } from '../order/payment-ops.js';
 import type { OrderForPayment } from '../order/payment-ops.js';
+import { assertPolicyApproved } from '../accounting/policy.js';
 import { reReserveOrderInTx, restoreLateOrderInTx } from '../order/lifecycle.js';
 import { allocateReceipt } from './allocation.js';
 import { createClosingRefund, dbNow, lateWindowOpen, paymentClosed } from './lifecycle.js';
@@ -625,8 +626,37 @@ export interface RecordReceiptResult {
 }
 
 /**
+ * Reservasi ulang untuk late payment lunas dalam jendela (10 §6.2). Dipanggil SEBELUM P-01:
+ * stok dikunci sebelum mapping dan counter jurnal, sama dengan handover dan adjustment
+ * (`06` §5.3, `11` §1.2). Urutan sebaliknya dapat deadlock (#179).
+ */
+async function reserveLatePayment(
+  tx: PoolClient,
+  scope: CompanyScope,
+  input: { readonly orderId: string; readonly paid: boolean; readonly expiredAt: Date | null },
+): Promise<{ readonly open: boolean; readonly reserved: boolean }> {
+  const params = await readPaymentParameters(tx);
+  // Jam database, sama dengan job penutupan jendela (10 §6.1).
+  const open = lateWindowOpen(input.expiredAt, params.latePaymentWindowDays, await dbNow(tx));
+  if (!open || !input.paid) return { open, reserved: false };
+  await assertPolicyApproved(tx, scope);
+  const reserved = await reReserveOrderInTx(
+    tx,
+    {
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      userId: scope.userId,
+      correlationId: scope.correlationId,
+    },
+    input.orderId,
+  );
+  return { open, reserved };
+}
+
+/**
  * Late payment (10 §6.2, DEC-R1A-32): receipt untuk payment `EXPIRED` sudah dicatat
- * (P-01, `late_payment = true`). Payment tetap terkunci; order terkunci.
+ * (P-01, `late_payment = true`) dan reservasi ulangnya sudah dicoba (`reserveLatePayment`).
+ * Payment tetap terkunci; order terkunci.
  * - lunas + jendela terbuka: reservasi ulang semua line tracked di gudang snapshot. Berhasil
  *   → payment `PAID`, order `CONFIRMED` (`LATE_PAYMENT`), kelebihan → refund `OVERPAYMENT`.
  *   Gagal → order tetap `EXPIRED`, refund penutup `LATE_PAYMENT_UNRESERVABLE`.
@@ -643,7 +673,8 @@ async function settleLatePayment(
     readonly paid: boolean;
     readonly excess: bigint;
     readonly receiptId: string;
-    readonly expiredAt: Date | null;
+    readonly open: boolean;
+    readonly reserved: boolean;
   },
 ): Promise<{
   readonly paymentStatus: string;
@@ -653,9 +684,6 @@ async function settleLatePayment(
   readonly paymentEvents: { type: string; from: string | null; to: string | null }[];
 }> {
   const { order, paymentId, receiptId } = input;
-  const params = await readPaymentParameters(tx);
-  // Jam database, sama dengan job penutupan jendela (10 §6.1).
-  const open = lateWindowOpen(input.expiredAt, params.latePaymentWindowDays, await dbNow(tx));
   const receivedText = formatScaled(input.received, VALUE_SCALE);
   const events: PendingEvent[] = [];
   const paymentEvents: { type: string; from: string | null; to: string | null }[] = [];
@@ -702,7 +730,7 @@ async function settleLatePayment(
     };
   };
 
-  if (!open) return closeWithRefund('LATE_PAYMENT_OUT_OF_WINDOW');
+  if (!input.open) return closeWithRefund('LATE_PAYMENT_OUT_OF_WINDOW');
   if (!input.paid) {
     await tx.query(
       `UPDATE payments SET amount_received = $2, partially_received = true, updated_at = now()
@@ -718,17 +746,7 @@ async function settleLatePayment(
       paymentEvents,
     };
   }
-  const reserved = await reReserveOrderInTx(
-    tx,
-    {
-      tenantId: scope.tenantId,
-      companyId: scope.companyId,
-      userId: scope.userId,
-      correlationId: scope.correlationId,
-    },
-    order.id,
-  );
-  if (!reserved) return closeWithRefund('LATE_PAYMENT_UNRESERVABLE');
+  if (!input.reserved) return closeWithRefund('LATE_PAYMENT_UNRESERVABLE');
 
   await tx.query(
     `UPDATE payments SET amount_received = $2, status = 'PAID', paid_at = now(), updated_at = now()
@@ -931,7 +949,16 @@ export function recordReceipt(
       });
 
       const receiptId = uuidv7();
+      const received = (parseScaled(payment.amount_received, VALUE_SCALE) ?? 0n) + amount;
+      const paid = received >= due;
       const period = await resolvePeriod(tx, scope, { mode: 'CURRENT' });
+      const lateState = late
+        ? await reserveLatePayment(tx, scope, {
+            orderId: order.id,
+            paid,
+            expiredAt: payment.expired_at,
+          })
+        : null;
       const lines: SystemJournalLine[] = [
         {
           purpose: 'BANK',
@@ -1009,8 +1036,6 @@ export function recordReceipt(
           selfVerified ? selfReason : null,
         ],
       );
-      const received = (parseScaled(payment.amount_received, VALUE_SCALE) ?? 0n) + amount;
-      const paid = received >= due;
       const events: PendingEvent[] = [
         {
           eventName: 'payment.receipt_recorded',
@@ -1031,7 +1056,7 @@ export function recordReceipt(
       let refundId: string | null = null;
       let orderStatus = order.status;
       let paymentStatus = paid ? 'PAID' : 'PENDING';
-      const lateOutcome = late
+      const lateOutcome = lateState
         ? await settleLatePayment(tx, scope, {
             order,
             paymentId,
@@ -1039,7 +1064,7 @@ export function recordReceipt(
             paid,
             excess: alloc.excess,
             receiptId,
-            expiredAt: payment.expired_at,
+            ...lateState,
           })
         : null;
       if (lateOutcome !== null) {

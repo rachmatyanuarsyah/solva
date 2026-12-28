@@ -322,5 +322,6 @@ Keputusan pemilik produk:
 | Implementasi S10b PR 2: laporan deposit customer dan valuasi, SCR-022, status pemeriksaan di dashboard; tanggal dan umur deposit dihitung dari saat penerimaan dicatat, termasuk pesanan lama (saat saldo awal diposting), sama dengan laporan titipan; saldo yang tidak cocok dengan status pesanan ditandai tanpa penyebab; ekspor laporan dibaca dalam satu keadaan database | `15` §6, §7, §9 |
 | DEC-R1A-107 (pemilik produk, 2026-12-28): average cost yang rusak pada barang berstok 0 dicatat sebagai DEF-R1A-128 dan diperbaiki di R1b | `03`, `15` §5.2 |
 | Kontrak S10c (`16`): audit log tenant dengan rincian menurut izin modulnya, audit untuk aksi sensitif yang belum tercatat, ekspor data company sebagai ZIP lewat worker; modul Audit & ekspor; DEF-R1A-129–137; DEC-R1A-108–122 (pemilik produk, 2026-12-28); AT-AUD-01–05, AT-EXP-01–08 | `16`, `00`, `03`; 3.1.1.9; R0 `03` §5.4; architecture 7.4, 7.7.4; api.md 10.5 |
+| Perbaikan #179: late payment mereservasi ulang stok sebelum posting P-01, sehingga tidak lagi dapat deadlock dengan handover atau adjustment; hasil dan jurnalnya tidak berubah | `10` §6.2 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

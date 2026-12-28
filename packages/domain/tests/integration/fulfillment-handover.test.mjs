@@ -1244,6 +1244,65 @@ describe('S7a handover', () => {
     assert.equal((await pending).orderStatus, 'FULFILLED');
   });
 
+  it('AT-FUL-10: late payment menunggu stok tanpa memegang kunci jurnal (#179)', async () => {
+    const fx = await payCompany();
+    const a = await stocked(fx, { price: '10000', qty: '5', cost: '1000' });
+    const { cartToken } = await setCartLine(sfCall(fx.site), { skuId: a, qty: 2 });
+    const o = await placeGuestOrder(
+      coCall(fx.site),
+      checkoutInput(cartToken, [{ skuId: a, unitPrice: '10000', qty: 2 }], {
+        shippingMethodId: fx.pickup,
+      }),
+    );
+    const paymentId = (await q(`SELECT id FROM payments WHERE order_id = $1`, [o.orderId])).rows[0]
+      .id;
+    await force(`UPDATE payments SET deadline_at = now() - interval '1 minute' WHERE id = $1`, [
+      paymentId,
+    ]);
+    await runPaymentExpiryJob(pool);
+    const up = await upload(fx, o.orderToken, jpeg());
+
+    // `holder` meniru posting stok: pool terkunci, kunci jurnal menyusul.
+    const holder = await admin.connect();
+    let pending;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM inventory_balances WHERE sku_id = $1 FOR UPDATE`, [a]);
+      const { rows } = await holder.query(`SELECT pg_backend_pid() AS pid`);
+      pending = recordReceipt(
+        staff(fx),
+        receiptInput({ paymentId }, up.proofId, fx, { amount: '20000' }),
+      );
+      let blocked = false;
+      for (let i = 0; i < 200 && !blocked; i += 1) {
+        const w = await q(`SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))`, [
+          rows[0].pid,
+        ]);
+        blocked = w.rowCount > 0;
+        if (!blocked) await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(blocked, 'pencatatan pembayaran menunggu kunci stok');
+      const counter = await holder.query(
+        `SELECT 1 FROM journal_number_counters WHERE company_id = $1 FOR UPDATE NOWAIT`,
+        [fx.co],
+      );
+      assert.ok(counter.rowCount > 0, 'counter jurnal ada, sehingga pemeriksaannya bermakna');
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+      await pending?.catch(() => {});
+    }
+    const r = await pending;
+    assert.equal(r.orderStatus, 'CONFIRMED');
+    assert.equal(r.paymentStatus, 'PAID');
+    const bal = await q(
+      `SELECT quantity_reserved::float8 AS r FROM inventory_balances WHERE sku_id = $1`,
+      [a],
+    );
+    assert.equal(bal.rows[0].r, 2);
+    assert.equal(await depositBalance(o.orderId), 20000);
+  });
+
   it('AT-FUL-10: order.cancel vs handover bersamaan — tepat satu menang', async () => {
     const fx = await payCompany();
     const a = await stocked(fx, { price: '10000', qty: '20', cost: '1000' });
