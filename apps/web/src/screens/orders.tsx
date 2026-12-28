@@ -27,6 +27,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ORDER_PROCEDURES,
+  ORDER_REASON_LABEL,
   ORDER_STATUS_LABEL,
   PAYMENT_STATUS_LABEL,
   PRICE_SOURCE_LABEL,
@@ -38,7 +39,8 @@ import type {
   StorefrontOption,
 } from '../lib/contracts-orders.js';
 import { formatDateTime, formatQuantity, formatRupiah, parseRupiahInput } from '../lib/format.js';
-import { describeError } from '../lib/errors.js';
+import { OPENING_PROCEDURES } from '../lib/contracts-opening.js';
+import { describeError, isApiError } from '../lib/errors.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { useDebounced } from '../lib/use-debounced.js';
 import { useSession } from '../lib/session.js';
@@ -48,6 +50,8 @@ import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.j
 import { Pager, useCursorPager } from '../components/pager.js';
 import { PROOF_STATUS_LABEL, REFUND_REASON_LABEL } from '../lib/contracts-payments.js';
 import type { CancelOrderResult } from '../lib/contracts-payments.js';
+import { ReasonConfirm } from './inventory-doc-parts.js';
+import { FocusPanel, useKeyPerInput } from './purchasing-common.js';
 import { PaymentsTab } from './orders-payments.js';
 import { ManualOrdersTab, StaffProofUpload } from './orders-manual.js';
 import {
@@ -281,6 +285,7 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                         >
                           {o.orderNumber}
                         </button>
+                        {o.isOpening && <Badge tone="info">Saldo awal</Badge>}
                       </td>
                       <td className="small">{formatDateTime(o.placedAt, timeZone)}</td>
                       <td>{o.customerName}</td>
@@ -298,7 +303,9 @@ function OrdersTab({ timeZone }: { readonly timeZone: string }): JSX.Element {
                           ? '—'
                           : (PAYMENT_STATUS_LABEL[o.paymentStatus] ?? o.paymentStatus)}
                       </td>
-                      <td className="small">{formatDateTime(o.paymentDeadlineAt, timeZone)}</td>
+                      <td className="small">
+                        {o.isOpening ? '—' : formatDateTime(o.paymentDeadlineAt, timeZone)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -345,6 +352,7 @@ function OrderDetailCard({
   const [cancelled, setCancelled] = useState<CancelOrderResult | null>(null);
   const [linesCancelled, setLinesCancelled] = useState<CancelLinesResult | null>(null);
   const [uploaded, setUploaded] = useState(false);
+  const [voided, setVoided] = useState(false);
   const showCost = o?.lines.some((l) => 'estimatedUnitCost' in l) ?? false;
   return (
     <section className="card" aria-label="Detail pesanan">
@@ -365,6 +373,12 @@ function OrderDetailCard({
         >
           {o !== null && (
             <>
+              {o.isOpening && (
+                <p className="small">
+                  <Badge tone="info">Saldo awal</Badge> Pesanan lama yang sudah dibayar sebelum
+                  company memakai Solva.
+                </p>
+              )}
               <div className="grid-2">
                 <div className="stack-sm">
                   <h3 className="card-title">Customer</h3>
@@ -501,16 +515,27 @@ function OrderDetailCard({
                     ? '— (butuh payment.read)'
                     : o.payment === null
                       ? 'Belum ada pembayaran'
-                      : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · tagihan ${formatRupiah(o.payment.amountDue)} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
+                      : o.payment.method === 'OPENING_DEPOSIT'
+                        ? `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status}${o.payment.status === 'CANCELLED' ? '' : ' · dibayar sebelum memakai Solva'}`
+                        : `${PAYMENT_STATUS_LABEL[o.payment.status] ?? o.payment.status} · tagihan ${formatRupiah(o.payment.amountDue)} · batas ${formatDateTime(o.payment.deadlineAt, timeZone)}`}
                 </dd>
               </dl>
               {o.paymentProofs !== null &&
-                (o.paymentProofs.proofs.length > 0 ||
+                (o.paymentProofs.openingDeposit !== null ||
+                  o.paymentProofs.proofs.length > 0 ||
                   o.paymentProofs.receipts.length > 0 ||
                   o.paymentProofs.refunds.length > 0) && (
                   <div className="stack-sm">
                     <h3 className="card-title">Bukti dan receipt</h3>
                     <ul className="small">
+                      {o.paymentProofs.openingDeposit !== null && (
+                        <li>
+                          Deposit saldo awal: barang{' '}
+                          {formatRupiah(o.paymentProofs.openingDeposit.goods)} · ongkir{' '}
+                          {formatRupiah(o.paymentProofs.openingDeposit.shipping)} · dicatat{' '}
+                          {formatDateTime(o.paymentProofs.openingDeposit.recordedAt, timeZone)}
+                        </li>
+                      )}
                       {o.paymentProofs.proofs.map((x) => (
                         <li key={x.id}>
                           Bukti {formatDateTime(x.uploadedAt, timeZone)} —{' '}
@@ -552,7 +577,7 @@ function OrderDetailCard({
                         ? ''
                         : `${ORDER_STATUS_LABEL[h.fromStatus] ?? h.fromStatus} → `}
                       {ORDER_STATUS_LABEL[h.toStatus] ?? h.toStatus} ({h.actorType})
-                      {h.reason !== null && ` · ${h.reason}`}
+                      {h.reason !== null && ` · ${ORDER_REASON_LABEL[h.reason] ?? h.reason}`}
                     </li>
                   ))}
                 </ul>
@@ -575,6 +600,11 @@ function OrderDetailCard({
                       ? 'Tidak ada dana yang direfund.'
                       : `Refund ${formatRupiah(linesCancelled.refundAmount)} diajukan.`}
                   </p>
+                </Banner>
+              )}
+              {voided && (
+                <Banner tone="info" title="Pesanan saldo awal dihapus">
+                  <p>Depositnya dipindahkan ke Ekuitas Saldo Awal. Tidak ada refund.</p>
                 </Banner>
               )}
               {uploaded && (
@@ -605,6 +635,17 @@ function OrderDetailCard({
                     }}
                   />
                 )}
+              {o.isOpening && o.status === 'CONFIRMED' && o.hiddenLineCount === 0 && (
+                <VoidOpeningPanel
+                  key={`void-${o.updatedAt}`}
+                  order={o}
+                  onDone={() => {
+                    setVoided(true);
+                    detail.reload();
+                  }}
+                  onStale={detail.reload}
+                />
+              )}
               {['PLACED', 'CONFIRMED', 'IN_FULFILLMENT'].includes(o.status) && (
                 <CancelOrderPanel
                   order={o}
@@ -702,6 +743,72 @@ function CancelOrderPanel({
         onCancel={() => setOpen(false)}
       />
     </div>
+  );
+}
+
+/**
+ * Pesanan lama yang uangnya tidak pernah ada (kontrak R1a `14` §6): deposit dikembalikan ke
+ * ekuitas, bukan refund. Berbeda dari batal biasa, yang mengajukan refund ke customer.
+ */
+function VoidOpeningPanel({
+  order,
+  onDone,
+  onStale,
+}: {
+  readonly order: OrderDetail;
+  readonly onDone: () => void;
+  readonly onStale: () => void;
+}): JSX.Element | null {
+  const { hasPermission } = useSession();
+  const [open, setOpen] = useState(false);
+  const m = useMutationProcedure<
+    { orderId: string; expectedUpdatedAt: string; reason: string },
+    unknown
+  >(OPENING_PROCEDURES.voidOrder, { idempotent: true });
+  const keyFor = useKeyPerInput(m.resetKey);
+  if (!hasPermission('accounting.openingBalance.approve')) return null;
+  if (!open) {
+    return (
+      <div className="row">
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
+          Hapus dari saldo awal
+        </button>
+      </div>
+    );
+  }
+  const stale = isApiError(m.error) && m.error.details?.['reason'] === 'STALE_ORDER';
+  const run = async (reason: string): Promise<void> => {
+    keyFor(reason);
+    const input = { orderId: order.id, expectedUpdatedAt: order.updatedAt, reason };
+    if ((await m.run(input)) !== null) onDone();
+  };
+  return (
+    <FocusPanel label="Hapus pesanan dari saldo awal">
+      <div className="stack-sm">
+        <ReasonConfirm
+          idPrefix="opening-void"
+          title={`Hapus ${order.orderNumber} dari saldo awal?`}
+          impact={[
+            'Hanya bila uangnya tidak pernah diterima atau pesanannya salah ketik.',
+            'Pesanan dibatalkan tanpa refund dan tanpa email; stok yang dipesan dilepas.',
+            'Deposit customer dan titipan ongkir pindah ke Ekuitas Saldo Awal di periode berjalan.',
+            'Setelah ini seluruh saldo awal tidak dapat dibalik lagi. Bila banyak yang salah, balikkan seluruh dokumen di Akuntansi → Saldo awal.',
+            'Bila uangnya memang diterima, pakai "Batalkan pesanan" supaya refund diajukan.',
+          ]}
+          confirmLabel="Hapus dari saldo awal"
+          pendingLabel="Menghapus…"
+          pending={m.pending}
+          error={m.error}
+          onConfirm={(reason) => void run(reason)}
+          onCancel={() => setOpen(false)}
+        />
+        {stale && (
+          <button type="button" className="btn btn-sm" onClick={onStale}>
+            Muat data terbaru
+          </button>
+        )}
+      </div>
+    </FocusPanel>
   );
 }
 

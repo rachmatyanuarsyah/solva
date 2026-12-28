@@ -76,6 +76,7 @@ import {
   resolveOpeningRows,
   stockPools,
   sumOf,
+  trimmed,
 } from './lines.js';
 import type { OpeningLine, OpeningRefs } from './lines.js';
 import { openingBlocker, requirePossible } from './possible.js';
@@ -444,7 +445,7 @@ async function documentProblems(
     out.push({
       code: 'INSUFFICIENT_STOCK',
       message:
-        `Stok awal kurang untuk pesanan lama: ${first.skuCode} kurang ${first.shortage}` +
+        `Stok awal kurang untuk pesanan lama: ${first.skuCode} kurang ${trimmed(first.shortage)}` +
         (shortages.length > 1 ? ` dan ${String(shortages.length - 1)} SKU lain` : ''),
       shortages: shortages.slice(0, MAX_ROW_ERRORS),
     });
@@ -1043,6 +1044,10 @@ export const listOpeningBalances = (
 ): Promise<{
   readonly items: readonly OpeningBalance[];
   readonly blocker: OpeningBlocker | null;
+  /** Hari ini di zona company, awal periode pertama, dan apakah tahun buku sudah terkunci (§7). */
+  readonly today: string;
+  readonly firstPeriodStart: string;
+  readonly locked: boolean;
 }> =>
   runQuery(call, READ, async (tx, scope) => {
     const { rows } = await tx.query<Row>(
@@ -1050,7 +1055,14 @@ export const listOpeningBalances = (
         ORDER BY id DESC LIMIT 50`,
       [scope.tenantId, scope.companyId],
     );
-    return { items: await describe(tx, rows), blocker: await openingBlocker(tx, scope) };
+    const { today, firstPeriodStart, locked } = await openingCalendar(tx, scope);
+    return {
+      items: await describe(tx, rows),
+      blocker: await openingBlocker(tx, scope),
+      today,
+      firstPeriodStart,
+      locked,
+    };
   });
 
 /** `accounting.openingBalance.get`. */

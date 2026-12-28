@@ -1,5 +1,6 @@
 /**
- * Unggah bukti transfer oleh staf — kontrak R1a `10` §7.3 dan `12` §3, ADR-0048.
+ * Unggahan staf: bukti transfer (kontrak R1a `10` §7.3 dan `12` §3, ADR-0048) dan CSV saldo awal
+ * (`14` §8).
  *
  * `POST /api/uploads/payment-proof` dengan body byte file mentah (bukan tRPC), header
  * `X-Order-Id` dan `Idempotency-Key`; session lewat cookie, company dari session aktif. Server
@@ -43,6 +44,31 @@ export async function uploadRefundProof(
   return { proofId: r['proofId'] };
 }
 
+/** CSV satu jenis baris saldo awal (kontrak R1a `14` §8): mengganti semua baris jenis itu. */
+export async function uploadOpeningLines(
+  target: {
+    readonly openingBalanceId: string;
+    readonly lineType: string;
+    readonly expectedUpdatedAt: string;
+  },
+  file: Blob,
+  idempotencyKey: string,
+): Promise<{ readonly updatedAt: string; readonly lineCount: number }> {
+  const r = await postFile(
+    '/api/uploads/opening-balance',
+    {
+      'x-opening-balance-id': target.openingBalanceId,
+      'x-line-type': target.lineType,
+      'x-expected-updated-at': target.expectedUpdatedAt,
+    },
+    file,
+    idempotencyKey,
+    '1 MB',
+  );
+  if (typeof r['updatedAt'] !== 'string' || typeof r['lineCount'] !== 'number') throw malformed();
+  return { updatedAt: r['updatedAt'], lineCount: r['lineCount'] };
+}
+
 function malformed(): ApiError {
   return new ApiError({
     code: 'MALFORMED_RESPONSE',
@@ -56,6 +82,7 @@ async function postFile(
   headers: Readonly<Record<string, string>>,
   file: Blob,
   idempotencyKey: string,
+  maxSize = '5 MB',
 ): Promise<Record<string, unknown>> {
   let response: Response;
   try {
@@ -109,7 +136,7 @@ async function postFile(
   if (response.status === 404 || response.status === 405) {
     throw new ApiError({
       code: 'ENDPOINT_UNAVAILABLE',
-      message: `Unggah bukti belum tersedia di server (HTTP ${String(response.status)}).`,
+      message: `Unggahan belum tersedia di server (HTTP ${String(response.status)}).`,
       correlationId: 'tidak-ada',
     });
   }
@@ -117,7 +144,7 @@ async function postFile(
     code: response.status === 413 ? 'VALIDATION_FAILED' : 'INTERNAL_ERROR',
     message:
       response.status === 413
-        ? 'Ukuran file maksimal 5 MB.'
+        ? `Ukuran file maksimal ${maxSize}.`
         : `Server gagal memproses unggahan (HTTP ${String(response.status)}). Coba lagi.`,
     correlationId: 'tidak-ada',
   });

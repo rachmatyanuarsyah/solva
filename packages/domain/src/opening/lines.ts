@@ -136,7 +136,10 @@ export const refsOfLines = (
 type Problem = readonly [column: string, message: string, reason?: RowError['reason']];
 
 const value = (t: string): bigint => parseScaled(t, VALUE_SCALE) ?? 0n;
-const rupiah = (t: string): string => plain(value(t), VALUE_SCALE);
+/** Untuk pesan: koma desimal tanpa nol di belakangnya, supaya `115000.0000` tidak terbaca jutaan. */
+export const trimmed = (t: string): string =>
+  t.includes('.') ? t.replace(/\.?0+$/, '').replace('.', ',') : t;
+const rupiah = (t: string): string => trimmed(plain(value(t), VALUE_SCALE));
 
 /** Pemeriksaan satu baris yang referensinya sudah ditemukan. */
 function problemsOf(l: OpeningLine, refs: OpeningRefs, cutOverDate: string): Problem[] {

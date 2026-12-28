@@ -8,6 +8,9 @@
  *    mewajibkan, baris SKU + qty. Harga, pajak, dan total selalu dihitung server; layar hanya
  *    menampilkan ringkasan yang dikembalikan.
  *
+ *  - "pesanan lama" (kontrak `14` §4.1): sudah dibayar sebelum memakai Solva; harga dan ongkir
+ *    diketik, tidak ditempatkan, melainkan masuk lewat saldo awal.
+ *
  * Tempatkan mengirim `expectedTotal` (total draft yang ditampilkan) dan `expectedUpdatedAt`
  * (versi yang ditinjau): harga berubah → `PRICE_CHANGED`, draft diubah orang lain →
  * `CONFLICT STALE_DRAFT`. Order yang sudah ditempatkan tampil di tab "Pesanan" dengan filter
@@ -18,7 +21,8 @@ import type { FormEvent } from 'react';
 import { ORDER_PROCEDURES } from '../lib/contracts-orders.js';
 import type { OrderDetail } from '../lib/contracts-orders.js';
 import type { Sku } from '../lib/contracts-r1a.js';
-import { formatDateTime, formatRupiah } from '../lib/format.js';
+import { OPENING_PROCEDURES } from '../lib/contracts-opening.js';
+import { formatDateTime, formatRupiah, parseRupiahInput } from '../lib/format.js';
 import { ProofUploadForm } from '../components/proof.js';
 import { uploadPaymentProof } from '../lib/uploads.js';
 import { fieldErrorsOf, isApiError } from '../lib/errors.js';
@@ -58,6 +62,9 @@ interface ManualContext {
     readonly totalAmount: string;
     readonly createdAt: string;
     readonly updatedAt: string;
+    readonly isOpening: boolean;
+    /** Ada di dokumen saldo awal yang sudah diajukan. */
+    readonly openingLocked: boolean;
   }[];
 }
 
@@ -129,9 +136,13 @@ interface FormLine {
   readonly skuId: string;
   readonly label: string;
   readonly qty: string;
+  /** Rupiah ketikan; hanya dipakai pesanan lama. */
+  readonly price: string;
 }
 
 interface FormInitial {
+  readonly opening: boolean;
+  readonly fee: string;
   readonly orderId: string;
   readonly updatedAt: string;
   readonly customer: { email: string; fullName: string; phone: string };
@@ -151,7 +162,7 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
     | { kind: 'discard'; draft: Draft }
   >({ kind: 'list' });
   const [placed, setPlaced] = useState<PlaceResult | null>(null);
-  const [saved, setSaved] = useState<DraftResult | null>(null);
+  const [saved, setSaved] = useState<{ result: DraftResult; opening: boolean } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const open = (next: typeof mode): void => {
     setPlaced(null);
@@ -189,14 +200,14 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
               </Banner>
             )}
             {placed !== null && <PlacedBanner result={placed} timeZone={timeZone} />}
-            {saved !== null && <SavedBanner result={saved} />}
+            {saved !== null && <SavedBanner {...saved} />}
             {mode.kind === 'create' && (
               <DraftForm
                 context={data}
                 initial={null}
                 onCancel={back}
-                onSaved={(r) => {
-                  setSaved(r);
+                onSaved={(result, opening) => {
+                  setSaved({ result, opening });
                   back();
                 }}
               />
@@ -206,8 +217,8 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                 context={data}
                 draft={mode.draft}
                 onCancel={back}
-                onSaved={(r) => {
-                  setSaved(r);
+                onSaved={(result, opening) => {
+                  setSaved({ result, opening });
                   back();
                 }}
               />
@@ -279,36 +290,45 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
                           {data.drafts.map((d) => (
                             <tr key={d.id}>
                               <td className="mono">
-                                {d.orderNumber} <Badge tone="neutral">Draft</Badge>
+                                {d.orderNumber} <Badge tone="neutral">Draft</Badge>{' '}
+                                {d.isOpening && <Badge tone="info">Pesanan lama</Badge>}
                               </td>
                               <td>{d.customerName}</td>
                               <td className="num">{formatRupiah(d.totalAmount)}</td>
                               <td className="small">{formatDateTime(d.createdAt, timeZone)}</td>
                               <td className="small">{formatDateTime(d.updatedAt, timeZone)}</td>
                               <td>
-                                <div className="row">
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-primary"
-                                    onClick={() => open({ kind: 'place', draft: d })}
-                                  >
-                                    Tempatkan
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => open({ kind: 'edit', draft: d })}
-                                  >
-                                    Ubah
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-ghost"
-                                    onClick={() => open({ kind: 'discard', draft: d })}
-                                  >
-                                    Buang
-                                  </button>
-                                </div>
+                                {d.openingLocked ? (
+                                  <span className="small muted">
+                                    Terkunci: saldo awal sudah diajukan
+                                  </span>
+                                ) : (
+                                  <div className="row">
+                                    {!d.isOpening && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-primary"
+                                        onClick={() => open({ kind: 'place', draft: d })}
+                                      >
+                                        Tempatkan
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => open({ kind: 'edit', draft: d })}
+                                    >
+                                      Ubah
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => open({ kind: 'discard', draft: d })}
+                                    >
+                                      Buang
+                                    </button>
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -326,16 +346,32 @@ export function ManualOrdersTab({ timeZone }: { readonly timeZone: string }): JS
   );
 }
 
-function SavedBanner({ result }: { readonly result: DraftResult }): JSX.Element {
+function SavedBanner({
+  result,
+  opening,
+}: {
+  readonly result: DraftResult;
+  readonly opening: boolean;
+}): JSX.Element {
   const t = result.totals;
   return (
     <Banner tone="info" title={`Draft ${result.orderNumber} disimpan`}>
       <p className="small">
-        Harga dihitung server: subtotal {formatRupiah(t.subtotal)} · ongkir{' '}
-        {formatRupiah(t.shipping)} · pajak{t.pricesIncludeTax ? ' (termasuk dalam harga)' : ''}{' '}
-        {formatRupiah(t.tax)} · <strong>total {formatRupiah(t.total)}</strong>.
+        {opening ? 'Harga ketikan' : 'Harga dihitung server'}: subtotal {formatRupiah(t.subtotal)} ·
+        ongkir {formatRupiah(t.shipping)} · pajak
+        {t.pricesIncludeTax ? ' (termasuk dalam harga)' : ''} {formatRupiah(t.tax)} ·{' '}
+        <strong>total {formatRupiah(t.total)}</strong>.
       </p>
-      <p className="small">Periksa total ini sebelum menempatkan order.</p>
+      <p className="small">
+        {opening ? (
+          <>
+            Masukkan nomor <span className="mono">{result.orderNumber}</span> dan total ini ke
+            Akuntansi → Saldo awal → Pesanan lama yang sudah dibayar.
+          </>
+        ) : (
+          'Periksa total ini sebelum menempatkan order.'
+        )}
+      </p>
     </Banner>
   );
 }
@@ -381,7 +417,7 @@ function EditDraft({
   readonly context: ManualContext;
   readonly draft: Draft;
   readonly onCancel: () => void;
-  readonly onSaved: (r: DraftResult) => void;
+  readonly onSaved: (r: DraftResult, opening: boolean) => void;
 }): JSX.Element {
   const detail = useQueryProcedure<OrderDetail>(ORDER_PROCEDURES.orderGet, { orderId: draft.id });
   const o = detail.data;
@@ -421,10 +457,22 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** Nilai server → isian tanpa "Rp". */
+const rupiahInput = (v: string | undefined): string =>
+  v === undefined ? '' : formatRupiah(v).replace(/^Rp\s*/, '');
+
+/** Rupiah bulat dari ketikan, atau `null`. */
+const wholeRupiah = (raw: string): string | null => {
+  const n = parseRupiahInput(raw);
+  return n === null || n.includes('.') ? null : n;
+};
+
 function initialFromDetail(o: OrderDetail, draft: Draft): FormInitial {
   const addr = o.address;
   return {
     orderId: o.id,
+    opening: draft.isOpening,
+    fee: rupiahInput(o.totals?.shipping),
     // Versi dari daftar draft: perubahan staf lain setelah itu → CONFLICT STALE_DRAFT.
     updatedAt: draft.updatedAt,
     customer: o.customer.unmasked
@@ -440,6 +488,7 @@ function initialFromDetail(o: OrderDetail, draft: Draft): FormInitial {
       skuId: l.skuId,
       label: `${l.skuCode} — ${l.productName} ${l.skuName}`,
       qty: String(Math.trunc(Number(l.qty))),
+      price: rupiahInput(l.unitPrice),
     })),
   };
 }
@@ -453,9 +502,16 @@ function DraftForm({
   readonly context: ManualContext;
   readonly initial: FormInitial | null;
   readonly onCancel: () => void;
-  readonly onSaved: (r: DraftResult) => void;
+  readonly onSaved: (r: DraftResult, opening: boolean) => void;
 }): JSX.Element {
   const editing = initial !== null;
+  const notice = useQueryProcedure<{ readonly possible: boolean }>(
+    OPENING_PROCEDURES.notice,
+    {},
+    !editing,
+  );
+  const [opening, setOpening] = useState(initial?.opening ?? false);
+  const [fee, setFee] = useState(initial?.fee ?? '');
   const [customer, setCustomer] = useState(
     initial?.customer ?? { email: '', fullName: '', phone: '' },
   );
@@ -475,6 +531,8 @@ function DraftForm({
   const mutation = editing ? update : create;
   const method = context.shippingMethods.find((m) => m.id === methodId) ?? null;
   const needsAddress = method?.requiresAddress ?? false;
+  const pickup = method?.methodType === 'PICKUP';
+  const feeRupiah = pickup ? '0' : wholeRupiah(fee);
   const touch = (): void => mutation.resetKey();
 
   const qtyOk = (q: string): boolean =>
@@ -490,14 +548,15 @@ function DraftForm({
     addressOk &&
     lines.length > 0 &&
     lines.length <= MAX_LINES &&
-    lines.every((l) => qtyOk(l.qty));
+    lines.every((l) => qtyOk(l.qty) && (!opening || wholeRupiah(l.price) !== null)) &&
+    (!opening || feeRupiah !== null);
 
   const addLine = (): void => {
     if (picked === null || lines.some((l) => l.skuId === picked.id)) return;
     touch();
     setLines([
       ...lines,
-      { skuId: picked.id, label: `${picked.skuCode} — ${picked.name}`, qty: '1' },
+      { skuId: picked.id, label: `${picked.skuCode} — ${picked.name}`, qty: '1', price: '' },
     ]);
     setPicked(null);
   };
@@ -512,7 +571,12 @@ function DraftForm({
         phone: customer.phone.trim(),
       },
       shippingMethodId: methodId,
-      lines: lines.map((l) => ({ skuId: l.skuId, qty: Number(l.qty) })),
+      lines: lines.map((l) => ({
+        skuId: l.skuId,
+        qty: Number(l.qty),
+        ...(opening ? { unitPrice: wholeRupiah(l.price) } : {}),
+      })),
+      ...(opening ? { opening: true, shippingFee: feeRupiah } : {}),
       ...(needsAddress
         ? {
             address: Object.fromEntries(
@@ -528,7 +592,7 @@ function DraftForm({
         : { orderId: initial.orderId, expectedUpdatedAt: initial.updatedAt }),
     };
     const r = await mutation.run(body);
-    if (r !== null) onSaved(r);
+    if (r !== null) onSaved(r, opening);
   };
 
   const conflict = isApiError(mutation.error) && mutation.error.code === 'CONFLICT';
@@ -542,6 +606,7 @@ function DraftForm({
     const msgs = [
       ...(fieldErrors[`lines.${String(i)}.qty`] ?? []),
       ...(fieldErrors[`lines.${String(i)}.skuId`] ?? []),
+      ...(fieldErrors[`lines.${String(i)}.unitPrice`] ?? []),
     ];
     if (unsellable.includes(skuId)) msgs.push('SKU ini tidak dapat dijual di channel Manual');
     return msgs.length === 0 ? null : msgs.join('; ');
@@ -563,6 +628,28 @@ function DraftForm({
               (hanya kota dan provinsi yang terbawa).
             </p>
           </Banner>
+        )}
+        {(opening || notice.data?.possible === true) && (
+          <div className="stack-sm">
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={opening}
+                disabled={editing}
+                aria-describedby="mo-opening-hint"
+                onChange={(e) => {
+                  touch();
+                  setOpening(e.target.checked);
+                }}
+              />
+              Pesanan lama yang sudah dibayar sebelum memakai Solva
+            </label>
+            <p className="hint" id="mo-opening-hint">
+              {editing
+                ? 'Jenis draft tidak dapat diganti. Bila salah, buang draft ini lalu buat yang baru.'
+                : 'Isi hanya barang yang belum dikirim, dengan harga dan ongkir yang dulu dibayar. Pesanan ini tidak ditempatkan; ia masuk lewat Akuntansi → Saldo awal, tanpa email ke customer.'}
+            </p>
+          </div>
         )}
         <fieldset className="stack-sm">
           <legend className="label">Customer</legend>
@@ -619,11 +706,32 @@ function DraftForm({
                 <option value="">Pilih metode</option>
                 {context.shippingMethods.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} · {formatRupiah(m.fee)}
+                    {opening ? m.name : `${m.name} · ${formatRupiah(m.fee)}`}
                   </option>
                 ))}
               </select>
             </Field>
+            {opening && !pickup && (
+              <Field
+                id="mo-shippingFee"
+                name="shippingFee"
+                label="Ongkir yang sudah dibayar"
+                hint="Rupiah bulat, contoh 15.000. Isi 0 bila tanpa ongkir."
+                error={mutation.error}
+              >
+                <input
+                  id="mo-shippingFee"
+                  className="input"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={fee}
+                  onChange={(e) => {
+                    touch();
+                    setFee(e.target.value);
+                  }}
+                />
+              </Field>
+            )}
           </div>
           {initial !== null &&
             initial.shippingMethodId !== '' &&
@@ -682,6 +790,11 @@ function DraftForm({
                     <th scope="col" className="num">
                       Qty
                     </th>
+                    {opening && (
+                      <th scope="col" className="num">
+                        Harga satuan
+                      </th>
+                    )}
                     <th scope="col">
                       <span className="sr-only">Aksi</span>
                     </th>
@@ -716,6 +829,31 @@ function DraftForm({
                           }}
                         />
                       </td>
+                      {opening && (
+                        <td className="num">
+                          <input
+                            className="input"
+                            inputMode="numeric"
+                            aria-label={`Harga satuan ${l.label}`}
+                            aria-invalid={
+                              (l.price !== '' && wholeRupiah(l.price) === null) ||
+                              lineError(i, l.skuId) !== null
+                            }
+                            {...(lineError(i, l.skuId) === null
+                              ? {}
+                              : { 'aria-describedby': `mo-line-${String(i)}-error` })}
+                            value={l.price}
+                            onChange={(e) => {
+                              touch();
+                              setLines(
+                                lines.map((x, j) =>
+                                  j === i ? { ...x, price: e.target.value } : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </td>
+                      )}
                       <td>
                         <button
                           type="button"
@@ -747,8 +885,10 @@ function DraftForm({
                   Tambah baris
                 </button>
                 <span className="small muted">
-                  Qty 1–9.999 per baris, maksimal 100 baris. Harga dari price list channel Manual
-                  dihitung server saat disimpan.
+                  Qty 1–9.999 per baris, maksimal 100 baris.{' '}
+                  {opening
+                    ? 'Harga satuan ditulis dalam rupiah bulat, contoh 50.000.'
+                    : 'Harga dari price list channel Manual dihitung server saat disimpan.'}
                 </span>
               </div>
             </div>
@@ -766,8 +906,13 @@ function DraftForm({
             'customer.fullName',
             'customer.phone',
             'shippingMethodId',
+            ...(opening && !pickup ? ['shippingFee'] : []),
             ...ADDRESS_FIELDS.map(([k]) => `address.${k}`),
-            ...lines.flatMap((_, i) => [`lines.${String(i)}.qty`, `lines.${String(i)}.skuId`]),
+            ...lines.flatMap((_, i) => [
+              `lines.${String(i)}.qty`,
+              `lines.${String(i)}.skuId`,
+              `lines.${String(i)}.unitPrice`,
+            ]),
           ]}
         />
         <div className="row">
@@ -778,7 +923,9 @@ function DraftForm({
             pendingLabel="Menyimpan…"
           />
           <span className="small">
-            Draft belum memesan stok dan belum mengirim email. Tempatkan dari daftar draft.
+            {opening
+              ? 'Stok baru dipesan saat saldo awal diposting. Tidak ada email ke customer.'
+              : 'Draft belum memesan stok dan belum mengirim email. Tempatkan dari daftar draft.'}
           </span>
         </div>
       </form>

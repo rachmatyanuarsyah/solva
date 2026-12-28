@@ -8,6 +8,7 @@
  *  - "Kebijakan posting": versi aktif/mendatang, status review akuntan, syarat sistem,
  *    form pengesahan Owner dengan checklist C.1 yang wajib dicentang semua.
  *  - "Jurnal": daftar + detail + jurnal manual dan reversal (`accounting-journal.tsx`, S6b).
+ *  - "Saldo awal": SCR-025 (`accounting-opening.tsx`, S10a, kontrak `14` §8).
  *  - "Laporan": GL, neraca saldo, buku kas/bank, ekspor CSV (`accounting-reports.tsx`, S6b).
  *
  * Semua aturan (maker-checker, SELF_APPROVED, akun bersaldo, syarat pengesahan) ditegakkan
@@ -43,16 +44,18 @@ import { useCompanyTimeZone } from '../lib/company.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { JournalTab } from './accounting-journal.js';
+import { OpeningTab } from './accounting-opening.js';
 import { ReportsTab } from './accounting-reports.js';
 
 const MANAGE = 'accounting.mapping.manage';
 const POLICY_APPROVE = 'postingPolicy.approve';
 
-type Tab = 'coa' | 'policy' | 'journal' | 'reports';
+type Tab = 'coa' | 'policy' | 'journal' | 'opening' | 'reports';
 const TABS: readonly { readonly key: Tab; readonly label: string }[] = [
   { key: 'coa', label: 'COA & mapping' },
   { key: 'policy', label: 'Kebijakan posting' },
   { key: 'journal', label: 'Jurnal' },
+  { key: 'opening', label: 'Saldo awal' },
   { key: 'reports', label: 'Laporan' },
 ];
 
@@ -60,6 +63,7 @@ const purposeLabel = (p: string): string => PURPOSE_LABEL[p] ?? p;
 
 export function AccountingScreen(): JSX.Element {
   const [tab, setTab] = useState<Tab>('coa');
+  const [journalId, setJournalId] = useState<string | null>(null);
   const timeZone = useCompanyTimeZone();
   return (
     <div className="stack">
@@ -82,7 +86,10 @@ export function AccountingScreen(): JSX.Element {
             aria-controls="accounting-tabpanel"
             aria-selected={tab === t.key}
             className={tab === t.key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
-            onClick={() => setTab(t.key)}
+            onClick={() => {
+              setJournalId(null);
+              setTab(t.key);
+            }}
           >
             {t.label}
           </button>
@@ -98,7 +105,15 @@ export function AccountingScreen(): JSX.Element {
         ) : tab === 'policy' ? (
           <PolicyTab timeZone={timeZone} />
         ) : tab === 'journal' ? (
-          <JournalTab timeZone={timeZone} />
+          <JournalTab key={journalId ?? 'list'} timeZone={timeZone} openId={journalId} />
+        ) : tab === 'opening' ? (
+          <OpeningTab
+            timeZone={timeZone}
+            onOpenJournal={(id) => {
+              setJournalId(id);
+              setTab('journal');
+            }}
+          />
         ) : (
           <ReportsTab timeZone={timeZone} />
         )}

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, it } from 'node:test';
 import { ApiError } from '../src/lib/errors.js';
-import { uploadPaymentProof, uploadRefundProof } from '../src/lib/uploads.js';
+import { uploadOpeningLines, uploadPaymentProof, uploadRefundProof } from '../src/lib/uploads.js';
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -69,4 +69,18 @@ it('galat server, batas laju, dan bentuk tidak dikenal', async () => {
   assert.equal((await code(uploadRefundProof('r1', file, 'k1'))).code, 'MALFORMED_RESPONSE');
   globalThis.fetch = () => Promise.reject(new TypeError('offline'));
   assert.equal((await code(uploadRefundProof('r1', file, 'k1'))).code, 'NETWORK_ERROR');
+});
+
+it('CSV saldo awal: header, hasil, dan batas 1 MB', async () => {
+  const target = { openingBalanceId: 'ob1', lineType: 'STOCK', expectedUpdatedAt: 'v1' };
+  const sent = reply(200, { updatedAt: 'v2', lineCount: 3 });
+  assert.deepEqual(await uploadOpeningLines(target, file, 'k'), { updatedAt: 'v2', lineCount: 3 });
+  assert.equal(sent.url, '/api/uploads/opening-balance');
+  assert.equal(sent.headers['x-opening-balance-id'], 'ob1');
+  assert.equal(sent.headers['x-line-type'], 'STOCK');
+  assert.equal(sent.headers['x-expected-updated-at'], 'v1');
+  reply(200, { proofId: 'p1' });
+  await assert.rejects(uploadOpeningLines(target, file, 'k'), ApiError);
+  reply(413, '');
+  await assert.rejects(uploadOpeningLines(target, file, 'k'), /maksimal 1 MB/);
 });

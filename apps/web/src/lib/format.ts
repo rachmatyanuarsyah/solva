@@ -176,3 +176,14 @@ export function formatDocumentDate(value: string | null | undefined): string {
     year: 'numeric',
   }).format(date);
 }
+
+/** `YYYY-MM-DD` → `Desember 2026`. */
+export function formatMonth(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'UTC',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+}

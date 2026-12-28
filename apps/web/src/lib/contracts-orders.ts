@@ -3,7 +3,7 @@
  * keluaran handler domain (`packages/domain/src/order/admin.ts`,
  * `.../fulfillment/shipping-methods.ts`). Uang = STRING desimal (ADR-011).
  */
-import type { OrderPaymentProofs } from './contracts-payments.js';
+import type { OrderPaymentProofs, PaymentMethod } from './contracts-payments.js';
 
 export const ORDER_PROCEDURES = {
   orderList: 'order.list',
@@ -41,6 +41,14 @@ export const PRICE_SOURCE_LABEL: Readonly<Record<string, string>> = {
   CHANNEL: 'Price list channel',
   DEFAULT: 'Price list default',
   SKU_BASE: 'Harga dasar SKU',
+  TYPED: 'Diketik (pesanan lama)',
+};
+
+/** Alasan riwayat yang ditulis sistem; alasan ketikan staf tampil apa adanya. */
+export const ORDER_REASON_LABEL: Readonly<Record<string, string>> = {
+  OPENING_BALANCE: 'Saldo awal diposting',
+  OPENING_BALANCE_REVERSED: 'Saldo awal dibalik',
+  OPENING_DEPOSIT_VOIDED: 'Dihapus dari saldo awal',
 };
 
 export interface OrderListItem {
@@ -54,6 +62,8 @@ export interface OrderListItem {
   /** `null` untuk scope gudang. */
   readonly totalAmount: string | null;
   readonly paymentStatus: string | null;
+  /** Pesanan lama yang masuk lewat saldo awal (kontrak R1a `14` §8). */
+  readonly isOpening: boolean;
 }
 
 export interface OrderListResult {
@@ -90,6 +100,7 @@ export interface OrderDetail {
   readonly placedAt: string | null;
   readonly paymentDeadlineAt: string | null;
   readonly createdActorType: string;
+  readonly isOpening: boolean;
   /** Versi untuk `order.cancelLines`. */
   readonly updatedAt: string;
   readonly customer: {
@@ -122,6 +133,7 @@ export interface OrderDetail {
   readonly paymentVisible: boolean;
   readonly payment: {
     readonly id: string;
+    readonly method: PaymentMethod;
     readonly status: string;
     readonly amountDue: string;
     readonly uniqueCodeMode: string;
