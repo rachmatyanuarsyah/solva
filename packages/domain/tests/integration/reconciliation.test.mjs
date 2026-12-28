@@ -76,6 +76,7 @@ import {
   uploadRefundProof,
   validateOpeningBalance,
 } from '../../dist/index.js';
+import { runChecks } from '../../dist/reconciliation/checks.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
 const APP_URL = process.env.APP_DATABASE_URL ?? 'postgres://app_rw:app_rw@127.0.0.1:5432/solva';
@@ -1356,6 +1357,44 @@ describe('S10b hitung ulang', () => {
     ]);
   });
 
+  it('AT-REC-08: tidak ada kueri pemeriksaan yang membaca ledger berulang per pool', async () => {
+    const co = await small();
+    const scope = { tenantId, companyId: co.companyId };
+    const plans = [];
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.tenant_id', $1, true), set_config('app.company_id', $2, true)`,
+        [tenantId, co.companyId],
+      );
+      // Setiap kueri dijalankan, dan rencananya dicatat.
+      const explain = {
+        query: async (sql, params) => {
+          if (/^\s*SELECT/.test(sql)) {
+            const { rows } = await c.query(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+            plans.push([sql, rows[0]['QUERY PLAN'][0].Plan]);
+          }
+          return c.query(sql, params);
+        },
+      };
+      await runChecks(explain, scope);
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
+    assert.ok(plans.length >= 9);
+    const inspect = (sql, node) => {
+      const children = node.Plans ?? [];
+      const inner = children.find((n) => n['Parent Relationship'] === 'Inner');
+      if (node['Node Type'] === 'Nested Loop')
+        assert.equal(inner['Node Type'], 'Values Scan', `nested loop: ${sql}`);
+      assert.notEqual(node['Parent Relationship'], 'SubPlan', `subplan per baris: ${sql}`);
+      for (const n of children) inspect(sql, n);
+    };
+    for (const [sql, plan] of plans) inspect(sql, plan);
+  });
+
   it('AT-REC-08: 100 ribu movement < 60 detik', async () => {
     const co = await small();
     const N = 100_000;
@@ -1425,6 +1464,7 @@ describe('S10b hitung ulang', () => {
     await passes(co, 'data besar');
     const ms = performance.now() - t0;
     console.log(`${String(N)} movement: ${String(Math.round(ms))} ms`);
-    assert.ok(ms < 60_000);
+    // Batas kontrak 60 detik; 10 detik menangkap kueri yang kembali tumbuh kuadratik.
+    assert.ok(ms < 10_000, `${String(Math.round(ms))} ms`);
   });
 });

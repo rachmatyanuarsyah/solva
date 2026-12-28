@@ -362,19 +362,16 @@ export async function planPoolRebuild(
        FROM (${LEDGER_POOL('AND warehouse_id = $3 AND sku_id = $4')}) p`,
     args,
   );
-  // Delta ledger biaya harus sama dengan movement, satu lawan satu.
+  // Delta ledger biaya harus sama dengan movement, satu lawan satu. FULL JOIN hanya membaca pool ini
+  // dan tidak pernah menjadi nested loop, juga saat statistik tabel tertinggal.
   const { rows: bad } = await tx.query(
-    `SELECT 1 FROM inventory_movements m
-       LEFT JOIN inventory_cost_ledger l ON l.inventory_movement_id = m.id
-      WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.warehouse_id = $3 AND m.sku_id = $4
-        AND (l.id IS NULL OR ${ROW_MISMATCH})
-      UNION ALL
-     SELECT 1 FROM inventory_cost_ledger l
-       JOIN inventory_movements m ON m.tenant_id = $1 AND m.company_id = $2
-                                 AND m.id = l.inventory_movement_id
-      WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.warehouse_id = $3 AND l.sku_id = $4
-        AND (${ROW_MISMATCH})
-      LIMIT 1`,
+    `SELECT 1
+       FROM (SELECT id, quantity_delta FROM inventory_movements
+              WHERE tenant_id = $1 AND company_id = $2 AND warehouse_id = $3 AND sku_id = $4) m
+       FULL JOIN (SELECT inventory_movement_id AS id, quantity_delta FROM inventory_cost_ledger
+                   WHERE tenant_id = $1 AND company_id = $2 AND warehouse_id = $3 AND sku_id = $4
+                     AND inventory_movement_id IS NOT NULL) l USING (id)
+      WHERE m.quantity_delta IS DISTINCT FROM l.quantity_delta LIMIT 1`,
     args,
   );
   const { rows: evidence } = await tx.query(

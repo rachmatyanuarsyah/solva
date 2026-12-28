@@ -235,6 +235,7 @@ export function runReconciliationJob(
           } catch (error) {
             // Percobaan berikutnya sebentar lagi; percobaan terakhir langsung ditutup.
             await withTenantContext(pool, c, async (tx) => {
+              // Penghentian proses juga menghabiskan satu percobaan: `attempts` tidak pernah turun.
               if (claim.attempt >= MAX_ATTEMPTS && !stopped()) await finish(tx, c, claim, null);
               else
                 await tx.query(
