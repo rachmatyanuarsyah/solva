@@ -286,18 +286,18 @@ export async function provisionTenant(
     if (ownerRoleId === undefined) {
       throw new AppError('INTERNAL_ERROR', 'Terjadi kesalahan', input.correlationId);
     }
-    // Tidak ada unique constraint pada role_assignments, jadi idempotensi
-    // ditegakkan dengan NOT EXISTS — bukan ON CONFLICT yang akan gagal.
+    // Owner memegang rolenya di seluruh tenant (DEC-R1A-123); data company tetap butuh
+    // keanggotaan company. NOT EXISTS membuat provisioning ulang tidak menggandakannya.
     await client.query(
       `INSERT INTO role_assignments
          (id, tenant_id, company_id, user_id, role_id, scope_type, granted_by, created_by)
-       SELECT gen_random_uuid(), $1, $2, $3, $4, 'COMPANY', $3, $5
+       SELECT gen_random_uuid(), $1, NULL, $2, $3, 'TENANT', $2, $2
         WHERE NOT EXISTS (
           SELECT 1 FROM role_assignments
-           WHERE tenant_id = $1 AND company_id = $2 AND user_id = $3
-             AND role_id = $4 AND revoked_at IS NULL
+           WHERE tenant_id = $1 AND user_id = $2 AND role_id = $3
+             AND scope_type = 'TENANT' AND revoked_at IS NULL
         )`,
-      [tenantId, companyId, input.owner.userId, ownerRoleId, input.owner.userId],
+      [tenantId, input.owner.userId, ownerRoleId],
     );
 
     // 7. Channel + storefront + domain.

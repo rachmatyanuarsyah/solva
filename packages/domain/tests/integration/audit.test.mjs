@@ -352,6 +352,34 @@ describe('S10c audit: penulisan', () => {
     assert.deepEqual(await rowsFor(old.tenantId), []);
   });
 
+  it('DEC-R1A-123: Owner mendapat assignment TENANT sekali, juga untuk tenant lama', async () => {
+    const old = await tenant();
+    const held = async () =>
+      (
+        await q(
+          `SELECT scope_type, company_id FROM role_assignments
+            WHERE tenant_id = $1 AND user_id = $2 ORDER BY scope_type`,
+          [old.tenantId, old.owner],
+        )
+      ).rows;
+    const whole = { scope_type: 'TENANT', company_id: null };
+    assert.deepEqual(await held(), [whole]);
+    // Tenant dari sebelum keputusan ini hanya punya assignment COMPANY.
+    await q(
+      `UPDATE role_assignments SET scope_type = 'COMPANY', company_id = $2 WHERE tenant_id = $1`,
+      [old.tenantId, old.a],
+    );
+    for (let i = 0; i < 2; i += 1)
+      await provisionTenant(admin, { ...old.input, idempotencyKey: key() });
+    assert.deepEqual(await held(), [{ scope_type: 'COMPANY', company_id: old.a }, whole]);
+    // Assignment TENANT bukan keanggotaan: konteks company B tetap ditolak (R0 `03` §2.1).
+    const { rowCount } = await q(
+      `SELECT 1 FROM company_memberships WHERE user_id = $1 AND company_id = $2`,
+      [old.owner, old.b],
+    );
+    assert.equal(rowCount, 0);
+  });
+
   it('AT-AUD-01: akun, kas/bank, mapping, dan kebijakan', async () => {
     const o = await as(T, T.owner);
     const id = await accountId(T.a, '1-1201');
@@ -869,14 +897,17 @@ describe('S10c audit: pembacaan', () => {
       await rejectsCode(list(u[who], { companyId: t.b }), 'FORBIDDEN', `${who} ke company lain`);
       assert.equal((await list(u[who], { companyId: t.a })).items.length, r.items.length);
     }
-    // Owner: provisioning memberinya assignment COMPANY (DEF-R1A-138); dengan TENANT → semuanya.
+    // Owner hasil provisioning (DEC-R1A-123); assignment COMPANY saja tetap hanya company itu.
     const own = await list(t.owner);
-    assert.deepEqual([own.tenantWide, own.items.every((i) => i.companyId === t.a)], [false, true]);
+    assert.ok(own.tenantWide && own.items.some((i) => i.id === b));
     const co = await makeUser('Oki Owner');
     await join(t, co, [t.a]);
-    await assign(t, co, 'OWNER');
-    const wide = await list(co);
-    assert.ok(wide.tenantWide && wide.items.some((i) => i.id === b));
+    await assign(t, co, 'OWNER', t.a);
+    const narrow = await list(co);
+    assert.deepEqual(
+      [narrow.tenantWide, narrow.items.every((i) => i.companyId === t.a)],
+      [false, true],
+    );
     await rejectsCode(list(u.inventory), 'FORBIDDEN', 'tanpa audit.read');
     await rejectsCode(list(u.inventory, { from: 'x' }), 'FORBIDDEN', 'izin sebelum validasi');
 
