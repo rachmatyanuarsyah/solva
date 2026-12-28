@@ -39,6 +39,7 @@ import {
   TOTP_PERIOD_SECONDS,
   confirmMfaEnrollment,
   enrollMfa,
+  findMfaStatus,
   hashPassword,
   hashToken,
   loadActiveTotpSecret,
@@ -513,5 +514,67 @@ describe('Secret TOTP (ADR-0044, DEF-41)', () => {
       currentPassword: PASSWORD,
     });
     assert.equal(ok.recoveryCodes.length, 10);
+  });
+
+  it('AUTH-12: enrol dengan password saja tidak dapat menyusul confirm yang sedang berjalan', async () => {
+    const t = await makeTenant();
+    const { userId, email } = await makeUser(t);
+    const input = { userId, accountName: email, correlationId: 'c', currentPassword: PASSWORD };
+    const enrolled = await enrollMfa(deps(), input);
+    const secret = TotpSecret.fromBase32(new URL(enrolled.otpauthUri).searchParams.get('secret'));
+    const holder = await admin.connect();
+    const waiters = async (n) => {
+      for (let i = 0; i < 100; i += 1) {
+        const { rows } = await admin.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE usename = 'app_auth' AND datname = current_database()
+              AND wait_event_type = 'Lock' AND query LIKE '%FOR NO KEY UPDATE%'`,
+        );
+        if (rows[0].n === n) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.fail(`tidak ada ${String(n)} penunggu kunci`);
+    };
+    let confirm;
+    let late;
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      confirm = confirmMfaEnrollment(deps(), {
+        session: satisfiedSession(userId),
+        totpCode: totpCodeAt(secret, Math.floor(Date.now() / 1000)),
+        correlationId: 'c',
+      });
+      await waiters(1);
+      late = enrollMfa(deps(), input).catch((e) => e);
+      await waiters(2);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    await confirm;
+    assert.equal((await late).code, 'UNAUTHORIZED');
+    const { rows } = await admin.query(
+      `SELECT pending_ciphertext IS NULL AS none FROM user_mfa_totp_secrets WHERE user_id = $1`,
+      [userId],
+    );
+    assert.equal(rows[0].none, true);
+  });
+
+  it('AUTH-13: login PLATFORM tanpa MFA ditolak, juga tanpa role platform (ADR-0049 §6)', async () => {
+    const { email } = await makeUser(await makeTenant());
+    await assert.rejects(
+      login(deps(), { email, password: PASSWORD, audience: 'PLATFORM', correlationId: 'c' }),
+      (e) => e.code === 'FORBIDDEN' && e.details?.reason === 'MFA_ENROLLMENT_REQUIRED',
+    );
+  });
+
+  it('AUTH-14: status MFA user yang tidak ada gagal tertutup', async () => {
+    const client = await appPool.connect();
+    try {
+      assert.equal((await findMfaStatus(client, randomUUID(), randomUUID())).required, true);
+    } finally {
+      client.release();
+    }
   });
 });

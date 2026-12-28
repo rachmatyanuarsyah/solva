@@ -47,6 +47,9 @@ pnpm build
 pnpm dev
 ```
 
+Isi `MFA_SECRET_KEY` di `.env` (perintahnya ada di berkas itu): tanpa kunci ini Owner tidak dapat
+mendaftarkan MFA, sehingga tidak dapat bekerja di admin (ADR-0049).
+
 `.env` **wajib ada** sebelum menjalankan server. `pnpm --filter @solva/server start`
 memuatnya lewat `node --env-file=../../.env`, dan Node berhenti dengan
 `node: ../../.env: not found` bila berkas itu belum disalin. Ini disengaja:

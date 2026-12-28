@@ -4,7 +4,7 @@
  * Hanya dua hal yang bisa dilakukan: mendaftarkan MFA atau keluar. Secret, kode QR, dan recovery
  * code hanya hidup di state layar ini; QR digambar di browser, tidak lewat layanan lain.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import qrcode from 'qrcode-generator';
 import { callProcedure } from '../lib/trpc.js';
@@ -69,6 +69,12 @@ export function MfaGateScreen({
   const [totpCode, setTotpCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+
+  // Tombol yang difokuskan hilang saat langkah berganti; pindahkan fokus ke judul langkah baru.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (enrolled !== null) heading.current?.focus();
+  }, [enrolled]);
 
   const run = async (event: FormEvent, action: () => Promise<void>): Promise<void> => {
     event.preventDefault();
@@ -162,7 +168,9 @@ export function MfaGateScreen({
           </>
         ) : (
           <>
-            <h1 className="auth-title">Hubungkan autentikator</h1>
+            <h1 className="auth-title" ref={heading} tabIndex={-1}>
+              Hubungkan autentikator
+            </h1>
             <form className="stack" onSubmit={confirm} noValidate>
               <div className="stack-sm">
                 <p className="label">1. Pindai kode QR di aplikasi autentikator</p>
@@ -238,7 +246,7 @@ export function MfaGateScreen({
                   ? describeError(error)
                   : enrolled === null
                     ? 'Kata sandi salah, atau sesi sudah berakhir.'
-                    : 'Kode tidak cocok atau pendaftaran sudah lewat 15 menit. Coba kode terbaru, atau muat ulang halaman untuk mulai lagi dengan QR dan recovery code baru.'}
+                    : 'Kode tidak cocok atau pendaftaran sudah lewat 15 menit. Coba kode terbaru, atau muat ulang halaman: bila MFA sudah aktif Anda diminta masuk ulang, bila belum pendaftaran dimulai lagi dengan QR dan recovery code baru.'}
               </p>
               {isApiError(error) && (
                 <p className="state-meta" style={{ marginTop: 'var(--s2)' }}>

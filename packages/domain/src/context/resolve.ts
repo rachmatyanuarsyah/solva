@@ -1,7 +1,7 @@
 /**
  * Konteks server — R0-11 (FR-017), `03-kontrak-trpc.md` §2.1 + §3.
  *
- * Tujuh langkah pemeriksaan, BERURUTAN, gagal-tertutup:
+ * Langkah pemeriksaan, BERURUTAN, gagal-tertutup:
  *
  *   1. session ada & belum kedaluwarsa & belum dicabut   → UNAUTHORIZED
  *   2. audience cocok dengan builder                     → FORBIDDEN
@@ -171,7 +171,7 @@ function tenantSuspended(correlationId: string): AppError {
 }
 
 /**
- * Jalankan tujuh langkah. Setiap langkah yang gagal MELEMPAR; langkah
+ * Jalankan langkah 1–7. Setiap langkah yang gagal MELEMPAR; langkah
  * berikutnya tidak dijalankan. Itu yang membuat kode error bisa diandalkan
  * klien.
  */

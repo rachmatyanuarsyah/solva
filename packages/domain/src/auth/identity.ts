@@ -221,16 +221,6 @@ interface CredentialRow {
   locked_until: Date | null;
 }
 
-/** Role platform selalu wajib MFA (3.1.2.5). Role tenant diperiksa per permintaan (ADR-0049). */
-async function holdsPlatformRole(pool: Pool, userId: string): Promise<boolean> {
-  const { rows } = await pool.query<{ held: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM platform_role_assignments
-                     WHERE user_id = $1 AND revoked_at IS NULL) AS held`,
-    [userId],
-  );
-  return rows[0]?.held === true;
-}
-
 /**
  * `auth.login`.
  *
@@ -298,11 +288,7 @@ export async function login(deps: AuthDeps, input: LoginInput): Promise<LoginRes
       [user.id],
     );
 
-    if (
-      input.audience === 'PLATFORM' &&
-      user.mfa_enrolled_at === null &&
-      (await holdsPlatformRole(deps.appPool, user.id))
-    ) {
+    if (input.audience === 'PLATFORM' && user.mfa_enrolled_at === null) {
       // DEF-09 / ADR-0042 §5: `FORBIDDEN` + reason, tanpa kode error baru.
       throw new AppError(
         'FORBIDDEN',
@@ -453,6 +439,15 @@ export async function verifyMfa(
 }
 
 /**
+ * Enrol dan confirm satu user berurutan: enrol yang hanya membawa password tidak dapat menyimpan
+ * secret tertunda setelah confirm lain mengaktifkan MFA. Baris TOTP belum ada saat enrol pertama,
+ * jadi yang dikunci baris user.
+ */
+async function lockMfaChange(client: PoolClient, userId: string): Promise<void> {
+  await client.query(`SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, [userId]);
+}
+
+/**
  * `auth.mfa.enroll` — membuat enrolment TERTUNDA (review #81 S4).
  *
  * Secret baru dan 10 recovery code baru disimpan di `pending_*`; secret aktif
@@ -479,12 +474,14 @@ export async function enrollMfa(
   const plaintextCodes: string[] = [];
   const hashes: string[] = [];
 
+  // Dihitung per user supaya endpoint ini tidak menjadi jalan menebak password (ADR-0045).
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
+    await lockMfaChange(client, input.userId);
     const state = await loadMfaState(client, input.userId);
     if (state.hasActive) {
-      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
       const active = await loadActiveTotpSecret(client, deps.mfaSecretKey, input.userId);
       const step =
         state.locked || active === null || input.currentTotpCode === undefined
@@ -499,9 +496,7 @@ export async function enrollMfa(
       }
       await recordMfaSuccess(client, input.userId);
     } else {
-      // ADR-0045: enrolment pertama wajib password ulang. Dihitung per user
-      // supaya endpoint ini tidak menjadi jalan menebak password.
-      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+      // ADR-0045: enrolment pertama wajib password ulang.
       const { rows: cred } = await client.query<{ password_hash: string }>(
         `SELECT password_hash FROM user_credentials WHERE user_id = $1`,
         [input.userId],
@@ -558,6 +553,7 @@ export async function confirmMfaEnrollment(
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
+    await lockMfaChange(client, userId);
     const pending = await loadPendingEnrollment(client, deps.mfaSecretKey, userId);
     const step =
       pending === null

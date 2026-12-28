@@ -1760,6 +1760,22 @@ describe('Router tRPC', () => {
       }
     }
 
+    // Tanpa membership company pun alasannya MFA, bukan penolakan company; logout tetap terbuka.
+    const loose = await makeStaff(owner, 'FINANCE');
+    await admin.query(`UPDATE company_memberships SET status = 'REMOVED' WHERE user_id = $1`, [
+      loose.userId,
+    ]);
+    const lc = client({ mfa: false });
+    await loginOk(lc, loose.email);
+    const blocked = await lc.call('catalog.product.list', {}, { 'x-company-id': owner.companyId });
+    assert.equal(blocked.error?.data?.details?.reason, 'MFA_ENROLLMENT_REQUIRED');
+    const heldCookie = lc.cookie;
+    assert.equal((await lc.call('auth.logout')).status, 200);
+    assert.equal(
+      (await client().call('context.me', {}, { cookie: heldCookie })).error?.code,
+      'UNAUTHORIZED',
+    );
+
     // T-22 lalu T-21: tanpa role wajib MFA bebas; diberi role di tengah sesi langsung tertahan.
     const staff = await makeStaff(owner, 'READ_ONLY_AUDITOR');
     const c = client({ mfa: false });
@@ -1780,6 +1796,8 @@ describe('Router tRPC', () => {
   it('RTR-39: confirm menerbitkan sesi baru; cookie lama mati (ADR-0049 T-20)', async () => {
     const owner = await makeOwner('naik');
     const [c, other] = [client({ mfa: false }), client({ mfa: false })];
+    const satisfied = client();
+    await loginOk(satisfied, owner.email);
     await loginOk(c, owner.email);
     await loginOk(other, owner.email);
     const old = c.cookie;
@@ -1802,6 +1820,7 @@ describe('Router tRPC', () => {
     assert.deepEqual([me.mfaSatisfied, me.activeCompanyId], [true, before]);
     assert.ok(me.permissions.length > 0);
     assert.equal((await c.call('catalog.product.list')).status, 200);
+    assert.equal((await satisfied.call('context.me')).status, 200, 'sesi ber-MFA tidak dicabut');
     for (const cookie of [old, other.cookie]) {
       const r = await client().call('context.me', {}, { cookie });
       assert.equal(r.error?.code, 'UNAUTHORIZED');
