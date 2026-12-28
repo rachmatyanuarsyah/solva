@@ -325,5 +325,6 @@ Keputusan pemilik produk:
 | Perbaikan #179: late payment mereservasi ulang stok sebelum posting P-01, sehingga tidak lagi dapat deadlock dengan handover atau adjustment; hasil dan jurnalnya tidak berubah | `10` §6.2 |
 | Implementasi S10c PR 1: migration `0030` (indeks audit), aksi §2.2 dicatat, registry aksi dan kunci snapshot, `audit.*`, SCR-033 tab audit log, `ip_hash`/`user_agent_hash` diisi dari permintaan HTTP; `companyId` pada `audit.*` diterima sebagai data filter; laporan bulanan = tombol "Laporan bulan lalu"; DEF-R1A-138 | `16` §2–§3, §6, §8 |
 | DEC-R1A-123 (pemilik produk, 2026-12-28): provisioning memberi Owner role dengan assignment `TENANT`, supaya ia melihat audit log seluruh tenant (DEF-R1A-138); keanggotaan company tetap diperlukan untuk data company | 3.1.1.5, `03` |
+| ADR-0049 (pemilik produk, 2026-12-28): MFA wajib ditegakkan pada setiap permintaan staf, bukan saat login; sesi yang tertahan hanya dapat mendaftarkan MFA atau keluar; production wajib `MFA_SECRET_KEY` | adr, 3.1.2.5, R0 `03` §5.3 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 

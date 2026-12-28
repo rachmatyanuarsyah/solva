@@ -39,7 +39,7 @@ Fondasi bersama:
 | `org.branch.list`         | SCR-003 | Scope `BRANCH` tidak bisa dipilih.                                                                                                          |
 | `org.warehouse.list`      | SCR-003 | Scope `WAREHOUSE` tidak bisa dipilih.                                                                                                       |
 | `rbac.assignment.list`    | SCR-003 | Pemberian role yang sudah ada tidak bisa ditampilkan/dicabut dari UI.                                                                       |
-| `auth.mfa.enroll` (layar) | SCR-001 | Enrolment MFA belum punya layar; procedure-nya ada di kontrak, tetapi alur "MFA wajib belum terdaftar" (DEF-09) belum diputuskan.           |
+| `auth.mfa.enroll` (layar) | SCR-001 | Enrolment MFA belum punya layar; procedure-nya ada di kontrak, tetapi alurnya ditetapkan ADR-0049.           |
 
 ## 4. Yang sengaja TIDAK dibangun
 

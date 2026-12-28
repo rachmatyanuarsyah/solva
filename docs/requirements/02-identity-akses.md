@@ -51,7 +51,7 @@ Jika suatu aksi mensyaratkan approver ≠ pembuat, aturan ini berlaku kecuali co
 
 ##### 3.1.2.5 MFA dan pemulihan
 
-- MFA wajib untuk Owner, Tenant Administrator, Finance, dan semua role platform.
+- MFA wajib untuk Owner, Tenant Administrator, Finance, dan semua role platform. Staf dengan role itu yang belum memenuhi MFA dapat masuk, tetapi hanya untuk mendaftarkan MFA atau keluar (ADR-0049).
 - Saat enrolment, user menerima 10 recovery code sekali pakai (di-hash di database).
 - Tenant dengan hanya satu Owner aktif menampilkan peringatan permanen di dashboard yang menyarankan Owner kedua.
 - Break-glass [R1b]: Bagian 12.3.
