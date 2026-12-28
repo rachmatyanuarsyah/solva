@@ -109,6 +109,8 @@ Bila proyeksi sudah benar **dan** tidak ada bukti saldo berjalan yang salah seja
 | Average cost | Stok > 0: `ROUND(nilai / stok, 8)`. Stok 0: `average_cost_after` baris ledger terakhir, yang sudah memuat pemulihan `13` §5.3 |
 | `last_cost_ledger_id` | Baris ledger terakhir pool. NULL bila baris itu pembalikan yang mengosongkan pool dan tidak ada baris yang **bukan pembalikan dan belum dibalik** (`13` §5.3), supaya adjustment masuk berikutnya tetap meminta unit cost |
 
+Average saat stok 0 mengikuti baris terakhir walau average itu sempat rusak; keterbatasan ini diterima di R1a (DEF-R1A-128, DEC-R1A-107).
+
 ### 5.3 Setelah barang terjual dari proyeksi yang salah
 
 Bila proyeksi terlalu besar dan sempat ada penjualan, ledger dapat menjadi negatif. Koreksinya lewat adjustment biasa, dengan persetujuannya; layar menampilkan langkah dan angkanya:

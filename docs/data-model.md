@@ -61,7 +61,7 @@ erDiagram
 | CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
 | Analytics | `consent_records`, `analytics_deliveries` | Company |
 | Integrasi | `integration_connections`, `integration_external_ids`, `accounting_sync_jobs` [R3] | Company |
-| Infrastruktur | `outbox_events`, `inbox_processed_events`, `idempotency_records`, `job_runs`, `audit_logs`, `export_jobs` | Tenant/Company |
+| Infrastruktur | `outbox_events`, `inbox_processed_events`, `idempotency_records`, `job_runs`, `audit_logs`, `export_jobs`, `export_objects` | Tenant/Company |
 | Manufacturing [R5] | `bom_headers`, `bom_components`, `production_orders`, `production_material_consumptions`, `production_output_lots` | Company |
 
 ### 9.4 Tabel organisasi dan storefront
