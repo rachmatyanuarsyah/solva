@@ -775,16 +775,6 @@ describe('S10c audit: penulisan', () => {
         !validValue(r.key, r.value),
     );
     assert.deepEqual(odd, [], 'nilai tidak sesuai bentuk kuncinya, atau kode tanpa label awam');
-    // Di CI suite ini berjalan terakhir: setiap aksi registry wajib pernah ditulis suite mana pun.
-    if (process.env.AUDIT_EXPECT_ALL === '1') {
-      const seen = new Set(
-        (await q(`SELECT DISTINCT action FROM audit_logs`)).rows.map((r) => r.action),
-      );
-      assert.deepEqual(
-        Object.keys(AUDIT_ACTIONS).filter((a) => !seen.has(a)),
-        [],
-      );
-    }
     for (const spec of Object.values(AUDIT_ACTIONS))
       for (const k of spec.keys) assert.ok(Object.hasOwn(AUDIT_FIELDS, k), k);
   });

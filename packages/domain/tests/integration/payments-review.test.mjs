@@ -53,6 +53,7 @@ import {
   rejectProof,
   reviewQueue,
   runReviewSlaJob,
+  revokeOrderAccessToken,
   runPaymentExpiryJob,
   runExpiredRatioJob,
   expiredRatioDecision,
@@ -719,6 +720,26 @@ describe('S5a bukti transfer dan receipt', () => {
       'FORBIDDEN',
       'detail tanpa payment.read',
     );
+  });
+
+  it('10 §4.2: token order yang dicabut tidak berlaku lagi, dan diaudit tanpa teks alasan', async () => {
+    const fx = await payCompany();
+    const o = await order(fx);
+    const revoke = (permissions) =>
+      revokeOrderAccessToken(staff(fx, permissions), {
+        orderId: o.orderId,
+        reason: 'Tautan tersebar',
+        idempotencyKey: randomUUID(),
+      });
+    await rejectsCode(revoke(['order.read@COMPANY']), 'FORBIDDEN', 'tanpa order.manage');
+    assert.deepEqual(await revoke(['order.manage@COMPANY']), { orderId: o.orderId, revoked: true });
+    await rejectsCode(upload(fx, o.orderToken, jpeg()), 'NOT_FOUND', 'token lama');
+    const { rows } = await q(
+      `SELECT before_snapshot AS b, after_snapshot AS a FROM audit_logs
+        WHERE resource_id = $1 AND action = 'order.access_token_revoked'`,
+      [o.orderId],
+    );
+    assert.deepEqual(rows, [{ b: { hasToken: true }, a: { hasToken: false, reasonLength: 15 } }]);
   });
 
   it('AT-PAY-08: job SLA sekali per periode review', async () => {
