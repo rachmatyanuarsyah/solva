@@ -1,6 +1,6 @@
 /**
  * SCR-019/020 — gudang, lokasi, saldo stok, riwayat movement, reservasi (S3a),
- * adjustment dan stock opname (S3b). Kontrak R1a `05-kontrak-trpc-inventory.md`
+ * adjustment dan stock opname (S3b), valuasi dan rekonsiliasi (S10b). Kontrak R1a `05-kontrak-trpc-inventory.md`
  * §2.1, §2.3 dan §5.
  *
  * Batas yang disengaja:
@@ -35,16 +35,33 @@ import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { WarehousesCard } from './inventory-warehouses.js';
 import { AdjustmentsCard } from './inventory-adjustments.js';
 import { StockCountsCard } from './inventory-stock-counts.js';
+import { ReconciliationCard } from './inventory-reconciliation.js';
+import { ValuationCard } from './inventory-valuation.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 
-type Tab = 'balances' | 'movements' | 'reservations' | 'adjustments' | 'counts' | 'warehouses';
+type Tab =
+  | 'balances'
+  | 'movements'
+  | 'reservations'
+  | 'adjustments'
+  | 'counts'
+  | 'valuation'
+  | 'reconciliation'
+  | 'warehouses';
 
-const TABS: readonly { readonly key: Tab; readonly label: string }[] = [
+/** `permission`: hanya untuk izin yang selalu ber-scope company (tampil di `context.me`). */
+const TABS: readonly {
+  readonly key: Tab;
+  readonly label: string;
+  readonly permission?: string;
+}[] = [
   { key: 'balances', label: 'Saldo stok' },
   { key: 'movements', label: 'Riwayat movement' },
   { key: 'reservations', label: 'Reservasi' },
   { key: 'adjustments', label: 'Adjustment' },
   { key: 'counts', label: 'Stock opname' },
+  { key: 'valuation', label: 'Valuasi', permission: 'inventory.cost.read' },
+  { key: 'reconciliation', label: 'Rekonsiliasi', permission: 'inventory.reconciliation.read' },
   { key: 'warehouses', label: 'Gudang & lokasi' },
 ];
 
@@ -82,7 +99,7 @@ function WarehouseFilter({
 }
 
 export function InventoryScreen(): JSX.Element {
-  const { me } = useSession();
+  const { me, hasPermission } = useSession();
   const timeZone = useCompanyTimeZone();
   const [tab, setTab] = useState<Tab>('balances');
   const warehouses = useQueryProcedure<Warehouse[]>(INVENTORY_PROCEDURES.warehouseList, {
@@ -129,6 +146,12 @@ export function InventoryScreen(): JSX.Element {
     case 'counts':
       body = <StockCountsCard warehouses={warehouses.data ?? []} whLabel={whLabel} tz={timeZone} />;
       break;
+    case 'valuation':
+      body = <ValuationCard />;
+      break;
+    case 'reconciliation':
+      body = <ReconciliationCard tz={timeZone} />;
+      break;
     default:
       body = <WarehousesCard onChanged={warehouses.reload} />;
   }
@@ -153,20 +176,22 @@ export function InventoryScreen(): JSX.Element {
         onRetry={warehouses.reload}
       >
         <div className="row" role="tablist" aria-label="Bagian stok">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              id={`inventory-tab-${t.key}`}
-              aria-controls="inventory-tabpanel"
-              aria-selected={tab === t.key}
-              className={tab === t.key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
-              onClick={() => setTab(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
+          {TABS.filter((t) => t.permission === undefined || hasPermission(t.permission)).map(
+            (t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                id={`inventory-tab-${t.key}`}
+                aria-controls="inventory-tabpanel"
+                aria-selected={tab === t.key}
+                className={tab === t.key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ),
+          )}
         </div>
         <div role="tabpanel" id="inventory-tabpanel" aria-labelledby={`inventory-tab-${tab}`}>
           {body}

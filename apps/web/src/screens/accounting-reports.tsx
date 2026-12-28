@@ -9,12 +9,13 @@
  */
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ACCOUNTING_PROCEDURES } from '../lib/contracts-accounting.js';
+import { ACCOUNTING_PROCEDURES, depositWaitText } from '../lib/contracts-accounting.js';
 import type {
   Account,
   CashBankAccount,
   ExportResult,
   LedgerPage,
+  OpenDepositRow,
   TrialBalance,
 } from '../lib/contracts-accounting.js';
 import { formatDocumentDate, formatRupiah } from '../lib/format.js';
@@ -24,8 +25,9 @@ import { useSession } from '../lib/session.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
 import { FormError, SubmitButton } from '../components/form.js';
 import { Pager, useCursorPager } from '../components/pager.js';
+import { ReportCard } from '../components/report-card.js';
 
-type Report = 'gl' | 'tb' | 'cash' | 'export';
+type Report = 'gl' | 'tb' | 'cash' | 'deposit' | 'export';
 
 function todayLocal(timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
@@ -45,6 +47,7 @@ export function ReportsTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
             ['gl', 'Buku besar (GL)'],
             ['tb', 'Neraca saldo'],
             ['cash', 'Buku kas/bank'],
+            ['deposit', 'Deposit customer'],
             ['export', 'Ekspor CSV'],
           ] as const
         ).map(([k, label]) => (
@@ -62,8 +65,59 @@ export function ReportsTab({ timeZone }: { readonly timeZone: string }): JSX.Ele
       {report === 'gl' && <LedgerReport timeZone={timeZone} kind="gl" />}
       {report === 'cash' && <LedgerReport timeZone={timeZone} kind="cash" />}
       {report === 'tb' && <TrialBalanceReport timeZone={timeZone} />}
+      {report === 'deposit' && <OpenDepositsReport />}
       {report === 'export' && <ExportCard timeZone={timeZone} />}
     </div>
+  );
+}
+
+/** Deposit customer terbuka (S10b, kontrak `15` §6.1). */
+function OpenDepositsReport(): JSX.Element {
+  return (
+    <ReportCard<OpenDepositRow>
+      title="Deposit customer terbuka"
+      intro="Uang barang yang sudah diterima dan belum menjadi penjualan atau refund, penerimaan terlama dulu. Ongkirnya ada di Pembelian, laporan titipan. Totalnya sama dengan saldo deposit customer di buku besar."
+      path={ACCOUNTING_PROCEDURES.reportOpenDeposits}
+      exportPath={ACCOUNTING_PROCEDURES.exportOpenDeposits}
+      emptyTitle="Tidak ada deposit terbuka"
+      emptyText="Pesanan yang sudah dibayar tampil di sini sampai barangnya diserahkan atau uangnya direfund."
+      head={
+        <>
+          <th scope="col">Pesanan</th>
+          <th scope="col">Diterima</th>
+          <th scope="col" className="num">
+            Jumlah
+          </th>
+          <th scope="col" className="num">
+            Menjadi penjualan
+          </th>
+          <th scope="col" className="num">
+            Direfund
+          </th>
+          <th scope="col" className="num">
+            Saldo
+          </th>
+          <th scope="col">Menunggu</th>
+        </>
+      }
+      row={(r) => (
+        <tr key={r.orderId}>
+          <td>
+            <span className="mono">{r.orderNumber}</span>{' '}
+            {r.opening && <Badge tone="info">Saldo awal</Badge>}
+          </td>
+          <td className="small">
+            {formatDocumentDate(r.receivedOn)}
+            <div className="muted">{r.ageDays} hari</div>
+          </td>
+          <td className="num">{formatRupiah(r.received)}</td>
+          <td className="num">{formatRupiah(r.invoiced)}</td>
+          <td className="num">{formatRupiah(r.refunded)}</td>
+          <td className="num">{formatRupiah(r.balance)}</td>
+          <td>{depositWaitText(r.waitingFor)}</td>
+        </tr>
+      )}
+    />
   );
 }
 

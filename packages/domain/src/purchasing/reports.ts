@@ -4,14 +4,16 @@
  * (`14` §6); bill barang yang menutupnya baru ada di R1b.
  */
 import type { PoolClient } from 'pg';
-import { AppError, isUuid } from '@solva/shared';
-import { MAX_EXPORT_ROWS, csv, raw, text } from '../accounting/csv.js';
-import { FieldErrors, requirePermission, runQuery } from '../catalog/mutation.js';
+import { isUuid } from '@solva/shared';
+import { raw, text } from '../accounting/csv.js';
+import { exportReport } from '../accounting/report-export.js';
+import type { ReportExport } from '../accounting/report-export.js';
+import { FieldErrors, runQuery } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
 import { companyToday, pageArgs } from '../inventory/doc-common.js';
 import { openPassThroughRows, orderPassThroughTotal } from '../order/courier-billing.js';
 import type { OpenPassThroughRow } from '../order/courier-billing.js';
-import { READ, audit, checkDate } from './common.js';
+import { READ, checkDate } from './common.js';
 
 export interface OpenGrniRow {
   readonly goodsReceiptId: string;
@@ -160,50 +162,9 @@ export function openGrniReport(
   );
 }
 
-export interface PurchasingExport {
-  readonly filename: string;
-  readonly contentType: 'text/csv';
-  readonly rowCount: number;
-  readonly content: string;
-}
-
-type Sheet = {
-  readonly header: readonly string[];
-  readonly rows: readonly string[][];
-};
-
-/** CSV laporan: juga butuh `accounting.export.create`, dibatasi `MAX_EXPORT_ROWS`, diaudit. */
-function exportReport(
-  call: DomainCall,
-  report: 'OPEN_GRNI' | 'OPEN_PAYABLES' | 'OPEN_PASS_THROUGH',
-  file: string,
-  read: (tx: PoolClient, scope: CompanyScope, limit: number) => Promise<Sheet>,
-): Promise<PurchasingExport> {
-  return runQuery(call, READ, async (tx, scope) => {
-    requirePermission(call.ctx, 'accounting.export.create');
-    const { header, rows } = await read(tx, scope, MAX_EXPORT_ROWS + 1);
-    if (rows.length > MAX_EXPORT_ROWS) {
-      throw new AppError('VALIDATION_FAILED', 'Laporan terlalu besar', scope.correlationId, {
-        reason: 'EXPORT_TOO_LARGE',
-        maxRows: MAX_EXPORT_ROWS,
-      });
-    }
-    await audit(tx, scope, 'report.exported', { type: 'company', id: scope.companyId }, null, {
-      report,
-      rowCount: rows.length,
-    });
-    return {
-      filename: `${file}_${await companyToday(tx, scope)}.csv`,
-      contentType: 'text/csv' as const,
-      rowCount: rows.length,
-      content: csv(header, rows),
-    };
-  });
-}
-
 /** `purchasing.report.exportOpenGrni`. */
-export const exportOpenGrni = (call: DomainCall): Promise<PurchasingExport> =>
-  exportReport(call, 'OPEN_GRNI', 'grni-terbuka', async (tx, scope, limit) => ({
+export const exportOpenGrni = (call: DomainCall): Promise<ReportExport> =>
+  exportReport(call, READ, 'OPEN_GRNI', 'grni-terbuka', async (tx, scope, limit) => ({
     header: ['nomor_penerimaan', 'nomor_po', 'supplier', 'tanggal', 'umur_hari', 'nilai'],
     rows: (await readOpen(tx, scope, null, limit)).map((r) => [
       text(r.receiptNumber),
@@ -323,8 +284,8 @@ export function openPayablesReport(
 }
 
 /** `purchasing.report.exportOpenPayables`. */
-export const exportOpenPayables = (call: DomainCall): Promise<PurchasingExport> =>
-  exportReport(call, 'OPEN_PAYABLES', 'utang-terbuka', async (tx, scope, limit) => ({
+export const exportOpenPayables = (call: DomainCall): Promise<ReportExport> =>
+  exportReport(call, READ, 'OPEN_PAYABLES', 'utang-terbuka', async (tx, scope, limit) => ({
     header: ['nomor_tagihan', 'supplier', 'tanggal', 'jatuh_tempo', 'lewat_hari', 'total', 'sisa'],
     rows: (await readPayables(tx, scope, null, limit)).map((r) => [
       text(r.billNumber),
@@ -384,8 +345,8 @@ export function openPassThroughReport(
 const EXPORT_PAGE = 1000;
 
 /** `purchasing.report.exportOpenPassThrough` — tanpa data pribadi customer. */
-export const exportOpenPassThrough = (call: DomainCall): Promise<PurchasingExport> =>
-  exportReport(call, 'OPEN_PASS_THROUGH', 'titipan-terbuka', async (tx, scope, limit) => {
+export const exportOpenPassThrough = (call: DomainCall): Promise<ReportExport> =>
+  exportReport(call, READ, 'OPEN_PASS_THROUGH', 'titipan-terbuka', async (tx, scope, limit) => {
     const today = await companyToday(tx, scope);
     const rows: string[][] = [];
     let after: string | null = null;

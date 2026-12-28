@@ -251,3 +251,16 @@ export async function invoicedDepositCompanyTotal(
   );
   return (rows[0] as { s: string }).s;
 }
+
+/** Deposit yang sudah menjadi penjualan per order, seluruh company (`15` §6.1). */
+export async function invoicedDepositByOrder(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+): Promise<Map<string, string>> {
+  const { rows } = await tx.query<{ order_id: string; s: string }>(
+    `SELECT order_id, sum(subtotal_net + rounding_settlement)::text AS s
+       FROM sales_invoices WHERE tenant_id = $1 AND company_id = $2 GROUP BY order_id`,
+    [scope.tenantId, scope.companyId],
+  );
+  return new Map(rows.map((r) => [r.order_id, r.s]));
+}

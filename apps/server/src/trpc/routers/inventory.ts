@@ -39,7 +39,9 @@ import {
   setDefaultWarehouse,
   updateLocation,
   updateWarehouse,
+  exportValuation,
   getReconciliationRun,
+  inventoryValuation,
   listReconciliationExceptions,
   listReconciliationRuns,
   previewProjectionRebuild,
@@ -141,6 +143,13 @@ export const inventoryRouter = router({
     listExceptions: companyProcedure
       .input(input)
       .query(({ ctx, input: i }) => listReconciliationExceptions(call(ctx), i)),
+  }),
+  // Valuasi saat ini (kontrak R1a `15` §6.2).
+  report: router({
+    valuation: companyProcedure
+      .input(input)
+      .query(({ ctx, input: i }) => inventoryValuation(call(ctx), i)),
+    exportValuation: companyProcedure.mutation(({ ctx }) => exportValuation(call(ctx))),
   }),
   admin: router({
     previewRebuild: companyProcedure

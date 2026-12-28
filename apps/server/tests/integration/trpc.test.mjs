@@ -1608,6 +1608,14 @@ describe('Router tRPC', () => {
       const r = await own.call(path, body);
       assert.equal(r.status, 404, `${path}: ${JSON.stringify(r.error ?? r.data)}`);
     }
+    for (const [path, exportPath] of [
+      ['accounting.report.openDeposits', 'accounting.report.exportOpenDeposits'],
+      ['inventory.report.valuation', 'inventory.report.exportValuation'],
+    ]) {
+      const report = await ok(path);
+      assert.deepEqual([report.items, report.total], [[], '0.0000'], path);
+      assert.equal((await ok(exportPath)).rowCount, 0, exportPath);
+    }
     const bad = await own.call('inventory.reconciliation.listExceptions', { runId, check: 'R-10' });
     assert.equal(bad.status, 422, JSON.stringify(bad.error));
   });

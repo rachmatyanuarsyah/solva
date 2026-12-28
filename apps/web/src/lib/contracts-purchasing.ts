@@ -439,12 +439,6 @@ export interface OpenPassThroughReport {
   readonly total: string;
 }
 
-export interface PurchasingExport {
-  readonly filename: string;
-  readonly rowCount: number;
-  readonly content: string;
-}
-
 /** Alasan `CONFLICT` yang berarti data di layar basi. */
 export const PURCHASING_STALE_REASONS: ReadonlySet<unknown> = new Set([
   'STALE_SUPPLIER',

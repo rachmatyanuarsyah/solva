@@ -145,6 +145,9 @@ export type {
 } from './opening/documents.js';
 export * from './opening/corrections.js';
 export * from './reconciliation/api.js';
+export * from './reconciliation/deposits.js';
+export type { ReportExport } from './accounting/report-export.js';
+export * from './inventory/valuation.js';
 export {
   RECONCILIATION_STATEMENT_MS,
   runReconciliationJob,

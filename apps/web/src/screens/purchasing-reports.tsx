@@ -1,143 +1,19 @@
 /** Laporan pembelian (SCR-023, SCR-024; kontrak R1a `13` §8): GRNI, utang, dan titipan ongkir. */
-import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useState } from 'react';
 import {
   PASS_THROUGH_WAIT_LABEL,
   PURCHASING_PROCEDURES,
   type OpenGrniReport,
   type OpenPassThroughReport,
   type OpenPayablesReport,
-  type PurchasingExport,
 } from '../lib/contracts-purchasing.js';
-import { download } from '../lib/download.js';
 import { formatDocumentDate, formatRupiah } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
-import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
-import { FormError } from '../components/form.js';
-import { Pager, useCursorPager } from '../components/pager.js';
-import { AsyncBoundary, Badge, Spinner } from '../components/states.js';
+import { useMutationProcedure } from '../lib/use-procedure.js';
+import { ReportCard } from '../components/report-card.js';
+import { Badge } from '../components/states.js';
 import { ReasonConfirm } from './inventory-doc-parts.js';
-import { FocusPanel, Notice, useKeyPerInput, useStale } from './purchasing-common.js';
-
-interface ReportPage<T> {
-  readonly items: readonly T[];
-  readonly nextCursor: string | null;
-  readonly total: string;
-}
-
-/** Kerangka laporan: total seluruh laporan, tabel per halaman, dan unduhan CSV. */
-function ReportCard<T>({
-  title,
-  intro,
-  path,
-  exportPath,
-  emptyTitle,
-  emptyText,
-  notice = '',
-  returned = 0,
-  head,
-  row,
-}: {
-  readonly title: string;
-  readonly intro: string;
-  readonly path: string;
-  readonly exportPath: string;
-  readonly emptyTitle: string;
-  readonly emptyText: string;
-  readonly notice?: string;
-  /** Bertambah saat panel di bawah laporan ditutup: muat ulang halaman ini, fokus ke judul. */
-  readonly returned?: number;
-  readonly head: ReactNode;
-  readonly row: (item: T) => ReactNode;
-}): JSX.Element {
-  const { hasPermission } = useSession();
-  const pager = useCursorPager(path);
-  const report = useQueryProcedure<ReportPage<T>>(path, {
-    ...(pager.cursor === undefined ? {} : { cursor: pager.cursor }),
-    limit: 50,
-  });
-  const exp = useMutationProcedure<Record<string, never>, PurchasingExport>(exportPath, {
-    idempotent: false,
-  });
-  const [saved, setSaved] = useState<PurchasingExport | null>(null);
-  const items = report.data?.items ?? [];
-  const heading = useRef<HTMLHeadingElement>(null);
-  const { reload } = report;
-  const seen = useRef(returned);
-  useEffect(() => {
-    if (seen.current === returned) return;
-    seen.current = returned;
-    heading.current?.focus();
-    reload();
-  }, [returned, reload]);
-  const run = async (): Promise<void> => {
-    const result = await exp.run({});
-    if (result === null) return;
-    download(result);
-    setSaved(result);
-  };
-  return (
-    <section className="card">
-      <div className="card-head">
-        <h2 className="card-title" ref={heading} tabIndex={-1}>
-          {title}
-        </h2>
-        <div className="filter-bar">
-          <button type="button" className="btn btn-sm" onClick={report.reload}>
-            Muat ulang
-          </button>
-          {hasPermission('accounting.export.create') && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={exp.pending}
-              onClick={() => void run()}
-            >
-              {exp.pending ? <Spinner /> : null}
-              {exp.pending ? 'Menyiapkan…' : 'Unduh CSV'}
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="card-body stack">
-        <p className="small muted">{intro}</p>
-        <Notice text={notice} />
-        <FormError error={exp.error} fields={[]} />
-        {saved !== null && exp.error === null && (
-          <p className="small" role="status">
-            Berkas <span className="mono">{saved.filename}</span> diunduh ({saved.rowCount} baris).
-          </p>
-        )}
-        <AsyncBoundary
-          loading={report.loading && report.data === null}
-          error={report.error}
-          isEmpty={items.length === 0 && pager.page === 1}
-          emptyTitle={emptyTitle}
-          emptyText={emptyText}
-          onRetry={report.reload}
-        >
-          <p>
-            Total <strong>{formatRupiah(report.data?.total)}</strong>
-          </p>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>{head}</tr>
-              </thead>
-              <tbody>{items.map(row)}</tbody>
-            </table>
-          </div>
-          <Pager
-            page={pager.page}
-            nextCursor={report.data?.nextCursor}
-            onNext={pager.next}
-            onPrev={pager.prev}
-          />
-        </AsyncBoundary>
-      </div>
-    </section>
-  );
-}
+import { FocusPanel, useKeyPerInput, useStale } from './purchasing-common.js';
 
 export function OpenGrniTab(): JSX.Element {
   return (

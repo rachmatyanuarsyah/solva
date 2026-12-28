@@ -95,6 +95,34 @@ export async function getOrderNumbers(
   return out;
 }
 
+export interface OrderHead {
+  readonly orderNumber: string;
+  readonly status: string;
+  /** Pesanan lama dari saldo awal. */
+  readonly opening: boolean;
+}
+
+/** Nomor, status, dan asal order untuk laporan modul lain. */
+export async function getOrderHeads(
+  tx: PoolClient,
+  orderIds: readonly string[],
+): Promise<Map<string, OrderHead>> {
+  const { rows } = await tx.query<{
+    id: string;
+    order_number: string;
+    status: string;
+    is_opening: boolean;
+  }>(`SELECT id, order_number, status, is_opening FROM orders WHERE id = ANY($1::uuid[])`, [
+    orderIds,
+  ]);
+  return new Map(
+    rows.map((r) => [
+      r.id,
+      { orderNumber: r.order_number, status: r.status, opening: r.is_opening },
+    ]),
+  );
+}
+
 export type OrderActor =
   { readonly type: 'STAFF'; readonly id: string } | { readonly type: 'SYSTEM' | 'CUSTOMER' };
 
