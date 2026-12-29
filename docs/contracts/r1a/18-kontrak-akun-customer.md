@@ -83,7 +83,7 @@ Modul **Customer** memiliki `customer_accounts`, `customer_credentials`, `custom
 - `/akun/masuk`: email dan password. Email tidak dikenal, belum aktif, dan password salah menghasilkan jawaban dan waktu kerja yang sama [K].
 - Sesi: token acak 32 byte, hanya SHA-256-nya yang disimpan; cookie `__Host-solva_cust` (`solva_cust` tanpa HTTPS di development), `httpOnly`, `Secure`, `SameSite=Lax`, tanpa `Domain`, sehingga toko lain di domain induk yang sama tidak dapat membaca maupun menimpanya; **30 hari** sejak masuk. Setiap masuk membuat token baru. `last_seen_at` diisi saat sesi dibuat saja.
 - Setiap permintaan memeriksa sesi belum dicabut, belum kedaluwarsa, `audience = CUSTOMER`, dan `storefront_id` sama dengan storefront dari `Host` [K]. Sesi customer tidak pernah diterima procedure staf, dan sebaliknya [K].
-- **Sesi yang dikirim tetapi tidak sah selalu dijawab `UNAUTHORIZED`, juga di procedure publik; tidak pernah turun menjadi tamu** [K]. Storefront menghapus cookienya dan mengarahkan ke halaman masuk.
+- **Sesi yang dikirim tetapi tidak sah selalu dijawab `UNAUTHORIZED`, juga di procedure publik; tidak pernah turun menjadi tamu** [K]. Pesannya "Silakan masuk kembali", bukan pesan gagal masuk (DEC-R1A-157). Storefront menghapus cookienya dan mengarahkan ke halaman masuk.
 - Akun berlaku untuk satu company: di dua toko milik company yang sama, email dan password-nya sama, tetapi masuk dilakukan per toko.
 - Keluar mencabut sesi itu dan juga menghapus cookie `solva_order`, supaya pesanan tidak tetap terbuka di perangkat bersama. Atur ulang password mencabut **semua** sesi akun; ganti password mencabut semua sesi selain yang sedang dipakai [K]. Keduanya mengirim email "Password Anda diubah" tanpa tautan masuk.
 - Ganti password meminta password lama.

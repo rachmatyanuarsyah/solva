@@ -337,3 +337,5 @@ Keputusan pemilik produk:
 | ADR-0049 (pemilik produk, 2026-12-28): MFA wajib ditegakkan pada setiap permintaan staf, bukan saat login; sesi yang tertahan hanya dapat mendaftarkan MFA atau keluar; production wajib `MFA_SECRET_KEY` | adr, 3.1.2.5, R0 `03` §5.3 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
 | DEC-R1A-156 (pemilik produk, 2026-12-30): nama dan telepon wajib saat aktivasi akun customer (sebelumnya telepon opsional). Atur ulang password tidak meminta dan tidak mengubah keduanya | `18` §3.1 |
+| DEC-R1A-157 (pemilik produk, 2026-12-30): sesi customer yang tidak sah atau berakhir dijawab `UNAUTHORIZED` dengan pesan "Silakan masuk kembali", bukan pesan gagal masuk | `18` §8 |
+| Pilihan implementasi S2b disetujui (pemilik produk, 2026-12-30): daftar password umum pendek yang tertanam di kode; kelompok audit "Akun customer" dengan izin rincian `customer.read`; event `customer.access_requested` dan `customer.password_changed`; action Turnstile `account` | `18`, `16` §3.2, architecture 7.7.3 |
