@@ -21,6 +21,7 @@ export class S3ObjectStore implements ObjectStore {
   constructor(
     private readonly client: S3Client,
     private readonly bucket: string,
+    private readonly deleteTimeoutMs = 30_000,
   ) {}
 
   async put(key: string, bytes: Buffer, contentType: string): Promise<void> {
@@ -66,7 +67,10 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async delete(key: string): Promise<void> {
-    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+    // Storage yang menerima koneksi lalu diam tidak boleh menahan pemanggilnya.
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), {
+      abortSignal: AbortSignal.timeout(this.deleteTimeoutMs),
+    });
   }
 }
 

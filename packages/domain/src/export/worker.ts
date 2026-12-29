@@ -6,6 +6,7 @@ import { createReadStream } from 'node:fs';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import type { Pool, PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
 import { withTenantContext } from '@solva/db';
@@ -207,6 +208,41 @@ async function deleteObject(
   });
 }
 
+async function upload(
+  store: ObjectStore,
+  key: string,
+  path: string,
+  file: ExportFileResult,
+  timeoutMs: number,
+  stopping: AbortSignal | undefined,
+): Promise<void> {
+  const body = createReadStream(path);
+  const broken = new AbortController();
+  let cause: unknown;
+  // Tanpa listener, galat disk menjadi uncaughtException dan mematikan seluruh worker.
+  body.on('error', (error) => {
+    cause = error;
+    broken.abort();
+  });
+  try {
+    await store.putStream(key, body, {
+      contentType: 'application/zip',
+      sizeBytes: file.sizeBytes,
+      md5: file.md5,
+      signal: AbortSignal.any([
+        AbortSignal.timeout(timeoutMs),
+        broken.signal,
+        ...(stopping === undefined ? [] : [stopping]),
+      ]),
+    });
+  } catch (error) {
+    throw cause ?? error;
+  } finally {
+    // Unggahan yang dibatalkan meninggalkan berkas terbuka; ruang disknya baru kembali bila ditutup.
+    body.destroy();
+  }
+}
+
 async function runClaimed(
   pool: Pool,
   c: CompanyRef,
@@ -221,7 +257,9 @@ async function runClaimed(
   );
   if (job.datasets.some((d) => !allowed.has(d))) throw new ExportStopped('PERMISSION_REVOKED');
 
-  const dir = await mkdtemp(join(options.tempDir ?? tmpdir(), EXPORT_TEMP_PREFIX));
+  const dir = await mkdtemp(
+    join(options.tempDir ?? tmpdir(), `${EXPORT_TEMP_PREFIX}${String(process.pid)}-`),
+  );
   try {
     const path = join(dir, 'export.zip');
     const deadline = Date.now() + limits.readMs;
@@ -256,24 +294,20 @@ async function runClaimed(
 
     const object = await withTenantContext(pool, c, (tx) => reserveObject(tx, c, job));
     if (object === null) return;
-    let won = false;
+    const discard = (): Promise<void> =>
+      // Gagal menghapus → pembersihan jam-an.
+      deleteObject(pool, store, c, object).catch((error: unknown) => options.onError?.(c, error));
     try {
-      const timeout = AbortSignal.timeout(limits.uploadMs);
-      await store.putStream(object.key, createReadStream(path), {
-        contentType: 'application/zip',
-        sizeBytes: file.sizeBytes,
-        md5: file.md5,
-        signal: options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal]),
-      });
+      await upload(store, object.key, path, file, limits.uploadMs, options.signal);
       await options.afterUpload?.();
-      won = await withTenantContext(pool, c, (tx) => finish(tx, c, job, object.key, file));
-    } finally {
-      // Kalah atau gagal: objek percobaan ini tidak dipakai. Gagal menghapus → pembersihan jam-an.
-      if (!won)
-        await deleteObject(pool, store, c, object).catch((error: unknown) =>
-          options.onError?.(c, error),
-        );
+    } catch (error) {
+      await discard();
+      throw error;
     }
+    // Bila `finish` melempar galat, COMMIT-nya mungkin sudah berhasil: objeknya tidak dihapus di
+    // sini. Pembersihan menghapusnya bila ternyata bukan hasil `READY`.
+    if (!(await withTenantContext(pool, c, (tx) => finish(tx, c, job, object.key, file))))
+      await discard();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -363,9 +397,24 @@ export function runExportCleanup(
   );
 }
 
+/** Pid lain yang masih hidup; pid sendiri berarti sisa proses sebelumnya (pid container berulang). */
+function otherAlive(pid: number): boolean {
+  if (pid === process.pid || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: string }).code === 'EPERM';
+  }
+}
+
 /** Sisa berkas dari proses yang mati; dipanggil sekali saat worker mulai, sebelum loop berjalan. */
 export async function removeStaleExportFiles(dir: string = tmpdir()): Promise<number> {
-  const stale = (await readdir(dir)).filter((name) => name.startsWith(EXPORT_TEMP_PREFIX));
+  const stale = (await readdir(dir)).filter(
+    (name) =>
+      name.startsWith(EXPORT_TEMP_PREFIX) &&
+      !otherAlive(Number(name.slice(EXPORT_TEMP_PREFIX.length).split('-')[0])),
+  );
   await Promise.all(stale.map((name) => rm(join(dir, name), { recursive: true, force: true })));
   return stale.length;
 }

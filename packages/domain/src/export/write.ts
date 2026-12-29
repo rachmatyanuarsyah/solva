@@ -13,7 +13,10 @@ import type { CompanyRef } from '../jobs/scheduled.js';
 import { EXPORT_FORMAT_VERSION, SKIP_REASONS, plannedFiles } from './registry.js';
 import type { ExportDataset, PlannedFile } from './registry.js';
 
-const FETCH_ROWS = 1_000;
+/** Baris per pengambilan menyesuaikan lebar baris, supaya satu potongan ±512 KB. */
+const MAX_ROWS = 1_000;
+const MIN_ROWS = 20;
+const CHUNK_CHARS = 512 * 1024;
 
 /** Kegagalan yang tidak akan berubah bila diulang. */
 export class ExportStopped extends Error {
@@ -71,14 +74,9 @@ function scalar(name: string, type: string | undefined): Column {
 function columnsOf(file: PlannedFile, types: ReadonlyMap<string, string>): Column[] {
   return [
     ...file.columns.split(' ').map((c) => scalar(c, types.get(`${file.table}.${c}`))),
-    ...(file.openJson?.split(' ') ?? []).map((name) => ({
-      name,
-      sql: `${quote(name)}::text`,
-      text: true,
-    })),
     ...Object.entries(file.last4 ?? {}).map(([name, c]) => ({
       name,
-      sql: `right(${quote(c)}, 4)`,
+      sql: `right(regexp_replace(${quote(c)}, '\\D', '', 'g'), 4)`,
       text: true,
     })),
     ...Object.entries(file.json ?? {}).map(([name, [c, ...path]]) => ({
@@ -138,10 +136,11 @@ async function* csvChunks(
           ${file.where === undefined ? '' : `AND ${file.where}`}`,
   );
   let count = 0;
+  let limit = 100;
   for (;;) {
     await step();
     const { rows } = await tx.query<(string | null)[]>({
-      text: `FETCH ${String(FETCH_ROWS)} FROM export_rows`,
+      text: `FETCH ${String(limit)} FROM export_rows`,
       rowMode: 'array',
     });
     if (rows.length === 0) break;
@@ -151,7 +150,11 @@ async function* csvChunks(
       chunk += `${row.map((v, i) => ((columns[i] as Column).text ? text(v) : raw(v))).join(',')}\r\n`;
     }
     yield emit(chunk);
-    if (rows.length < FETCH_ROWS) break;
+    if (rows.length < limit) break;
+    limit = Math.max(
+      MIN_ROWS,
+      Math.min(MAX_ROWS, Math.floor((rows.length * CHUNK_CHARS) / chunk.length)),
+    );
   }
   await step();
   await tx.query('CLOSE export_rows');
@@ -231,6 +234,7 @@ export async function writeExport(
             notes: [
               'CSV: UTF-8 dengan BOM, koma, RFC 4180, desimal titik, waktu ISO 8601 UTC.',
               "Teks yang diawali =, +, -, @, tab, atau CR diberi apostrof (') di depannya.",
+              'Sel kosong berarti tidak ada nilai atau teks kosong.',
               `Tidak ikut: ${SKIP_REASONS.FREE_TEXT}; ${SKIP_REASONS.SECRET}; ${SKIP_REASONS.PROOF}.`,
             ],
             files: entries,

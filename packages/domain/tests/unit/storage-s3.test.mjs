@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
-import { loadSharedObjectStore } from '../../dist/storage/s3.js';
+import { S3ObjectStore, loadSharedObjectStore } from '../../dist/storage/s3.js';
 
 const seen = [];
 let server;
@@ -87,6 +87,15 @@ test('putStream: penolakan storage dan batas waktu menjadi galat', async () => {
   answer = 'diam';
   await assert.rejects(upload(randomBytes(1000), AbortSignal.timeout(100)), { name: 'AbortError' });
   answer = 200;
+});
+
+test('delete: storage yang diam tidak menahan pemanggil', async () => {
+  answer = 'diam';
+  const quick = new S3ObjectStore(store.client, 'uji', 100);
+  await assert.rejects(quick.delete('exports/a.zip'), { name: 'AbortError' });
+  answer = 200;
+  await store.delete('exports/a.zip');
+  assert.equal(seen.at(-1).method, 'DELETE');
 });
 
 test('presignGet: paling lama 300 detik, tanpa syarat checksum', async () => {

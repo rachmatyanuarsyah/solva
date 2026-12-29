@@ -42,9 +42,17 @@ export function ExportData({ tz }: { readonly tz: string }): JSX.Element {
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [requested, setRequested] = useState(false);
 
-  const items = jobs.data?.items ?? [];
-  const active = items.some(isActive);
-  const { reload } = jobs;
+  // Hasil terakhir tetap tampil saat satu pembaruan gagal, dan pembaruan berikutnya tetap berjalan.
+  const { data, reload } = jobs;
+  const [shown, setShown] = useState(data);
+  const [active, setActive] = useState(false);
+  useEffect(() => {
+    if (data === null) return;
+    setShown(data);
+    // Pekerjaan aktif selalu di halaman pertama; halaman lain tidak mengubah statusnya.
+    if (pager.page === 1) setActive(data.items.some(isActive));
+  }, [data, pager.page]);
+  const items = shown?.items ?? [];
   useEffect(() => {
     if (!active) return undefined;
     const t = setInterval(reload, POLL_MS);
@@ -65,6 +73,7 @@ export function ExportData({ tz }: { readonly tz: string }): JSX.Element {
     if ((await request.run({ datasets: picked })) === null) return;
     setPicked([]);
     setRequested(true);
+    setActive(true);
     reload();
   };
   const save = async (id: string): Promise<void> => {
@@ -91,8 +100,9 @@ export function ExportData({ tz }: { readonly tz: string }): JSX.Element {
         <div className="card-body stack">
           <p className="small muted">
             Data company ini dalam satu berkas ZIP berisi CSV yang dapat dibuka di Excel. Alasan dan
-            catatan yang diketik staf, rekening bank customer dan supplier, serta berkas bukti tidak
-            ikut. Keterangan jurnal, nomor surat jalan, dan referensi pembayaran supplier ikut.
+            catatan yang diketik staf, atribut produk, opsi varian, alamat gudang, rekening bank
+            customer dan supplier, serta berkas bukti tidak ikut. Keterangan jurnal, nomor surat
+            jalan, dan referensi pembayaran supplier ikut.
           </p>
           <AsyncBoundary
             loading={options.loading && options.data === null}
@@ -189,9 +199,14 @@ export function ExportData({ tz }: { readonly tz: string }): JSX.Element {
               <p>{describeError(link.error)}</p>
             </Banner>
           )}
+          {shown !== null && jobs.error !== null && (
+            <Banner tone="warning" title="Status belum diperbarui">
+              <p>{describeError(jobs.error)}</p>
+            </Banner>
+          )}
           <AsyncBoundary
-            loading={jobs.loading && jobs.data === null}
-            error={jobs.error}
+            loading={jobs.loading && shown === null}
+            error={shown === null ? jobs.error : null}
             isEmpty={items.length === 0 && pager.page === 1}
             emptyTitle="Belum ada ekspor"
             emptyText="Ekspor yang dibuat akan tampil di sini."
@@ -260,7 +275,7 @@ export function ExportData({ tz }: { readonly tz: string }): JSX.Element {
             </div>
             <Pager
               page={pager.page}
-              nextCursor={jobs.data?.nextCursor}
+              nextCursor={shown?.nextCursor}
               onNext={pager.next}
               onPrev={pager.prev}
             />

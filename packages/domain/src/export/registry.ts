@@ -85,6 +85,7 @@ export const isExportDataset = (v: unknown): v is ExportDataset =>
 export const SKIP_REASONS = {
   SCOPE: 'tenant dan company sudah tertulis di manifest',
   FREE_TEXT: 'teks bebas yang diketik staf; dapat memuat nama atau telepon customer',
+  OPEN_JSON: 'kunci dan isinya bebas diketik, jadi tidak dapat diputuskan per kunci',
   SECRET: 'hash, token, kunci, atau rekening bank',
   PROOF: 'data berkas bukti',
   CUSTOMER: 'catatan alamat yang diketik customer',
@@ -104,11 +105,6 @@ export interface ExportFileSpec {
   readonly columns: string;
   /** Kolom CSV dari satu kunci jsonb: nama → [kolom, ...jalur]. */
   readonly json?: Readonly<Record<string, readonly [string, ...string[]]>>;
-  /**
-   * Kolom jsonb yang keluar utuh, dipisah spasi: kuncinya isi yang diketik staf, dan seluruhnya tampil
-   * di layar pemegang izin yang sama. Kolom jsonb lain wajib per kunci lewat `json`.
-   */
-  readonly openJson?: string;
   /** Kolom yang hanya keluar 4 karakter terakhir: nama CSV → kolom. */
   readonly last4?: Readonly<Record<string, string>>;
   /** Syarat SQL tetap; bukan masukan pengguna. */
@@ -126,11 +122,7 @@ const one = (
   dataset: ExportDataset,
   columns: string,
   skip?: Readonly<Record<string, SkipReason>>,
-  openJson?: string,
-): ExportTableSpec => ({
-  files: [{ dataset, columns, ...(openJson === undefined ? {} : { openJson }) }],
-  ...(skip === undefined ? {} : { skip }),
-});
+): ExportTableSpec => ({ files: [{ dataset, columns }], ...(skip === undefined ? {} : { skip }) });
 
 /** `tenant_id` dan `company_id` setiap tabel tidak ditulis ulang (`SCOPE`). */
 export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason>> = {
@@ -138,14 +130,12 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   products: one(
     'catalog',
     'id name slug description primary_category_id brand_id seo_title seo_description status deleted_at created_by created_at updated_at',
-    { search_document: 'DERIVED' },
-    'attributes',
+    { attributes: 'OPEN_JSON', search_document: 'DERIVED' },
   ),
   product_variants: one(
     'catalog',
     'id product_id name sort_order status created_by created_at updated_at',
-    undefined,
-    'option_values',
+    { option_values: 'OPEN_JSON' },
   ),
   skus: one(
     'catalog',
@@ -368,12 +358,10 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   refund_proofs: 'PROOF',
 
   // --- Stok ----------------------------------------------------------------
-  // Alamat gudang adalah alamat company sendiri dan tampil di layar gudang.
   warehouses: one(
     'inventory',
     'id code name branch_id warehouse_type is_sellable is_default status created_by created_at updated_at',
-    undefined,
-    'address',
+    { address: 'OPEN_JSON' },
   ),
   warehouse_locations: one(
     'inventory',

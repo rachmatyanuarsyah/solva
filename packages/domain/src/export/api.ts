@@ -254,7 +254,7 @@ async function grantDownload(
         throw new AppError(
           'CONFLICT',
           job.status === 'EXPIRED'
-            ? 'Berkas sudah lewat 24 jam dan dihapus; minta ekspor baru'
+            ? 'Berkas sudah lewat 24 jam; minta ekspor baru'
             : 'Berkas belum siap diunduh',
           scope.correlationId,
           { reason: job.status === 'EXPIRED' ? 'EXPORT_EXPIRED' : 'EXPORT_NOT_READY' },

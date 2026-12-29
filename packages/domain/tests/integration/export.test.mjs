@@ -14,7 +14,7 @@
  *
  * Data sintetis. Prasyarat: migration 0001…0031, role app_rw.
  */
-/* global process, Buffer, AbortController */
+/* global process, Buffer, AbortController, setTimeout, clearTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
@@ -58,6 +58,8 @@ const PLAN = `EXP-${randomUUID().slice(0, 8)}`;
 
 let admin;
 let pool;
+/** Satu koneksi, seperti loop worker di produksi. */
+let workerPool;
 let dir;
 const key = () => randomUUID();
 const q = (sql, params) => admin.query(sql, params);
@@ -238,7 +240,7 @@ const objectsOf = async (id) =>
   ).rows;
 const request = async (call, datasets) =>
   (await requestExport(call, { datasets, idempotencyKey: key() })).id;
-const run = (store, extra = {}) => runNextExport(pool, { store, tempDir: dir, ...extra });
+const run = (store, extra = {}) => runNextExport(workerPool, { store, tempDir: dir, ...extra });
 
 /** Isi ZIP lewat direktori pusatnya. */
 function unzip(bytes) {
@@ -296,6 +298,7 @@ function parseCsv(bytes) {
 before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 4 });
   pool = new Pool({ connectionString: APP_URL, max: 4 });
+  workerPool = new Pool({ connectionString: APP_URL, max: 1 });
   dir = await mkdtemp(path(tmpdir(), 'exp-uji-'));
   configurePolicyGate(STRICT_POLICY_GATE);
   await seedRegistry(admin);
@@ -308,11 +311,19 @@ before(async () => {
       WHERE version_no = 1`,
   );
   await q(`INSERT INTO plans (id, code, name) VALUES ($1, $2, 'Ekspor')`, [key(), PLAN]);
+  // Sisa antrean dari run yang terputus akan dikerjakan lebih dulu; tutup.
+  await force(
+    `UPDATE export_jobs SET status = 'FAILED', attempts = greatest(attempts, 1),
+        claimed_until = coalesce(claimed_until, now()), finished_at = now(), error_code = 'INTERNAL'
+      WHERE status IN ('QUEUED', 'RUNNING')`,
+    [],
+  );
 });
 
 after(async () => {
   await rm(dir, { recursive: true, force: true });
   await pool?.end();
+  await workerPool?.end();
   await admin?.end();
 });
 
@@ -345,7 +356,6 @@ describe('S10c ekspor: isi', () => {
           out.add(c);
           if (cols.get(c) === 'jsonb') problems.push(`${t}.${c}: jsonb wajib per kunci`);
         }
-        for (const c of f.openJson?.split(' ') ?? []) out.add(c);
         for (const [c] of Object.values(f.json ?? {})) out.add(c);
         for (const c of Object.values(f.last4 ?? {})) out.add(c);
       }
@@ -359,16 +369,6 @@ describe('S10c ekspor: isi', () => {
           problems.push(`${t}.${c} belum diputuskan`);
     }
     assert.deepEqual(problems, []);
-  });
-
-  it('AT-EXP-03: jsonb yang keluar utuh hanya tiga kolom isi staf', () => {
-    assert.deepEqual(
-      Object.entries(EXPORT_TABLES)
-        .flatMap(([t, s]) => (typeof s === 'string' ? [] : s.files.map((f) => [t, f.openJson])))
-        .filter(([, c]) => c !== undefined)
-        .map((x) => x.join('.')),
-      ['products.attributes', 'product_variants.option_values', 'warehouses.address'],
-    );
   });
 
   it('AT-EXP-03: setiap kunci jsonb yang ada di database diputuskan', async () => {
@@ -511,6 +511,26 @@ describe('S10c ekspor: isi', () => {
         // Nomor rekening: 4 karakter terakhir keluar, sisanya tidak.
         if (d === 'accounting') assert.match(text, /account_number_last4/);
       }
+      // Masukan customer juga dilindungi; nomor rekening dipotong per digit, bukan per karakter.
+      await c.query(
+        `UPDATE exp_marks.orders SET snapshot = jsonb_set(snapshot, '{customer,fullName}', '"=1+1"')`,
+      );
+      await c.query(
+        `UPDATE exp_marks.cash_bank_accounts SET account_number = '123-456-7890 (BCA)'`,
+      );
+      const file = path(dir, 'jaga.zip');
+      await writeExport(c, {
+        company: { tenantId: t.tenantId, companyId: t.a },
+        requestedBy: t.owner,
+        datasets: ['customer', 'accounting'],
+        path: file,
+        maxBytes: 1e9,
+        step: async () => {},
+      });
+      const guarded = unzip(await readFile(file));
+      const first = (name) => parseCsv(guarded.get(name))[0];
+      assert.equal(first('customer/order_recipients.csv').customer_name, "'=1+1");
+      assert.equal(first('accounting/cash_bank_accounts.csv').account_number_last4, '7890');
     } finally {
       await c.query('ROLLBACK');
       c.release();
@@ -546,13 +566,11 @@ describe('S10c ekspor: isi', () => {
         (/(reason|note)$/.test(x) && !codes.test(x)) ||
         /hash|token|idempotency|account_holder|object_key$|sha256|txid|tidakDikenal$/.test(x),
     );
-    const open = /^(products\.attributes|product_variants\.option_values|warehouses\.address)\./;
-    const leaked = never.filter(
-      (x) => where(x).length > 0 && x !== 'product_media.object_key' && !open.test(x),
-    );
+    const leaked = never.filter((x) => where(x).length > 0 && x !== 'product_media.object_key');
     assert.ok(never.length > 30, String(never.length));
     assert.deepEqual(leaked, []);
     expectOnly(/^cash_bank_accounts\.account_number$/, []);
+    expectOnly(/^opening_balance_lines\.(unit_cost|amount|external_ref)$/, ['accounting']);
     // Semua yang keluar tepat satu jenis data, dan setiap jenis mengeluarkan sesuatu.
     for (const x of names) assert.ok(where(x).length <= 1, `${x}: ${where(x)}`);
     for (const d of EXPORT_DATASET_KEYS) assert.ok(out[d].size > 0, d);
@@ -641,10 +659,10 @@ describe('S10c ekspor: isi', () => {
     const expected = await totals();
     const store = new MemoryObjectStore(true);
     const id = await request({ ...o, store }, [...EXPORT_DATASET_KEYS]);
-    assert.equal(await run(store), true);
+    // Posting masuk sesudah snapshot ditetapkan dan sebelum satu pun tabel dibaca.
+    assert.equal(await run(store, { afterSnapshot: () => stockIn(t, s, '7', '1') }), true);
     const job = await jobRow(id);
     assert.equal(job.status, 'READY', job.error_code);
-    await stockIn(t, s, '7', '1');
     assert.notDeepEqual(await totals(), expected);
 
     const zip = store.objects.get(job.object_key).bytes;
@@ -1019,7 +1037,7 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
       afterUpload: async () => {
         // Klaimnya lewat; percobaan kedua mengambil alih dan selesai lebih dulu.
         await dueNow(id);
-        await run(store);
+        await runNextExport(pool, { store, tempDir: dir });
         winner = await jobRow(id);
       },
     });
@@ -1033,6 +1051,113 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
       ],
     );
     assert.deepEqual([...store.objects.keys()], [winner.object_key]);
+  });
+
+  it('AT-EXP-05: percobaan yang klaimnya sudah diambil alih tidak menulis apa pun', async () => {
+    const store = new MemoryObjectStore(true);
+    const attempts = (id, n) =>
+      force(
+        `UPDATE export_jobs SET attempts = $2, claimed_until = now() + interval '30 minutes' WHERE id = $1`,
+        [id, n],
+      );
+    // Diambil alih selama mengunggah: percobaan 2 masih RUNNING.
+    const id = await request(await as(t, t.owner, store), ['order']);
+    await run(store, { afterUpload: () => attempts(id, 2) });
+    let job = await jobRow(id);
+    assert.deepEqual([job.status, job.attempts], ['RUNNING', 2]);
+    assert.deepEqual(
+      (await objectsOf(id)).map((x) => [x.attempt, x.deleted]),
+      [[1, true]],
+    );
+    // Diambil alih selama membaca: objeknya bahkan tidak pernah dicatat atau diunggah.
+    const second = await (async () => {
+      await force(`UPDATE export_jobs SET attempts = 1 WHERE id = $1`, [id]);
+      await dueNow(id);
+      return run(store, { afterSnapshot: () => attempts(id, 3) });
+    })();
+    assert.equal(second, true);
+    job = await jobRow(id);
+    assert.deepEqual([job.status, job.attempts], ['RUNNING', 3]);
+    assert.equal((await objectsOf(id)).length, 1);
+    assert.equal(store.objects.size, 0);
+    await dueNow(id);
+    await run(store);
+    assert.equal((await jobRow(id)).error_code, 'INTERNAL');
+  });
+
+  it('AT-EXP-05: koneksi putus sesudah COMMIT hasil → berkasnya tidak dihapus', async () => {
+    const store = new MemoryObjectStore(true);
+    const id = await request(await as(t, t.owner, store), ['order']);
+    // Pool yang melempar galat sesudah COMMIT transaksi yang menulis READY berhasil.
+    const flaky = {
+      query: (...a) => pool.query(...a),
+      connect: async () => {
+        const c = await pool.connect();
+        let ready = false;
+        return {
+          query: async (...a) => {
+            const sql = a[0]?.text ?? a[0];
+            const r = await c.query(...a);
+            if (/SET status = 'READY'/.test(sql)) ready = true;
+            if (ready && sql === 'COMMIT') throw new Error('koneksi putus');
+            return r;
+          },
+          release: () => c.release(),
+        };
+      },
+    };
+    const errors = [];
+    await runNextExport(flaky, { store, tempDir: dir, onError: (_, e) => errors.push(e.message) });
+    assert.deepEqual(errors, ['koneksi putus']);
+    const job = await jobRow(id);
+    assert.equal(job.status, 'READY');
+    assert.ok(store.objects.has(job.object_key));
+  });
+
+  it('AT-EXP-05: galat disk hanya menggagalkan percobaannya; unggahan yang dibatalkan menutup berkas', async () => {
+    const store = new MemoryObjectStore(true);
+    const id = await request(await as(t, t.owner, store), ['order']);
+    const errors = [];
+    const bad = new MemoryObjectStore(true);
+    const untilAborted = (signal) =>
+      new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      );
+    bad.putStream = (_key, stream, { signal }) => {
+      stream.destroy(new Error('disk rusak'));
+      return untilAborted(signal);
+    };
+    await run(bad, { onError: (_, e) => errors.push(e.message) });
+    assert.deepEqual(errors, ['disk rusak']);
+    assert.equal((await jobRow(id)).status, 'RUNNING');
+    let body;
+    bad.putStream = (_key, stream, { signal }) => {
+      body = stream;
+      return untilAborted(signal);
+    };
+    await dueNow(id);
+    await run(bad, { limits: { uploadMs: 100 } });
+    assert.equal(body.destroyed, true);
+    await dueNow(id);
+    await run(store);
+    assert.equal((await jobRow(id)).status, 'READY');
+  });
+
+  it('AT-EXP-05: satu kueri yang tertahan pun berhenti di batas waktu', async () => {
+    const store = new MemoryObjectStore(true);
+    const id = await request(await as(t, t.owner, store), ['catalog']);
+    const c = await admin.connect();
+    await c.query('BEGIN');
+    await c.query('LOCK TABLE brands IN ACCESS EXCLUSIVE MODE');
+    const release = setTimeout(() => void c.query('ROLLBACK'), 8000);
+    const started = Date.now();
+    await run(store, { limits: { readMs: 1500 } });
+    const took = Date.now() - started;
+    clearTimeout(release);
+    await c.query('ROLLBACK');
+    c.release();
+    assert.equal((await jobRow(id)).error_code, 'TIMEOUT');
+    assert.ok(took < 6000, String(took));
   });
 
   it('AT-EXP-05: proses mati sesudah mengunggah → objeknya dibersihkan, pekerjaannya ditutup', async () => {
@@ -1053,18 +1178,20 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
       );
       await store.put(objectKey, Buffer.from('x'), 'application/zip');
       assert.equal(await run(store), false, 'klaim masih berlaku');
-      await runExportCleanup(pool, { store });
+      await runExportCleanup(workerPool, { store });
       assert.equal(store.objects.has(objectKey), true, 'mungkin masih diunggah');
       await dueNow(id);
     }
     assert.equal(await run(store), true);
     const job = await jobRow(id);
     assert.deepEqual([job.status, job.error_code], ['FAILED', 'INTERNAL']);
+    await runExportCleanup(workerPool, { store });
+    assert.equal(store.objects.size, 3, 'belum lewat masa klaim');
     await force(
       `UPDATE export_objects SET created_at = now() - interval '31 minutes' WHERE export_job_id = $1`,
       [id],
     );
-    await runExportCleanup(pool, { store });
+    await runExportCleanup(workerPool, { store });
     assert.equal(store.objects.size, 0);
     assert.ok((await objectsOf(id)).every((x) => x.deleted));
   });
@@ -1087,7 +1214,7 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
     const o = await as(t, t.owner, store);
     const id = await request(o, ['order']);
     await run(store);
-    await runExportCleanup(pool, { store });
+    await runExportCleanup(workerPool, { store });
     assert.equal(store.objects.size, 1, 'READY yang masih berlaku tidak dihapus');
     await force(
       `UPDATE export_jobs SET finished_at = finished_at - interval '25 hours',
@@ -1100,12 +1227,12 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
     const real = store.delete.bind(store);
     store.delete = () => Promise.reject(new Error('bucket mati'));
     const errors = [];
-    await runExportCleanup(pool, { store, onError: (_, e) => errors.push(e.message) });
+    await runExportCleanup(workerPool, { store, onError: (_, e) => errors.push(e.message) });
     assert.ok(errors.includes('bucket mati'));
     let job = await jobRow(id);
     assert.deepEqual([job.status, job.deleted_at], ['EXPIRED', null]);
     store.delete = real;
-    await runExportCleanup(pool, { store });
+    await runExportCleanup(workerPool, { store });
     job = await jobRow(id);
     assert.ok(job.deleted_at instanceof Date);
     assert.equal(store.objects.size, 0);
@@ -1137,7 +1264,7 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
     const job = await jobRow(id);
     assert.deepEqual([job.status, job.error_code], ['FAILED', 'STORAGE_NOT_CONFIGURED']);
     assert.equal(read, false);
-    await runExportCleanup(pool, { store: null });
+    await runExportCleanup(workerPool, { store: null });
   });
 
   it('AT-EXP-07: yang paling lama menunggu di seluruh tenant lebih dulu', async () => {
@@ -1158,10 +1285,15 @@ describe('S10c ekspor: hak, antrean, dan unduhan', () => {
   it('AT-EXP-05: sisa berkas sementara dari proses yang mati dihapus saat worker mulai', async () => {
     const stale = await mkdtemp(path(dir, EXPORT_TEMP_PREFIX));
     await writeFile(path(stale, 'export.zip'), 'x');
-    assert.equal(await removeStaleExportFiles(dir), 1);
+    const own = await mkdtemp(path(dir, `${EXPORT_TEMP_PREFIX}${process.pid}-`));
+    // Milik proses lain yang masih hidup (pid induk) tidak disentuh.
+    const live = await mkdtemp(path(dir, `${EXPORT_TEMP_PREFIX}${process.ppid}-`));
+    assert.equal(await removeStaleExportFiles(dir), 2);
+    const left = await readdir(dir);
     assert.deepEqual(
-      (await readdir(dir)).filter((x) => x.startsWith(EXPORT_TEMP_PREFIX)),
-      [],
+      [stale, own, live].map((x) => left.includes(x.slice(dir.length + 1))),
+      [false, false, true],
     );
+    await rm(live, { recursive: true });
   });
 });
