@@ -61,7 +61,7 @@ Dokumen saling merujuk dengan nomor bagian blueprint (mis. "3.1.12.4"). Nomor it
 | Teknis | [integrations/](integrations/README.md) | Kontrak adapter + 10 integrasi | R1a/R1b final; integrasi R3 kerangka |
 | Teknis | [security.md](security.md) | Kontrol, audit, break-glass, klasifikasi data, UU PDP, ancaman | Final v.1; tenggat UU PDP menunggu OD-16 |
 | Teknis | [deployment.md](deployment.md) | Lingkungan, topologi DigitalOcean, CI/CD, backup/DR, biaya | Final v.1 |
-| Produk | [design-system.md](design-system.md) | Prinsip UI, SCR-001–SCR-034, komponen | Benih — wireframe per layar menyusul |
+| Produk | [design-system.md](design-system.md) | Prinsip UI, SCR-001–SCR-035, komponen | Benih — wireframe per layar menyusul |
 | Growth | [seo.md](seo.md) | URL, metadata, JSON-LD, performa, AI search, checklist QA | Final v.1 |
 | Growth | [analytics.md](analytics.md) | KPI, kamus event per tahap funnel, atribusi, consent | Final v.1; nama event platform dicek saat implementasi |
 | Delivery | [roadmap.md](roadmap.md) | Fase, urutan, kriteria selesai, AT-INV, DoR/DoD, panduan kontraktor, risiko | Final v.1 |
@@ -119,7 +119,7 @@ Setiap keputusan memiliki **default** yang dipakai sampai disahkan. Kolom "Membl
 | OD-13 | Lisensi dan mekanisme update self-hosted | Belum ditentukan | Business Owner | R6 |
 | OD-14 | Perlakuan ongkir bila memakai tarif flat, dan perlakuan surplus titipan | **Diputuskan pemilik produk (11 Des 2026):** tarif flat boleh; selisih lewat S-05/S-06; surplus menjadi pendapatan lain-lain dan tidak dikembalikan. Penilaian agen/prinsipal ikut review kebijakan posting (3.1.15.11, Lampiran C.2) | Pemilik produk | — |
 | OD-15 | Provider email transaksional | **Diputuskan v.1.2:** Resend untuk R1a lewat adapter; Amazon SES sebagai jalur pindah saat volume besar ([integrations/email.md](integrations/email.md)) | Product Owner + DevOps | — |
-| OD-16 | Template DPA, tenggat notifikasi kebocoran, tenggat hak subjek data menurut UU PDP | Belum ditinjau | Legal | SaaS GA (tenant di luar bisnis pemilik) |
+| OD-16 | Template DPA, tenggat notifikasi kebocoran, tenggat hak subjek data menurut UU PDP; consent pelacakan menurut PP 33/2026 | Belum ditinjau | Legal | Consent: sebelum go-live storefront pertama. Lainnya: SaaS GA (tenant di luar bisnis pemilik) |
 | OD-17 | Saat Tahap 2, apakah 17.4–17.6 (acceptance, DoR/DoD, panduan kontraktor) menjadi file sendiri (`docs/acceptance.md`, `docs/delivery-process.md`) atau tetap di `docs/roadmap.md` | Tetap di `docs/roadmap.md` (diterapkan pada Tahap 2; dapat dipindah kapan saja tanpa mengubah isi) | Product Owner | — |
 | OD-18 | Standar akuntansi yang dipakai company (SAK EMKM atau SAK EP) | Belum dipilih; COA template netral terhadap keduanya. Bila Accurate/Mekari aktif [R3], laporan berstandar disusun di provider (3.1.15.1) | Owner + agen AI | Laporan keuangan tahunan pertama |
 | OD-19 | Integrasi RajaOngkir (Komerce) | **Diputuskan v.1.2:** dipakai sebagai agregator tarif dan API logistik; diaktifkan per company dengan memasukkan API key di halaman konfigurasi; plan dan kapabilitas dibaca dari capability flag ([integrations/rajaongkir.md](integrations/rajaongkir.md)) | Integration Owner | — |

@@ -27,8 +27,8 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S9 | Refund sebelum handover, maker-checker | FR-018, FR-082, FR-086 | S5, S6, S7b | `12` (dirinci 2026-12-25) | **Selesai** (#195–#199) |
 | S10a | Saldo awal: dokumen, impor CSV, dua orang, posting P-16, pembalikan | FR-121–FR-124 | S3, S6, S7b, S8 | `14` (dirinci 2026-12-25) | **Selesai** (#206–#209) |
 | S10b | Rekonsiliasi R-01–R-09/R-11 atas seluruh riwayat, rebuild proyeksi, laporan deposit customer dan valuasi persediaan | FR-094 (checkpoint R1b, DEC-R1A-82), FR-116 (sisa) | S10a | `15` (dirinci 2026-12-28) | **Selesai** (#210–#212) |
-| S10c | Audit log tenant (daftar, rincian, aksi sensitif yang belum tercatat) dan ekspor data company | FR-008, FR-009 | S10b | `16` (disetujui 2026-12-28) | belum |
-| S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5 | belum | belum |
+| S10c | Audit log tenant (daftar, rincian, aksi sensitif yang belum tercatat) dan ekspor data company | FR-008, FR-009 | S10b | `16` (disetujui 2026-12-28) | **Selesai** (#213–#218, #221) |
+| S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5, S9 | `17` (disetujui 2026-12-29) | belum |
 
 Catatan S2 (diputuskan pemilik produk 2026-12-22, DEC-R1A-15): S2 dipecah menjadi S2a–S2d. Urutan kerja setelah S6b (DEC-R1A-16): **S2a → S4**, lalu S2b, S2c, dan S2d sebelum go-live R1a. S4 membangun checkout guest; klaim order guest, batas order belum lunas customer terdaftar (FR-028), dan login customer di checkout menyusul di S2b. Slice yang menyebut "S2" sebagai dependensi bergantung pada S2a.
 

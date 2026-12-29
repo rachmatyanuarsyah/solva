@@ -98,7 +98,7 @@ DISABLED → ENABLING → ACTIVE → DRAINING → DISABLED
 | `payments.manual_transfer` | Company | R1a | ACTIVE | Hanya dapat dinonaktifkan jika ada metode lain yang ACTIVE |
 | `shipping.manual` | Company | R1a | ACTIVE | Pickup dan flat rate |
 | `cms` | Company | R1a | ACTIVE | — |
-| `analytics.server_side` | Company | R1a | DISABLED | Aktif setelah kredensial platform iklan/GA4 diisi |
+| `analytics.server_side` | Company | R1a | DISABLED | Diaktifkan pemegang `module.manage` setelah kredensial platform iklan/GA4 diisi (DEC-R1A-129) |
 | `notifications.email` | Company | R1a | ACTIVE | Memerlukan provider email platform (OD-15) |
 | `promotions` | Company | R1b | ACTIVE | — |
 | `tax.vat` | Company | R1b | DISABLED | Aturan aktivasi 3.1.7.2 |

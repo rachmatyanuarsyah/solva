@@ -51,6 +51,7 @@ Wireframe dibuat per layar saat modul masuk sprint; daftar ini **perlu dilengkap
 | SCR-032 | Consent banner (storefront) | FR-139 |
 | SCR-033 | Audit log dan export data | FR-008, FR-009 |
 | SCR-034 | Platform console: tenant, paket, support grant, break-glass | FR-003–FR-005, FR-015, FR-019 |
+| SCR-035 | Analytics: tujuan per storefront, uji kirim, status pengiriman, ringkasan consent | FR-137, FR-139, FR-140 |
 
 ### 14.3 Komponen inti
 

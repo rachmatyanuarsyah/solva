@@ -70,7 +70,9 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `accounting.export.create` | Finance | FR-119 |
 | `notifications.template.*` | Tenant Administrator | FR-125 |
 | `cms.content.*` | Content Editor | FR-129 |
-| `analytics.consent.record` | Publik | FR-139 |
+| `storefront.consent.record` (kontrak R1a `17` §6) | Publik | FR-139 |
+| `storefront.consent.withdrawForOrder` | Publik dengan akses order | FR-139 |
+| `analytics.settings.*`, `analytics.delivery.*`, `analytics.consent.*`, `analytics.serverModule.set` | Staf; permission per procedure di kontrak R1a `17` §6 | FR-137, FR-139, FR-140 |
 
 ### 10.6 API contract (tRPC)
 
