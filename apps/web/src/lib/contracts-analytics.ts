@@ -12,6 +12,7 @@ export interface DestinationView {
   readonly destination: Destination;
   readonly publicId: string;
   readonly secretSetAt: string | null;
+  readonly secretUsable: boolean;
   readonly testEventCode: string | null;
   readonly browserEnabled: boolean;
   readonly serverEnabled: boolean;

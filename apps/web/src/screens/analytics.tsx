@@ -1,5 +1,5 @@
 /** SCR-035 — tujuan analytics per toko, pengiriman server, dan ringkasan consent (kontrak `17`). */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ANALYTICS_PROCEDURES,
@@ -16,7 +16,7 @@ import {
   type DestinationView,
 } from '../lib/contracts-analytics.js';
 import { useCompanyTimeZone } from '../lib/company.js';
-import { describeError } from '../lib/errors.js';
+import { describeError, isApiError } from '../lib/errors.js';
 import { formatDateTime } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
@@ -27,7 +27,11 @@ export function AnalyticsScreen(): JSX.Element {
   const tz = useCompanyTimeZone();
   const { hasPermission } = useSession();
   const settings = useQueryProcedure<AnalyticsSettings>(ANALYTICS_PROCEDURES.get, {});
-  const data = settings.data;
+  // Data terakhir tetap dipakai saat muat ulang gagal, supaya isian yang belum disimpan tidak hilang.
+  const [data, setData] = useState(settings.data);
+  useEffect(() => {
+    if (settings.data !== null) setData(settings.data);
+  }, [settings.data]);
   return (
     <div className="stack">
       <header className="page-head">
@@ -48,6 +52,14 @@ export function AnalyticsScreen(): JSX.Element {
       >
         {data !== null && tz !== null && (
           <>
+            {settings.error !== null && (
+              <Banner tone="warning" title="Data terbaru belum dimuat">
+                <p>{describeError(settings.error)}</p>
+                <button type="button" className="btn btn-sm" onClick={settings.reload}>
+                  Coba lagi
+                </button>
+              </Banner>
+            )}
             {data.environment !== 'production' && (
               <Banner
                 tone="info"
@@ -68,12 +80,12 @@ export function AnalyticsScreen(): JSX.Element {
             />
             {data.storefronts.map((s) => (
               <StorefrontCard
-                key={`${s.storefrontId}:${s.updatedAt ?? ''}`}
+                key={s.storefrontId}
                 storefront={s}
                 settings={data}
                 tz={tz}
                 canManage={hasPermission('storefront.manage')}
-                onSaved={settings.reload}
+                onReload={settings.reload}
               />
             ))}
             {hasPermission('analytics.consent.read') && (
@@ -100,9 +112,20 @@ function ServerModuleCard({
     ANALYTICS_PROCEDURES.serverModule,
     { idempotent: true },
   );
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [returnFocus, setReturnFocus] = useState(false);
+  const close = (): void => {
+    setConfirming(false);
+    setReturnFocus(true);
+  };
+  useEffect(() => {
+    if (!returnFocus || confirming) return;
+    toggle.current?.focus();
+    setReturnFocus(false);
+  }, [returnFocus, confirming]);
   const submit = async (): Promise<void> => {
     if ((await set.run({ active: !active })) === null) return;
-    setConfirming(false);
+    close();
     onChanged();
   };
   return (
@@ -134,13 +157,18 @@ function ServerModuleCard({
             focusOnMount
             onConfirm={() => void submit()}
             onCancel={() => {
-              setConfirming(false);
+              close();
               set.clearError();
             }}
           />
         ) : canManage ? (
           <div className="row">
-            <button type="button" className="btn btn-sm" onClick={() => setConfirming(true)}>
+            <button
+              ref={toggle}
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setConfirming(true)}
+            >
               {active ? 'Hentikan' : 'Aktifkan'}
             </button>
           </div>
@@ -158,6 +186,11 @@ const hasSecret = (
   d: DestinationView | undefined,
 ): d is DestinationView & { secretSetAt: string } => d !== undefined && d.secretSetAt !== null;
 
+const draftsOf = (s: AnalyticsStorefront): Record<Destination, DestinationDraft> => {
+  const of = (key: Destination) => draftOf(s.destinations.find((d) => d.destination === key));
+  return { GA4: of('GA4'), META: of('META'), TIKTOK: of('TIKTOK') };
+};
+
 const FIELDS = [
   'privacyPolicyUrl',
   ...DESTINATION_FORM.flatMap(({ key }) =>
@@ -166,31 +199,46 @@ const FIELDS = [
 ];
 
 function StorefrontCard({
-  storefront: s,
+  storefront: latest,
   settings,
   tz,
   canManage,
-  onSaved,
+  onReload,
 }: {
   readonly storefront: AnalyticsStorefront;
   readonly settings: AnalyticsSettings;
   readonly tz: string;
   readonly canManage: boolean;
-  readonly onSaved: () => void;
+  readonly onReload: () => void;
 }): JSX.Element {
+  // Versi yang menjadi dasar isian ini; perubahan orang lain tidak menimpa ketikan.
+  const [s, setBase] = useState(latest);
   const saved = (key: Destination) => s.destinations.find((d) => d.destination === key);
-  const [url, setUrl] = useState(s.privacyPolicyUrl ?? '');
-  const [drafts, setDrafts] = useState<Record<Destination, DestinationDraft>>({
-    GA4: draftOf(saved('GA4')),
-    META: draftOf(saved('META')),
-    TIKTOK: draftOf(saved('TIKTOK')),
-  });
+  const [url, setUrl] = useState(latest.privacyPolicyUrl ?? '');
+  const [drafts, setDrafts] = useState(() => draftsOf(latest));
+  const [saveState, setSaveState] = useState<'idle' | 'refreshing' | 'saved'>('idle');
   const update = useMutationProcedure<Record<string, unknown>, { readonly updatedAt: string }>(
     ANALYTICS_PROCEDURES.update,
     { idempotent: true },
   );
+  const dirty =
+    url !== (s.privacyPolicyUrl ?? '') || JSON.stringify(drafts) !== JSON.stringify(draftsOf(s));
+  const adopt = (next: AnalyticsStorefront): void => {
+    setBase(next);
+    setUrl(next.privacyPolicyUrl ?? '');
+    setDrafts(draftsOf(next));
+    update.clearError();
+    update.resetKey();
+  };
+  useEffect(() => {
+    if (latest.updatedAt === s.updatedAt || (dirty && saveState !== 'refreshing')) return;
+    adopt(latest);
+    if (saveState === 'refreshing') setSaveState('saved');
+  });
+  const conflict = isApiError(update.error) && update.error.details?.['reason'] === 'STALE_VERSION';
   const production = settings.environment === 'production';
   const patch = (key: Destination, change: Partial<DestinationDraft>): void => {
+    setSaveState('idle');
     setDrafts((d) => ({ ...d, [key]: { ...d[key], ...change } }));
     // Isian berubah = permintaan baru, bukan pengulangan yang lama.
     update.resetKey();
@@ -203,9 +251,15 @@ function StorefrontCard({
       expectedUpdatedAt: s.updatedAt,
       destinations: destinationInputs(s.destinations, drafts),
     });
-    if (result !== null) onSaved();
+    if (result === null) {
+      // Supaya "Pakai data terbaru" memang yang terbaru.
+      onReload();
+      return;
+    }
+    setSaveState('refreshing');
+    onReload();
   };
-  const off = !canManage || update.pending;
+  const off = !canManage || update.pending || saveState === 'refreshing';
   const prefix = `anl-${s.storefrontId}`;
 
   return (
@@ -244,6 +298,7 @@ function StorefrontCard({
             disabled={off}
             onChange={(e) => {
               setUrl(e.target.value);
+              setSaveState('idle');
               update.resetKey();
             }}
           />
@@ -289,9 +344,11 @@ function StorefrontCard({
                 name={err('secret')}
                 label={f.secretLabel}
                 hint={
-                  hasSecret(old)
-                    ? `Terisi sejak ${formatDateTime(old.secretSetAt, tz)}. Kosongkan bila tidak diganti; wajib diisi ulang bila ${f.idLabel} berubah.`
-                    : 'Hanya untuk pengiriman dari server. Tidak ditampilkan lagi sesudah disimpan.'
+                  hasSecret(old) && !old.secretUsable
+                    ? 'Token lama tidak dapat dibaca lagi karena kunci server berubah. Isi ulang.'
+                    : hasSecret(old)
+                      ? `Terisi sejak ${formatDateTime(old.secretSetAt, tz)}. Kosongkan bila tidak diganti; wajib diisi ulang bila ${f.idLabel} berubah.`
+                      : 'Hanya untuk pengiriman dari server. Tidak ditampilkan lagi sesudah disimpan.'
                 }
                 error={update.error}
               >
@@ -363,13 +420,28 @@ function StorefrontCard({
           );
         })}
         <FormError error={update.error} fields={FIELDS} />
+        {conflict && latest.updatedAt !== s.updatedAt && (
+          <div className="row">
+            <button type="button" className="btn btn-sm" onClick={() => adopt(latest)}>
+              Buang isian dan pakai data terbaru
+            </button>
+          </div>
+        )}
         {canManage && (
           <>
             <p className="small muted">
-              Menambah tujuan membuat pengunjung yang sudah memilih ditanya lagi.
+              Menambah tujuan membuat pengunjung yang sudah memilih ditanya lagi. Untuk berhenti
+              memakai sebuah tujuan, hapus kedua centangnya.
             </p>
             <div className="row">
-              <SubmitButton pending={update.pending} label="Simpan" pendingLabel="Menyimpan…" />
+              <SubmitButton
+                pending={update.pending || saveState === 'refreshing'}
+                label="Simpan"
+                pendingLabel="Menyimpan…"
+              />
+              <span className="small" role="status">
+                {saveState === 'saved' ? 'Tersimpan.' : ''}
+              </span>
             </div>
           </>
         )}

@@ -3,6 +3,7 @@
  *
  * Secret hanya masuk: tidak pernah dikembalikan, diaudit, atau dicatat di hasil idempotency [K].
  */
+import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
 import type { DeploymentEnv } from '../accounting/policy.js';
@@ -19,7 +20,11 @@ import { listModules, setModuleState } from '../registry/modules.js';
 import { listCompanyStorefronts } from '../storefront/sites.js';
 import { DESTINATIONS } from './notice.js';
 import type { Destination } from './notice.js';
-import { parseIntegrationSecretKey, sealIntegrationSecret } from './secret.js';
+import {
+  openIntegrationSecret,
+  parseIntegrationSecretKey,
+  sealIntegrationSecret,
+} from './secret.js';
 
 export const ANALYTICS_SERVER_MODULE = 'analytics.server_side';
 
@@ -50,6 +55,10 @@ interface DestinationRow {
   storefront_id: string;
   destination: Destination;
   public_id: string;
+  secret_ciphertext: Buffer | null;
+  secret_nonce: Buffer;
+  secret_auth_tag: Buffer;
+  secret_key_version: number;
   secret_set_at: Date | null;
   test_event_code: string | null;
   environment: DeploymentEnv;
@@ -57,14 +66,38 @@ interface DestinationRow {
   server_enabled: boolean;
 }
 
-const DESTINATION_COLUMNS = `id, storefront_id, destination, public_id, secret_set_at,
-  test_event_code, environment, browser_enabled, server_enabled`;
+const DESTINATION_COLUMNS = `id, storefront_id, destination, public_id, secret_ciphertext,
+  secret_nonce, secret_auth_tag, secret_key_version, secret_set_at, test_event_code, environment, browser_enabled, server_enabled`;
+
+/** Token tersimpan yang dapat dibuka dengan kunci saat ini. */
+function secretUsable(scope: CompanyScope, key: Buffer | undefined, d: DestinationRow): boolean {
+  if (key === undefined || d.secret_ciphertext === null) return false;
+  return (
+    openIntegrationSecret(
+      key,
+      {
+        tenantId: scope.tenantId,
+        companyId: scope.companyId,
+        storefrontId: d.storefront_id,
+        destination: d.destination,
+      },
+      {
+        ciphertext: d.secret_ciphertext,
+        nonce: d.secret_nonce,
+        authTag: d.secret_auth_tag,
+        keyVersion: d.secret_key_version,
+      },
+    ) !== null
+  );
+}
 
 export interface AnalyticsDestinationView {
   readonly destination: Destination;
   readonly publicId: string;
   /** Hanya keberadaan dan tanggalnya. */
   readonly secretSetAt: string | null;
+  /** `false`: kunci server hilang atau berganti, jadi token harus diisi ulang. */
+  readonly secretUsable: boolean;
   readonly testEventCode: string | null;
   readonly browserEnabled: boolean;
   readonly serverEnabled: boolean;
@@ -130,6 +163,7 @@ export function getAnalyticsSettings(call: AnalyticsCall): Promise<AnalyticsSett
               destination: d.destination,
               publicId: d.public_id,
               secretSetAt: d.secret_set_at?.toISOString() ?? null,
+              secretUsable: secretUsable(scope, secretKey, d),
               testEventCode: d.test_event_code,
               browserEnabled: d.browser_enabled,
               serverEnabled: d.server_enabled,
@@ -358,7 +392,19 @@ export function updateAnalyticsSettings(
   call: AnalyticsCall,
   input: UpdateAnalyticsSettingsInput,
 ): Promise<{ readonly updatedAt: string }> {
-  const { idempotencyKey, ...payload } = input;
+  const { idempotencyKey, ...rest } = input;
+  // Hash permintaan disimpan 24 jam; token pendek tidak boleh dapat ditebak darinya.
+  const { secretKey } = call.analytics;
+  const payload = {
+    ...rest,
+    destinations: Array.isArray(rest.destinations)
+      ? rest.destinations.map((d) =>
+          typeof d?.secret === 'string' && secretKey !== undefined
+            ? { ...d, secret: createHmac('sha256', secretKey).update(d.secret).digest('hex') }
+            : d,
+        )
+      : rest.destinations,
+  };
   return runMutation(
     call,
     {
@@ -399,7 +445,7 @@ export function updateAnalyticsSettings(
       if (seen !== expected) {
         throw new AppError(
           'CONFLICT',
-          'Pengaturan ini baru saja diubah orang lain; muat ulang dulu',
+          'Pengaturan ini sudah berubah sejak Anda membukanya; muat ulang dulu',
           scope.correlationId,
           { reason: 'STALE_VERSION' },
         );
@@ -456,13 +502,12 @@ export function setAnalyticsServerModule(
     },
     async (tx, scope) => {
       if (input.active) {
-        const { rowCount } = await tx.query(
-          `SELECT 1 FROM analytics_destinations
-            WHERE tenant_id = $1 AND company_id = $2 AND environment = $3
-              AND secret_ciphertext IS NOT NULL LIMIT 1`,
+        const { rows } = await tx.query<DestinationRow>(
+          `SELECT ${DESTINATION_COLUMNS} FROM analytics_destinations
+            WHERE tenant_id = $1 AND company_id = $2 AND environment = $3`,
           [scope.tenantId, scope.companyId, call.analytics.environment],
         );
-        if (rowCount === 0) {
+        if (!rows.some((d) => secretUsable(scope, call.analytics.secretKey, d))) {
           throw new AppError(
             'INTEGRATION_NOT_CONFIGURED',
             'Isi token minimal satu tujuan sebelum mengaktifkan pengiriman dari server',

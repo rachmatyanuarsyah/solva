@@ -35,10 +35,13 @@ const CATEGORY_TEXT: Readonly<Record<ConsentCategory, { label: string; purpose: 
   },
   marketing: {
     label: 'Pemasaran',
-    purpose:
-      'Mengukur hasil iklan dan menampilkan iklan yang sesuai. Bila Anda memesan, email dan nomor telepon dikirim dalam bentuk kode acak (hash) untuk mencocokkan pesanan dengan iklan.',
+    purpose: 'Mengukur hasil iklan dan menampilkan iklan yang sesuai.',
   },
 };
+
+/** Hanya Meta dan TikTok yang menerima hash kontak (§5.3). */
+const CONTACT_TEXT =
+  ' Bila Anda memesan, email dan nomor telepon dikirim dalam bentuk kode acak (hash) untuk mencocokkan pesanan dengan iklan.';
 
 export interface ConsentNotice {
   readonly title: string;
@@ -86,7 +89,10 @@ export function buildNotice(active: readonly Destination[], privacyPolicyUrl: st
       const recipients = CATEGORY_DESTINATIONS[key]
         .filter((d) => active.includes(d))
         .map((d) => RECIPIENT_LABELS[key][d] as string);
-      return recipients.length === 0 ? [] : [{ key, ...CATEGORY_TEXT[key], recipients }];
+      if (recipients.length === 0) return [];
+      const { label, purpose } = CATEGORY_TEXT[key];
+      const contact = key === 'marketing' && active.some((d) => d !== 'GA4') ? CONTACT_TEXT : '';
+      return [{ key, label, purpose: purpose + contact, recipients }];
     }),
     change:
       'Penerima dapat memproses data di luar Indonesia. Pilihan berlaku 12 bulan dan dapat diubah kapan saja lewat "Pengaturan privasi" di bagian bawah halaman. Data yang sudah terkirim tidak dapat ditarik kembali.',

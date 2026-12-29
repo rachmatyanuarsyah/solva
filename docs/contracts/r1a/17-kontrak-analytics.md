@@ -58,7 +58,7 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 
 ### 3.2 Banner
 
-- Tampil bila storefront punya minimal satu tujuan aktif dan pengunjung belum memilih untuk versi yang berlaku. Tanpa tujuan aktif: tanpa banner dan tanpa cookie baru.
+- Tampil bila storefront punya minimal satu tujuan aktif dan pengunjung belum memilih untuk versi yang berlaku. Tanpa tujuan aktif: tanpa banner dan tanpa cookie baru. Tujuan aktif = "Pasang tag" atau "Kirim dari server" dicentang, juga selama modul server masih nonaktif, supaya mengaktifkan modul tidak menanyakan ulang semua pengunjung.
 - Kategori: **Diperlukan** (selalu aktif, hanya dijelaskan), **Analytics** (Google Analytics), **Pemasaran** (Meta, TikTok, dan sinyal iklan Google). Kategori tanpa tujuan aktif tidak ditampilkan.
 - Tiga tombol sejajar dengan tampilan yang sama kuat: "Tolak semua", "Atur", "Terima semua". Tidak ada pilihan yang sudah tercentang. Menutup atau mengabaikan banner bukan persetujuan [K].
 - Isi: tujuan setiap kategori, nama penerima datanya, tautan kebijakan privasi toko, dan cara mengubah pilihan.

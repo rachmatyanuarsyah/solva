@@ -39,6 +39,11 @@ describe('S11 teks consent', () => {
     ]);
   });
 
+  it('hash email dan telepon disebut hanya bila Meta atau TikTok menerimanya', () => {
+    const says = (active) => buildNotice(active, URL).body.includes('hash');
+    assert.deepEqual([['GA4'], ['META'], ['GA4', 'TIKTOK']].map(says), [false, true, true]);
+  });
+
   it('penerima hanya dari kategori yang disetujui', () => {
     const all = ['GA4', 'META', 'TIKTOK'];
     assert.deepEqual(recipientsFor({ analytics: true, marketing: false }, all), ['GA4']);

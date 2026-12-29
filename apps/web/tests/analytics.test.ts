@@ -8,6 +8,7 @@ const META = {
   destination: 'META',
   publicId: '1234567890',
   secretSetAt: '2026-12-29T00:00:00Z',
+  secretUsable: true,
   testEventCode: null,
   browserEnabled: true,
   serverEnabled: true,

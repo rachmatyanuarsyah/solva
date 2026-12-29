@@ -165,6 +165,30 @@ const TIKTOK = {
   serverEnabled: false,
 };
 
+/** Ubah baris melewati trigger (superuser), untuk memundurkan waktu. */
+async function force(sql, params) {
+  const c = await admin.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`SET LOCAL session_replication_role = replica`);
+    await c.query(sql, params);
+    await c.query('COMMIT');
+  } finally {
+    c.release();
+  }
+}
+
+/** Toko publik kedua di company yang sama. */
+async function secondStore(t) {
+  const id = key();
+  await q(
+    `INSERT INTO storefronts (id, tenant_id, company_id, channel_id, name, status, created_by)
+     VALUES ($1, $2, $3, $4, 'Toko dua', 'ACTIVE', $5)`,
+    [id, t.tenantId, t.companyId, t.site.channelId, t.owner],
+  );
+  return { ...t, storefrontId: id, site: { ...t.site, storefrontId: id } };
+}
+
 const viewOf = async (call, t) =>
   (await getAnalyticsSettings(call)).storefronts.find((s) => s.storefrontId === t.storefrontId);
 
@@ -214,6 +238,14 @@ before(async () => {
   admin = new Pool({ connectionString: ADMIN_URL, max: 4 });
   pool = new Pool({ connectionString: APP_URL, max: 6 });
   await seedRegistry(admin);
+  // Gerbang tenant kedua (DEF-R1A-30): data uji, bukan review akuntan sungguhan.
+  await q(
+    `UPDATE posting_policy_versions
+        SET review_status = 'ACCOUNTANT_REVIEWED', accountant_name = 'Akuntan Sintetis (uji)',
+            accountant_reviewed_at = coalesce(accountant_reviewed_at, now()),
+            accountant_report_ref = 'test-fixture'
+      WHERE version_no = 1`,
+  );
   await q(`INSERT INTO plans (id, code, name) VALUES ($1, $2, 'Analytics')`, [key(), PLAN]);
 });
 after(async () => {
@@ -317,7 +349,53 @@ describe('S11 tujuan analytics', () => {
     assert.equal((await viewOf(o, t)).destinations[0].secretSetAt, null);
     await save(o, t, [{ ...server, publicId: '99999999', secret: SECRET }]);
     await save(o, t, [{ ...META, publicId: '99999999', clearSecret: true }]);
+    const { rows } = await q(
+      `SELECT after_snapshot -> 'changed' AS changed FROM audit_logs
+        WHERE tenant_id = $1 AND action = 'analytics.destination.updated' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [t.tenantId],
+    );
+    assert.deepEqual(rows[0].changed, ['secret', 'serverEnabled'], 'token yang dibuang diaudit');
     assert.equal((await viewOf(o, t)).destinations[0].secretSetAt, null);
+  });
+
+  it('AT-ANL-09: kunci hilang atau berganti → token ditandai, modul server tidak dapat aktif', async () => {
+    const t = await tenant();
+    const o = await as(t);
+    await save(o, t, [{ ...META, secret: SECRET, serverEnabled: true }]);
+    assert.equal((await viewOf(o, t)).destinations[0].secretUsable, true);
+    for (const secretKey of [undefined, randomBytes(32)]) {
+      const x = await as(t, t.owner, { environment: 'test', secretKey });
+      const d = (await viewOf(x, t)).destinations[0];
+      assert.deepEqual([d.secretSetAt !== null, d.secretUsable], [true, false]);
+      await rejectsCode(
+        setAnalyticsServerModule(x, { active: true, idempotencyKey: key() }),
+        'INTEGRATION_NOT_CONFIGURED',
+      );
+    }
+  });
+
+  it('AT-ANL-09: setiap isian yang salah ditolak di kolomnya', async () => {
+    const t = await tenant();
+    const o = await as(t);
+    const at = (d, f) => `destinations.${d}.${f}`;
+    for (const [d, field] of [
+      [{ ...GA4, publicId: 'UA-12345-1' }, at('GA4', 'publicId')],
+      [{ ...META, publicId: 'G-ABC1234' }, at('META', 'publicId')],
+      [{ ...TIKTOK, publicId: 'pendek' }, at('TIKTOK', 'publicId')],
+      [{ ...META, secret: 'pendek' }, at('META', 'secret')],
+      [{ ...META, secret: 'ada spasi di sini' }, at('META', 'secret')],
+      [{ ...META, secret: SECRET, clearSecret: true }, at('META', 'secret')],
+      [{ ...META, testEventCode: 'a b' }, at('META', 'testEventCode')],
+      [{ ...META, browserEnabled: 'ya' }, at('META', 'browserEnabled')],
+      [{ ...META, serverEnabled: 1 }, at('META', 'serverEnabled')],
+      [{ ...META, destination: 'LAIN' }, 'destinations'],
+      [null, 'destinations'],
+    ])
+      await rejectsField(save(o, t, [d]), field);
+    await rejectsField(save(o, t, [META, META]), 'destinations');
+    await rejectsField(save(o, t, 'x'), 'destinations');
+    await rejectsField(save(o, t, [], { privacyPolicyUrl: 'http://a.b' }), 'privacyPolicyUrl');
+    assert.equal((await viewOf(o, t)).updatedAt, null, 'tidak ada yang tertulis');
   });
 
   it('AT-ANL-09: tanpa kunci enkripsi, hanya token yang ditolak', async () => {
@@ -365,6 +443,8 @@ describe('S11 tujuan analytics', () => {
     );
     await save(test, t, [META]);
     assert.equal((await viewOf(test, t)).destinations[0].secretSetAt, null);
+    // Diambil alih lingkungan ini = penerima baru di sini.
+    assert.equal((await getConsentSettings(visitor(t))).policyVersion, '1.2');
   });
 
   it('AT-ANL-09: permission per role, modul server, dan tenant lain', async () => {
@@ -421,10 +501,96 @@ describe('S11 tujuan analytics', () => {
     ]);
     assert.deepEqual(both.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
     assert.equal(both.find((r) => r.status === 'rejected').reason.details.reason, 'STALE_VERSION');
+    // Baris yang sudah ada: tanpa kunci baris, keduanya membaca versi yang sama.
+    for (let i = 0; i < 5; i += 1) {
+      const { updatedAt } = await viewOf(o, t);
+      const again = await Promise.allSettled([
+        save(o, t, [{ ...GA4, publicId: `G-AAAA${i}` }], { expectedUpdatedAt: updatedAt }),
+        save(o, t, [{ ...GA4, publicId: `G-BBBB${i}` }], { expectedUpdatedAt: updatedAt }),
+      ]);
+      assert.deepEqual(again.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    }
   });
 });
 
 describe('S11 consent', () => {
+  it('AT-ANL-02: tujuan server saja tetap penerima, tetapi tanpa tag dan id-nya tidak publik', async () => {
+    const t = await tenant();
+    const o = await as(t);
+    const v = visitor(t);
+    await save(o, t, [GA4]);
+    await save(o, t, [{ ...META, browserEnabled: false, serverEnabled: true, secret: SECRET }]);
+    const s = await getConsentSettings(v);
+    assert.equal(s.policyVersion, '1.2');
+    assert.deepEqual(
+      s.tags.map((x) => x.destination),
+      ['GA4'],
+    );
+    assert.equal(JSON.stringify(s).includes(META.publicId), false);
+    await choose(v, true, true);
+    assert.deepEqual((await recordsOf(t))[0].recipients, ['GA4', 'META']);
+  });
+
+  it('AT-ANL-03: kategori yang tidak ditawarkan tidak dicatat sebagai disetujui', async () => {
+    const t = await tenant();
+    await save(await as(t), t, [META]);
+    const r = await choose(visitor(t), true, true);
+    assert.deepEqual(r.categories, { analytics: false, marketing: true });
+    assert.deepEqual((await recordsOf(t))[0].categories, r.categories);
+  });
+
+  it('AT-ANL-03: menukar kategori tetap kena batas laju; penarikannya tetap tercatat', async () => {
+    const t = await tenant();
+    await save(await as(t), t, [GA4, META]);
+    const v = visitor(t);
+    const a = await choose(v, true, false);
+    await choose(v, false, true, a.subjectRef);
+    await choose(v, true, false, a.subjectRef);
+    assert.deepEqual(v.throttled, ['grant', 'grant', 'grant']);
+    const full = {
+      ...v,
+      throttle: () => {
+        throw Object.assign(new Error('penuh'), { code: 'RATE_LIMITED' });
+      },
+    };
+    const b = await choose(full, false, true, a.subjectRef);
+    assert.deepEqual(b.categories, { analytics: false, marketing: false });
+    await rejectsCode(choose(full, false, true, a.subjectRef), 'RATE_LIMITED');
+    assert.equal((await recordsOf(t)).length, 4);
+  });
+
+  it('AT-ANL-03: lewat 12 bulan, pilihan yang sama dicatat ulang; ringkasan hanya 30 hari', async () => {
+    const t = await tenant();
+    const o = await as(t);
+    await save(o, t, [GA4]);
+    const v = visitor(t);
+    const a = await choose(v, true, false);
+    const age = (interval) =>
+      force(
+        `UPDATE consent_records SET granted_at = now() - $2::interval WHERE storefront_id = $1`,
+        [t.storefrontId, interval],
+      );
+    await age('11 months');
+    assert.deepEqual((await getConsentSummary(o)).items, []);
+    await choose(v, true, false, a.subjectRef);
+    assert.equal((await recordsOf(t)).length, 1);
+    await age('12 months 1 day');
+    const b = await choose(v, true, false, a.subjectRef);
+    assert.equal(b.subjectRef, a.subjectRef);
+    assert.equal((await recordsOf(t)).length, 2);
+    assert.ok(Date.parse(b.grantedAt) > Date.now() - 60_000);
+  });
+
+  it('AT-ANL-03: dua toko di satu company tidak berbagi subjek', async () => {
+    const t = await tenant();
+    const two = await secondStore(t);
+    for (const x of [t, two]) await save(await as(x), x, [GA4]);
+    const a = await choose(visitor(t), true, false);
+    assert.equal((await choose(visitor(two), false, false, a.subjectRef)).subjectRef, null);
+    assert.equal((await recordsOf(t))[0].closed, false);
+    assert.equal((await recordsOf(two)).length, 0);
+  });
+
   it('AT-ANL-02: penerima bertambah atau URL berubah → versi naik; berkurang → tidak', async () => {
     const t = await tenant();
     const o = await as(t);
@@ -521,6 +687,24 @@ describe('S11 consent', () => {
       'CONFLICT',
       'NOTICE_OUTDATED',
     );
+    await rejectsCode(
+      choose(v, true, true, null, { ...now, policyVersion: old.policyVersion }),
+      'CONFLICT',
+      'NOTICE_OUTDATED',
+    );
+    // Penerima tetap yang disebut di teks lama, bukan TikTok yang baru ditambahkan.
+    const other = await choose(v, true, true);
+    await save(o, t, [{ ...TIKTOK, browserEnabled: false }]);
+    const mid = await getConsentSettings(v);
+    const only = await choose(v, true, true, null, mid);
+    await save(o, t, [TIKTOK]);
+    await choose(v, false, true, only.subjectRef, mid);
+    assert.deepEqual(
+      (await recordsOf(t)).find((r) => r.subject_ref === only.subjectRef && !r.closed).recipients,
+      ['GA4', 'META'],
+    );
+    await choose(v, false, false, other.subjectRef);
+    await choose(v, false, false, only.subjectRef);
     const b = await choose(v, true, false, a.subjectRef, old);
     assert.deepEqual(b.categories, { analytics: true, marketing: false });
     assert.equal(b.policyVersion, old.policyVersion, 'bukti tetap teks yang dilihat');
@@ -610,7 +794,8 @@ describe('S11 consent', () => {
         'consent_notices',
         'consent_records',
       ])
-        assert.equal((await inTenant(other, `SELECT 1 FROM ${table}`)).rowCount, 0, table);
+        for (const who of [other, { ...t, companyId: other.companyId }])
+          assert.equal((await inTenant(who, `SELECT 1 FROM ${table}`)).rowCount, 0, table);
       const id = [a.subjectRef];
       await fails(
         `UPDATE consent_records SET recipients = '{}' WHERE subject_ref = $1`,
@@ -642,9 +827,48 @@ describe('S11 consent', () => {
         '23514',
       );
       await fails(`UPDATE analytics_settings SET policy_version = 0`, [], '23514');
+      await fails(`UPDATE analytics_settings SET storefront_id = gen_random_uuid()`, [], '42501');
+      await fails(`UPDATE analytics_destinations SET destination = 'META'`, [], '42501');
+      for (const set of [
+        `server_enabled = true`,
+        `secret_ciphertext = '\\x00'`,
+        `public_id = 'x'`,
+        `environment = 'lain'`,
+        `test_event_code = 'X'`,
+      ])
+        await fails(`UPDATE analytics_destinations SET ${set}`, [], '23514');
+      await fails(
+        `INSERT INTO analytics_destinations (id, tenant_id, company_id, storefront_id, destination,
+             public_id, environment, browser_enabled, created_by)
+         SELECT gen_random_uuid(), tenant_id, company_id, storefront_id, 'META', '1234567', 'test',
+                true, created_by FROM analytics_destinations LIMIT 1`,
+        [],
+        '23514',
+      );
+      await fails(
+        `UPDATE consent_records SET withdrawn_at = granted_at - interval '1 second'`,
+        [],
+        '23514',
+      );
+      await fails(
+        `INSERT INTO consent_records (id, tenant_id, company_id, storefront_id, subject_ref,
+             categories, recipients, policy_version, notice_hash)
+         SELECT gen_random_uuid(), tenant_id, company_id, storefront_id, subject_ref, categories,
+                recipients, policy_version, notice_hash FROM consent_records LIMIT 1`,
+        [],
+        '23505',
+      );
     } finally {
       c.release();
     }
+    await save(await as(t), t, [], { privacyPolicyUrl: 'https://toko.example/baru' });
+    await assert.rejects(
+      q(`UPDATE analytics_settings SET policy_version = 1 WHERE storefront_id = $1`, [
+        t.storefrontId,
+      ]),
+      { code: '23514' },
+      'versi tidak pernah turun',
+    );
     // Superuser pun tertahan trigger.
     await assert.rejects(
       q(`UPDATE consent_records SET recipients = '{META}' WHERE subject_ref = $1`, [a.subjectRef]),

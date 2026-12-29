@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, isUuid, uuidv7 } from '@solva/shared';
 import type { DeploymentEnv } from '../accounting/policy.js';
-import { runQuery } from '../catalog/mutation.js';
+import { mapDatabaseError, runQuery } from '../catalog/mutation.js';
 import type { DomainCall } from '../catalog/mutation.js';
 import {
   withStorefrontContext,
@@ -117,11 +117,13 @@ interface OpenRecord {
   policy_version: string;
   notice_hash: string;
   granted_at: Date;
+  /** Lewat 12 bulan: pilihan yang sama dicatat ulang (§3.3). */
+  expired: boolean;
 }
 
 const recorded = (
   subjectRef: string,
-  r: Omit<OpenRecord, 'id' | 'recipients'>,
+  r: Pick<OpenRecord, 'categories' | 'policy_version' | 'granted_at'>,
 ): RecordedConsent => ({
   subjectRef,
   categories: r.categories,
@@ -141,6 +143,20 @@ const pick = (fn: (k: ConsentCategory) => boolean): ConsentChoice => ({
   marketing: fn('marketing'),
 });
 
+/** Hanya mengurangi: penerima dan bukti tetap yang lama. */
+const reduced = (
+  old: OpenRecord,
+  choice: ConsentChoice,
+): Pick<OpenRecord, 'categories' | 'recipients' | 'policy_version' | 'notice_hash'> => {
+  const categories = pick((k) => old.categories[k] && choice[k]);
+  return {
+    categories,
+    recipients: recipientsFor(categories, old.recipients),
+    policy_version: old.policy_version,
+    notice_hash: old.notice_hash,
+  };
+};
+
 function parseChoice(raw: unknown): ConsentChoice | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const c = raw as Record<string, unknown>;
@@ -151,8 +167,9 @@ function parseChoice(raw: unknown): ConsentChoice | null {
 /**
  * `storefront.consent.record`.
  *
- * `throttle` dipanggil sesudah diketahui jenisnya: penarikan tidak pernah dibatasi (§3.3), dan
- * tetap berlaku walau halaman menampilkan teks lama.
+ * `throttle` hanya untuk persetujuan dan penolakan baru. Penarikan tidak pernah dibatasi (§3.3) dan
+ * tetap berlaku walau halaman menampilkan teks lama; permintaan yang menarik satu kategori sambil
+ * menambah kategori lain tetap dihitung, dan bila batasnya lewat hanya penarikannya yang dicatat [K].
  */
 export async function recordConsent(
   call: ConsentCall & { readonly throttle: (kind: 'grant' | 'refuse') => void },
@@ -164,15 +181,19 @@ export async function recordConsent(
     throw new AppError('VALIDATION_FAILED', 'Pilihan tidak sah', call.correlationId);
   }
   const { tenantId, companyId, storefrontId } = call.site;
-  return withStorefrontWriteContext(call.pool, call.site, call.correlationId, async (tx) => {
+  // Pengunjung baru: tahan sebelum memakai koneksi database.
+  if (given === null) call.throttle(some(choice) ? 'grant' : 'refuse');
+  const work = async (tx: PoolClient): Promise<RecordedConsent> => {
     let current: OpenRecord | undefined;
     if (given !== null) {
       // Dua tab dapat menyimpan bersamaan; kunci baris tidak cukup karena baris berlakunya berganti.
+      await tx.query(`SET LOCAL lock_timeout = '1s'`);
       await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
         `consent:${storefrontId}:${given.toLowerCase()}`,
       ]);
       const { rows } = await tx.query<OpenRecord>(
-        `SELECT id, categories, recipients, policy_version, notice_hash, granted_at
+        `SELECT id, categories, recipients, policy_version, notice_hash, granted_at,
+                granted_at <= now() - interval '12 months' AS expired
            FROM consent_records
           WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND subject_ref = $4
             AND withdrawn_at IS NULL`,
@@ -186,7 +207,7 @@ export async function recordConsent(
     const withdraws =
       current !== undefined && CONSENT_CATEGORIES.some((k) => current.categories[k] && !choice[k]);
 
-    let next: Omit<OpenRecord, 'id' | 'granted_at'>;
+    let next: Omit<OpenRecord, 'id' | 'granted_at' | 'expired'>;
     if (fresh) {
       const offered = policy.notice.categories.map((c) => c.key);
       const categories = pick((k) => choice[k] && offered.includes(k));
@@ -198,9 +219,7 @@ export async function recordConsent(
       };
     } else if (withdraws && current !== undefined) {
       // Teks lama: hanya boleh mengurangi, dengan penerima dan bukti yang lama.
-      const old = current;
-      const categories = pick((k) => old.categories[k] && choice[k]);
-      next = { ...old, categories, recipients: recipientsFor(categories, old.recipients) };
+      next = reduced(current, choice);
     } else {
       if (given !== null && !some(choice)) {
         // Tidak ada yang ditarik; menolak tidak pernah gagal.
@@ -216,6 +235,7 @@ export async function recordConsent(
 
     if (
       current !== undefined &&
+      !current.expired &&
       current.policy_version === next.policy_version &&
       current.notice_hash === next.notice_hash &&
       CONSENT_CATEGORIES.every((k) => current.categories[k] === next.categories[k])
@@ -223,7 +243,18 @@ export async function recordConsent(
       return recorded(given as string, current);
     }
     if (current === undefined && given !== null && !some(next.categories)) return NOTHING;
-    if (!withdraws) call.throttle(some(next.categories) ? 'grant' : 'refuse');
+    if (given !== null) {
+      const granted = next.categories;
+      const adds = CONSENT_CATEGORIES.some((k) => granted[k] && current?.categories[k] !== true);
+      if (adds || !withdraws) {
+        try {
+          call.throttle(some(granted) ? 'grant' : 'refuse');
+        } catch (error) {
+          if (!withdraws || current === undefined) throw error;
+          next = reduced(current, choice);
+        }
+      }
+    }
 
     if (current !== undefined) {
       await tx.query(
@@ -259,7 +290,12 @@ export async function recordConsent(
       ],
     );
     return recorded(subjectRef, { ...next, granted_at: rows[0]?.granted_at as Date });
-  });
+  };
+  try {
+    return await withStorefrontWriteContext(call.pool, call.site, call.correlationId, work);
+  } catch (error) {
+    return mapDatabaseError(error, call.correlationId);
+  }
 }
 
 export interface ConsentSummaryItem {
