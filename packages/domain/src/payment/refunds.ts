@@ -1355,3 +1355,22 @@ export async function getRefundNotificationContext(
   if (r === null || r.status !== 'PAID' || r.transferred_on === null) return null;
   return { amount: r.amount, transferredOn: r.transferred_on };
 }
+
+/** Refund yang sudah dibayar, untuk analytics (kontrak R1a `17` §5.4). */
+export async function getPaidRefundContext(
+  tx: PoolClient,
+  refundId: string,
+): Promise<{
+  readonly reason: string;
+  readonly paidAt: Date;
+  /** Jumlah refund tanpa porsi ongkirnya. */
+  readonly goodsAmount: string;
+} | null> {
+  const { rows } = await tx.query<{ reason: string; paid_at: Date; goods: string }>(
+    `SELECT reason, paid_at, round(amount - coalesce(shipping_amount, 0), 2)::text AS goods
+       FROM refunds WHERE id = $1 AND status = 'PAID'`,
+    [refundId],
+  );
+  const r = rows[0];
+  return r === undefined ? null : { reason: r.reason, paidAt: r.paid_at, goodsAmount: r.goods };
+}

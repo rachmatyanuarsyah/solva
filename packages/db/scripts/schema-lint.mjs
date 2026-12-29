@@ -159,6 +159,8 @@ const TRANSACTION_TABLES = new Set([
   'scheduled_alert_state',
   // R1a S5c: notifikasi email (kontrak r1a 10 §7.1).
   'notification_deliveries',
+  // R1a S11: antrean consumer (kontrak r1a 17 §5.1).
+  'analytics_deliveries',
   'notification_webhook_events',
   // R1a S7a: fulfillment, cost snapshot, invoice (kontrak r1a 11 §2).
   'fulfillments',

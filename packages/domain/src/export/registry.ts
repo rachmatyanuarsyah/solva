@@ -664,6 +664,7 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   analytics_settings: 'SETTINGS',
   analytics_destinations: 'SECRET',
   consent_notices: 'TRACKING',
+  analytics_deliveries: 'TRACKING',
   order_attributions: one(
     'order',
     'order_id utm_source utm_medium utm_campaign utm_content utm_term landing_path referrer created_at',

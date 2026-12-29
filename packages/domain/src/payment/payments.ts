@@ -275,3 +275,12 @@ export async function orderIdsOfPaymentDocuments(
   );
   return new Map(rows.map((r) => [r.id, r.order_id]));
 }
+
+/** Saat order lunas; `null` bila belum pernah lunas. */
+export async function getOrderPaidAt(tx: PoolClient, orderId: string): Promise<Date | null> {
+  const { rows } = await tx.query<{ paid_at: Date | null }>(
+    `SELECT paid_at FROM payments WHERE order_id = $1`,
+    [orderId],
+  );
+  return rows[0]?.paid_at ?? null;
+}

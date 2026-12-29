@@ -22,6 +22,7 @@ import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 import { AsyncBoundary, Badge, Banner } from '../components/states.js';
+import { DeliveryCard } from './analytics-delivery.js';
 
 export function AnalyticsScreen(): JSX.Element {
   const tz = useCompanyTimeZone();
@@ -88,6 +89,12 @@ export function AnalyticsScreen(): JSX.Element {
                 onReload={settings.reload}
               />
             ))}
+            <DeliveryCard
+              key={data.storefronts.map((s) => s.updatedAt).join()}
+              settings={data}
+              tz={tz}
+              canManage={hasPermission('storefront.manage')}
+            />
             {hasPermission('analytics.consent.read') && (
               <ConsentCard storefronts={data.storefronts} />
             )}

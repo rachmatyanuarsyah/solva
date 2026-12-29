@@ -1,8 +1,8 @@
 /**
  * Loop worker: relay outbox lintas tenant + consumer (kontrak R0 `04`, R1a `08` §5.1).
  *
- * Consumer: `storefront.cache.invalidate` (S2a) dan notifikasi email (S5c, kontrak R1a
- * `10` §7.1). Antrean BullMQ belum dipakai di R1a.
+ * Consumer: `storefront.cache.invalidate` (S2a), notifikasi email (S5c, kontrak R1a `10` §7.1),
+ * dan antrean analytics (S11, `17` §5.1). Antrean BullMQ belum dipakai di R1a.
  */
 import type { Pool } from 'pg';
 import {
@@ -16,12 +16,17 @@ import {
   runReconciliationJob,
   runReviewSlaJob,
   runExportCleanup,
+  runAnalyticsDeliveries,
+  runIdentityErasureJob,
+  handleAnalyticsEvent,
   runNextExport,
   runShipmentAutoDeliverJob,
   consumersTransport,
   handleHtmlCacheEvent,
   perTickInvalidator,
   runRelayForPendingTenants,
+  type AnalyticsConfig,
+  type AnalyticsDeliveryDeps,
   type HtmlCacheInvalidator,
   type NotificationSendDeps,
   type ObjectStore,
@@ -40,6 +45,13 @@ export interface WorkerDeps {
   readonly reconciliationPool?: Pool;
   /** Bucket ekspor (16 §5.2); `null` = belum dikonfigurasi, ekspor berakhir gagal. */
   readonly exportStore?: ObjectStore | null;
+  /** Antrean `purchase`/`refund` (17 §5.1); tanpa ini event analytics tidak diantre. */
+  readonly analytics?: Pick<AnalyticsConfig, 'environment'>;
+  /** Pengiriman ke platform: loop dan pool sendiri; tanpa ini antrean menunggu. */
+  readonly analyticsDelivery?: {
+    readonly pool: Pool;
+    readonly deps: Omit<AnalyticsDeliveryDeps, 'signal' | 'onError'>;
+  };
 }
 
 /**
@@ -129,6 +141,15 @@ export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
     run: (pool, log) =>
       runExpiredRatioJob(pool, { onError: companyErrorLogger('storefront.expired_ratio', log) }),
   },
+  // S11 (17 §5.5): identitas pelacakan dikosongkan 180 hari sesudah order dibuat, setiap hari.
+  {
+    name: 'analytics.identity_erasure',
+    everyMs: 24 * 60 * 60_000,
+    run: (pool, log) =>
+      runIdentityErasureJob(pool, {
+        onError: companyErrorLogger('analytics.identity_erasure', log),
+      }),
+  },
   {
     name: 'payment.review_sla',
     everyMs: 15 * 60_000,
@@ -205,7 +226,7 @@ export async function runDueJobs(
 export function runWorkerTick(deps: WorkerDeps, signal?: AbortSignal): Promise<TenantRelayReport> {
   const log = deps.log ?? defaultLog;
   const cache = perTickInvalidator(deps.cache);
-  const notifications = deps.notifications;
+  const { notifications, analytics } = deps;
   // Notifikasi lebih dulu: Redis yang mati (consumer cache gagal → event diulang) tidak
   // menunda email; consumer notifikasi idempotent saat event diulang (review #158).
   const transport = consumersTransport([
@@ -214,6 +235,12 @@ export function runWorkerTick(deps: WorkerDeps, signal?: AbortSignal): Promise<T
       : [
           (envelope: Parameters<typeof handleNotificationEvent>[2]) =>
             handleNotificationEvent(deps.pool, notifications.identityKey, envelope),
+        ]),
+    ...(analytics === undefined
+      ? []
+      : [
+          (envelope: Parameters<typeof handleAnalyticsEvent>[2]) =>
+            handleAnalyticsEvent(deps.pool, analytics, envelope),
         ]),
     (envelope) => handleHtmlCacheEvent(deps.pool, cache, envelope),
   ]);
@@ -311,6 +338,37 @@ export async function runReconciliationLoop(
   }
 }
 
+const ANALYTICS_IDLE_MS = 15_000;
+
+/**
+ * Loop pengiriman analytics (kontrak R1a `17` §5.1), terpisah dari loop lain supaya platform yang diam
+ * tidak menunda kedaluwarsa pesanan atau email [K].
+ */
+export async function runAnalyticsLoop(
+  delivery: NonNullable<WorkerDeps['analyticsDelivery']>,
+  log: (entry: Record<string, unknown>) => void,
+  signal: AbortSignal,
+  idleMs = ANALYTICS_IDLE_MS,
+): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      const report = await runAnalyticsDeliveries(delivery.pool, {
+        ...delivery.deps,
+        signal,
+        onError: companyErrorLogger('analytics.delivery', log),
+      });
+      if (Object.values(report).some((n) => n > 0)) log({ msg: 'job.analytics.delivery', report });
+    } catch (error) {
+      log({
+        level: 'error',
+        msg: 'job.analytics.delivery.error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await pause(idleMs, signal);
+  }
+}
+
 /**
  * Jalankan putaran berulang sampai `signal` dibatalkan. Putaran yang kosong menunggu
  * `idleMs`; putaran yang memproses sesuatu langsung lanjut. Galat dicatat lalu dicoba
@@ -330,7 +388,11 @@ export async function runWorkerLoop(
           signal,
           deps.exportStore ?? null,
         );
-  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation]);
+  const analytics =
+    deps.analyticsDelivery === undefined
+      ? Promise.resolve()
+      : runAnalyticsLoop(deps.analyticsDelivery, deps.log ?? defaultLog, signal);
+  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation, analytics]);
 }
 
 async function runMainLoop(deps: WorkerDeps, signal: AbortSignal, idleMs: number): Promise<void> {

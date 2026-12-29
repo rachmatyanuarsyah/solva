@@ -6,13 +6,16 @@
  *   CHECKOUT_IDENTITY_HASH_KEY, ORDER_ACCESS_TOKEN_KEY  hash penerima + tautan order (09 §2.0)
  *   OBJECT_STORAGE_*  bucket privat yang sama dengan api; kosong = ekspor data gagal, job lain jalan
  *   STOREFRONT_PUBLIC_SCHEME  skema tautan storefront (default https)
+ *   DEPLOYMENT_ENV, INTEGRATION_SECRET_KEY  pengiriman analytics (17 §2.2, §8); sama dengan api
  */
 import process from 'node:process';
 import pg from 'pg';
 import { Redis } from 'ioredis';
 import {
   RECONCILIATION_STATEMENT_MS,
+  readAnalyticsConfig,
   readCheckoutSecrets,
+  readPolicyGateConfig,
   removeStaleExportFiles,
 } from '@solva/domain';
 import { loadSharedObjectStore } from '@solva/domain/storage-s3';
@@ -47,6 +50,33 @@ if (publicScheme === 'http' && process.env['DEPLOYMENT_ENV'] === 'production') {
   throw new Error('STOREFRONT_PUBLIC_SCHEME=http tidak boleh di production');
 }
 
+// Kosong atau salah tidak menghentikan job lain (17 §8).
+const analytics = (() => {
+  const invalid = (error: unknown): void =>
+    log({
+      level: 'error',
+      msg: 'worker.analytics_config_invalid',
+      error: error instanceof Error ? error.message : String(error),
+    });
+  let environment;
+  try {
+    environment = readPolicyGateConfig(process.env).deploymentEnv;
+  } catch (error) {
+    invalid(error);
+    return null;
+  }
+  try {
+    return readAnalyticsConfig(process.env, environment);
+  } catch (error) {
+    // Kunci yang salah bentuk = tanpa kunci: event tetap diantre dan menunggu.
+    invalid(error);
+    return readAnalyticsConfig({}, environment);
+  }
+})();
+const analyticsKey = analytics?.secretKey;
+if (analytics !== null && analyticsKey === undefined)
+  log({ level: 'error', msg: 'worker.secret_missing', name: 'INTEGRATION_SECRET_KEY' });
+
 const exportStore = loadSharedObjectStore(process.env, (missing) =>
   log({ level: 'error', msg: 'worker.export_storage_missing', missing }),
 );
@@ -73,9 +103,17 @@ const reconciliationPool = new pg.Pool({
   statement_timeout: RECONCILIATION_STATEMENT_MS,
   query_timeout: RECONCILIATION_STATEMENT_MS + 5_000,
 });
+// Tidak pernah dipegang selama menunggu platform (17 §5.1).
+const analyticsPool = new pg.Pool({
+  connectionString: required('APP_DATABASE_URL'),
+  max: 1,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: 10_000,
+  query_timeout: 15_000,
+});
 // Client idle yang putus (restart/failover DB) memancarkan 'error'; tanpa listener
 // proses worker mati.
-for (const p of [pool, reconciliationPool])
+for (const p of [pool, reconciliationPool, analyticsPool])
   p.on('error', (error) => log({ level: 'error', msg: 'pg.pool.error', error: error.message }));
 const redis = new Redis(required('REDIS_URL'), { lazyConnect: false, maxRetriesPerRequest: 3 });
 const controller = new AbortController();
@@ -90,6 +128,15 @@ try {
       pool,
       reconciliationPool,
       exportStore,
+      ...(analytics === null ? {} : { analytics }),
+      ...(analytics === null || analyticsKey === undefined
+        ? {}
+        : {
+            analyticsDelivery: {
+              pool: analyticsPool,
+              deps: { config: { ...analytics, secretKey: analyticsKey }, publicScheme },
+            },
+          }),
       cache: redisHtmlInvalidator(redis),
       notifications: { identityKey: secrets.identityKey },
       jobs: [
@@ -102,6 +149,6 @@ try {
     controller.signal,
   );
 } finally {
-  await Promise.all([pool.end(), reconciliationPool.end()]);
+  await Promise.all([pool.end(), reconciliationPool.end(), analyticsPool.end()]);
   redis.disconnect();
 }

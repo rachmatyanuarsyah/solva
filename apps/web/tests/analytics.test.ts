@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   choiceText,
+  deliveryErrorText,
   destinationInputs,
   draftOf,
   noticeText,
   share,
+  skippedText,
   sourceRows,
 } from '../src/lib/contracts-analytics.js';
 
@@ -99,4 +101,18 @@ it('S11: pilihan dan teks bukti persetujuan terbaca', () => {
     'Kebijakan privasi: https://toko.example/privasi',
   ]);
   assert.deepEqual(noticeText('bukan json'), ['bukan json']);
+});
+
+it('S11: alasan dilewati dan kode galat pengiriman terbaca', () => {
+  assert.equal(skippedText({}), '0');
+  assert.equal(
+    skippedText({ WITHDRAWN: 2, NO_CONSENT: 1200 }),
+    '1.202: 1.200 tidak disetujui customer, 2 persetujuan ditarik',
+  );
+  assert.match(deliveryErrorText('META_190'), /^Token ditolak platform; isi ulang \(META_190\)/);
+  assert.match(deliveryErrorText('TIKTOK_40105'), /^Token ditolak/);
+  assert.match(deliveryErrorText('HTTP_503'), /^Platform sedang bermasalah/);
+  assert.match(deliveryErrorText('META_100'), /^Ditolak platform/);
+  assert.match(deliveryErrorText('META_100_33'), /^Pixel ID tidak ditemukan/);
+  assert.match(deliveryErrorText('MAYBE_RECEIVED'), /^Mungkin sudah diterima/);
 });

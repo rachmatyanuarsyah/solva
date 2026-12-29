@@ -50,7 +50,7 @@ export interface AnalyticsCall extends DomainCall {
   readonly analytics: AnalyticsConfig;
 }
 
-interface DestinationRow {
+export interface DestinationRow {
   id: string;
   storefront_id: string;
   destination: Destination;
@@ -66,29 +66,43 @@ interface DestinationRow {
   server_enabled: boolean;
 }
 
-const DESTINATION_COLUMNS = `id, storefront_id, destination, public_id, secret_ciphertext,
+export const DESTINATION_COLUMNS = `id, storefront_id, destination, public_id, secret_ciphertext,
   secret_nonce, secret_auth_tag, secret_key_version, secret_set_at, test_event_code, environment, browser_enabled, server_enabled`;
 
-/** Token tersimpan yang dapat dibuka dengan kunci saat ini. */
-function secretUsable(scope: CompanyScope, key: Buffer | undefined, d: DestinationRow): boolean {
-  if (key === undefined || d.secret_ciphertext === null) return false;
-  return (
-    openIntegrationSecret(
-      key,
-      {
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        storefrontId: d.storefront_id,
-        destination: d.destination,
-      },
-      {
-        ciphertext: d.secret_ciphertext,
-        nonce: d.secret_nonce,
-        authTag: d.secret_auth_tag,
-        keyVersion: d.secret_key_version,
-      },
-    ) !== null
+/** Token tersimpan; `null` bila kosong atau tidak dapat dibuka dengan kunci saat ini. */
+export function destinationSecret(
+  scope: { readonly tenantId: string; readonly companyId: string },
+  key: Buffer | undefined,
+  d: DestinationRow,
+): string | null {
+  if (key === undefined || d.secret_ciphertext === null) return null;
+  return openIntegrationSecret(
+    key,
+    {
+      tenantId: scope.tenantId,
+      companyId: scope.companyId,
+      storefrontId: d.storefront_id,
+      destination: d.destination,
+    },
+    {
+      ciphertext: d.secret_ciphertext,
+      nonce: d.secret_nonce,
+      authTag: d.secret_auth_tag,
+      keyVersion: d.secret_key_version,
+    },
   );
+}
+
+const secretUsable = (scope: CompanyScope, key: Buffer | undefined, d: DestinationRow): boolean =>
+  destinationSecret(scope, key, d) !== null;
+
+/** Modul `analytics.server_side` aktif untuk company konteks. */
+export async function serverModuleActive(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string },
+): Promise<boolean> {
+  const modules = await listModules(tx, scope);
+  return modules.some((m) => m.key === ANALYTICS_SERVER_MODULE && m.state === 'ACTIVE');
 }
 
 export interface AnalyticsDestinationView {
@@ -141,13 +155,10 @@ export function getAnalyticsSettings(call: AnalyticsCall): Promise<AnalyticsSett
         WHERE tenant_id = $1 AND company_id = $2 ORDER BY destination`,
       [scope.tenantId, scope.companyId],
     );
-    const modules = await listModules(tx, scope);
     return {
       environment,
       secretsAvailable: secretKey !== undefined,
-      serverModuleActive: modules.some(
-        (m) => m.key === ANALYTICS_SERVER_MODULE && m.state === 'ACTIVE',
-      ),
+      serverModuleActive: await serverModuleActive(tx, scope),
       storefronts: storefronts.map((s) => {
         const saved = settings.find((r) => r.storefront_id === s.id);
         const mine = destinations.filter((d) => d.storefront_id === s.id);
@@ -365,6 +376,10 @@ async function saveDestination(
               secret_key_version = CASE WHEN $11 THEN secret_key_version ELSE $9 END,
               secret_set_at = CASE WHEN $11 THEN secret_set_at
                                    WHEN $6::bytea IS NOT NULL THEN clock_timestamp() END,
+              -- Kesehatan tetap berlaku selama akun dan tokennya sama.
+              consecutive_failures = CASE WHEN $11 THEN consecutive_failures ELSE 0 END,
+              paused_until = CASE WHEN $11 THEN paused_until END,
+              problem = CASE WHEN $11 THEN problem END,
               updated_at = clock_timestamp()
         WHERE id = $10`,
       [...values, id, keepOld],
