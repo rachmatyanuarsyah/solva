@@ -460,6 +460,14 @@ async function retry(choice: Choice, policyVersion: string, noticeHash: string):
   }
 }
 
+/** Dua event `storage`: tab lain berhenti, lalu membaca pilihannya lagi [K]. */
+function announce(left: Choice): void {
+  // Penarikan yang belum tercatat tidak boleh terhapus.
+  if (stored('localStorage', UNSENT_KEY) !== null) return;
+  store('localStorage', UNSENT_KEY, left);
+  store('localStorage', UNSENT_KEY, null);
+}
+
 async function load(): Promise<EnabledSettings | null | 'FAILED'> {
   try {
     const res = await fetch('/privasi/pengaturan', {
@@ -467,7 +475,8 @@ async function load(): Promise<EnabledSettings | null | 'FAILED'> {
       cache: 'no-store',
     });
     if (!res.ok) return 'FAILED';
-    const body = (await res.json()) as EnabledSettings | { enabled: false };
+    const body = (await res.json()) as EnabledSettings | { enabled: false; reduced?: boolean };
+    if (body.reduced === true) announce(body.enabled ? (body.choice ?? NO_CHOICE) : NO_CHOICE);
     return body.enabled ? body : null;
   } catch {
     return 'FAILED';
@@ -488,11 +497,6 @@ async function refresh(): Promise<void> {
       if (!(await retry(unsent, current.policyVersion, current.noticeHash))) return;
       current = await load();
     }
-  }
-  if (current !== null && current !== 'FAILED' && current.reduced === true) {
-    // Dua event `storage`: tab lain berhenti, lalu membaca pilihannya lagi [K].
-    store('localStorage', UNSENT_KEY, current.choice ?? NO_CHOICE);
-    store('localStorage', UNSENT_KEY, null);
   }
   // Pembacaan yang lebih baru sudah berjalan; jawabannya yang dipakai.
   if (mine !== turn || current === 'FAILED') return;
@@ -527,7 +531,11 @@ export function start(): void {
   });
   window.addEventListener('storage', (e) => {
     if (e.key !== UNSENT_KEY) return;
-    const reduced = e.newValue === null ? null : parseChoice(stored('localStorage', UNSENT_KEY));
+    // Dari event-nya: isi `localStorage` mungkin sudah berubah lagi.
+    let reduced: Choice | null = null;
+    quiet(() => {
+      reduced = parseChoice(JSON.parse(e.newValue ?? 'null'));
+    });
     if (reduced !== null) {
       // Tab lain sedang menarik persetujuan.
       const left = intersect(state.choice ?? NO_CHOICE, reduced);

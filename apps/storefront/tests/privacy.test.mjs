@@ -186,7 +186,8 @@ describe('S11 rute privasi', () => {
     const off = setup({ 'consent.settings': () => ({ ok: true, data: { enabled: false } }) });
     const jar = { solva_consent: consent('11'), solva_attr: encodeAttribution(LANDING) };
     const none = await off.get('/privasi/pengaturan', jar);
-    assert.deepEqual(await none.json(), { enabled: false });
+    assert.deepEqual(await none.json(), { enabled: false, reduced: true }, 'tab lain diberi tahu');
+    assert.equal((await (await off.get('/privasi/pengaturan')).json()).reduced, false);
     assert.deepEqual(Object.keys(setCookies(none)).sort(), ['solva_attr', 'solva_consent']);
   });
 
@@ -509,6 +510,10 @@ describe('S11 sumber kunjungan dan kamus event', () => {
       'budi%40x.id%',
       'budi%40x.id%FF',
       '0812%2D3456%2D7890%',
+      '0812\u20133456\u20137890',
+      '0812,3456,7890',
+      '0812\u200b3456:7890',
+      'budi%252525252540x.id',
       '+62 812-3456-7890',
       '081234567890',
       '(0812) 3456 7890',
@@ -537,6 +542,7 @@ describe('S11 sumber kunjungan dan kamus event', () => {
       {},
     );
     assert.deepEqual(sanitizeAttribution({ gclid: '081234567890' }), {});
+    assert.deepEqual(sanitizeAttribution({ fbclid: '0812-3456-7890' }), {});
     assert.deepEqual(sanitizeAttribution(null), {});
   });
 

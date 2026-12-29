@@ -1179,6 +1179,71 @@ describe('S11 atribusi dan consent per order', () => {
     }
   });
 
+  it('AT-ANL-05: telepon dan email dengan pemisah atau encoding apa pun tidak tersimpan', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    for (const bad of [
+      '0812\u20133456\u20137890',
+      '0812,3456,7890',
+      '0812:3456*7890',
+      '62|812\u00b73456\u200b7890',
+      'budi%252525252540contoh.test',
+      'budi%40contoh.test%FF',
+    ]) {
+      const r = await row(
+        (
+          await order(t, {
+            subjectRef,
+            attribution: { utm_source: bad, path: `/${bad}` },
+          })
+        ).orderId,
+      );
+      assert.deepEqual(values(r), EMPTY, bad);
+    }
+    const r = await row(
+      (
+        await order(t, {
+          subjectRef,
+          attribution: {
+            gclid: '0812-3456-7890',
+            fbclid: 'x.0812_3456_7890',
+            ttclid: '62-81234567890',
+          },
+          cookies: { _fbc: 'fb.1.1700000000000.0812-3456-7890', _ttp: '081234567890' },
+        })
+      ).orderId,
+    );
+    assert.deepEqual(values(r), EMPTY);
+    // Yang wajar tetap tersimpan.
+    const ok = { utm_campaign: 'diskon 50% 2026-12-25', utm_content: '120211234567890123' };
+    const kept = await row((await order(t, { subjectRef, attribution: ok })).orderId);
+    assert.deepEqual(values(kept), { ...EMPTY, ...ok });
+  });
+
+  it('AT-ANL-05: data pencocokan hanya untuk platform yang disebut di persetujuannya', async () => {
+    const t = await shop();
+    const placed = async (destinations) => {
+      const off = [GA4, META, TIKTOK].map((d) => ({
+        ...d,
+        browserEnabled: destinations.includes(d),
+      }));
+      await save(await as(t), t, off);
+      const { subjectRef } = await choose(visitor(t), true, true);
+      return values(await row((await order(t, { ...TRACKING, subjectRef })).orderId));
+    };
+    const { gclid, fbclid, fbp, fbc, ttclid, ttp, user_agent } = ADS;
+    assert.deepEqual(await placed([GA4]), { ...EMPTY, ...SOURCE, ...GA, gclid });
+    assert.deepEqual(await placed([META]), {
+      ...EMPTY,
+      ...SOURCE,
+      fbclid,
+      fbp,
+      fbc,
+      user_agent,
+    });
+    assert.deepEqual(await placed([TIKTOK]), { ...EMPTY, ...SOURCE, ttclid, ttp, user_agent });
+  });
+
   it('AT-ANL-05: galat database hanya membatalkan atribusinya', async () => {
     const t = await shop();
     const { subjectRef } = await choose(visitor(t), true, true);
@@ -1262,14 +1327,44 @@ describe('S11 atribusi dan consent per order', () => {
   it('AT-ANL-07: checkout yang sedang berjalan ikut dikosongkan oleh penarikan bersamaan', async () => {
     const t = await shop();
     const v = visitor(t);
-    for (let i = 0; i < 6; i += 1) {
+    const waiting = async (sql) => {
+      for (let i = 0; i < 400; i += 1) {
+        if ((await q(sql)).rows.length > 0) return;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      assert.fail(`tidak pernah menunggu: ${sql}`);
+    };
+    let raced = 0;
+    // Checkout ditahan sesudah membaca persetujuan; batas tunggunya pendek, jadi dapat terlewat.
+    for (let i = 0; i < 10 && raced < 2; i += 1) {
       const { subjectRef } = await choose(v, true, true);
-      const [placed] = await Promise.all([
-        order(t, { ...TRACKING, subjectRef }),
-        choose(v, false, false, subjectRef),
+      const [call, input] = await draft(t, { ...TRACKING, subjectRef });
+      const c = await admin.connect();
+      let placing;
+      let withdrawing;
+      try {
+        await c.query('BEGIN');
+        await c.query('LOCK TABLE order_attributions IN EXCLUSIVE MODE');
+        placing = placeGuestOrder(call, input);
+        await waiting(`SELECT 1 FROM pg_locks WHERE NOT granted
+                         AND relation = 'order_attributions'::regclass`);
+        withdrawing = choose(v, false, false, subjectRef);
+        await waiting(`SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory'`);
+      } finally {
+        await c.query('COMMIT');
+        c.release();
+      }
+      const [placed] = await Promise.all([placing, withdrawing]);
+      const { rows } = await q(`SELECT * FROM order_attributions WHERE order_id = $1`, [
+        placed.orderId,
       ]);
-      assert.deepEqual(values(await row(placed.orderId)), EMPTY);
+      if (rows[0] === undefined) continue;
+      raced += 1;
+      assert.deepEqual(rows[0].consent_state, { analytics: true, marketing: true });
+      assert.ok(rows[0].marketing_withdrawn_at);
+      assert.deepEqual(values(rows[0]), EMPTY);
     }
+    assert.ok(raced > 0, 'balapannya harus terjadi');
   });
 
   it('AT-ANL-07: customer menarik lewat akses pesanan, dari perangkat mana pun', async () => {

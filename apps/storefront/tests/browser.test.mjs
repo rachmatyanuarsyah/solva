@@ -776,6 +776,28 @@ describe('S11 persetujuan di browser', () => {
     assert.equal(await banner(page).count(), 0, 'tidak ditanya lagi');
   });
 
+  it('BRW-14 [K]: tab lain juga berhenti bila tujuannya sudah mati atau catatannya hilang', async () => {
+    for (const change of [() => (api.s.active = []), () => api.s.records.clear()]) {
+      api.s.active = ['GA4', 'META'];
+      clock += 31_000; // lewat dari memo pengaturan
+      const page = await open('/');
+      if ((await cookies())['solva_consent@toko-a.induk.test'] === undefined) await accept(page);
+      const other = await open('/');
+      await settle();
+      assert.equal(await other.locator('iframe').count(), 1);
+      change();
+      clock += 31_000;
+      await reload(page);
+      const n = sent.length;
+      assert.equal(await other.locator('iframe').count(), 0);
+      await other.getByRole('link', { name: /Kopi Gayo/ }).click();
+      await other.getByRole('heading', { name: 'Kopi Gayo', level: 1 }).waitFor();
+      await settle();
+      assert.equal(sent.length, n);
+      await Promise.all([page.close(), other.close()]);
+    }
+  });
+
   it('BRW-13 [K]: bingkai Pixel hanya menerima pesan dari halaman toko', async () => {
     const page = await open('/');
     await accept(page);

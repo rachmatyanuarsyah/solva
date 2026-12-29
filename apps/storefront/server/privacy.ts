@@ -169,7 +169,9 @@ export function createPrivacyRoutes(opts: {
     const forget = [CONSENT_COOKIE, ATTRIBUTION_COOKIE]
       .filter(stale)
       .map((name) => clearCookie(name, r.secure));
-    if (!settings.enabled) return json(200, { enabled: false }, forget);
+    // Persetujuan di cookie ini tidak berlaku lagi: browser memberi tahu tab lain [K].
+    const lost = c !== null && granted(c.choice);
+    if (!settings.enabled) return json(200, { enabled: false, reduced: lost }, forget);
     const base = { ...settings, choice: null, pending: null, clicks: {} };
     if (c === null) return json(200, base, forget);
     if (c.pending) return json(200, { ...base, pending: c.choice });
@@ -186,13 +188,12 @@ export function createPrivacyRoutes(opts: {
     // Tidak dapat dipastikan = tidak dilacak, dan pengunjung tidak ditanya lagi.
     if (!res.ok) return json(502, { code: 'BAD_GATEWAY' });
     const actual = res.data.categories;
-    if (actual === null) return json(200, base, forget);
+    if (actual === null) return json(200, { ...base, reduced: lost }, forget);
     const changed =
       actual.analytics !== c.choice.analytics || actual.marketing !== c.choice.marketing;
     const cookies = changed
       ? [consentCookie(r, { ...c, choice: actual }), ...attributionCookie(r, null, actual)]
       : [];
-    // Ditarik di luar banner ini: browser memberi tahu tab lain.
     const reduced =
       (c.choice.analytics && !actual.analytics) || (c.choice.marketing && !actual.marketing);
     if (c.policyVersion !== settings.policyVersion) return json(200, { ...base, reduced }, cookies);

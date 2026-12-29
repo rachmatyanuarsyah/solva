@@ -35,7 +35,8 @@ export const EXPORT_DATASETS = {
   },
   order: {
     label: 'Order',
-    description: 'Order, barisnya, riwayat status, metode kirim, channel, dan storefront.',
+    description:
+      'Order, barisnya, riwayat status, sumber kunjungan, metode kirim, channel, dan storefront.',
     permissions: ['order.read'],
   },
   fulfillment: {

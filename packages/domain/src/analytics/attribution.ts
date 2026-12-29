@@ -7,7 +7,7 @@
 import type { PoolClient } from 'pg';
 import { isUuid, uuidv7 } from '@solva/shared';
 import type { StorefrontSite } from '../storefront/sites.js';
-import type { ConsentChoice } from './notice.js';
+import type { ConsentChoice, Destination } from './notice.js';
 
 type Site = Pick<StorefrontSite, 'tenantId' | 'companyId' | 'storefrontId'>;
 type Values<K extends string> = Partial<Record<K, string>>;
@@ -28,12 +28,25 @@ type Column =
   | (typeof ANALYTICS_COLUMNS)[number]
   | (typeof MARKETING_COLUMNS)[number];
 
+/** Data pencocokan hanya untuk platform yang disebut di persetujuannya. */
+const RECIPIENTS: Readonly<Partial<Record<Column, readonly Destination[]>>> = {
+  ga_client_id: ['GA4'],
+  ga_session_id: ['GA4'],
+  gclid: ['GA4'],
+  fbclid: ['META'],
+  fbp: ['META'],
+  fbc: ['META'],
+  ttclid: ['TIKTOK'],
+  ttp: ['TIKTOK'],
+  user_agent: ['META', 'TIKTOK'],
+};
+
 // ---------------------------------------------------------------------------
 // Penyaring masukan
 // ---------------------------------------------------------------------------
 
 const CONTROL_RE = /\p{Cc}/u;
-const SEP = '[\\s().\\-_/+]*';
+const SEP = '[^0-9A-Za-z]*';
 /** Telepon Indonesia dengan pemisah apa pun (§4.3). */
 const PHONE_RE = new RegExp(`(?:^|\\D)(?:62|0)${SEP}8(?:${SEP}\\d){7,}`);
 const CLICK_RE = /^[A-Za-z0-9._-]{1,500}$/;
@@ -58,13 +71,19 @@ function plain(raw: string): string {
   return text.normalize('NFKC');
 }
 
+/** Masih ter-encode sesudah `plain`: isinya tidak dapat dipastikan. */
+const ENCODED_RE = /%[0-9a-f]{2}/i;
+const hasContact = (raw: string): boolean => {
+  const text = plain(raw);
+  return text.includes('@') || ENCODED_RE.test(text) || PHONE_RE.test(text);
+};
+
 /** Teks bebas tanpa email atau nomor telepon [K]. */
 function safeText(raw: unknown, max: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const v = raw.trim();
   if (v === '' || v.length > max || CONTROL_RE.test(v)) return undefined;
-  const text = plain(v);
-  return text.includes('@') || PHONE_RE.test(text) ? undefined : v;
+  return hasContact(v) ? undefined : v;
 }
 
 function safePath(raw: unknown): string | undefined {
@@ -91,7 +110,9 @@ function parseValues(raw: Record<string, unknown>, gaPublicId: string | null): V
   const c = record(raw['cookies']);
   const click = (v: unknown): string | undefined =>
     // Angka panjang semata mungkin nomor telepon.
-    typeof v === 'string' && CLICK_RE.test(v) && !/^\d+$/.test(v) ? v : undefined;
+    typeof v === 'string' && CLICK_RE.test(v) && !/^\d+$/.test(v) && !hasContact(v) ? v : undefined;
+  const clean = (v: string | undefined): string | undefined =>
+    v === undefined || hasContact(v) ? undefined : v;
   const session = gaPublicId === null ? undefined : c[`_ga_${gaPublicId.slice(2)}`];
   const agent = raw['userAgent'];
   const out: Partial<Record<Column, string | undefined>> = {
@@ -110,8 +131,8 @@ function parseValues(raw: Record<string, unknown>, gaPublicId: string | null): V
     fbclid: click(a['fbclid']),
     ttclid: click(a['ttclid']),
     fbp: match(c['_fbp'], /^(fb\.\d\.\d{1,16}\.\d{1,24})$/),
-    fbc: match(c['_fbc'], /^(fb\.\d\.\d{1,16}\.[A-Za-z0-9._-]{1,500})$/),
-    ttp: match(c['_ttp'], /^([A-Za-z0-9._-]{1,100})$/),
+    fbc: clean(match(c['_fbc'], /^(fb\.\d\.\d{1,16}\.[A-Za-z0-9._-]{1,500})$/)),
+    ttp: clean(match(c['_ttp'], /^([A-Za-z0-9._-]{1,100})$/)),
     user_agent:
       typeof agent === 'string' && agent !== '' && agent.length <= 1000 && !CONTROL_RE.test(agent)
         ? agent
@@ -133,7 +154,8 @@ export async function lockSubject(
   subjectRef: string,
   mode: 'EXCLUSIVE' | 'SHARED',
 ): Promise<void> {
-  await tx.query(`SET LOCAL lock_timeout = '1s'`);
+  // Checkout sudah memegang kunci lain (mis. nomor pesanan), jadi menunggu jauh lebih singkat.
+  await tx.query(`SET LOCAL lock_timeout = '${mode === 'SHARED' ? '250ms' : '1s'}'`);
   await tx.query(
     `SELECT pg_advisory_xact_lock${mode === 'SHARED' ? '_shared' : ''}(hashtextextended($1, 0))`,
     [`consent:${storefrontId}:${subjectRef.toLowerCase()}`],
@@ -150,17 +172,19 @@ async function insertAttribution(
   const raw = record(tracking);
   const given = raw['subjectRef'];
   let state: ConsentChoice = { analytics: false, marketing: false };
+  let recipients: readonly Destination[] = [];
   let values: Values<Column> = {};
   if (typeof given === 'string' && isUuid(given)) {
     // Penarikan yang bersamaan menunggu order ini selesai, lalu ikut mengosongkannya [K].
     await lockSubject(tx, storefrontId, given, 'SHARED');
-    const { rows } = await tx.query<{ categories: ConsentChoice }>(
-      `SELECT categories FROM consent_records
+    const { rows } = await tx.query<{ categories: ConsentChoice; recipients: Destination[] }>(
+      `SELECT categories, recipients FROM consent_records
         WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND subject_ref = $4
           AND withdrawn_at IS NULL AND granted_at > now() - interval '12 months'`,
       [tenantId, companyId, storefrontId, given],
     );
     state = rows[0]?.categories ?? state;
+    recipients = rows[0]?.recipients ?? [];
   }
   if (state.analytics || state.marketing) {
     const { rows } = await tx.query<{ public_id: string }>(
@@ -174,7 +198,9 @@ async function insertAttribution(
     ...(state.analytics || state.marketing ? SOURCE_COLUMNS : []),
     ...(state.analytics ? ANALYTICS_COLUMNS : []),
     ...(state.marketing ? MARKETING_COLUMNS : []),
-  ].filter((c) => values[c] !== undefined);
+  ].filter(
+    (c) => values[c] !== undefined && (RECIPIENTS[c]?.some((d) => recipients.includes(d)) ?? true),
+  );
   const params: unknown[] = [
     uuidv7(),
     tenantId,
