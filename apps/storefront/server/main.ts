@@ -3,7 +3,8 @@
  *   API_INTERNAL_URL  API Solva di jaringan internal (mis. http://api:3000)
  *   REDIS_URL         cache HTML (opsional di dev; tanpa itu render tanpa cache)
  *   CDN_BASE_URL      basis URL media produk
- *   DEPLOYMENT_ENV    `production` → index; selain itu noindex (15.4)
+ *   DEPLOYMENT_ENV    `production` → index; `staging`/`development`/`test` → noindex (15.4). Nilai lain,
+ *                     atau kosong saat NODE_ENV=production, menolak start
  *   STOREFRONT_PUBLIC_SCHEME  skema publik toko (`https`/`http`); default `https` bila
  *                     DEPLOYMENT_ENV=production, selain itu `http`. Menentukan origin form POST
  *                     dan cookie `Secure` (kontrak R1a 09 §5.2).
@@ -18,6 +19,7 @@ import { Redis } from 'ioredis';
 import type { ServerBuild } from 'react-router';
 import { storefrontApi } from '../app/lib/api.server.js';
 import { redisStore } from './cache.js';
+import { isProduction, publicScheme } from './env.js';
 import { CLIENT_ADDR_HEADER, createStorefrontHandler } from './server.js';
 
 function required(name: string): string {
@@ -26,20 +28,8 @@ function required(name: string): string {
   return value;
 }
 
-function publicScheme(): 'https' | 'http' {
-  const raw = process.env.STOREFRONT_PUBLIC_SCHEME;
-  if (raw === undefined || raw === '') {
-    return process.env.DEPLOYMENT_ENV === 'production' ? 'https' : 'http';
-  }
-  if (raw !== 'https' && raw !== 'http') {
-    throw new Error('STOREFRONT_PUBLIC_SCHEME harus https atau http');
-  }
-  if (raw === 'http' && process.env.DEPLOYMENT_ENV === 'production') {
-    throw new Error('STOREFRONT_PUBLIC_SCHEME=http tidak boleh di production');
-  }
-  return raw;
-}
-
+const production = isProduction(process.env);
+const scheme = publicScheme(process.env);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const build = (await import(join(root, 'build', 'server', 'index.js'))) as ServerBuild;
 const redisUrl = process.env.REDIS_URL;
@@ -63,8 +53,8 @@ const handler = createStorefrontHandler({
   cache: redis === null ? null : redisStore(redis),
   assetsDir: join(root, 'build', 'client'),
   cdnBaseUrl: required('CDN_BASE_URL'),
-  production: process.env.DEPLOYMENT_ENV === 'production',
-  scheme: publicScheme(),
+  production,
+  scheme,
 });
 
 const listener = UNSAFE_createFetchRequestListener(handler);
@@ -76,6 +66,9 @@ const server = createServer((req, res) => {
 server.listen(
   Number(process.env.STOREFRONT_PORT ?? 3100),
   process.env.STOREFRONT_HOST ?? '127.0.0.1',
+);
+process.stdout.write(
+  `${JSON.stringify({ level: 'info', msg: 'storefront.start', indexing: production, scheme })}\n`,
 );
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => {

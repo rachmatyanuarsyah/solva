@@ -12,9 +12,10 @@ export function ProductGrid({
   headingLevel?: 2 | 3;
 }) {
   const H = headingLevel === 2 ? 'h2' : 'h3';
+  const lcp = products.findIndex((p) => p.image !== null);
   return (
     <ul className="grid">
-      {products.map((p) => (
+      {products.map((p, i) => (
         <li key={p.id} className="card">
           <Link to={`/produk/${p.slug}`} prefetch="intent">
             {p.image === null ? (
@@ -26,8 +27,10 @@ export function ProductGrid({
                 alt={p.image.altText}
                 width={480}
                 height={480}
-                loading="lazy"
+                // Gambar pertama kandidat LCP di ponsel; lebih dari satu saling berebut jaringan.
+                loading={i === lcp ? 'eager' : 'lazy'}
                 decoding="async"
+                {...(i === lcp ? { fetchpriority: 'high' } : {})}
               />
             )}
             <div className="body">

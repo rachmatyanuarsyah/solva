@@ -212,14 +212,15 @@ Rute `POST` memeriksa Origin dan meneruskan alamat klien seperti `09` §4.1. Uji
 ### 7.1 SEO (15.5)
 
 - Butir yang dapat diperiksa mesin menjadi uji: isi HTML tanpa JavaScript, title, deskripsi, canonical, JSON-LD beserta kolom wajibnya, stok 0, perubahan slug satu langkah, produk dihapus, `sitemap.xml` hanya berisi URL 200 yang boleh di-index, `robots.txt`, dan `noindex`.
-- Skrip `seo:qa <origin>` menjalankan pemeriksaan yang sama terhadap staging, tanpa menulis data.
-- **Lighthouse mobile** untuk beranda, kategori, dan produk, dengan dan tanpa tag, dicatat di PR. Target laboratorium: LCP < 2,5 dtk, CLS < 0,1, dan TBT < 200 ms sebagai pengganti INP, yang hanya dapat diukur dari pengunjung nyata (DEF-R1A-143).
+- Skrip `pnpm seo:qa <origin>` menjalankan pemeriksaan yang sama terhadap staging, hanya dengan `GET` tanpa JavaScript dan cookie, jadi tidak menulis data. Tanpa `--production` setiap jawaban wajib `noindex`; dengan `--production` wajib boleh di-index. Slug lama, produk dihapus, dan stok 0 tidak dapat ditebak skrip, jadi contohnya disebut penguji (`--pindah`, `--hapus`, `--stok-habis`). Deskripsi yang kosong dan produk tanpa gambar hanya peringatan, karena berasal dari isian toko; deskripsi beranda baru dapat diisi di S2d.
+- Storefront di luar production mengirim `X-Robots-Tag: noindex` di setiap jawaban; admin mengirimnya dari Caddy di semua lingkungan (13.6).
+- **Lighthouse mobile** untuk beranda, kategori, dan produk, dengan dan tanpa tag, dicatat di PR. Target laboratorium: LCP < 2,5 dtk, CLS < 0,1, dan TBT < 200 ms sebagai pengganti INP, yang hanya dapat diukur dari pengunjung nyata (DEF-R1A-143). **Hasil 2026-12-29:** CLS dan TBT memenuhi target di ketiga halaman, dengan dan tanpa tag. LCP memenuhi target bila gambarnya seukuran rendition (±35 KB di daftar, ±125 KB di halaman produk), tetapi ±3,7 detik dengan unggahan asli ±415 KB, karena R1a belum mengecilkan gambar. Target LCP karena itu diperiksa lagi setelah S2d dan sebelum go-live (DEF-R1A-148).
 - Ditunda: artikel, WebP/AVIF, dan ukuran gambar (S2d); domain custom (S2c). Checklist penuh dijalankan sebelum go-live.
 - Rich Results Test, validator sitemap, dan Search Console memerlukan situs yang dapat diakses publik, jadi dikerjakan pemilik di staging.
 
 ### 7.2 Analytics (16.6)
 
-Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok; setiap event 16.3 terlihat sekali dengan parameter lengkap; `purchase` tidak muncul untuk order yang belum dibayar; id staging berbeda dari production; pengumpulan otomatis di akun platform mati. Akun dan token dibuat pemilik; agen hanya menguji terhadap server tiruan.
+Panduan QA di [`docs/integrations/qa-analytics.md`](../../integrations/qa-analytics.md): DebugView, Test Events Meta, dan uji TikTok; setiap event 16.3 terlihat sekali dengan parameter lengkap; `purchase` tidak muncul untuk order yang belum dibayar; id staging berbeda dari production; pengumpulan otomatis di akun platform mati. Akun dan token dibuat pemilik; agen hanya menguji terhadap server tiruan.
 
 ## 8. Data dan keamanan
 
@@ -264,7 +265,7 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 | AT-ANL-08 | Ulang, batas 24 jam, `EXPIRED`, 4xx, galat di badan respons, token ditolak, dan kunci enkripsi kosong. Platform diam: kedaluwarsa pesanan, email, dan tujuan tenant lain tidak tertunda [K] |
 | AT-ANL-09 | Secret tidak pernah keluar lewat API, audit, atau ekspor; Marketing tidak dapat mengaktifkan modul server; baris lingkungan lain tidak dipakai; di luar production `test_event_code` wajib; perubahan pengaturan berlaku dalam 60 detik; tenant lain tidak terlihat [K] |
 | AT-ANL-10 | `refund` hanya untuk pembelian yang terkirim, menunggu `purchase` yang `PENDING`, terbuka lagi bila `purchase` diulang, dengan nilai barang saja, dan tidak diulang sesudah habis waktu |
-| AT-SEO-01 | Pemeriksaan §7.1 lulus di CI dan lewat `seo:qa`; Lighthouse dengan tag dan persetujuan tetap memenuhi target |
+| AT-SEO-01 | Pemeriksaan §7.1 lulus di CI dan lewat `seo:qa`; Lighthouse dengan tag dan persetujuan tetap memenuhi target. **LCP belum terpenuhi dengan foto asli; diuji ulang setelah S2d (DEF-R1A-148)** |
 
 ## 11. Urutan PR kode
 

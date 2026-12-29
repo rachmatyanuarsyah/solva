@@ -20,6 +20,9 @@
 :8080 {
 	encode zstd gzip
 
+	# Admin tidak pernah masuk indeks (deployment.md 13.6). Berlaku juga di production.
+	header X-Robots-Tag noindex
+
 	# Health API langsung, tanpa prefiks.
 	handle /health {
 		reverse_proxy {$API_UPSTREAM}

@@ -9,6 +9,8 @@ Kemampuan provider tidak boleh diasumsikan sama antar-plan atau versi. Semua end
 
 ### 11.2 Daftar integrasi
 
+Pemeriksaan GA4, Meta, dan TikTok di staging: [qa-analytics.md](qa-analytics.md).
+
 | Integrasi | Rilis |
 |---|---|
 | [Provider email transaksional — Resend (OD-15)](email.md) | R1a |

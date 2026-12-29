@@ -37,6 +37,8 @@ export function Layout({ children }: { children: ReactNode }) {
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         {root?.noindex === true && <meta name="robots" content="noindex" />}
+        {/* Favicon per toko menyusul (S2d); tanpa ini browser meminta /favicon.ico yang 404. */}
+        <link rel="icon" href="data:," />
         <Meta />
         <Links />
       </head>

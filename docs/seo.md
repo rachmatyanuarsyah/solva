@@ -107,6 +107,8 @@ Aturan: `price` = harga list yang ditampilkan (termasuk PPN bila company PKP dan
 
 ### 15.5 Checklist QA SEO
 
+Butir yang dapat diperiksa mesin dijalankan di CI dan dengan `pnpm seo:qa <origin>` (kontrak R1a `17` §7.1): isi HTML tanpa JavaScript, metadata, canonical, JSON-LD, stok 0, redirect, alt dan ukuran gambar, `sitemap.xml`, `robots.txt`, dan `noindex` storefront. Dikerjakan manusia: Rich Results Test, validator sitemap, Search Console, Lighthouse, dan `noindex` admin. Menunggu S2d: artikel dan format WebP/AVIF.
+
 **Produk**
 - [ ] `curl` URL produk tanpa JavaScript menampilkan nama, harga, dan ketersediaan.
 - [ ] `<title>`, meta description, canonical, dan JSON-LD ada di view-source; JSON-LD lolos Rich Results Test.
