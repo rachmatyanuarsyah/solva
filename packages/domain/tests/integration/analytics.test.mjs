@@ -12,7 +12,7 @@
  * Banner dan cookie diuji di apps/storefront; pengiriman di PR berikutnya. Data sintetis.
  * Prasyarat: migration 0001…0033, role app_rw.
  */
-/* global process */
+/* global process, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
