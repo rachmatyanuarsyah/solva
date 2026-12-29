@@ -15,3 +15,11 @@ Variabel lingkungan: `API_INTERNAL_URL`, `CDN_BASE_URL`, `REDIS_URL` (opsional d
 pnpm --filter @solva/storefront build
 pnpm --filter @solva/storefront start
 ```
+
+QA SEO (kontrak R1a `17` §7.1), hanya membaca:
+
+```sh
+pnpm seo:qa https://toko.staging.example --stok-habis=/produk/x --pindah=/produk/lama=/produk/baru --hapus=/produk/y
+```
+
+Tambahkan `--production` untuk toko yang sudah boleh di-index.

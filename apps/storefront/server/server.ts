@@ -376,7 +376,7 @@ export function createStorefrontHandler(
     });
   }
 
-  return async function handler(request: Request): Promise<Response> {
+  async function respond(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const host = hostOf(request);
 
@@ -497,5 +497,14 @@ export function createStorefrontHandler(
       return out;
     }
     return fromEntry(result, 'MISS', head);
+  }
+
+  if (opts.production) return respond;
+  // Selain production, semua jawaban `noindex`, juga robots, sitemap, aset, dan galat (13.6).
+  return async (request) => {
+    const res = await respond(request);
+    const out = new Response(res.body, res);
+    out.headers.set('x-robots-tag', 'noindex');
+    return out;
   };
 }

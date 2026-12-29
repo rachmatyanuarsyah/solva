@@ -865,4 +865,21 @@ describe('S11 persetujuan di browser', () => {
     assert.deepEqual(Object.keys(await cookies()), ['solva_cart@toko-a.induk.test']);
     assert.equal(await page.evaluate(() => localStorage.length), 0);
   });
+
+  it('BRW-15: gambar produk tampil 1:1 walau atribut ukurannya lebih besar dari layar', async () => {
+    const page = await open('/');
+    await page.setViewportSize({ width: 390, height: 800 });
+    const sizes = await page.evaluate(() =>
+      [480, 960].map((n) => {
+        const img = document.createElement('img');
+        Object.assign(img, { className: 'media', width: n, height: n });
+        document.querySelector('main').append(img);
+        return [img.offsetWidth, img.offsetHeight];
+      }),
+    );
+    for (const [w, h] of sizes) {
+      assert.ok(w > 0 && w <= 390, String(w));
+      assert.equal(h, w);
+    }
+  });
 });

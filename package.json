@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "format:check:code": "prettier --check \"apps/**/*.{ts,tsx,json}\" \"packages/**/*.{ts,mjs,json}\" \"scripts/**/*.mjs\" \"*.{json,mjs}\" \".github/**/*.yml\"",
+    "seo:qa": "node apps/storefront/scripts/seo-qa.mjs",
     "clean": "turbo run clean"
   },
   "devDependencies": {

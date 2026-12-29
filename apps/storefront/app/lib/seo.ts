@@ -44,7 +44,13 @@ export function seoMeta(input: SeoInput): MetaDescriptor[] {
     );
   }
   if (input.preloadImage) {
-    meta.push({ tagName: 'link', rel: 'preload', as: 'image', href: input.preloadImage });
+    meta.push({
+      tagName: 'link',
+      rel: 'preload',
+      as: 'image',
+      href: input.preloadImage,
+      fetchpriority: 'high',
+    });
   }
   for (const ld of input.jsonLd ?? []) meta.push({ 'script:ld+json': ld } as MetaDescriptor);
   return meta;
