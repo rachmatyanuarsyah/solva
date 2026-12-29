@@ -18,6 +18,7 @@ import { createHTTPHandler } from '@trpc/server/adapters/standalone';
 import {
   configurePolicyGate,
   createInMemoryRateLimiter,
+  readAnalyticsConfig,
   readCheckoutSecrets,
   createSqlMembershipResolver,
   parseMfaSecretKey,
@@ -38,6 +39,7 @@ import { fulfillmentRouter } from './routers/fulfillment.js';
 import { purchasingRouter } from './routers/purchasing.js';
 import { refundRouter } from './routers/refund.js';
 import { shipmentRouter } from './routers/shipment.js';
+import { analyticsRouter } from './routers/analytics.js';
 import { auditRouter } from './routers/audit.js';
 import { exportRouter } from './routers/export.js';
 import { orderRouter } from './routers/order.js';
@@ -61,6 +63,7 @@ export const appRouter = router({
   shipment: shipmentRouter,
   order: orderRouter,
   payment: paymentRouter,
+  analytics: analyticsRouter,
   audit: auditRouter,
   export: exportRouter,
 });
@@ -95,7 +98,8 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     throw new Error('TRUSTED_PROXY_CIDRS wajib disetel di production (alamat Caddy, ADR-0045)');
   }
   // DEC-R1A-07: gerbang kebijakan posting; kombinasi DEPLOYMENT_ENV/flag terlarang = gagal start.
-  configurePolicyGate(readPolicyGateConfig(env));
+  const gate = readPolicyGateConfig(env);
+  configurePolicyGate(gate);
   return {
     appPool,
     authDeps: {
@@ -108,6 +112,7 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     secureCookies: env['NODE_ENV'] !== 'development' && env['NODE_ENV'] !== 'test',
     trustedProxies,
     objectStore: loadObjectStore(env),
+    analytics: readAnalyticsConfig(env, gate.deploymentEnv),
     ...captchaDep(loadCaptchaVerifier(env)),
     ...webhookDep(loadResendWebhookKey(env)),
     checkoutSecrets: readCheckoutSecrets(env, (name) => {

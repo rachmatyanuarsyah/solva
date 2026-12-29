@@ -1858,6 +1858,64 @@ describe('Router tRPC', () => {
       assert.equal((await staff.call(path, input)).error?.code, 'FORBIDDEN', path);
   });
 
+  it('RTR-41: tujuan analytics dan consent lewat router; penarikan tidak pernah kena batas laju', async () => {
+    const owner = await makeOwner('analytics');
+    const c = client();
+    await loginOk(c, owner.email);
+    const before = await c.call('analytics.settings.get');
+    assert.equal(before.status, 200, JSON.stringify(before.error));
+    assert.equal(before.data.secretsAvailable, false);
+    const { storefrontId } = before.data.storefronts[0];
+    const input = {
+      storefrontId,
+      privacyPolicyUrl: 'https://toko.example/privasi',
+      expectedUpdatedAt: null,
+      destinations: [
+        { destination: 'GA4', publicId: 'G-ABC1234', browserEnabled: true, serverEnabled: false },
+      ],
+      idempotencyKey: randomUUID(),
+    };
+    const saved = await c.call('analytics.settings.update', input);
+    assert.equal(saved.status, 200, JSON.stringify(saved.error));
+    const secret = await c.call('analytics.settings.update', {
+      ...input,
+      expectedUpdatedAt: saved.data.updatedAt,
+      destinations: [{ ...input.destinations[0], secret: 'token-sintetis' }],
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(secret.error?.code, 'INTEGRATION_NOT_CONFIGURED', 'tanpa INTEGRATION_SECRET_KEY');
+    const on = await c.call('analytics.serverModule.set', {
+      active: true,
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(on.error?.code, 'INTEGRATION_NOT_CONFIGURED');
+
+    const { rows } = await admin.query(
+      `SELECT domain FROM storefront_domains WHERE storefront_id = $1 AND is_primary`,
+      [storefrontId],
+    );
+    const shop = (path, body) =>
+      hostCall(rows[0].domain, path, body, { 'x-forwarded-for': '198.51.100.77' });
+    const s = await shop('storefront.consent.settings');
+    assert.equal(s.status, 200, JSON.stringify(s.error));
+    const pick = (analytics, subjectRef = null) =>
+      shop('storefront.consent.record', {
+        subjectRef,
+        categories: { analytics, marketing: false },
+        policyVersion: s.data.policyVersion,
+        noticeHash: s.data.noticeHash,
+      });
+    const refs = [];
+    for (let i = 0; i < 30; i += 1) refs.push((await pick(true)).data.subjectRef);
+    assert.equal(new Set(refs).size, 30);
+    assert.equal((await pick(true)).error?.code, 'RATE_LIMITED');
+    assert.equal((await pick(false)).status, 200, 'penolakan punya batas sendiri');
+    for (const ref of refs) assert.equal((await pick(false, ref)).data?.subjectRef, ref);
+    assert.deepEqual((await c.call('analytics.consent.summary')).data.items, [
+      { storefrontId, total: 31, analytics: 0, marketing: 0 },
+    ]);
+  });
+
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
     const o = await makeOwner('refund2');
     const { refundId, bankId, financeEmail } = await seedRefund(o);

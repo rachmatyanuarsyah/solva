@@ -11,6 +11,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Pool } from 'pg';
 import {
+  type AnalyticsConfig,
   auditClientHash,
   createSqlContextRepository,
   type CaptchaVerifier,
@@ -41,6 +42,8 @@ export interface ServerDeps {
   readonly captcha?: CaptchaVerifier;
   /** Object storage privat bukti transfer (kontrak R1a 10 §3). */
   readonly objectStore: ObjectStore;
+  /** Lingkungan dan kunci secret tujuan analytics (kontrak R1a `17` §2). */
+  readonly analytics: AnalyticsConfig;
   /** Kunci Svix webhook Resend (kontrak R1a 10 §7.1); tanpa ini route webhook 404. */
   readonly resendWebhookKey?: Buffer;
 }

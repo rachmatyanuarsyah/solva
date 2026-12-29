@@ -20,6 +20,7 @@ import { InventoryScreen } from '../screens/inventory.js';
 import { PurchasingScreen } from '../screens/purchasing.js';
 import { AccountingScreen } from '../screens/accounting.js';
 import { OrdersScreen } from '../screens/orders.js';
+import { AnalyticsScreen } from '../screens/analytics.js';
 import { AuditDataScreen } from '../screens/audit-data.js';
 
 type ScreenKey =
@@ -31,6 +32,7 @@ type ScreenKey =
   | 'orders'
   | 'purchasing'
   | 'accounting'
+  | 'analytics'
   | 'audit';
 
 interface NavItem {
@@ -54,6 +56,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   // Operator gudang hanya memegang `purchasing.receipt.post` scope gudang (kontrak `13` §4).
   { key: 'purchasing', label: 'Pembelian', permission: null },
   { key: 'accounting', label: 'Akuntansi', permission: 'accounting.read' },
+  { key: 'analytics', label: 'Analytics', permission: 'analytics.read' },
   { key: 'audit', label: 'Audit & data', permission: ['audit.read', 'export.create'] },
 ];
 
@@ -233,6 +236,8 @@ function ScreenBoundary({ screen }: { readonly screen: ScreenKey }): ReactNode {
       return <PurchasingScreen />;
     case 'accounting':
       return <AccountingScreen />;
+    case 'analytics':
+      return <AnalyticsScreen />;
     case 'audit':
       return <AuditDataScreen />;
     default:

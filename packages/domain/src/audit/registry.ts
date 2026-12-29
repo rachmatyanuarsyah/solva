@@ -88,6 +88,9 @@ export const AUDIT_FIELDS = {
   hasToken: F('Tautan pesanan aktif', 'bool'),
   showForTransfer: F('Tampil di instruksi transfer', 'bool'),
   isSellable: F('Dapat dijual', 'bool'),
+  destination: F('Tujuan', 'status'),
+  browserEnabled: F('Tag di browser', 'bool'),
+  serverEnabled: F('Kirim dari server', 'bool'),
   paymentDeadlineAt: F('Batas bayar', 'instant'),
   transferredOn: F('Tanggal transfer'),
   paidOn: F('Tanggal bayar'),
@@ -175,6 +178,12 @@ export const CHANGED_LABELS: Readonly<Record<string, string>> = {
   flatFee: 'tarif',
   pickupNote: 'catatan ambil di toko',
   sortOrder: 'urutan',
+  privacyPolicyUrl: 'tautan kebijakan privasi',
+  publicId: 'ID',
+  secret: 'token',
+  testEventCode: 'kode uji',
+  browserEnabled: 'tag di browser',
+  serverEnabled: 'kirim dari server',
 };
 
 export interface AuditActionSpec {
@@ -607,6 +616,21 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'changed',
   ),
 
+  'analytics.settings.updated': A('STORE', 'mengubah pengaturan analytics toko', 'changed'),
+  'analytics.destination.updated': A(
+    'STORE',
+    'mengubah tujuan analytics',
+    'destination',
+    'changed',
+    'browserEnabled',
+    'serverEnabled',
+  ),
+  'analytics.server_module.changed': A(
+    'STORE',
+    'mengubah pengiriman analytics dari server',
+    'status',
+  ),
+
   'report.exported': A('DATA', 'mengunduh laporan', 'report', 'lineType', 'rowCount'),
   'export.requested': A('DATA', 'meminta ekspor data', 'datasets'),
   'export.downloaded': A('DATA', 'mengunduh ekspor data', 'datasets'),
@@ -649,6 +673,10 @@ export const STATUS_LABELS: Readonly<Record<string, string>> = {
   COUNTING: 'Sedang dihitung',
   ACTIVE: 'Aktif',
   INACTIVE: 'Nonaktif',
+  DISABLED: 'Nonaktif',
+  GA4: 'Google Analytics',
+  META: 'Meta',
+  TIKTOK: 'TikTok',
   ARCHIVED: 'Diarsipkan',
   PLACED: 'Menunggu pembayaran',
   CONFIRMED: 'Dikonfirmasi',

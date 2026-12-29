@@ -264,6 +264,9 @@ const CREATED_BY_REQUIRED = new Set([
   'opening_balances',
   'opening_grni_items',
   'opening_deposits',
+  // R1a S11 (kontrak r1a 17 §2.1).
+  'analytics_settings',
+  'analytics_destinations',
 ]);
 
 /**
@@ -339,6 +342,9 @@ const APPEND_ONLY_TABLES = new Set([
   // R1a S4a: riwayat status order (kontrak r1a 09 §2.6). order_lines memakai trigger
   // immutable dengan daftar kolom (S5 menambah kolom pembatalan), bukan append-only.
   'order_status_history',
+  // R1a S11: bukti consent (kontrak r1a 17 §3.3).
+  'consent_notices',
+  'consent_records',
   // R1a S5a: receipt dan event payment (kontrak r1a 10 §2.3–§2.4).
   'payment_receipts',
   'payment_events',

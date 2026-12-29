@@ -12,8 +12,10 @@ import {
   getCart,
   getCategoryPage,
   getCheckoutOptions,
+  getConsentSettings,
   placeGuestOrder,
   viewGuestOrder,
+  recordConsent,
   redeemOrderLink,
   getHomePage,
   getLiveOffers,
@@ -24,6 +26,7 @@ import {
   setCartLine,
   isCartTokenShape,
   type CaptchaVerifier,
+  type RecordConsentInput,
   type StorefrontCall,
   type StorefrontSite,
 } from '@solva/domain';
@@ -147,6 +150,30 @@ export const storefrontRouter = router({
       );
       return redeemOrderLink(call(ctx), i);
     }),
+  }),
+  /** Kontrak R1a `17` §3, §6: consent pengunjung. Subjek dibuat server, bukan klien. */
+  consent: router({
+    settings: storefrontProcedure.query(({ ctx }) =>
+      getConsentSettings({ ...call(ctx), environment: ctx.deps.analytics.environment }),
+    ),
+    record: storefrontProcedure
+      .input(objectInput<RecordConsentInput>())
+      .mutation(({ ctx, input }) =>
+        recordConsent(
+          {
+            ...call(ctx),
+            environment: ctx.deps.analytics.environment,
+            throttle: (kind) =>
+              enforceRateLimit(
+                ctx.deps.authDeps.rateLimiter,
+                kind === 'grant' ? 'storefront.consent.grant.ip' : 'storefront.consent.refuse.ip',
+                clientAddress(ctx.req, ctx.deps.trustedProxies),
+                ctx.correlationId,
+              ),
+          },
+          input,
+        ),
+      ),
   }),
   cart: router({
     get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),
