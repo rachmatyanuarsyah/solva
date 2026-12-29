@@ -54,7 +54,7 @@ Modul **Customer** memiliki `customer_accounts`, `customer_credentials`, `custom
 3. Worker memeriksa keberadaan akun dan memilih emailnya:
    - **sudah punya akun:** tautan atur password baru. Masa berlakunya diperpendek menjadi 60 menit sejak permintaan, di transaksi yang sama dengan pembuatan delivery;
    - **belum punya akun**, termasuk yang pernah belanja sebagai tamu: tautan aktivasi, 24 jam.
-4. Tautan membuka form password, ditambah nama dan telepon (opsional) untuk aktivasi. Sesudah disimpan, customer langsung masuk.
+4. Tautan membuka form password, ditambah nama dan telepon (keduanya wajib, DEC-R1A-156) untuk aktivasi. Sesudah disimpan, customer langsung masuk.
 
 - **Password dibuat sesudah email terbukti, bukan saat mendaftar** [K] (DEF-R1A-150). Bila password diisi di awal, orang lain dapat mendaftarkan email korban dengan password pilihannya, menunggu korban menekan tautan verifikasi, lalu masuk ke akun korban.
 - Jawaban, status HTTP, dan pekerjaan di server sama untuk setiap email, sehingga keberadaan akun tidak dapat ditebak [K].

@@ -336,4 +336,4 @@ Keputusan pemilik produk:
 | DEC-R1A-123 (pemilik produk, 2026-12-28): provisioning memberi Owner role dengan assignment `TENANT`, supaya ia melihat audit log seluruh tenant (DEF-R1A-138); keanggotaan company tetap diperlukan untuk data company | 3.1.1.5, `03` |
 | ADR-0049 (pemilik produk, 2026-12-28): MFA wajib ditegakkan pada setiap permintaan staf, bukan saat login; sesi yang tertahan hanya dapat mendaftarkan MFA atau keluar; production wajib `MFA_SECRET_KEY` | adr, 3.1.2.5, R0 `03` §5.3 |
 | ADR-0047 (batas laju unggah bukti dan batal pesanan) | adr |
-
+| DEC-R1A-156 (pemilik produk, 2026-12-30): nama dan telepon wajib saat aktivasi akun customer (sebelumnya telepon opsional). Atur ulang password tidak meminta dan tidak mengubah keduanya | `18` §3.1 |
