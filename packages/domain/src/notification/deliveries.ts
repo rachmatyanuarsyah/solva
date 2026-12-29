@@ -10,6 +10,7 @@ import { createHmac } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withTenantContext } from '@solva/db';
 import { uuidv7 } from '@solva/shared';
+import { getAccessMail, shortenAccessForReset } from '../customer/access.js';
 import { getCustomerEmail, normalizeEmail } from '../customer/accounts.js';
 import { getOrderNotificationContext } from '../order/payment-ops.js';
 import { PoisonEventError } from '../outbox/outbox.js';
@@ -20,7 +21,7 @@ import type { NotificationTemplate } from './templates.js';
 /** Permission penerima notifikasi operasional (`10` §7.1). */
 export const ADMIN_NOTIFICATION_PERMISSION = 'payment.proof.review';
 
-export type RecipientType = 'CUSTOMER' | 'USER';
+export type RecipientType = 'CUSTOMER' | 'USER' | 'ACCESS_REQUEST';
 
 /**
  * HMAC alamat penerima (`10` §7.1, DEF-R1A-79): kunci `CHECKOUT_IDENTITY_HASH_KEY`, pesan
@@ -88,6 +89,8 @@ export interface NewDelivery {
   readonly shipmentId?: string;
   /** Wajib untuk `refund_paid`. */
   readonly refundId?: string;
+  /** Wajib untuk template akun (`18` §2): toko tempat diminta atau diubah. */
+  readonly storefrontId?: string;
 }
 
 /** Sisipkan delivery `PENDING`; idempotent per kunci unik (`10` §7.1). `true` bila baru. */
@@ -100,8 +103,8 @@ export async function insertDelivery(
   const res = await tx.query(
     `INSERT INTO notification_deliveries (id, tenant_id, company_id, event_id, template_key,
         recipient_type, recipient_id, recipient_hash, recipient_ref, order_id, shipment_id,
-        refund_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        refund_id, storefront_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT ON CONSTRAINT notification_deliveries_key_uq DO NOTHING`,
     [
       uuidv7(),
@@ -116,6 +119,7 @@ export async function insertDelivery(
       d.orderId,
       d.shipmentId ?? null,
       d.refundId ?? null,
+      d.storefrontId ?? null,
     ],
   );
   return (res.rowCount ?? 0) > 0;
@@ -132,6 +136,12 @@ export async function handleNotificationEvent(
   identityKey: Buffer,
   envelope: EventEnvelope,
 ): Promise<NotificationEventOutcome> {
+  if (
+    envelope.event_name === 'customer.access_requested' ||
+    envelope.event_name === 'customer.password_changed'
+  ) {
+    return handleAccountEvent(pool, identityKey, envelope);
+  }
   const targets = NOTIFICATION_EVENTS[envelope.event_name];
   if (targets === undefined) return 'SKIPPED';
   const companyId = envelope.company_id;
@@ -236,4 +246,63 @@ export async function handleNotificationEvent(
     },
   );
   return { created };
+}
+
+/**
+ * Email akun (`18` §7). Template dipilih di sini, bukan saat diminta, supaya jawaban kepada
+ * pengunjung tidak bergantung pada keberadaan akun.
+ */
+async function handleAccountEvent(
+  pool: Pool,
+  identityKey: Buffer,
+  envelope: EventEnvelope,
+): Promise<NotificationEventOutcome> {
+  const companyId = envelope.company_id;
+  const payload = (envelope.payload ?? {}) as Record<string, unknown>;
+  const access = envelope.event_name === 'customer.access_requested';
+  const id = payload[access ? 'requestId' : 'customerAccountId'];
+  const storefront = payload['storefrontId'];
+  if (
+    companyId === null ||
+    !UUID_RE.test(companyId) ||
+    !UUID_RE.test(envelope.tenant_id) ||
+    !UUID_RE.test(envelope.event_id) ||
+    typeof id !== 'string' ||
+    !UUID_RE.test(id) ||
+    (!access && (typeof storefront !== 'string' || !UUID_RE.test(storefront)))
+  ) {
+    throw new PoisonEventError(`${envelope.event_name}: payload tidak sah`);
+  }
+  const base = { tenantId: envelope.tenant_id, companyId, eventId: envelope.event_id };
+  return withTenantContext(pool, { tenantId: envelope.tenant_id, companyId }, async (tx) => {
+    let delivery: NewDelivery;
+    if (access) {
+      const mail = await getAccessMail(tx, id);
+      // Sudah dipakai, kedaluwarsa, atau terhapus sebelum worker sempat.
+      if (mail === null || !mail.live) return { created: 0 };
+      if (mail.registered) await shortenAccessForReset(tx, id);
+      delivery = {
+        ...base,
+        template: mail.registered ? 'customer_reset_password' : 'customer_activate',
+        recipientType: 'ACCESS_REQUEST',
+        recipientId: id,
+        email: mail.email,
+        orderId: null,
+        storefrontId: mail.storefrontId,
+      };
+    } else {
+      const email = await getCustomerEmail(tx, id);
+      if (email === null) return { created: 0 };
+      delivery = {
+        ...base,
+        template: 'customer_password_changed',
+        recipientType: 'CUSTOMER',
+        recipientId: id,
+        email,
+        orderId: null,
+        storefrontId: storefront as string,
+      };
+    }
+    return { created: (await insertDelivery(tx, identityKey, delivery)) ? 1 : 0 };
+  });
 }

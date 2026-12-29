@@ -191,6 +191,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0032_analytics.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0033_order_attributions.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0034_analytics_deliveries.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0035_customer_accounts.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -463,7 +464,7 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 40/40
+      - name: Integrasi router tRPC (apps/server) — WAJIB 41/41
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
@@ -484,6 +485,14 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:analytics-delivery
+
+      # R1a S2b: akun customer, sesi, permintaan tautan, batas laju (kontrak r1a 18 §3–§4,
+      # AT-ACC-01…03).
+      - name: Integrasi akun customer (S2b) — WAJIB 10/10
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:customer-account
 
       # R1a S10c: ekspor data company (kontrak r1a 16 §4–§6, AT-EXP-01…08). Sesudah suite lain:
       # AT-EXP-03 juga memeriksa kunci jsonb yang ditulis semua suite di atas.

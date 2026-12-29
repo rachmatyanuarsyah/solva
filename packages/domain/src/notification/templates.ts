@@ -22,6 +22,9 @@ export const NOTIFICATION_TEMPLATES = [
   'review_sla_breached',
   'expired_ratio_spiked',
   'reconciliation_failed',
+  'customer_activate',
+  'customer_reset_password',
+  'customer_password_changed',
 ] as const;
 
 export type NotificationTemplate = (typeof NOTIFICATION_TEMPLATES)[number];
@@ -70,6 +73,8 @@ export interface TemplateData {
   readonly manualOrder?: boolean;
   /** Order manual dengan reply-to pembuat order (pengguna aktif); `false` → minta hubungi toko. */
   readonly manualCanReply?: boolean;
+  /** Tautan `/akun/akses/<token>` (kontrak R1a `18` §3.2). */
+  readonly accountLink?: string;
 }
 
 export interface RenderedEmail {
@@ -198,7 +203,44 @@ export function renderNotification(
     data.deadlineAt === undefined || data.deadlineAt === null
       ? ''
       : formatDeadline(data.deadlineAt);
+  const accountFooter = `Email ini dikirim otomatis oleh ${store}.`;
+  const ignore = 'Abaikan bila Anda tidak memintanya.';
+  const accountBlocks = (p: string, label: string): Block[] => [
+    { p: greet },
+    { p },
+    ...(data.accountLink === undefined ? [] : [{ link: data.accountLink, label }]),
+    { p: ignore },
+  ];
   switch (template) {
+    case 'customer_activate':
+      return build(
+        `Aktifkan akun ${store}`,
+        accountBlocks(
+          `Buka tautan berikut untuk membuat password dan mengaktifkan akun Anda di ${store}. Tautan berlaku 24 jam.`,
+          'Aktifkan akun',
+        ),
+        accountFooter,
+      );
+    case 'customer_reset_password':
+      return build(
+        `Atur ulang password ${store}`,
+        accountBlocks(
+          `Buka tautan berikut untuk membuat password baru akun ${store}. Tautan berlaku 60 menit sejak diminta.`,
+          'Atur password baru',
+        ),
+        accountFooter,
+      );
+    case 'customer_password_changed':
+      return build(
+        `Password akun ${store} diubah`,
+        [
+          { p: greet },
+          {
+            p: `Password akun Anda di ${store} baru saja diubah. Bila bukan Anda yang melakukannya, atur ulang password lewat halaman "Lupa password" di toko.`,
+          },
+        ],
+        accountFooter,
+      );
     case 'order_placed':
       return build(
         `Pesanan ${no} diterima — selesaikan pembayaran`,

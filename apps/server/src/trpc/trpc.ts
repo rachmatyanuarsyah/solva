@@ -16,8 +16,8 @@ import { TRPCError, initTRPC } from '@trpc/server';
 import superjson from 'superjson';
 import { AppError, ERROR_HTTP_STATUS, isUuid } from '@solva/shared';
 import type { ErrorCode } from '@solva/shared';
-import { resolveStorefrontHost } from '@solva/domain';
-import type { RequestContext, StorefrontSite } from '@solva/domain';
+import { resolveCustomerSession, resolveStorefrontHost } from '@solva/domain';
+import type { CustomerSession, RequestContext, StorefrontSite } from '@solva/domain';
 import { resolveRequestContext, type ContextBuilderKind } from './context.js';
 import type { ServerContext } from './context.js';
 
@@ -151,7 +151,41 @@ export const storefrontProcedure = publicProcedure.use(
       );
     }
     const site: StorefrontSite = resolved.site;
-    return next({ ctx: { ...ctx, site } });
+    // Sesi customer dibawa header `Authorization: Bearer` (kontrak R1a `18` §8). Yang dikirim
+    // tetapi tidak sah SELALU `UNAUTHORIZED`, juga di procedure publik: tidak pernah turun
+    // menjadi tamu. Skema lain (mis. Basic di depan staging) bukan sesi customer.
+    const token = bearerToken(ctx.req.headers.authorization);
+    let customer: CustomerSession | null = null;
+    if (token !== null) {
+      try {
+        customer = await resolveCustomerSession(
+          { pool: ctx.deps.appPool, site, correlationId: ctx.correlationId },
+          token,
+        );
+      } catch (error) {
+        if (error instanceof AppError) throw toTrpcError(error);
+        throw error;
+      }
+    }
+    return next({ ctx: { ...ctx, site, customer } });
+  }),
+);
+
+function bearerToken(header: string | undefined): string | null {
+  const match = header === undefined ? null : /^bearer(?:\s+(.*))?$/i.exec(header.trim());
+  return match === null ? null : (match[1] ?? '').trim();
+}
+
+/** Builder 2 — storefront dengan sesi customer yang sah (kontrak R0 `03` §2, R1a `18` §8). */
+export const customerProcedure = storefrontProcedure.use(
+  t.middleware(async ({ ctx, next }) => {
+    const { customer } = ctx as ServerContext & { customer: CustomerSession | null };
+    if (customer === null) {
+      throw toTrpcError(
+        new AppError('UNAUTHORIZED', 'Silakan masuk terlebih dahulu', ctx.correlationId),
+      );
+    }
+    return next({ ctx: { ...ctx, customer } });
   }),
 );
 

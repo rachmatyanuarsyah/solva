@@ -58,6 +58,7 @@
     "test:supplier-bills": "node --test tests/integration/supplier-bills.test.mjs",
     "test:opening-balance": "node --test tests/integration/opening-balance.test.mjs",
     "test:audit": "node --test tests/integration/audit.test.mjs",
+    "test:customer-account": "node --test tests/integration/customer-account.test.mjs",
     "test:analytics": "node --test tests/integration/analytics.test.mjs",
     "test:analytics-delivery": "node --test tests/integration/analytics-delivery.test.mjs",
     "test:export": "node --test tests/integration/export.test.mjs",

@@ -83,6 +83,7 @@ Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, ka
 | Akuntansi | `accounting.*`, `journal.*`, `opening_balance.*` selain di atas | `accounting.read` |
 | Harga | `pricing.*` | `pricing.read` |
 | Pengaturan toko | `shipping.method.*` | `storefront.read` |
+| Akun customer | `customer.*` | `customer.read` |
 | Data & ekspor | `report.exported`, `audit.exported`, `export.*`, `tenant.provisioned` | `audit.read` saja |
 
 - Aturan nilai mencakup audit hitung ulang (`15` §7): Tenant Administrator melihat siapa menghitung ulang barang apa dan perubahan stoknya, tanpa nilainya.

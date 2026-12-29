@@ -137,7 +137,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0032_analytics.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0033_order_attributions.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0034_analytics_deliveries.sql
-          # idempotensi 0023–0034: run kedua WAJIB exit 0 juga
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0035_customer_accounts.sql
+          # idempotensi 0023–0035: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0025_purchasing.sql
@@ -150,6 +151,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0032_analytics.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0033_order_attributions.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0034_analytics_deliveries.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0035_customer_accounts.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs
@@ -229,6 +231,10 @@ jobs:
       # R1a S10b: run, selisih, catatan rebuild, porsi deposit refund (kontrak r1a 15 §2, AT-REC-01).
       - name: Gate rekonsiliasi 0029 (S10b) — WAJIB 5/5
         run: node --test packages/db/tests/0029_reconciliation.test.mjs
+
+      # R1a S2b: akun, kredensial, permintaan tautan, sesi, cart, alamat (kontrak r1a 18 §2).
+      - name: Gate akun customer 0035 (S2b) — WAJIB 6/6
+        run: node --test packages/db/tests/0035_customer_accounts.test.mjs
 
       - name: Fixture pelanggaran — WAJIB exit 1
         run: |

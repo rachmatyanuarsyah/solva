@@ -11,6 +11,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTenantContext } from '@solva/db';
 import { listTransferAccounts } from '../accounting/admin.js';
+import { customerAccessToken, getAccessMail } from '../customer/access.js';
 import { getCustomerEmail } from '../customer/accounts.js';
 import { forEachCompany } from '../jobs/scheduled.js';
 import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
@@ -60,8 +61,9 @@ interface Claimed {
   id: string;
   attempts: number;
   template_key: string;
-  recipient_type: 'CUSTOMER' | 'USER';
+  recipient_type: 'CUSTOMER' | 'USER' | 'ACCESS_REQUEST';
   recipient_id: string;
+  storefront_id: string | null;
   recipient_hash: Buffer;
   order_id: string | null;
   shipment_id: string | null;
@@ -75,7 +77,7 @@ type Prepared =
 async function claim(tx: PoolClient, companyId: string): Promise<Claimed[]> {
   const { rows } = await tx.query<Claimed>(
     `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id,
-            shipment_id, refund_id
+            shipment_id, refund_id, storefront_id
        FROM notification_deliveries
       WHERE company_id = $1 AND status = 'PENDING' AND next_attempt_at <= now()
       ORDER BY next_attempt_at
@@ -112,10 +114,18 @@ async function prepare(
   deps: NotificationSendDeps,
 ): Promise<Prepared> {
   if (!isNotificationTemplate(d.template_key)) return { kind: 'FAIL', code: 'UNKNOWN_TEMPLATE' };
+  const access =
+    d.recipient_type === 'ACCESS_REQUEST' ? await getAccessMail(tx, d.recipient_id) : null;
+  // Tautan yang sudah mati tidak pernah dikirim (`18` §7).
+  if (d.recipient_type === 'ACCESS_REQUEST' && !access?.live) {
+    return { kind: 'FAIL', code: 'EXPIRED' };
+  }
   const email =
-    d.recipient_type === 'CUSTOMER'
-      ? await getCustomerEmail(tx, d.recipient_id)
-      : await getActiveUserEmail(tx, d.recipient_id);
+    access !== null
+      ? access.email
+      : d.recipient_type === 'CUSTOMER'
+        ? await getCustomerEmail(tx, d.recipient_id)
+        : await getActiveUserEmail(tx, d.recipient_id);
   if (email === null) return { kind: 'FAIL', code: 'RECIPIENT_MISSING' };
   // Alamat tidak pernah dikirim ke penerima lain selain yang di-hash saat event (`10` §7.1).
   if (!recipientHash(deps.secrets.identityKey, c.tenantId, email).equals(d.recipient_hash)) {
@@ -124,6 +134,21 @@ async function prepare(
 
   let data: TemplateData = { storefrontName: 'Solva' };
   let replyTo: string | undefined;
+  if (d.storefront_id !== null) {
+    const site = await getStorefrontMailInfo(tx, d.storefront_id);
+    data = { storefrontName: site?.name ?? 'Solva' };
+    if (d.recipient_type === 'ACCESS_REQUEST') {
+      if (!site?.host) return { kind: 'FAIL', code: 'NO_HOST' };
+      const token = customerAccessToken(deps.secrets, {
+        tenantId: c.tenantId,
+        requestId: d.recipient_id,
+      });
+      data = {
+        ...data,
+        accountLink: `${deps.publicScheme ?? 'https'}://${site.host}/akun/akses/${token}`,
+      };
+    }
+  }
   if (d.order_id !== null) {
     const order = await getOrderNotificationContext(tx, d.order_id);
     if (order === null) return { kind: 'FAIL', code: 'ORDER_MISSING' };

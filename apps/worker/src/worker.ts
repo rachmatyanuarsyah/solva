@@ -7,6 +7,7 @@
 import type { Pool } from 'pg';
 import {
   handleNotificationEvent,
+  runAccessRequestPruneJob,
   runNotificationSendJob,
   runPaymentReminderJob,
   runExpiredRatioJob,
@@ -95,6 +96,15 @@ function orderErrorLogger(
 }
 
 export const DEFAULT_SCHEDULED_JOBS: readonly ScheduledJob[] = [
+  // S2b (18 §2): permintaan tautan akun dihapus 7 hari sesudah dibuat.
+  {
+    name: 'customer.access.prune',
+    everyMs: 24 * 60 * 60_000,
+    run: (pool, log) =>
+      runAccessRequestPruneJob(pool, {
+        onError: companyErrorLogger('customer.access.prune', log),
+      }),
+  },
   // S5b (10 §6.1): expiry + penutupan jendela late payment setiap menit.
   {
     name: 'payment.expiry',

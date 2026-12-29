@@ -33,6 +33,7 @@ import {
   type StorefrontSite,
 } from '@solva/domain';
 import { objectInput, router, storefrontProcedure } from '../trpc.js';
+import { storefrontAccountRouter } from './storefront-account.js';
 import type { ServerContext } from '../context.js';
 import { clientAddress } from '../client-ip.js';
 
@@ -82,6 +83,7 @@ function throttleCartWrite(ctx: Ctx, cartToken: unknown): void {
 }
 
 export const storefrontRouter = router({
+  account: storefrontAccountRouter,
   context: router({
     get: storefrontProcedure.query(({ ctx }) => getStorefrontContext(call(ctx))),
   }),

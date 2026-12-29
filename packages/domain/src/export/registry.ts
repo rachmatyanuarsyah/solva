@@ -169,15 +169,26 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   ),
 
   // --- Customer dan order --------------------------------------------------
-  customer_accounts: one('customer', 'id email full_name phone kind created_at updated_at', {
-    email_normalized: 'DERIVED',
-  }),
+  customer_accounts: one(
+    'customer',
+    'id email full_name phone kind activated_at created_at updated_at',
+    { email_normalized: 'DERIVED' },
+  ),
+  // S2b (kontrak r1a 18 §2): alamat tersimpan ikut jenis "Customer"; kredensial dan
+  // permintaan tautan tidak pernah diekspor [K].
+  customer_addresses: one(
+    'customer',
+    'id customer_account_id label recipient_name phone line1 line2 district city province postal_code is_default last_used_at created_at updated_at',
+    { note: 'CUSTOMER' },
+  ),
+  customer_credentials: 'SECRET',
+  customer_access_requests: 'SECRET',
   orders: {
     files: [
       {
         dataset: 'order',
         columns:
-          'id storefront_id channel_id order_number customer_account_id shipping_method_id status placed_at payment_deadline_at currency subtotal_amount discount_amount tax_amount prices_include_tax shipping_amount unique_code_amount total_amount is_opening opening_locked created_actor_type created_by created_at updated_at',
+          'id storefront_id channel_id order_number customer_account_id shipping_method_id status placed_at payment_deadline_at currency subtotal_amount discount_amount tax_amount prices_include_tax shipping_amount unique_code_amount total_amount is_opening opening_locked account_linked_at created_actor_type created_by created_at updated_at',
       },
       {
         dataset: 'customer',

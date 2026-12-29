@@ -114,6 +114,9 @@ export const EVENT_CATALOG = [
   'inventory.projection.rebuilt',
   // S10c (kontrak r1a 16 §5.2).
   'export.completed',
+  // S2b (kontrak r1a 18 §3.1, §4; DEF-R1A-153).
+  'customer.access_requested',
+  'customer.password_changed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];
