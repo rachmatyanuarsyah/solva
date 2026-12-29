@@ -58,7 +58,7 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 
 ### 3.2 Banner
 
-- Tampil bila storefront punya minimal satu tujuan aktif dan pengunjung belum memilih untuk versi yang berlaku. Tanpa tujuan aktif: tanpa banner dan tanpa cookie baru.
+- Tampil bila storefront punya minimal satu tujuan aktif dan pengunjung belum memilih untuk versi yang berlaku. Tanpa tujuan aktif: tanpa banner dan tanpa cookie baru. Tujuan aktif = "Pasang tag" atau "Kirim dari server" dicentang, juga selama modul server masih nonaktif, supaya mengaktifkan modul tidak menanyakan ulang semua pengunjung.
 - Kategori: **Diperlukan** (selalu aktif, hanya dijelaskan), **Analytics** (Google Analytics), **Pemasaran** (Meta, TikTok, dan sinyal iklan Google). Kategori tanpa tujuan aktif tidak ditampilkan.
 - Tiga tombol sejajar dengan tampilan yang sama kuat: "Tolak semua", "Atur", "Terima semua". Tidak ada pilihan yang sudah tercentang. Menutup atau mengabaikan banner bukan persetujuan [K].
 - Isi: tujuan setiap kategori, nama penerima datanya, tautan kebijakan privasi toko, dan cara mengubah pilihan.
@@ -214,7 +214,7 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 
 ## 8. Data dan keamanan
 
-- Migration `0032_analytics`: `analytics_settings`, `analytics_destinations`, `consent_notices`, `consent_records`, `order_attributions`, `analytics_deliveries`. RLS `FORCE`, FK komposit, grant per kolom; tanpa `BYPASSRLS`, `SECURITY DEFINER`, atau permission baru.
+- Migration `0032_analytics`: `analytics_settings`, `analytics_destinations`, `consent_notices`, `consent_records`. `order_attributions` dan `analytics_deliveries` menyusul dalam migration PR yang memakainya (2 dan 3). RLS `FORCE`, FK komposit, grant per kolom; tanpa `BYPASSRLS`, `SECURITY DEFINER`, atau permission baru.
 - `INTEGRATION_SECRET_KEY` (32 byte, base64) di api dan worker. Kosong: layar menolak menyimpan secret dan worker melewati pengiriman server dengan galat saat mulai; api, checkout, dan job lain tetap berjalan. Mengganti kunci mengharuskan token diisi ulang.
 - `payment.paid` tidak pernah menunggu analytics.
 - Uji memakai server HTTP tiruan; tidak ada panggilan ke platform dari CI.
@@ -259,7 +259,7 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 
 ## 11. Urutan PR kode
 
-1. Migration `0032_analytics`, pengaturan tujuan, aktivasi modul server, catatan consent, audit, registry ekspor, dan layar SCR-035.
-2. Banner, tag browser, data layer, dan atribusi saat checkout.
+1. Migration `0032_analytics`, pengaturan tujuan, aktivasi modul server, catatan dan ringkasan consent, audit, registry ekspor, dan layar SCR-035.
+2. Banner, tag browser, data layer, atribusi saat checkout, serta bukti dan penarikan consent per order.
 3. Antrean dan pengiriman server, uji kirim, status pengiriman, dan penghapusan identitas.
 4. QA SEO, `seo:qa`, Lighthouse, dan panduan QA analytics.

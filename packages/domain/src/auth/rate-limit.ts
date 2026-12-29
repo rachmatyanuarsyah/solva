@@ -39,6 +39,9 @@ export type RateLimitedOperation =
   | 'admin.upload.user'
   /** Batal pesanan / tukar tautan email per alamat klien (ADR-0047). */
   | 'storefront.order_action.ip'
+  /** Persetujuan pelacakan per alamat klien; penarikan tidak dibatasi (kontrak R1a `17` §3.3). */
+  | 'storefront.consent.grant.ip'
+  | 'storefront.consent.refuse.ip'
   /** Webhook status email Resend per alamat klien (kontrak R1a `10` §7.1, §11). */
   | 'webhook.resend.ip';
 
@@ -74,6 +77,8 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'storefront.upload.order': { maxAttempts: 5, windowSeconds: 3600 },
   'admin.upload.user': { maxAttempts: 30, windowSeconds: 600 },
   'storefront.order_action.ip': { maxAttempts: 30, windowSeconds: 600 },
+  'storefront.consent.grant.ip': { maxAttempts: 30, windowSeconds: 600 },
+  'storefront.consent.refuse.ip': { maxAttempts: 120, windowSeconds: 600 },
   // Kontrak R1a 10 §11: IP Svix dipakai bersama, jadi praktis global; 429 diulang Svix.
   'webhook.resend.ip': { maxAttempts: 600, windowSeconds: 60 },
 };

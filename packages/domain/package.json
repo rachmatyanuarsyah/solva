@@ -58,6 +58,7 @@
     "test:supplier-bills": "node --test tests/integration/supplier-bills.test.mjs",
     "test:opening-balance": "node --test tests/integration/opening-balance.test.mjs",
     "test:audit": "node --test tests/integration/audit.test.mjs",
+    "test:analytics": "node --test tests/integration/analytics.test.mjs",
     "test:export": "node --test tests/integration/export.test.mjs",
     "test:audit:coverage": "node --test tests/integration/audit-coverage.test.mjs",
     "test:reconciliation": "node --test tests/integration/reconciliation.test.mjs",

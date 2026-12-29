@@ -155,6 +155,10 @@ export {
   runNextExport,
 } from './export/worker.js';
 export type { ExportJobOptions, ExportLimits } from './export/worker.js';
+export * from './analytics/settings.js';
+export * from './analytics/consent.js';
+export * from './analytics/notice.js';
+export * from './analytics/secret.js';
 export * from './reconciliation/api.js';
 export * from './reconciliation/deposits.js';
 export type { ReportExport } from './accounting/report-export.js';
