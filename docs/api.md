@@ -48,6 +48,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `storefront.domain.add` / `.verify` | Tenant Administrator | FR-022 |
 | `catalog.search`, `catalog.bySlug` | Publik | FR-023, FR-024 |
 | `cart.*`, `order.checkout` | Publik/customer | FR-026–FR-029 |
+| `storefront.account.*` (kontrak R1a `18` §8) | Publik untuk daftar, masuk, dan lupa password; selebihnya customer | FR-025, FR-026, FR-030 |
 | `customer.dataRequest.create` | Customer | FR-032 |
 | `pricing.priceList.*`, `pricing.calculate` | Marketing, Finance | FR-040, FR-043 |
 | `promotion.voucher.*` | Marketing | FR-048 |

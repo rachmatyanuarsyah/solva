@@ -27,6 +27,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 15 | [`15-kontrak-rekonsiliasi.md`](15-kontrak-rekonsiliasi.md) | Kontrak S10b: rekonsiliasi R-01–R-09/R-11, rebuild proyeksi, laporan deposit customer dan valuasi, acceptance AT-REC | DISETUJUI (2026-12-28) |
 | 16 | [`16-kontrak-audit-ekspor.md`](16-kontrak-audit-ekspor.md) | Kontrak S10c: audit log tenant, audit aksi sensitif yang belum tercatat, ekspor data company, acceptance AT-AUD dan AT-EXP | DISETUJUI (2026-12-28) |
 | 17 | [`17-kontrak-analytics.md`](17-kontrak-analytics.md) | Kontrak S11: consent, atribusi, data layer dan tag browser, `purchase` server-side, QA SEO, acceptance AT-ANL dan AT-SEO | DISETUJUI (2026-12-29) |
+| 18 | [`18-kontrak-akun-customer.md`](18-kontrak-akun-customer.md) | Kontrak S2b: daftar dan aktivasi lewat email, sesi customer, cart akun, checkout customer, pesanan dan klaim, `sign_up`, acceptance AT-ACC | DRAFT |
 
 ## Yang dikunci slice 1
 

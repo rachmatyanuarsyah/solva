@@ -8,7 +8,7 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 |---|---|---|---|---|---|
 | S1 | Katalog & UOM, price list, resolusi harga | FR-034–FR-036, FR-038, FR-040, FR-041 | R0 | `01`, `02` (pack ini) | **Selesai** (#71–#89, lihat [README](README.md#status-progres-per-2026-12-18)) |
 | S2a | Storefront publik SSR (`apps/storefront`) di subdomain platform: resolver host, beranda, kategori, produk, pencarian FTS, SEO teknis (metadata, canonical, JSON-LD, sitemap, robots), redirect 301 otomatis, produk habis stok/tidak dapat dijual, cache HTML Redis + invalidasi event, `apps/worker` minimal (relay outbox) | FR-021 (sebagian), FR-023 (sebagian), FR-024, FR-130 (sebagian), FR-131, FR-132 | S1, S3a (`getAvailability`) | `08` (dirinci 2026-12-22) | **Selesai** (#132–#137) |
-| S2b | Akun customer: daftar, login, verifikasi email, reset password, guest; email transaksional (Resend, OD-15) | FR-025, FR-026 (klaim order guest), FR-028, FR-030 (sebagian) | S2a, S4a, S4b | belum | belum |
+| S2b | Akun customer: daftar, login, verifikasi email, reset password, guest; email transaksional (Resend, OD-15) | FR-025, FR-026 (klaim order guest), FR-028, FR-030 | S2a, S4a, S4b, S5c, S11 | `18` (draf 2026-12-29) | belum |
 | S2c | Custom domain: verifikasi DNS, TLS on-demand Caddy, verifikasi ulang harian, domain primer | FR-021 (sisa), FR-022 | S2a | belum | belum |
 | S2d | CMS halaman statis + blog, optimasi gambar (rendition WebP/AVIF), pengaturan SEO/robots per storefront | FR-023 (sisa), FR-129, FR-130 (sisa), FR-133 | S2a | belum | belum |
 | S3a | Inventory inti: gudang + lokasi, `IN_TRANSIT` per company, ledger + proyeksi, mesin posting (port jurnal menolak sampai S6), layanan reservasi, layar baca stok | FR-088, FR-089, FR-090 (layanan), FR-096 | S1 | `04`, `05` | **Selesai** (#97, #99–#101, #103, #106–#111) |
@@ -28,7 +28,7 @@ Urutan mengikuti [roadmap.md](../../roadmap.md) 17.2 butir 2. Setiap slice: kont
 | S10a | Saldo awal: dokumen, impor CSV, dua orang, posting P-16, pembalikan | FR-121–FR-124 | S3, S6, S7b, S8 | `14` (dirinci 2026-12-25) | **Selesai** (#206–#209) |
 | S10b | Rekonsiliasi R-01–R-09/R-11 atas seluruh riwayat, rebuild proyeksi, laporan deposit customer dan valuasi persediaan | FR-094 (checkpoint R1b, DEC-R1A-82), FR-116 (sisa) | S10a | `15` (dirinci 2026-12-28) | **Selesai** (#210–#212) |
 | S10c | Audit log tenant (daftar, rincian, aksi sensitif yang belum tercatat) dan ekspor data company | FR-008, FR-009 | S10b | `16` (disetujui 2026-12-28) | **Selesai** (#213–#218, #221) |
-| S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5, S9 | `17` (disetujui 2026-12-29) | belum |
+| S11 | Analytics server-side, consent, SEO QA | FR-136–FR-140 | S4a, S4b, S5, S9 | `17` (disetujui 2026-12-29) | **Selesai** (#222–#227); LCP diuji ulang setelah S2d (DEF-R1A-148) |
 
 Catatan S2 (diputuskan pemilik produk 2026-12-22, DEC-R1A-15): S2 dipecah menjadi S2a–S2d. Urutan kerja setelah S6b (DEC-R1A-16): **S2a → S4**, lalu S2b, S2c, dan S2d sebelum go-live R1a. S4 membangun checkout guest; klaim order guest, batas order belum lunas customer terdaftar (FR-028), dan login customer di checkout menyusul di S2b. Slice yang menyebut "S2" sebagai dependensi bergantung pada S2a.
 

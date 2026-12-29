@@ -48,7 +48,7 @@ erDiagram
 | Katalog | `products`, `product_variants`, `skus`, `sku_barcodes`, `categories`, `brands`, `product_media`, `uoms` | Company |
 | Pricing/Promosi | `price_lists`, `price_list_items`, `pricing_rules`, `price_change_requests` [R2], `customer_groups` [R2], `promotions`, `promotion_rules`, `vouchers`, `voucher_redemptions` | Company |
 | Pajak | `company_tax_profiles`, `company_tax_profile_history`, `tax_point_entries`, `tax_exports` | Company |
-| Customer | `customer_accounts`, `customer_credentials`, `customer_addresses`, `carts`, `cart_lines`, `checkout_identity_counters`, `data_subject_requests` | Company |
+| Customer | `customer_accounts`, `customer_credentials`, `customer_addresses`, `customer_access_requests`, `carts`, `cart_lines`, `checkout_identity_counters`, `data_subject_requests` | Company |
 | Order | `orders`, `order_lines`, `order_status_history`, `order_promotions` | Company |
 | Pembayaran | `payments`, `payment_receipts`, `payment_proofs`, `payment_events`, `bank_statement_imports`, `bank_statement_lines`, `refunds`, `refund_destinations`, `refund_proofs`, `refund_events` | Company |
 | Fulfillment | `fulfillments`, `fulfillment_lines`, `shipping_methods`, `shipping_quotes`, `shipments`, `shipment_lines`, `shipment_events`, `shipping_pass_through_entries`, `shipment_charges`, `fulfillment_billing_waivers` | Company |
@@ -120,6 +120,7 @@ Resolver storefront membaca tenant/company dari `storefronts` lewat FK di atas, 
 - `journal_entries (tenant_id, company_id, journal_number)` dan source posting key (3.1.15.6).
 - `supplier_bills (tenant_id, company_id, supplier_id, bill_number)`, partial untuk status selain `VOID` (DEF-R1A-110).
 - `customer_accounts (tenant_id, company_id, email_normalized)`.
+- `carts (tenant_id, company_id, storefront_id, customer_account_id)`, partial untuk cart akun `ACTIVE` (kontrak R1a `18` §5).
 - `idempotency_records (tenant_id, operation, idempotency_key)`.
 - `integration_external_ids (tenant_id, company_id, provider, external_object_type, external_id)`.
 - `price_list_items`: exclusion constraint rentang efektif.
