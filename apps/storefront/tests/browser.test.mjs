@@ -114,6 +114,8 @@ function fakeApi() {
     hold: null,
     qty: 0,
     gone: false,
+    /** Subjek order yang sedang dibuka; `null` = tanpa persetujuan. */
+    order: null,
     log: [],
   };
   const recipients = (c) =>
@@ -176,6 +178,12 @@ function fakeApi() {
           });
         case 'consent.check':
           return ok({ categories: s.records.get(input.subjectRef)?.categories ?? null });
+        case 'consent.withdrawForOrder': {
+          const r = s.records.get(s.order);
+          r.categories = { analytics: false, marketing: false };
+          s.withdrawn = true;
+          return ok({ withdrawn: true });
+        }
         case 'consent.record': {
           const old = s.records.get(input.subjectRef);
           const want = input.categories;
@@ -286,6 +294,7 @@ function fakeApi() {
               pricesIncludeTax: false,
             },
             payment: null,
+            trackingConsent: s.order === null ? null : s.withdrawn ? 'WITHDRAWN' : 'GRANTED',
           });
         default:
           return { ok: false, status: 404, code: 'NOT_FOUND' };
@@ -731,6 +740,40 @@ describe('S11 persetujuan di browser', () => {
     assert.equal(await page.locator('iframe').count(), 0);
     assert.deepEqual([sent.length, scripts.length], n);
     assert.equal(await page.evaluate(() => window['ga-disable-G-AAAA1111']), true);
+  });
+
+  it('BRW-14 [K]: menarik dari /pesanan menghentikan semua tab browser yang sama', async () => {
+    const page = await open('/');
+    await accept(page);
+    const other = await open('/');
+    await settle();
+    assert.equal(await other.locator('iframe').count(), 1);
+    api.s.order = [...api.s.records.keys()][0];
+    await ctx.addCookies([{ name: 'solva_order', value: 'o'.repeat(43), url: A }]);
+    await page.goto(`${A}/pesanan`);
+    await settle();
+    await button(page, 'Pengaturan privasi').click();
+    await page.getByRole('link', { name: 'Persetujuan untuk pesanan ini' }).click();
+    assert.equal(await banner(page).count(), 0);
+
+    // Gagal dicatat: pesan tampil dan persetujuannya tetap tertulis berlaku.
+    api.s.down = true;
+    await button(page, 'Tarik persetujuan').click();
+    await page.getByRole('alert').filter({ hasText: 'Penarikan belum tercatat' }).waitFor();
+    api.s.down = false;
+    await button(page, 'Tarik persetujuan').click();
+    await page.getByText('Persetujuan pelacakan sudah ditarik').waitFor();
+    await settle();
+    const n = sent.length;
+    assert.equal(await page.locator('iframe').count(), 0);
+    assert.equal(await other.locator('iframe').count(), 0, 'tab lain');
+    await other.getByRole('link', { name: /Kopi Gayo/ }).click();
+    await other.getByRole('heading', { name: 'Kopi Gayo', level: 1 }).waitFor();
+    await settle();
+    assert.equal(sent.length, n);
+    const left = Object.keys(await cookies()).filter((c) => /^_ga|solva_attr/.test(c));
+    assert.deepEqual(left, []);
+    assert.equal(await banner(page).count(), 0, 'tidak ditanya lagi');
   });
 
   it('BRW-13 [K]: bingkai Pixel hanya menerima pesan dari halaman toko', async () => {

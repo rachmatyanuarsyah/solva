@@ -2,6 +2,7 @@
  * Cookie storefront (kontrak R1a `09` §3.1, §3.3). Token cart/order hanya di cookie
  * `httpOnly` (tidak terbaca JavaScript); dikirim server SSR ke API, bukan oleh browser.
  */
+import { ATTRIBUTION_COOKIE, decodeAttribution } from './attribution.js';
 import { CONSENT_COOKIE, decodeConsent, granted } from './consent-cookie.js';
 
 export const CART_COOKIE = 'solva_cart';
@@ -82,4 +83,31 @@ export function readCartEvent(request: Request): { skuId: string; quantity: numb
 
 export function readOrderEvent(request: Request): string | null {
   return ORDER_EVENT_RE.exec(readCookie(request, EVENT_COOKIE) ?? '')?.[1] ?? null;
+}
+
+const PLATFORM_COOKIE_RE = /^(?:_ga|_ga_[A-Z0-9]{4,20}|_fbp|_fbc|_ttp)$/;
+
+/**
+ * Data sumber kunjungan untuk `order.checkout` (kontrak R1a `17` §4.3). Tanpa pilihan yang menyetujui
+ * sesuatu, tidak ada yang diteruskan; API memutuskan lagi dari `consent_records` [K].
+ */
+export function orderTracking(request: Request): Record<string, unknown> | null {
+  const consent = decodeConsent(readCookie(request, CONSENT_COOKIE), Math.floor(Date.now() / 1000));
+  if (consent === null || consent.pending || consent.subjectRef === null) return null;
+  if (!granted(consent.choice)) return null;
+  const cookies: Record<string, string> = {};
+  for (const part of (request.headers.get('cookie') ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    const name = part.slice(0, Math.max(eq, 0)).trim();
+    const value = part.slice(eq + 1).trim();
+    if (!PLATFORM_COOKIE_RE.test(name) || value.length > 600) continue;
+    if (Object.keys(cookies).length >= 10) break;
+    cookies[name] = value;
+  }
+  return {
+    subjectRef: consent.subjectRef,
+    attribution: decodeAttribution(readCookie(request, ATTRIBUTION_COOKIE)),
+    cookies,
+    userAgent: request.headers.get('user-agent'),
+  };
 }

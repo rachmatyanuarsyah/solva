@@ -159,6 +159,13 @@ export function Privacy(): React.JSX.Element | null {
               ))}
             </dl>
             <p className="muted">{notice.change}</p>
+            {pathname === '/pesanan' && document.getElementById('privasi-pesanan') !== null && (
+              <p>
+                <a href="#privasi-pesanan" onClick={close}>
+                  Persetujuan untuk pesanan ini
+                </a>
+              </p>
+            )}
           </div>
           {message !== '' && <p role="alert">{message}</p>}
           <div className="consent-actions">

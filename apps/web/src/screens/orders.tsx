@@ -61,6 +61,7 @@ import {
   WarehousePriorityCard,
   readQtyInputs,
 } from './orders-fulfillment.js';
+import { OrderAttribution } from './orders-attribution.js';
 import { OrderShipments, ShipmentsTab } from './orders-shipments.js';
 import { RefundsTab } from './orders-refunds.js';
 import { refundStatusText } from '../lib/contracts-refunds.js';
@@ -582,6 +583,7 @@ function OrderDetailCard({
                   ))}
                 </ul>
               </div>
+              <OrderAttribution order={o} timeZone={timeZone} onChanged={detail.reload} />
               {cancelled !== null && (
                 <Banner tone="info" title="Pesanan dibatalkan">
                   <p>

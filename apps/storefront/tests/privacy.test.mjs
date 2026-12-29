@@ -8,6 +8,7 @@
  *   PRV-04 [K]  Atribusi: saringan, path bertoken, izin per kolom, sentuhan terakhir.
  *   PRV-05 [K]  Bingkai Pixel: sandbox tanpa same-origin; HTML toko tidak memuat id atau tag.
  *   PRV-06      Penanda add_to_cart dan order_placed: sekali, dan hanya sesudah persetujuan.
+ *   PRV-08 [K]  Checkout meneruskan sumber kunjungan hanya sesudah persetujuan.
  *   PRV-07 [K]  Kamus event: tanpa purchase, istilah disamarkan, padanan platform.
  */
 /* global Request, URLSearchParams, Buffer */
@@ -452,6 +453,47 @@ describe('S11 rute privasi', () => {
   });
 });
 
+describe('S11 sumber kunjungan saat checkout', () => {
+  it('PRV-08: hanya sesudah persetujuan, tanpa cookie lain, dan di kolom terpisah', async () => {
+    const jar = {
+      solva_cart: TOKEN,
+      solva_order: 'p'.repeat(43),
+      solva_attr: encodeAttribution({ utm_source: 'ig', path: '/produk/x', fbclid: 'klik-1' }),
+      _ga: 'GA1.1.1.2',
+      _ga_ABC1234: 'GS2.1.s1$o1',
+      _fbp: 'fb.1.1.2',
+      _ttp: 'x'.repeat(601),
+      _lain: 'rahasia',
+    };
+    const place = async (cookies) => {
+      const { post, calls } = setup();
+      const r = await post(
+        '/checkout',
+        new URLSearchParams({
+          expected: JSON.stringify({ lines: [], shippingAmount: '0', total: '0' }),
+          idempotencyKey: SUBJECT,
+          shippingMethodId: 'm1',
+          tracking: '{"subjectRef":"karangan"}',
+        }).toString(),
+        cookies,
+        { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Uji/1.0' },
+      );
+      assert.equal(r.status, 303);
+      return calls.find((c) => c.procedure === 'order.checkout').input.tracking;
+    };
+    assert.deepEqual(await place({ ...jar, solva_consent: consent('11') }), {
+      subjectRef: SUBJECT,
+      attribution: { utm_source: 'ig', path: '/produk/x', fbclid: 'klik-1' },
+      cookies: { _ga: 'GA1.1.1.2', _ga_ABC1234: 'GS2.1.s1$o1', _fbp: 'fb.1.1.2' },
+      userAgent: 'Uji/1.0',
+    });
+    for (const value of [undefined, 'rusak', consent('00'), consent('11', { pending: 'p' })]) {
+      const c = value === undefined ? jar : { ...jar, solva_consent: value };
+      assert.equal(await place(c), null, value);
+    }
+  });
+});
+
 describe('S11 sumber kunjungan dan kamus event', () => {
   it('PRV-04: email, telepon, token, dan nilai rusak tidak pernah tersimpan', () => {
     const land = (path, referrer = '') => readLanding(`https://a.test${path}`, referrer);
@@ -464,6 +506,9 @@ describe('S11 sumber kunjungan dan kamus event', () => {
     for (const bad of [
       'budi@x.id',
       'budi%2540x.id',
+      'budi%40x.id%',
+      'budi%40x.id%FF',
+      '0812%2D3456%2D7890%',
       '+62 812-3456-7890',
       '081234567890',
       '(0812) 3456 7890',

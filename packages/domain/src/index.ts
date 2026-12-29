@@ -157,6 +157,8 @@ export {
 export type { ExportJobOptions, ExportLimits } from './export/worker.js';
 export * from './analytics/settings.js';
 export * from './analytics/consent.js';
+export { orderConsentState } from './analytics/attribution.js';
+export type { OrderConsentState, OrderSource } from './analytics/attribution.js';
 export * from './analytics/notice.js';
 export * from './analytics/secret.js';
 export * from './reconciliation/api.js';

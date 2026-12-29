@@ -192,13 +192,17 @@ export function createPrivacyRoutes(opts: {
     const cookies = changed
       ? [consentCookie(r, { ...c, choice: actual }), ...attributionCookie(r, null, actual)]
       : [];
-    if (c.policyVersion !== settings.policyVersion) return json(200, base, cookies);
+    // Ditarik di luar banner ini: browser memberi tahu tab lain.
+    const reduced =
+      (c.choice.analytics && !actual.analytics) || (c.choice.marketing && !actual.marketing);
+    if (c.policyVersion !== settings.policyVersion) return json(200, { ...base, reduced }, cookies);
     const saved = decodeAttribution(readCookie(r.request, ATTRIBUTION_COOKIE));
     return json(
       200,
       {
         ...base,
         choice: actual,
+        reduced,
         // Pixel hanya melihat alamat bingkainya, jadi click ID halaman pertama dikembalikan.
         clicks: actual.marketing
           ? Object.fromEntries(

@@ -7,13 +7,16 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, isUuid, uuidv7 } from '@solva/shared';
 import type { DeploymentEnv } from '../accounting/policy.js';
-import { mapDatabaseError, runQuery } from '../catalog/mutation.js';
+import { writeAudit } from '../audit/audit.js';
+import { checkUuid, mapDatabaseError, runMutation, runQuery } from '../catalog/mutation.js';
 import type { DomainCall } from '../catalog/mutation.js';
 import {
   withStorefrontContext,
   withStorefrontWriteContext,
   type StorefrontSite,
 } from '../storefront/sites.js';
+import { eraseSubjectIdentity, lockSubject, readOrderAttribution } from './attribution.js';
+import type { OrderAttribution } from './attribution.js';
 import { CONSENT_CATEGORIES, NOTICE_TEXT_VERSION, buildNotice, recipientsFor } from './notice.js';
 import type {
   BuiltNotice,
@@ -148,11 +151,59 @@ const pick = (fn: (k: ConsentCategory) => boolean): ConsentChoice => ({
   marketing: fn('marketing'),
 });
 
+type NewRecord = Pick<OpenRecord, 'categories' | 'recipients' | 'policy_version' | 'notice_hash'>;
+type Site = Pick<StorefrontSite, 'tenantId' | 'companyId' | 'storefrontId'>;
+
+async function openRecord(
+  tx: PoolClient,
+  site: Site,
+  subjectRef: string,
+): Promise<OpenRecord | undefined> {
+  const { rows } = await tx.query<OpenRecord>(
+    `SELECT id, categories, recipients, policy_version, notice_hash, granted_at,
+            granted_at <= now() - interval '12 months' AS expired
+       FROM consent_records
+      WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND subject_ref = $4
+        AND withdrawn_at IS NULL`,
+    [site.tenantId, site.companyId, site.storefrontId, subjectRef],
+  );
+  return rows[0];
+}
+
+const closeRecord = (tx: PoolClient, id: string): Promise<unknown> =>
+  tx.query(
+    `UPDATE consent_records SET withdrawn_at = greatest(clock_timestamp(), granted_at)
+      WHERE id = $1`,
+    [id],
+  );
+
+async function insertRecord(
+  tx: PoolClient,
+  site: Site,
+  subjectRef: string,
+  next: NewRecord,
+): Promise<Date> {
+  const { rows } = await tx.query<{ granted_at: Date }>(
+    `INSERT INTO consent_records (id, tenant_id, company_id, storefront_id, subject_ref,
+        categories, recipients, policy_version, notice_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING granted_at`,
+    [
+      uuidv7(),
+      site.tenantId,
+      site.companyId,
+      site.storefrontId,
+      subjectRef,
+      JSON.stringify(next.categories),
+      next.recipients,
+      next.policy_version,
+      next.notice_hash,
+    ],
+  );
+  return rows[0]?.granted_at as Date;
+}
+
 /** Hanya mengurangi: penerima dan bukti tetap yang lama. */
-const reduced = (
-  old: OpenRecord,
-  choice: ConsentChoice,
-): Pick<OpenRecord, 'categories' | 'recipients' | 'policy_version' | 'notice_hash'> => {
+const reduced = (old: OpenRecord, choice: ConsentChoice): NewRecord => {
   const categories = pick((k) => old.categories[k] && choice[k]);
   return {
     categories,
@@ -194,19 +245,8 @@ export async function recordConsent(
     let current: OpenRecord | undefined;
     if (given !== null) {
       // Dua tab dapat menyimpan bersamaan; kunci baris tidak cukup karena baris berlakunya berganti.
-      await tx.query(`SET LOCAL lock_timeout = '1s'`);
-      await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
-        `consent:${storefrontId}:${given.toLowerCase()}`,
-      ]);
-      const { rows } = await tx.query<OpenRecord>(
-        `SELECT id, categories, recipients, policy_version, notice_hash, granted_at,
-                granted_at <= now() - interval '12 months' AS expired
-           FROM consent_records
-          WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND subject_ref = $4
-            AND withdrawn_at IS NULL`,
-        [tenantId, companyId, storefrontId, given],
-      );
-      current = rows[0];
+      await lockSubject(tx, storefrontId, given, 'EXCLUSIVE');
+      current = await openRecord(tx, call.site, given);
     }
     if (input.reduceOnly === true && current === undefined) return NOTHING;
     const policy = await currentPolicy(tx, call);
@@ -218,7 +258,7 @@ export async function recordConsent(
     const withdraws =
       current !== undefined && CONSENT_CATEGORIES.some((k) => current.categories[k] && !choice[k]);
 
-    let next: Omit<OpenRecord, 'id' | 'granted_at' | 'expired'>;
+    let next: NewRecord;
     if (fresh) {
       const offered = policy.notice.categories.map((c) => c.key);
       const categories = pick((k) => choice[k] && offered.includes(k));
@@ -267,13 +307,7 @@ export async function recordConsent(
       }
     }
 
-    if (current !== undefined) {
-      await tx.query(
-        `UPDATE consent_records SET withdrawn_at = greatest(clock_timestamp(), granted_at)
-          WHERE id = $1`,
-        [current.id],
-      );
-    }
+    if (current !== undefined) await closeRecord(tx, current.id);
     if (policy !== null && next.notice_hash === policy.hash) {
       await tx.query(
         `INSERT INTO consent_notices (id, tenant_id, company_id, storefront_id, notice_hash, body)
@@ -284,23 +318,18 @@ export async function recordConsent(
     }
     // Subjek dari klien hanya dipakai bila memang pernah dibuat server untuk toko ini.
     const subjectRef = current === undefined || given === null ? randomUUID() : given;
-    const { rows } = await tx.query<{ granted_at: Date }>(
-      `INSERT INTO consent_records (id, tenant_id, company_id, storefront_id, subject_ref,
-          categories, recipients, policy_version, notice_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING granted_at`,
-      [
-        uuidv7(),
-        tenantId,
-        companyId,
-        storefrontId,
+    const grantedAt = await insertRecord(tx, call.site, subjectRef, next);
+    if (current !== undefined) {
+      const { categories: was } = current;
+      const { categories: left } = next;
+      await eraseSubjectIdentity(
+        tx,
+        call.site,
         subjectRef,
-        JSON.stringify(next.categories),
-        next.recipients,
-        next.policy_version,
-        next.notice_hash,
-      ],
-    );
-    return recorded(subjectRef, { ...next, granted_at: rows[0]?.granted_at as Date });
+        pick((k) => was[k] && !left[k]),
+      );
+    }
+    return recorded(subjectRef, { ...next, granted_at: grantedAt });
   };
   try {
     return await withStorefrontWriteContext(call.pool, call.site, call.correlationId, work);
@@ -325,6 +354,152 @@ export async function checkConsent(
       [call.site.tenantId, call.site.companyId, call.site.storefrontId, input.subjectRef],
     );
     return { categories: rows[0]?.categories ?? null };
+  });
+}
+
+/**
+ * Tarik semua persetujuan subjek sebuah order (§3.4) [K]: catatannya ditutup dan identitas di semua
+ * order subjek itu dikosongkan. `false` bila sudah tidak ada yang berlaku.
+ */
+export async function withdrawOrderConsent(
+  tx: PoolClient,
+  scope: { readonly tenantId: string; readonly companyId: string; readonly correlationId: string },
+  input: {
+    readonly orderId: string;
+    readonly attribution: OrderAttribution | null;
+    readonly actor: { readonly type: 'CUSTOMER' } | { readonly type: 'USER'; readonly id: string };
+    readonly reasonLength?: number;
+  },
+): Promise<boolean> {
+  const { orderId, attribution } = input;
+  const subjectRef = attribution?.subjectRef ?? null;
+  if (attribution === null || subjectRef === null) return false;
+  const site = {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    storefrontId: attribution.storefrontId,
+  };
+  await lockSubject(tx, site.storefrontId, subjectRef, 'EXCLUSIVE');
+  // Dibaca lagi sesudah kunci: penarikan lain mungkin baru selesai.
+  const before = (await readOrderAttribution(tx, orderId))?.current;
+  if (before === undefined || !some(before)) return false;
+  const current = await openRecord(tx, site, subjectRef);
+  if (current !== undefined && some(current.categories)) {
+    await closeRecord(tx, current.id);
+    await insertRecord(tx, site, subjectRef, reduced(current, NOTHING.categories));
+  }
+  await eraseSubjectIdentity(tx, site, subjectRef, { analytics: true, marketing: true });
+  await writeAudit(tx, {
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    actorType: input.actor.type,
+    actorId: input.actor.type === 'USER' ? input.actor.id : null,
+    action: 'analytics.consent.withdrawn',
+    resourceType: 'order',
+    resourceId: orderId,
+    // Alasan teks bebas dapat memuat data pribadi; hanya panjangnya (seperti pencabutan tautan).
+    ...(input.reasonLength === undefined ? {} : { after: { reasonLength: input.reasonLength } }),
+    correlationId: scope.correlationId,
+  });
+  return true;
+}
+
+/** `analytics.consent.withdrawForOrder` — staf mencatat penarikan atas permintaan customer. */
+export function withdrawConsentForOrder(
+  call: DomainCall,
+  input: { orderId: string; reason: string; idempotencyKey: string },
+): Promise<{ readonly orderId: string; readonly withdrawn: boolean }> {
+  const { idempotencyKey, ...payload } = input;
+  return runMutation(
+    call,
+    {
+      operation: 'analytics.consent.withdrawForOrder',
+      permission: 'customer.manage',
+      idempotencyKey,
+      payload,
+      validate: (errors) => {
+        checkUuid(errors, 'orderId', input.orderId);
+        const r = typeof input.reason === 'string' ? input.reason.trim() : '';
+        if (r.length < 3 || r.length > 500) errors.add('reason', '3–500 karakter');
+      },
+    },
+    async (tx, scope) => {
+      const orderId = input.orderId.toLowerCase();
+      const attribution = await readOrderAttribution(tx, orderId);
+      if (attribution === null) throw noConsentRecord(scope.correlationId);
+      const withdrawn = await withdrawOrderConsent(tx, scope, {
+        orderId,
+        attribution,
+        actor: { type: 'USER', id: scope.userId },
+        reasonLength: input.reason.trim().length,
+      });
+      return { result: { orderId, withdrawn } };
+    },
+  );
+}
+
+const noConsentRecord = (correlationId: string): AppError =>
+  new AppError('NOT_FOUND', 'Pesanan ini tidak punya catatan persetujuan', correlationId);
+
+export interface OrderConsentEvidence {
+  readonly atCheckout: ConsentChoice;
+  readonly current: ConsentChoice;
+  /** Semua pilihan pengunjung itu, terbaru dulu. */
+  readonly records: readonly {
+    readonly categories: ConsentChoice;
+    readonly recipients: readonly string[];
+    readonly policyVersion: string;
+    readonly grantedAt: string;
+    readonly endedAt: string | null;
+    readonly noticeHash: string;
+    /** Teks yang ditampilkan saat itu. */
+    readonly notice: string;
+  }[];
+}
+
+/** `analytics.consent.forOrder` — bukti persetujuan satu order (§3.3). */
+export function getConsentForOrder(
+  call: DomainCall,
+  input: { readonly orderId: string },
+): Promise<OrderConsentEvidence> {
+  return runQuery(call, 'analytics.consent.read', async (tx, scope) => {
+    const orderId = input.orderId;
+    if (typeof orderId !== 'string' || !isUuid(orderId)) throw noConsentRecord(scope.correlationId);
+    const a = await readOrderAttribution(tx, orderId);
+    if (a === null) throw noConsentRecord(scope.correlationId);
+    const { rows } = await tx.query<{
+      categories: ConsentChoice;
+      recipients: string[];
+      policy_version: string;
+      granted_at: Date;
+      withdrawn_at: Date | null;
+      notice_hash: string;
+      body: string;
+    }>(
+      `SELECT r.categories, r.recipients, r.policy_version, r.granted_at, r.withdrawn_at,
+              r.notice_hash, n.body
+         FROM consent_records r
+         JOIN consent_notices n
+           ON n.tenant_id = r.tenant_id AND n.company_id = r.company_id
+          AND n.storefront_id = r.storefront_id AND n.notice_hash = r.notice_hash
+        WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.storefront_id = $3
+          AND r.subject_ref = $4
+        ORDER BY r.granted_at DESC, r.id DESC LIMIT 100`,
+      [scope.tenantId, scope.companyId, a.storefrontId, a.subjectRef],
+    );
+    return {
+      atCheckout: a.atCheckout,
+      current: a.current,
+      records: rows.map((r) => ({
+        categories: r.categories,
+        recipients: r.recipients,
+        policyVersion: r.policy_version,
+        grantedAt: r.granted_at.toISOString(),
+        endedAt: r.withdrawn_at?.toISOString() ?? null,
+        noticeHash: r.notice_hash,
+        notice: r.body,
+      })),
+    };
   });
 }
 

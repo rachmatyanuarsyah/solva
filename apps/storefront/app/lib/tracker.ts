@@ -39,6 +39,8 @@ interface EnabledSettings {
   readonly choice: Choice | null;
   readonly pending: Choice | null;
   readonly clicks: Attribution;
+  /** Persetujuan ini berkurang di luar banner: dari `/pesanan`, perangkat lain, atau staf. */
+  readonly reduced?: boolean;
 }
 
 export type SaveResult = 'SAVED' | 'OUTDATED' | 'LIMITED' | 'PENDING' | 'FAILED';
@@ -486,6 +488,11 @@ async function refresh(): Promise<void> {
       if (!(await retry(unsent, current.policyVersion, current.noticeHash))) return;
       current = await load();
     }
+  }
+  if (current !== null && current !== 'FAILED' && current.reduced === true) {
+    // Dua event `storage`: tab lain berhenti, lalu membaca pilihannya lagi [K].
+    store('localStorage', UNSENT_KEY, current.choice ?? NO_CHOICE);
+    store('localStorage', UNSENT_KEY, null);
   }
   // Pembacaan yang lebih baru sudah berjalan; jawabannya yang dipakai.
   if (mine !== turn || current === 'FAILED') return;

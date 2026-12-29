@@ -21,6 +21,7 @@ import {
   toScaledInteger,
   uuidv7,
 } from '@solva/shared';
+import { recordOrderAttribution } from '../analytics/attribution.js';
 import { assertPolicyApproved } from '../accounting/policy.js';
 import { FieldErrors } from '../catalog/mutation.js';
 import { listTransferAccounts } from '../accounting/admin.js';
@@ -83,6 +84,8 @@ export interface CheckoutInput {
   expected: unknown;
   deviceId: unknown;
   captchaToken?: unknown;
+  /** Sumber kunjungan (`17` §4.3); di luar hash idempotency, nilai rusak dibuang. */
+  tracking?: unknown;
 }
 
 export interface CheckoutTotals {
@@ -513,6 +516,7 @@ async function placeInTx(
   tx: PoolClient,
   call: CheckoutCall,
   parsed: ParsedInput,
+  tracking: unknown,
 ): Promise<CheckoutResult> {
   const cid = call.correlationId;
   const { tenantId, companyId, storefrontId, channelId } = call.site;
@@ -813,6 +817,8 @@ async function placeInTx(
     },
   };
   await recordIdempotentResult(tx, claim, 200, stored);
+  // Paling akhir: kunci subjeknya dipegang sesingkat mungkin.
+  await recordOrderAttribution(tx, call.site, { orderId, tracking, correlationId: cid });
   return { ...stored, orderToken };
 }
 
@@ -842,7 +848,7 @@ export async function placeGuestOrder(
   await verifyCaptcha(call, parsed);
   try {
     return await withStorefrontWriteContext(call.pool, call.site, call.correlationId, (tx) =>
-      placeInTx(tx, call, parsed),
+      placeInTx(tx, call, parsed, input.tracking),
     );
   } catch (error) {
     const code = (error as { code?: unknown }).code;

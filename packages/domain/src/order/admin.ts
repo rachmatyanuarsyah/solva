@@ -16,6 +16,8 @@ import {
   orderInWarehousesSql,
   orderLineIdsInWarehouses,
 } from '../fulfillment/fulfillments.js';
+import { orderConsentState, readOrderAttribution } from '../analytics/attribution.js';
+import type { OrderConsentState, OrderSource } from '../analytics/attribution.js';
 import { FieldErrors, iso, mapDatabaseError, requireCompanyScope } from '../catalog/mutation.js';
 import { withResolvedContext } from '../context/resolve.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
@@ -341,6 +343,10 @@ export interface OrderDetail {
   readonly payment: PaymentSummary | null;
   /** Ringkasan bukti + receipt (10 §4.2); `null` tanpa `payment.read` atau tanpa payment. */
   readonly paymentProofs: PaymentProofSummary | null;
+  /** Sumber kunjungan (`17` §6); `null` tanpa `analytics.read` atau bila tidak tercatat. */
+  readonly source: OrderSource | null;
+  /** Hanya untuk pemegang `customer.manage` atau `analytics.consent.read`. */
+  readonly trackingConsent: OrderConsentState;
 }
 
 export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promise<OrderDetail> {
@@ -434,6 +440,9 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
     const canCustomer = companyWide(call.ctx, CUSTOMER_READ);
     const c = o.snapshot.customer ?? {};
     const address = o.snapshot.address ?? null;
+    const attribution = await readOrderAttribution(tx, id);
+    const canConsent =
+      companyWide(call.ctx, 'customer.manage') || companyWide(call.ctx, 'analytics.consent.read');
     const payment = canPay ? ((await getPaymentsForOrders(tx, [id])).get(id) ?? null) : null;
     return {
       id: o.id,
@@ -503,6 +512,13 @@ export function getOrder(call: DomainCall, input: { orderId?: unknown }): Promis
       paymentVisible: canPay,
       payment,
       paymentProofs: payment === null ? null : await getPaymentProofSummary(tx, payment.id),
+      source:
+        companyWide(call.ctx, 'analytics.read') &&
+        attribution !== null &&
+        Object.values(attribution.source).some((v) => v !== null)
+          ? attribution.source
+          : null,
+      trackingConsent: canConsent ? orderConsentState(attribution) : null,
     };
   });
 }

@@ -306,9 +306,9 @@ shipping_pass_through_entries(
 analytics_settings(storefront_id PK, tenant_id, company_id, privacy_policy_url, policy_version)
 analytics_destinations(id PK, tenant_id, company_id, storefront_id, destination, public_id, secret terenkripsi, test_event_code NULL,
   environment, browser_enabled, server_enabled, UNIQUE(storefront_id, destination))
-order_attributions(order_id PK, tenant_id, company_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+order_attributions(id PK, order_id UNIQUE per company, tenant_id, company_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
   gclid, fbclid, ttclid, fbp, fbc, ttp, landing_path, referrer, consent_state JSONB, user_agent,
-  subject_ref NULL, ga_client_id NULL, ga_session_id NULL)
+  storefront_id, subject_ref NULL, ga_client_id NULL, ga_session_id NULL, analytics_withdrawn_at NULL, marketing_withdrawn_at NULL)
 consent_notices(notice_hash, tenant_id, company_id, storefront_id, body)
 consent_records(id PK, tenant_id, company_id, storefront_id, subject_ref, categories JSONB, recipients, policy_version, notice_hash, granted_at, withdrawn_at NULL)
 analytics_deliveries(id PK, tenant_id, company_id, event_id, destination CHECK (destination IN ('GA4','META','TIKTOK')),

@@ -102,6 +102,7 @@ export type AuditAction =
   | 'analytics.settings.updated'
   | 'analytics.destination.updated'
   | 'analytics.server_module.changed'
+  | 'analytics.consent.withdrawn'
   | 'export.requested'
   | 'export.downloaded'
   | 'audit.exported'

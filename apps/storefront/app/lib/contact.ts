@@ -10,14 +10,17 @@ const LONG_NUMBER_RE = new RegExp(`\\d(?:${SEP}\\d){6,}`);
 function plain(raw: string): string {
   let text = raw;
   for (let i = 0; i < 4 && text.includes('%'); i += 1) {
+    let next: string;
     try {
-      const next = decodeURIComponent(text);
-      if (next === text) break;
-      text = next;
+      next = decodeURIComponent(text);
     } catch {
-      text = text.replace(/%(?![0-9a-f]{2})/gi, '');
-      break;
+      // Satu urutan rusak tidak boleh menyembunyikan `%40` di sebelahnya.
+      next = text.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
     }
+    if (next === text) break;
+    text = next;
   }
   return text.normalize('NFKC');
 }

@@ -34,6 +34,7 @@ import {
   ORDER_MAX_AGE,
   clearCookie,
   eventCookie,
+  orderTracking,
   readDeviceId,
   readToken,
   setCookie,
@@ -176,6 +177,7 @@ export async function action({ context, request }: Route.ActionArgs) {
       expected: { lines: chosen.lines, shippingAmount: chosen.shippingAmount, total: chosen.total },
       deviceId,
       captchaToken: strField(form, 'captchaToken') === '' ? null : strField(form, 'captchaToken'),
+      tracking: orderTracking(request),
     },
     context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
   );
