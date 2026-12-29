@@ -1,7 +1,11 @@
+import { useEffect } from 'react';
 import { Breadcrumb, Pager, ProductGrid } from '../components';
+import { cardItems } from '../lib/listing';
+import { viewItemList } from '../lib/events';
 import { truncate } from '../lib/format';
 import { page, pageParam, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
+import { track } from '../lib/tracker';
 import type { Category, Listing, PageResult } from '../lib/types';
 import type { Route } from './+types/category';
 
@@ -57,6 +61,9 @@ export function meta({ data }: Route.MetaArgs) {
 
 export default function CategoryPage({ loaderData }: Route.ComponentProps) {
   const c = loaderData.category;
+  useEffect(() => {
+    track(() => viewItemList(c.slug, cardItems(loaderData.products)));
+  }, [c.slug, loaderData.page, loaderData.sort]);
   const sortQs =
     loaderData.sort === undefined ? '' : `&sort=${encodeURIComponent(loaderData.sort)}`;
   return (

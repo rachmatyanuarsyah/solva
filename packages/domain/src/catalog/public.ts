@@ -33,6 +33,7 @@ export interface PublicMedia {
 
 export interface PublicSkuRef {
   readonly id: string;
+  readonly code: string;
   readonly trackInventory: boolean;
 }
 
@@ -117,7 +118,7 @@ const CARD_COLUMNS = (ch: string, at: string): string => `
      FROM product_media m
     WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id AND m.product_id = p.id
     ORDER BY m.sort_order, m.created_at, m.id LIMIT 1) AS image,
-  coalesce((SELECT json_agg(json_build_object('id', s.id, 'trackInventory', s.track_inventory)
+  coalesce((SELECT json_agg(json_build_object('id', s.id, 'code', s.sku_code, 'trackInventory', s.track_inventory)
                             ORDER BY s.sku_code)
                FROM skus s
               WHERE s.tenant_id = p.tenant_id AND s.company_id = p.company_id AND s.product_id = p.id

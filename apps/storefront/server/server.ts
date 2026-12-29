@@ -25,6 +25,7 @@ import {
   htmlCacheKey,
 } from '../app/lib/cache-key.js';
 import type { CachedPage, HtmlCacheStore } from './cache.js';
+import { createPrivacyRoutes } from './privacy.js';
 
 export interface SiteInfo {
   readonly storefrontId: string;
@@ -180,6 +181,7 @@ export function createStorefrontHandler(
   const inflightSites = new Map<string, Promise<SiteLookup>>();
   const inflightRenders = new Map<string, Promise<CachedPage | Response>>();
   const assetsRoot = normalize(opts.assetsDir);
+  const privacy = createPrivacyRoutes({ api: opts.api, now, readCapped });
 
   function remember<K, V>(map: Map<K, V>, max: number, key: K, value: V): void {
     map.delete(key);
@@ -416,6 +418,16 @@ export function createStorefrontHandler(
         }
         if (originValue !== `${scheme}://${url.host}`) return text(403, 'Forbidden');
       }
+    }
+    if (url.pathname.startsWith('/privasi/')) {
+      return privacy({
+        request,
+        url,
+        host,
+        origin: `${scheme}://${url.host}`,
+        secure: scheme === 'https',
+        forwardedFor: forwardedFor(request),
+      });
     }
     if (isOrderAccessPath(url.pathname)) {
       const canonical =

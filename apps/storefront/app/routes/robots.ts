@@ -11,6 +11,7 @@ export function loader({ context }: Route.LoaderArgs) {
         'Disallow: /keranjang',
         'Disallow: /checkout',
         'Disallow: /api/',
+        'Disallow: /privasi/',
         '',
         `Sitemap: ${context.origin}/sitemap.xml`,
         '',

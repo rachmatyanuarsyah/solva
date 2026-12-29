@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Breadcrumb } from '../components';
+import { item, viewItem } from '../lib/events';
 import { formatPrice, mediaUrl, schemaPrice, truncate } from '../lib/format';
 import { page, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
+import { track } from '../lib/tracker';
 import type { Availability, LiveOffer, PageResult, Product } from '../lib/types';
 import type { Route } from './+types/product';
 
@@ -133,6 +135,12 @@ function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderDat
   const [selectedSku, setSelectedSku] = useState<string | null>(null);
   const current = offers.find((o) => o.skuId === selectedSku) ?? offers[0];
   const hero = p.media[0];
+  useEffect(() => {
+    track(() =>
+      current === undefined ? null : viewItem(item(current.code, p.name, current.price)),
+    );
+    // Ganti varian mengirim lagi; pembaruan harga live tidak.
+  }, [current?.skuId]);
 
   return (
     <article>

@@ -25,6 +25,8 @@ export interface ProductCard {
   readonly slug: string;
   readonly image: Media | null;
   readonly price: string | null;
+  /** Kode SKU pemilik harga itu. */
+  readonly skuCode: string | null;
   readonly availability: Availability;
 }
 
@@ -165,6 +167,7 @@ export interface GuestOrder {
     readonly province: string | null;
   };
   readonly lines: readonly {
+    readonly skuCode: string;
     readonly productName: string;
     readonly skuName: string;
     readonly qty: number;

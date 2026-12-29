@@ -894,6 +894,7 @@ describe('S4a checkout guest', () => {
     };
     const res = await placeGuestOrder(coCall(A.site), input);
     const view = await viewGuestOrder(sfCall(A.site), { orderToken: res.orderToken });
+    assert.ok(view.lines.every((l) => /^\S+$/.test(l.skuCode)));
     assert.equal(view.orderNumber, res.orderNumber);
     assert.deepEqual(view.customer, {
       email: 'ra***@gmail.com',

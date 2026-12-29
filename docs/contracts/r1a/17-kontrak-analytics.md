@@ -70,7 +70,7 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 
 - Pilihan disimpan di cookie pihak pertama `solva_consent` (versi, id subjek acak, pilihan; 12 bulan) dan di `consent_records` lewat `storefront.consent.record`. Cookie ini dan `solva_attr` ditulis lewat `Set-Cookie` server storefront, per host, karena sebagian browser membatasi umur cookie yang ditulis JavaScript menjadi 7 hari. Sesudah 12 bulan ditanya lagi.
 - `consent_records`: storefront, `subject_ref` (UUID acak, bukan id perangkat checkout), kategori, **`recipients`** (tujuan yang disebut di banner untuk kategori yang disetujui), `policy_version`, `notice_hash` (SHA-256 teks yang ditampilkan), `granted_at`, `withdrawn_at`. Teksnya disimpan sekali per hash di `consent_notices`, supaya bukti dapat ditunjukkan. Pilihan baru menutup baris lama dan menambah baris; baris lama tidak diubah selain `withdrawn_at`. Penolakan juga dicatat.
-- `policy_version` naik otomatis saat penerima bertambah atau teks banner berubah, sehingga persetujuan untuk Meta tidak berlaku untuk TikTok yang ditambahkan kemudian, di browser maupun di server (§5.2) [K]. Server menolak catatan dengan `policy_version` atau `notice_hash` yang tidak berlaku, lalu banner dimuat ulang. Mengurangi penerima tidak menanyakan ulang.
+- `policy_version` naik otomatis saat penerima bertambah atau teks banner berubah, sehingga persetujuan untuk Meta tidak berlaku untuk TikTok yang ditambahkan kemudian, di browser maupun di server (§5.2) [K]. Server menolak **persetujuan** dengan `policy_version` atau `notice_hash` yang tidak berlaku, lalu banner dimuat ulang; penolakan dan penarikan selalu diterima. Mengurangi penerima tidak menanyakan ulang.
 - Tag baru dimuat sesudah server menjawab bahwa catatannya tersimpan. Bila gagal, banner tetap tampil.
 - Tanpa IP, email, atau id customer di catatan ini. Batas laju per alamat klien, karena satu alamat dapat dipakai banyak orang: 30 persetujuan dan, terpisah, 120 penolakan per 10 menit. Penolakan yang melewati batas tetap berlaku di browser, hanya tidak dicatat. Penarikan atas subjek yang sudah ada tidak dibatasi; penarikan yang berulang atau atas subjek yang tidak dikenal tidak menulis apa pun.
 
@@ -79,6 +79,8 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 - Berlaku seketika di browser: tag kategori yang ditarik tidak dimuat lagi, sinyal Google-nya menjadi `denied`, dan cookienya dihapus: `_ga*` untuk Analytics; `_fbp`, `_fbc`, `_ttp`, dan click ID di `solva_attr` untuk Pemasaran. `solva_attr` dihapus seluruhnya bila keduanya ditarik. Kategori yang tidak ditarik tetap berjalan. Pesan "Pelacakan sudah dihentikan" tampil sesudah server mencatatnya. Bila gagal, tag tetap berhenti, browser mencoba lagi (juga pada kunjungan berikutnya), dan halaman menampilkan "Belum tercatat, akan dicoba lagi" [K].
 - Di server: setiap pengiriman membaca catatan **terbaru** milik subjek order itu, bukan salinan saat checkout. Order yang belum dibayar saat consent ditarik tidak dikirim [K].
 - **Perangkat lain atau cookie hilang:** "Pengaturan privasi" di `/pesanan` juga menampilkan dan menarik persetujuan order yang sedang dibuka, dibuktikan oleh akses ordernya. Bila customer menghubungi toko, staf mencatat penarikan dari rincian order dengan alasan; keduanya menutup catatan subjek order itu dan diaudit (§9 #16).
+- **Pilihan yang berlaku di browser dibaca dari `consent_records` setiap halaman dimuat**, bukan dari cookie [K]. Penarikan dari perangkat lain atau oleh staf karena itu menghentikan browser asal pada halaman berikutnya. Bila server tidak dapat menjawab, tidak ada yang dilacak.
+- Penarikan juga menghentikan tab lain di browser yang sama dan halaman yang dibuka lewat tombol Kembali [K]. Penarikan yang belum tercatat dikirim ulang dengan tanda "hanya mengurangi", sehingga tidak pernah menjadi persetujuan untuk penerima yang baru [K].
 - Penarikan dibaca lagi tepat sebelum panggilan ke platform. Pengiriman yang sudah berjalan saat itu tidak dapat dibatalkan.
 - Data yang sudah terkirim tidak dapat ditarik dari platform; teks penarikan menyebutkannya.
 
@@ -91,10 +93,11 @@ Memakai mode **basic**: tag Google tidak dimuat sebelum ada persetujuan, dan tid
 ### 4.1 Tag
 
 - Dimuat storefront sendiri sesudah persetujuan dan sesudah halaman selesai dimuat: `gtag.js`, Meta Pixel, dan TikTok Pixel. `window.dataLayer` menurut 16.3 baru dibuat sesudah persetujuan; sebelumnya event halaman yang terbuka hanya ada di memori halaman itu.
+- **Pixel Meta dan TikTok berjalan di bingkai terisolasi** `/privasi/tag` (`sandbox` tanpa `allow-same-origin`) [K]. Diuji dengan skrip aslinya (2026-12-29): keduanya selalu mengirim alamat halaman lengkap dengan query, dan TikTok menulis cookie di domain induk. Di bingkai itu alamat yang terbaca hanya `/privasi/tag` beserta click ID platformnya, cookie toko tidak terjangkau, dan form checkout tidak dapat dibaca. Akibatnya semua event browser di laporan Meta dan TikTok beralamat `/privasi/tag`, dan cookie pihak pertama `_fbp`, `_fbc`, `_ttp` tidak ada (§9 #17); pencocokan bertumpu pada click ID, cookie pihak ketiga, dan data server.
 - Pengumpulan otomatis dimatikan sejauh API-nya mengizinkan: event otomatis dan pencocokan lanjutan Meta, serta pencocokan otomatis TikTok. Pengaturan di sisi akun platform (misalnya *enhanced measurement* GA4) diperiksa lewat checklist (§7.2).
 - **Tidak ada tag** di `/pesanan/akses/…`, karena URL-nya memuat token [K], di admin, dan di halaman galat.
-- Alamat dan perujuk yang dilaporkan ke platform hanya origin dan path, ditambah parameter kampanye; query lain dibuang. Pixel dapat membaca alamat halaman sendiri, jadi permintaannya direkam di uji; bila query atau perujuk ber-query tetap terkirim, Pixel itu tidak diaktifkan di R1a dan pemilik diberi tahu, karena berpindah halaman tidak memuat ulang tag.
-- **Cookie platform per host** [K]. Toko di subdomain platform berbagi domain induk, sehingga cookie tingkat domain akan terbaca toko milik tenant lain. `gtag` disetel per host. Bila Pixel Meta atau TikTok tidak dapat dibatasi, cookie pihak pertamanya dimatikan, atau Pixel itu hanya tersedia di domain custom (§9 #17).
+- Alamat dan perujuk yang dilaporkan ke Google hanya origin dan path, ditambah parameter kampanye; query lain dibuang, dan judul halaman pencarian diganti karena memuat istilahnya. Selain event 16.3, GA4 menerima `page_view` per halaman untuk menghitung kunjungan.
+- **Cookie platform per host** [K]. Toko di subdomain platform berbagi domain induk, sehingga cookie tingkat domain akan terbaca toko milik tenant lain. `gtag` disetel per host; Pixel tidak dapat menulis cookie dari bingkainya.
 
 ### 4.2 Event
 
@@ -104,12 +107,12 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 |---|---|---|
 | `view_item_list` | Kategori dan pencarian tampil; paling banyak 50 item | acak |
 | `view_item` | Produk tampil; ganti varian mengirim lagi | acak |
-| `search` | Pencarian halaman pertama. Istilah yang memuat `@` atau 7 digit berurutan diganti `[disembunyikan]` | acak |
+| `search` | Pencarian halaman pertama. Istilah yang memuat `@` atau 7 digit atau lebih, juga bila dipisah spasi atau tanda baca, diganti `[disembunyikan]` | acak |
 | `add_to_cart` | Sesudah server menyimpan penambahan; hanya selisih jumlah yang bertambah | acak |
 | `begin_checkout` | `/checkout` dibuka, sekali per keranjang per sesi tab | acak |
 | `order_placed` | Sekali, tepat sesudah checkout berhasil; membuka ulang `/pesanan` tidak mengirim lagi | `order_placed:<nomor>` |
 
-- `add_to_cart` dan `order_placed` terjadi sebelum redirect 303. Server menitipkan penanda sekali pakai di cookie berumur 60 detik, yang dihapus halaman berikutnya sebelum event dikirim.
+- `add_to_cart` dan `order_placed` terjadi sebelum redirect 303. Server menitipkan penanda sekali pakai di cookie berumur 60 detik, yang dihapus halaman berikutnya sebelum event dikirim. Penanda itu hanya ditulis bila pengunjung sudah menyetujui sesuatu.
 - `event_id` acak hanya untuk event yang semata-mata dari browser; tidak ada pasangan server yang perlu dideduplikasi (DEF-R1A-145).
 - `purchase` tidak pernah dikirim dari browser [K].
 - Nama platform mengikuti 16.3; `purchase` di TikTok = **`Purchase`** (nama baru untuk `CompletePayment`, diperiksa 2026-12-29).
@@ -118,7 +121,7 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 
 ### 4.3 Atribusi
 
-- Saat mendarat, browser membaca lima UTM di 9.7 (`source`, `medium`, `campaign`, `content`, `term`), `gclid`, `fbclid`, `ttclid`, path, dan **host** perujuk. Path `/pesanan…` tidak pernah direkam, dan server juga menolaknya, karena dapat memuat token [K]. Nilai UTM yang memuat `@` atau berbentuk telepon Indonesia (`+62`, `62`, atau `0`, diikuti `8` dan 7 digit atau lebih) dibuang; id kampanye numerik tetap tersimpan. Sebelum memilih, nilainya hanya di `sessionStorage` tab itu dan tidak dikirim ke mana pun. Sesudah setuju dipindah ke cookie `solva_attr` (90 hari); sesudah menolak dihapus.
+- Saat mendarat, browser membaca lima UTM di 9.7 (`source`, `medium`, `campaign`, `content`, `term`), `gclid`, `fbclid`, `ttclid`, path, dan **host** perujuk. Path `/pesanan…` tidak pernah direkam, dan server juga menolaknya, karena dapat memuat token [K]. Nilai UTM yang memuat `@` atau berbentuk telepon Indonesia (`+62`, `62`, atau `0`, diikuti `8` dan 7 digit atau lebih, dengan pemisah apa pun, juga bila ter-*encode*) dibuang; id kampanye numerik tetap tersimpan. Sebelum memilih, nilainya hanya di `sessionStorage` tab itu dan tidak dikirim ke mana pun. Sesudah setuju dipindah ke cookie `solva_attr` (90 hari); sesudah menolak dihapus.
 - UTM, path, dan host perujuk memerlukan persetujuan Analytics **atau** Pemasaran; click ID memerlukan Pemasaran.
 - Kunjungan berparameter kampanye mengganti nilai lama seluruhnya; kunjungan langsung tidak mengubahnya (sentuhan terakhir bukan langsung).
 - Saat checkout, storefront meneruskan `solva_attr`, `solva_consent`, `_ga`, `_ga_<id>`, `_fbp`, `_fbc`, `_ttp`, dan user agent ke `order.checkout` di kolom terpisah, di luar hash idempotency (perubahan `09` §4.2 butir 1). API memvalidasi bentuk dan panjangnya. Yang menentukan persetujuan adalah `consent_records` untuk subjek itu di storefront dari `Host`, **bukan** isi cookie [K]; subjek yang tidak dikenal dianggap tidak setuju.
@@ -174,6 +177,7 @@ Job harian mengosongkan click ID, cookie platform, `ga_client_id`, `ga_session_i
 |---|---|
 | `storefront.consent.settings` (id publik, kategori, versi, dan teks banner) | Publik |
 | `storefront.consent.record` | Publik; Host menentukan storefront. Bernama `storefront.*` karena domain toko hanya meneruskan awalan itu (DEF-R1A-147). Dipanggil lewat rute storefront di bawah |
+| `storefront.consent.check` (pilihan yang masih berlaku untuk satu subjek) | Publik; 1.200 per 10 menit per alamat klien, karena dibaca sekali per halaman dan satu alamat dapat dipakai banyak orang |
 | `storefront.consent.withdrawForOrder` | Publik dengan akses order |
 | `analytics.consent.withdrawForOrder` | `customer.manage` (Owner, Tenant Administrator, Customer Support); alasan wajib |
 | `analytics.serverModule.set` (aktif atau nonaktif) | `module.manage`; memanggil `modules.setState` dan menolak aktivasi tanpa tujuan ber-`secret` |
@@ -188,7 +192,7 @@ Rute di server storefront, semuanya `no-store` dan di luar `/api/`, karena Caddy
 |---|---|
 | `GET /privasi/pengaturan` | Id publik, kategori, versi, dan teks banner |
 | `POST /privasi/consent` | Mencatat pilihan, lalu menulis `solva_consent` dan `solva_attr` |
-| `POST /privasi/atribusi` | Memperbarui `solva_attr` saat pengunjung yang sudah setuju datang lewat kampanye baru. Persetujuan dibaca dari `consent_records`; 30 per 10 menit per alamat klien |
+| `POST /privasi/atribusi` | Memperbarui `solva_attr` saat pengunjung yang sudah setuju datang lewat kampanye baru. Persetujuan dibaca dari `consent_records` lewat `storefront.consent.check`, dengan batas yang sama; tidak menulis ke database |
 
 Rute `POST` memeriksa Origin dan meneruskan alamat klien seperti `09` §4.1. Uji keduanya lewat Caddy, bukan hanya langsung ke server storefront.
 
@@ -260,6 +264,6 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 ## 11. Urutan PR kode
 
 1. Migration `0032_analytics`, pengaturan tujuan, aktivasi modul server, catatan dan ringkasan consent, audit, registry ekspor, dan layar SCR-035.
-2. Banner, tag browser, data layer, atribusi saat checkout, serta bukti dan penarikan consent per order.
+2. Dipecah dua: (a) banner, tag browser, data layer, dan cookie sumber kunjungan; (b) atribusi saat checkout serta bukti dan penarikan consent per order.
 3. Antrean dan pengiriman server, uji kirim, status pengiriman, dan penghapusan identitas.
 4. QA SEO, `seo:qa`, Lighthouse, dan panduan QA analytics.

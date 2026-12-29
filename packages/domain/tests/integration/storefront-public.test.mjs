@@ -412,6 +412,14 @@ describe('storefront publik S2a', () => {
     const home = await getHomePage(sfCall(sa));
     const slugs = home.products.map((x) => x.slug).sort();
     assert.deepEqual(slugs, ['gula-aren', 'kopi-gayo', 'teh-hijau']);
+    // `skuCode` milik SKU yang harganya ditampilkan (item_id analytics, 16.3).
+    for (const card of home.products) {
+      const { product: full } = await getProductPage(sfCall(sa), { slug: card.slug });
+      assert.ok(
+        full.offers.some((o) => o.code === card.skuCode && o.price === card.price),
+        `${card.slug}: ${String(card.skuCode)}`,
+      );
+    }
     assert.ok(home.categories.some((c) => c.slug === 'kopi'));
     assert.ok(home.categories.every((c) => c.slug !== 'lama'));
   });
