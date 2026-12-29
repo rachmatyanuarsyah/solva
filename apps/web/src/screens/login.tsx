@@ -14,8 +14,6 @@
  *  - "Ingat saya" yang mengubah masa sesi. Masa sesi adalah kebijakan auth;
  *    belum ada ADR/parameter yang menetapkannya, jadi tidak ada kontrolnya.
  *  - Alur MFA alternatif (SMS/email OTP). Kontrak hanya punya TOTP + recovery code.
- *  - Kode error "MFA wajib belum terdaftar" (DEF-09) belum diputuskan; layar
- *    menampilkan penolakan jujur, bukan mengarang alur enrolment di tengah login.
  */
 import { useCallback, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -341,8 +339,8 @@ export function LoginScreen({
         )}
 
         <p className="auth-foot">
-          MFA wajib untuk Owner, Tenant Administrator, Finance, dan semua role platform. Bila akun
-          Anda belum mendaftarkan MFA, hubungi Tenant Administrator.
+          MFA wajib untuk Owner, Tenant Administrator, dan Finance. Bila belum aktif, Anda diminta
+          mendaftarkannya setelah masuk.
         </p>
       </main>
     </div>

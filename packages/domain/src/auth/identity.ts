@@ -7,9 +7,8 @@
  *    ada di migration 0001; modul ini tidak menambah aturan bentuk sesi baru.
  *  - Login gagal SERAGAM `UNAUTHORIZED`: "email tidak ada" dan "password salah"
  *    menghasilkan kode, pesan, dan jumlah kerja yang sama (DoR §7, M2).
- *  - MFA wajib untuk role privileged (NFR-014). Bila wajib tetapi belum
- *    enrolment, kode error-nya `FORBIDDEN` + `details.reason =
- *    'MFA_ENROLLMENT_REQUIRED'` — diputuskan ADR-0042 §5 (DEF-09).
+ *  - MFA wajib untuk role privileged (NFR-014). Untuk staf ditegakkan di setiap
+ *    permintaan (`resolveContext`, ADR-0049); di login hanya untuk PLATFORM.
  *  - Recovery code sekali pakai: `used_at` diisi dalam transaksi yang sama
  *    dengan pembuatan session; kode yang sudah dipakai → `UNAUTHORIZED`.
  *  - Secret TOTP dan hash tidak pernah masuk log.
@@ -67,6 +66,8 @@ export const MFA_REQUIRED_ROLE_KEYS: readonly string[] = [
  * perubahan kontrak 10.3 lewat ADR — bukan keputusan lokal di berkas ini.
  */
 export const MFA_ENROLLMENT_REQUIRED_REASON = 'MFA_ENROLLMENT_REQUIRED';
+/** MFA sudah aktif, tetapi sesi ini dibuat tanpa faktor kedua (ADR-0049). */
+export const MFA_VERIFICATION_REQUIRED_REASON = 'MFA_VERIFICATION_REQUIRED';
 
 const ARGON2_OPTIONS = {
   // 2 = Argon2id (nilai enum `Algorithm` di @node-rs/argon2; ditulis sebagai
@@ -221,34 +222,6 @@ interface CredentialRow {
 }
 
 /**
- * Apakah user memegang role yang mewajibkan MFA. Dibaca dari `role_assignments`
- * + `roles` (tenant-scoped) dan `platform_role_assignments` (platform).
- *
- * Dibaca lewat `app_rw`, bukan `app_auth`: `app_auth` hanya punya hak pada
- * tabel identitas, dan `role_assignments` bukan salah satunya.
- */
-async function requiresMfa(pool: Pool, userId: string): Promise<boolean> {
-  const client = await pool.connect();
-  try {
-    const { rows } = await client.query<{ key: string }>(
-      `SELECT r.key
-         FROM role_assignments ra
-         JOIN roles r ON r.id = ra.role_id AND r.tenant_id = ra.tenant_id
-        WHERE ra.user_id = $1 AND ra.revoked_at IS NULL
-       UNION ALL
-       SELECT pr.key
-         FROM platform_role_assignments pra
-         JOIN platform_roles pr ON pr.id = pra.platform_role_id
-        WHERE pra.user_id = $1 AND pra.revoked_at IS NULL`,
-      [userId],
-    );
-    return rows.some((row) => MFA_REQUIRED_ROLE_KEYS.includes(row.key));
-  } finally {
-    client.release();
-  }
-}
-
-/**
  * `auth.login`.
  *
  * Urutan yang disengaja: rate limit → cari user → verifikasi password (selalu
@@ -315,9 +288,7 @@ export async function login(deps: AuthDeps, input: LoginInput): Promise<LoginRes
       [user.id],
     );
 
-    const mfaMandatory = await requiresMfa(deps.appPool, user.id);
-
-    if (mfaMandatory && user.mfa_enrolled_at === null) {
+    if (input.audience === 'PLATFORM' && user.mfa_enrolled_at === null) {
       // DEF-09 / ADR-0042 §5: `FORBIDDEN` + reason, tanpa kode error baru.
       throw new AppError(
         'FORBIDDEN',
@@ -468,6 +439,15 @@ export async function verifyMfa(
 }
 
 /**
+ * Enrol dan confirm satu user berurutan: enrol yang hanya membawa password tidak dapat menyimpan
+ * secret tertunda setelah confirm lain mengaktifkan MFA. Baris TOTP belum ada saat enrol pertama,
+ * jadi yang dikunci baris user.
+ */
+async function lockMfaChange(client: PoolClient, userId: string): Promise<void> {
+  await client.query(`SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, [userId]);
+}
+
+/**
  * `auth.mfa.enroll` — membuat enrolment TERTUNDA (review #81 S4).
  *
  * Secret baru dan 10 recovery code baru disimpan di `pending_*`; secret aktif
@@ -494,12 +474,14 @@ export async function enrollMfa(
   const plaintextCodes: string[] = [];
   const hashes: string[] = [];
 
+  // Dihitung per user supaya endpoint ini tidak menjadi jalan menebak password (ADR-0045).
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
+    await lockMfaChange(client, input.userId);
     const state = await loadMfaState(client, input.userId);
     if (state.hasActive) {
-      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
       const active = await loadActiveTotpSecret(client, deps.mfaSecretKey, input.userId);
       const step =
         state.locked || active === null || input.currentTotpCode === undefined
@@ -514,9 +496,7 @@ export async function enrollMfa(
       }
       await recordMfaSuccess(client, input.userId);
     } else {
-      // ADR-0045: enrolment pertama wajib password ulang. Dihitung per user
-      // supaya endpoint ini tidak menjadi jalan menebak password.
-      enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+      // ADR-0045: enrolment pertama wajib password ulang.
       const { rows: cred } = await client.query<{ password_hash: string }>(
         `SELECT password_hash FROM user_credentials WHERE user_id = $1`,
         [input.userId],
@@ -557,16 +537,24 @@ export async function enrollMfa(
  * secret menggantikan yang lama, batch recovery code lama dicabut dan batch
  * baru berlaku, `users.mfa_enrolled_at` diisi (ADR-0044, review #81 S4).
  * Enrolment tertunda yang tidak ada/kedaluwarsa → `UNAUTHORIZED`.
+ *
+ * ADR-0049: sesi staf tanpa MFA milik user ini di tenant itu dicabut. Bila sesi pemanggil
+ * termasuk, sesi baru yang memenuhi MFA diterbitkan; token lama tidak pernah naik hak, supaya
+ * cookie yang bocor sebelum enrolment tidak ikut terbuka.
  */
 export async function confirmMfaEnrollment(
   deps: AuthDeps,
-  input: { userId: string; totpCode: string; correlationId: string },
-): Promise<{ confirmed: true }> {
-  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', input.userId, input.correlationId);
+  input: { session: SessionRecord; totpCode: string; correlationId: string },
+): Promise<{ confirmed: true; sessionToken: string | null }> {
+  const { session } = input;
+  const { userId, tenantId } = session;
+  if (session.audience !== 'STAFF' || tenantId === null) throw unauthorized(input.correlationId);
+  enforceRateLimit(deps.rateLimiter, 'auth.mfa.user', userId, input.correlationId);
   const client = await deps.authPool.connect();
   try {
     await client.query('BEGIN');
-    const pending = await loadPendingEnrollment(client, deps.mfaSecretKey, input.userId);
+    await lockMfaChange(client, userId);
+    const pending = await loadPendingEnrollment(client, deps.mfaSecretKey, userId);
     const step =
       pending === null
         ? null
@@ -579,15 +567,32 @@ export async function confirmMfaEnrollment(
       await client.query('ROLLBACK');
       throw unauthorized(input.correlationId);
     }
-    await promotePendingEnrollment(client, input.userId, step, pending.recoveryHashes, randomUUID);
+    await promotePendingEnrollment(client, userId, step, pending.recoveryHashes, randomUUID);
     await client.query('COMMIT');
-    return { confirmed: true };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     client.release();
   }
+
+  const renewed = session.mfaSatisfied
+    ? null
+    : await createSession(deps, {
+        userId,
+        audience: 'STAFF',
+        mfaSatisfied: true,
+        tenantId,
+        companyId: session.companyId,
+      });
+  await withTenantContext(deps.appPool, { tenantId }, (tx) =>
+    tx.query(
+      `UPDATE sessions SET revoked_at = now(), revoked_reason = 'MFA_ENROLLED', updated_at = now()
+        WHERE user_id = $1 AND audience = 'STAFF' AND NOT mfa_satisfied AND revoked_at IS NULL`,
+      [userId],
+    ),
+  );
+  return { confirmed: true, sessionToken: renewed?.token ?? null };
 }
 
 /**

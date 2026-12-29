@@ -52,6 +52,9 @@
  *           terpasang, 200 resi dalam satu panggilan, dokumen tidak dikenal → 404.
  *   RTR-35  accounting.openingBalance.* dan POST /uploads/opening-balance (kontrak R1a 14 §8):
  *           impor sampai pengajuan lewat HTTP; Origin, session, izin, ukuran, dan isi berkas.
+ *   RTR-38  MFA wajib (ADR-0049): sesi Owner tanpa MFA ditolak di setiap procedure staf dan route
+ *           unggah staf; role diberikan di tengah sesi langsung menahan.
+ *   RTR-39  auth.mfa.confirm menerbitkan sesi baru; cookie lama dan sesi lain tanpa MFA → 401.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -70,12 +73,13 @@ import {
   TOTP_PERIOD_SECONDS,
   TotpSecret,
   hashPassword,
+  hashToken,
   provisionTenant,
   seedRegistry,
   totpCodeAt,
 } from '@solva/domain';
 import { createApiServer } from '../../dist/index.js';
-import { loadServerDeps } from '../../dist/trpc/app.js';
+import { appRouter, loadServerDeps } from '../../dist/trpc/app.js';
 import { loadObjectStore } from '../../dist/storage/s3.js';
 import { clientAddress, parseTrustedProxies } from '../../dist/trpc/client-ip.js';
 
@@ -137,8 +141,11 @@ let ipSeq = 0;
  * Setiap klien uji tampil sebagai alamat berbeda (server uji mempercayai
  * 127.0.0.1 sebagai proxy, ADR-0045), supaya bucket `auth.ip` tidak
  * tercampur antar test.
+ *
+ * Sesi hasil `auth.login` ditandai memenuhi MFA langsung di database (ADR-0049), supaya setiap uji
+ * tidak perlu mendaftar. `client({ mfa: false })` memakai sesi apa adanya.
  */
-function client() {
+function client({ mfa = true } = {}) {
   let cookie = null;
   ipSeq += 1;
   // Unik per klien (tanpa modulo); entri kanan = alamat klien yang dipakai bucket.
@@ -161,6 +168,10 @@ function client() {
       const setCookie = res.headers.get('set-cookie');
       if (setCookie !== null) cookie = setCookie.split(';')[0];
       const body = await res.json();
+      if (mfa && res.ok && path === 'auth.login' && cookie !== null)
+        await admin.query(`UPDATE sessions SET mfa_satisfied = true WHERE token_hash = $1`, [
+          hashToken(decodeURIComponent(cookie.slice(cookie.indexOf('=') + 1))),
+        ]);
       if (res.ok) return { status: res.status, data: body.result.data.json, setCookie };
       return { status: res.status, error: body.error.json, setCookie };
     },
@@ -390,7 +401,7 @@ describe('Router tRPC', () => {
   });
   it('RTR-09: MFA lewat router — enroll, confirm, verify, anti-replay, step-up', async () => {
     const c = await makeOwner('mfa');
-    const cc = client();
+    const cc = client({ mfa: false });
     const first = await cc.call('auth.login', { email: c.email, password: PASSWORD });
     assert.deepEqual(first.data, { mfaRequired: false });
 
@@ -413,7 +424,7 @@ describe('Router tRPC', () => {
     assert.equal(noStepUp.status, 401);
     assert.equal(noStepUp.error.code, 'UNAUTHORIZED');
 
-    const fresh = client();
+    const fresh = client({ mfa: false });
     const challenge = await fresh.call('auth.login', { email: c.email, password: PASSWORD });
     assert.equal(challenge.data.mfaRequired, true);
     const code = totpCodeAt(secret, now());
@@ -1661,6 +1672,161 @@ describe('Router tRPC', () => {
     assert.equal((await client().call('audit.list', range)).error.code, 'UNAUTHORIZED');
   });
 
+  /** Pengguna aktif di tenant dan company owner, dengan satu role COMPANY (atau tanpa role). */
+  async function makeStaff(owner, roleKey) {
+    const userId = randomUUID();
+    const email = `staf-${userId.slice(0, 8)}@example.com`;
+    await admin.query(
+      `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'Staf', 'ACTIVE')`,
+      [userId, email],
+    );
+    await admin.query(
+      `INSERT INTO user_credentials (user_id, password_hash, password_updated_at) VALUES ($1, $2, now())`,
+      [userId, await hashPassword(PASSWORD)],
+    );
+    await admin.query(
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, 'ACTIVE', $4)`,
+      [randomUUID(), owner.tenantId, userId, owner.userId],
+    );
+    await admin.query(
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ACTIVE', $5)`,
+      [randomUUID(), owner.tenantId, owner.companyId, userId, owner.userId],
+    );
+    if (roleKey !== null) await grantRole(owner, userId, roleKey);
+    return { userId, email };
+  }
+  const grantRole = (owner, userId, roleKey) =>
+    admin.query(
+      `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+       SELECT $1, $2, $3, $4, r.id, 'COMPANY', $5 FROM roles r
+        WHERE r.tenant_id = $2 AND r.key = $6`,
+      [randomUUID(), owner.tenantId, owner.companyId, userId, owner.userId, roleKey],
+    );
+  const loginOk = async (c, email) => {
+    const r = await c.call('auth.login', { email, password: PASSWORD });
+    assert.deepEqual(r.data, { mfaRequired: false }, JSON.stringify(r.error));
+  };
+
+  it('RTR-38: MFA wajib menahan setiap procedure staf (ADR-0049 T-19, T-21, T-22)', async () => {
+    const owner = await makeOwner('tahan');
+    const EXEMPT = new Set(['context.me', 'auth.mfa.enroll', 'auth.mfa.confirm']);
+    const PUBLIC = /^(storefront\.|auth\.(login|logout|mfa\.verify|mfa\.useRecoveryCode)$)/;
+    const paths = Object.keys(appRouter._def.procedures).filter((p) => !PUBLIC.test(p));
+    assert.ok(paths.length > 100, String(paths.length));
+    const held = client({ mfa: false });
+    await loginOk(held, owner.email);
+    for (const path of paths) {
+      const r = await held.call(path, { companyId: owner.companyId });
+      if (EXEMPT.has(path)) {
+        assert.notEqual(r.error?.data?.details?.reason, 'MFA_ENROLLMENT_REQUIRED', path);
+        continue;
+      }
+      assert.equal(r.status, 403, `${path}: ${JSON.stringify(r)}`);
+      assert.equal(r.error.data.details?.reason, 'MFA_ENROLLMENT_REQUIRED', path);
+    }
+    for (const path of ['payment-proof', 'refund-proof', 'opening-balance']) {
+      const res = await fetch(`${base}/uploads/${path}`, {
+        method: 'POST',
+        headers: {
+          cookie: held.cookie,
+          origin: base,
+          'content-type': 'image/png',
+          'idempotency-key': randomUUID(),
+          'x-order-id': randomUUID(),
+          'x-refund-id': randomUUID(),
+          'x-line-type': 'STOCK',
+        },
+        body: 'x',
+      });
+      const body = await res.text();
+      assert.equal(res.status, 403, `${path}: ${body}`);
+      assert.match(body, /MFA_ENROLLMENT_REQUIRED/, path);
+    }
+    const me = (await held.call('context.me')).data;
+    assert.deepEqual(
+      [me.permissions, me.mfaSatisfied, me.mfaRequired, me.mfaEnrolled],
+      [[], false, true, false],
+    );
+    assert.equal(me.user.email, owner.email);
+
+    for (const role of ['TENANT_ADMIN', 'FINANCE']) {
+      const c = client({ mfa: false });
+      await loginOk(c, (await makeStaff(owner, role)).email);
+      for (const path of ['catalog.product.list', 'context.switchCompany']) {
+        const r = await c.call(path);
+        assert.equal(r.error?.data?.details?.reason, 'MFA_ENROLLMENT_REQUIRED', `${role} ${path}`);
+      }
+    }
+
+    // Tanpa membership company pun alasannya MFA, bukan penolakan company; logout tetap terbuka.
+    const loose = await makeStaff(owner, 'FINANCE');
+    await admin.query(`UPDATE company_memberships SET status = 'REMOVED' WHERE user_id = $1`, [
+      loose.userId,
+    ]);
+    const lc = client({ mfa: false });
+    await loginOk(lc, loose.email);
+    const blocked = await lc.call('catalog.product.list', {}, { 'x-company-id': owner.companyId });
+    assert.equal(blocked.error?.data?.details?.reason, 'MFA_ENROLLMENT_REQUIRED');
+    const heldCookie = lc.cookie;
+    assert.equal((await lc.call('auth.logout')).status, 200);
+    assert.equal(
+      (await client().call('context.me', {}, { cookie: heldCookie })).error?.code,
+      'UNAUTHORIZED',
+    );
+
+    // T-22 lalu T-21: tanpa role wajib MFA bebas; diberi role di tengah sesi langsung tertahan.
+    const staff = await makeStaff(owner, 'READ_ONLY_AUDITOR');
+    const c = client({ mfa: false });
+    await loginOk(c, staff.email);
+    assert.equal((await c.call('catalog.product.list')).status, 200);
+    assert.equal((await c.call('context.me')).data.mfaRequired, false);
+    await grantRole(owner, staff.userId, 'FINANCE');
+    const reason = async () => (await c.call('catalog.product.list')).error?.data?.details?.reason;
+    assert.equal(await reason(), 'MFA_ENROLLMENT_REQUIRED');
+    await admin.query(`UPDATE users SET mfa_enrolled_at = now() WHERE id = $1`, [staff.userId]);
+    assert.equal(await reason(), 'MFA_VERIFICATION_REQUIRED');
+    await admin.query(`UPDATE role_assignments SET revoked_at = now() WHERE user_id = $1`, [
+      staff.userId,
+    ]);
+    assert.equal(await reason(), undefined);
+  });
+
+  it('RTR-39: confirm menerbitkan sesi baru; cookie lama mati (ADR-0049 T-20)', async () => {
+    const owner = await makeOwner('naik');
+    const [c, other] = [client({ mfa: false }), client({ mfa: false })];
+    const satisfied = client();
+    await loginOk(satisfied, owner.email);
+    await loginOk(c, owner.email);
+    await loginOk(other, owner.email);
+    const old = c.cookie;
+    const before = (await c.call('context.me')).data.activeCompanyId;
+    const enrolled = await c.call('auth.mfa.enroll', { currentPassword: PASSWORD });
+    const secret = TotpSecret.fromBase32(
+      new URL(enrolled.data.otpauthUri).searchParams.get('secret'),
+    );
+    const bad = await c.call('auth.mfa.confirm', { totpCode: 'abcdef' });
+    assert.equal(bad.status, 401);
+    assert.equal(c.cookie, old);
+    await awayFromTotpBoundary();
+    const done = await c.call('auth.mfa.confirm', {
+      totpCode: totpCodeAt(secret, Math.floor(Date.now() / 1000)),
+    });
+    assert.deepEqual(done.data, { confirmed: true });
+    assert.notEqual(c.cookie, old);
+    assert.match(done.setCookie, /HttpOnly/i);
+    const me = (await c.call('context.me')).data;
+    assert.deepEqual([me.mfaSatisfied, me.activeCompanyId], [true, before]);
+    assert.ok(me.permissions.length > 0);
+    assert.equal((await c.call('catalog.product.list')).status, 200);
+    assert.equal((await satisfied.call('context.me')).status, 200, 'sesi ber-MFA tidak dicabut');
+    for (const cookie of [old, other.cookie]) {
+      const r = await client().call('context.me', {}, { cookie });
+      assert.equal(r.error?.code, 'UNAUTHORIZED');
+    }
+  });
+
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {
     const o = await makeOwner('refund2');
     const { refundId, bankId, financeEmail } = await seedRefund(o);
@@ -1920,9 +2086,21 @@ describe('Router tRPC', () => {
         loadServerDeps({
           APP_DATABASE_URL: APP_URL,
           AUTH_DATABASE_URL: AUTH_URL,
+          MFA_SECRET_KEY: randomBytes(32).toString('base64'),
           NODE_ENV: 'production',
         }),
       /TRUSTED_PROXY_CIDRS wajib/,
+    );
+    // T-23 (ADR-0049).
+    assert.throws(
+      () =>
+        loadServerDeps({
+          APP_DATABASE_URL: APP_URL,
+          AUTH_DATABASE_URL: AUTH_URL,
+          TRUSTED_PROXY_CIDRS: '172.18.0.10',
+          NODE_ENV: 'production',
+        }),
+      /MFA_SECRET_KEY wajib/,
     );
   });
 

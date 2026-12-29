@@ -1,12 +1,13 @@
 /**
  * Konteks server — R0-11 (FR-017), `03-kontrak-trpc.md` §2.1 + §3.
  *
- * Tujuh langkah pemeriksaan, BERURUTAN, gagal-tertutup:
+ * Langkah pemeriksaan, BERURUTAN, gagal-tertutup:
  *
  *   1. session ada & belum kedaluwarsa & belum dicabut   → UNAUTHORIZED
  *   2. audience cocok dengan builder                     → FORBIDDEN
  *   3. membership tenant ACTIVE                          → FORBIDDEN
  *   4. tenant ACTIVE                                     → TENANT_SUSPENDED
+ *   4b. MFA terpenuhi bila role mewajibkannya (ADR-0049) → FORBIDDEN + reason
  *   5. company milik tenant                              → FORBIDDEN
  *   6. membership company ACTIVE                         → FORBIDDEN
  *   7. permission + scope                                → FORBIDDEN
@@ -31,6 +32,11 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, forbidden } from '@solva/shared';
+import {
+  MFA_ENROLLMENT_REQUIRED_REASON,
+  MFA_REQUIRED_ROLE_KEYS,
+  MFA_VERIFICATION_REQUIRED_REASON,
+} from '../auth/identity.js';
 import { loadActorGrants, type ActorGrants } from '../rbac/enforce.js';
 import { scopeCovers, type PermissionGrant, type PermissionScope } from '../rbac/scope.js';
 
@@ -70,6 +76,8 @@ export interface ContextRepository {
   ): Promise<{ status: string } | null>;
   /** Langkah 4. */
   findTenantStatus(tx: PoolClient, tenantId: string): Promise<string | null>;
+  /** Langkah 4b (ADR-0049). Dibaca sebelum konteks company dipasang. */
+  findMfaStatus(tx: PoolClient, tenantId: string, userId: string): Promise<MfaStatus>;
   /** Langkah 5. */
   findCompanyInTenant(
     tx: PoolClient,
@@ -85,6 +93,12 @@ export interface ContextRepository {
   ): Promise<{ status: string } | null>;
   /** Langkah 7 (platform). */
   findPlatformRoles(tx: PoolClient, userId: string): Promise<readonly string[]>;
+}
+
+export interface MfaStatus {
+  /** Memegang role wajib MFA lewat assignment aktif apa pun di tenant ini. */
+  readonly required: boolean;
+  readonly enrolled: boolean;
 }
 
 export interface SessionRow {
@@ -108,6 +122,8 @@ export interface ResolveContextInput {
   readonly requestedCompanyId?: string | null;
   /** Permission yang diminta procedure, bila ada (langkah 7). */
   readonly requiredPermission?: { readonly key: string; readonly scope: PermissionScope } | null;
+  /** Hanya untuk procedure yang dikecualikan ADR-0049 §3. */
+  readonly allowMfaPending?: boolean;
 }
 
 /** Builder → audience yang sah. `storefront`/`customer` = CUSTOMER. */
@@ -155,7 +171,7 @@ function tenantSuspended(correlationId: string): AppError {
 }
 
 /**
- * Jalankan tujuh langkah. Setiap langkah yang gagal MELEMPAR; langkah
+ * Jalankan langkah 1–7. Setiap langkah yang gagal MELEMPAR; langkah
  * berikutnya tidak dijalankan. Itu yang membuat kode error bisa diandalkan
  * klien.
  */
@@ -223,6 +239,23 @@ export async function resolveContext(
   const tenantStatus = await repo.findTenantStatus(tx, tenantId);
   if (tenantStatus === null) throw forbidden(correlationId, 'Bukan anggota aktif tenant ini');
   if (tenantStatus !== 'ACTIVE') throw tenantSuspended(correlationId);
+
+  // --- Langkah 4b: MFA wajib (ADR-0049) ------------------------------------
+  if (!session.mfaSatisfied && input.allowMfaPending !== true) {
+    const mfa = await repo.findMfaStatus(tx, tenantId, session.userId);
+    if (mfa.required) {
+      throw new AppError(
+        'FORBIDDEN',
+        mfa.enrolled
+          ? 'Masuk ulang dengan kode autentikator untuk melanjutkan'
+          : 'Aktifkan MFA untuk melanjutkan',
+        correlationId,
+        {
+          reason: mfa.enrolled ? MFA_VERIFICATION_REQUIRED_REASON : MFA_ENROLLMENT_REQUIRED_REASON,
+        },
+      );
+    }
+  }
 
   // --- Langkah 5 & 6: company milik tenant, lalu membership company -------
   let companyId: string | null = null;
@@ -314,6 +347,28 @@ export function hashSessionToken(token: string): string {
 }
 
 /**
+ * ADR-0049. `app.company_id` harus kosong: RLS menyembunyikan assignment company lain (dan
+ * assignment TENANT) saat ia terisi.
+ */
+export async function findMfaStatus(
+  tx: PoolClient,
+  tenantId: string,
+  userId: string,
+): Promise<MfaStatus> {
+  const { rows } = await tx.query<{ required: boolean; enrolled: boolean }>(
+    `SELECT u.mfa_enrolled_at IS NOT NULL AS enrolled,
+            EXISTS (SELECT 1 FROM role_assignments ra
+                      JOIN roles r ON r.tenant_id = ra.tenant_id AND r.id = ra.role_id
+                     WHERE ra.tenant_id = $1 AND ra.user_id = u.id AND ra.revoked_at IS NULL
+                       AND r.key = ANY($3)) AS required
+       FROM users u WHERE u.id = $2`,
+    [tenantId, userId, MFA_REQUIRED_ROLE_KEYS],
+  );
+  // Baris user tidak ada = tidak dapat dipastikan: gagal tertutup.
+  return rows[0] ?? { required: true, enrolled: false };
+}
+
+/**
  * Bangun `ContextRepository` di atas `PoolClient` nyata. Dipakai begitu
  * `sessions`/membership tersedia; sampai itu, test memakai repository palsu.
  */
@@ -369,6 +424,8 @@ export function createSqlContextRepository(): ContextRepository {
       );
       return rows[0]?.status ?? null;
     },
+
+    findMfaStatus,
 
     async findCompanyInTenant(tx, tenantId, companyId) {
       const { rows } = await tx.query<{ status: string }>(

@@ -36,6 +36,9 @@ export interface ContextMe {
   readonly activeCompanyId: string | null;
   readonly permissions: readonly string[];
   readonly mfaSatisfied: boolean;
+  /** Role mewajibkan MFA (ADR-0049). Bila sesi belum memenuhinya, `permissions` kosong. */
+  readonly mfaRequired: boolean;
+  readonly mfaEnrolled: boolean;
   /** FR-014: tenant hanya punya satu Owner aktif. Peringatan, bukan blokir. */
   readonly singleOwnerWarning: boolean;
 }
@@ -54,6 +57,11 @@ export type LoginResult =
 export interface MfaEnrollResult {
   readonly otpauthUri: string;
   readonly recoveryCodes: readonly string[];
+}
+
+/** §5.3 `auth.mfa.confirm` — cookie sesi baru dikirim di header. */
+export interface MfaConfirmResult {
+  readonly confirmed: true;
 }
 
 /** §5.3 `auth.mfa.useRecoveryCode` */
@@ -136,6 +144,7 @@ export const R0_12_PROCEDURES = {
   login: 'auth.login',
   mfaVerify: 'auth.mfa.verify',
   mfaEnroll: 'auth.mfa.enroll',
+  mfaConfirm: 'auth.mfa.confirm',
   mfaUseRecoveryCode: 'auth.mfa.useRecoveryCode',
   logout: 'auth.logout',
   sessionList: 'auth.session.list',

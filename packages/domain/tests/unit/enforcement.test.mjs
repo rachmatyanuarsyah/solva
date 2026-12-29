@@ -228,6 +228,10 @@ function makeRepo(state, calls) {
       calls.push('4:tenant_status');
       return state.tenantStatus;
     },
+    async findMfaStatus() {
+      calls.push('4b:mfa');
+      return state.mfa;
+    },
     async findCompanyInTenant() {
       calls.push('5:company_in_tenant');
       return state.company;
@@ -273,6 +277,7 @@ function baseState(overrides = {}) {
     companyMembership: { status: 'ACTIVE' },
     grants: [],
     platformRoles: [],
+    mfa: { required: false, enrolled: false },
     ...overrides,
   };
 }
@@ -287,6 +292,37 @@ describe('R0-11 tujuh langkah konteks', () => {
       company_id: 'company-palsu',
     });
     assert.deepEqual(stripped, { name: 'x' });
+  });
+
+  it('T-19: sesi tanpa MFA ditahan sebelum company diperiksa, dengan alasan yang tepat', async () => {
+    for (const [mfa, reason] of [
+      [{ required: true, enrolled: false }, 'MFA_ENROLLMENT_REQUIRED'],
+      [{ required: true, enrolled: true }, 'MFA_VERIFICATION_REQUIRED'],
+    ]) {
+      const calls = [];
+      const state = baseState({
+        session: staffSession({ mfaSatisfied: false }),
+        company: null,
+        mfa,
+      });
+      const input = {
+        sessionToken: 'x',
+        builder: 'company',
+        requestedCompanyId: 'c-1',
+        correlationId: 'c',
+      };
+      await assert.rejects(
+        () => resolveContext(fakeTx, makeRepo(state, calls), input),
+        (e) => e.code === 'FORBIDDEN' && e.details?.reason === reason,
+      );
+      assert.equal(calls.at(-1), '4b:mfa');
+      const ok = await resolveContext(fakeTx, makeRepo(state, []), {
+        ...input,
+        builder: 'tenant',
+        allowMfaPending: true,
+      });
+      assert.equal(ok.mfaSatisfied, false);
+    }
   });
 
   it('T-04: session CUSTOMER memanggil tenantProcedure → FORBIDDEN', async () => {

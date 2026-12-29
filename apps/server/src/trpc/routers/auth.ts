@@ -10,6 +10,7 @@ import {
   createSqlContextRepository,
   enforceRateLimit,
   enrollMfa,
+  findMfaStatus,
   hashToken,
   loadActorGrants,
   login,
@@ -24,7 +25,14 @@ import { AppError, isUuid } from '@solva/shared';
 import { SESSION_COOKIE, clearSessionCookie, readCookie, setSessionCookie } from '../context.js';
 import { clientAddress } from '../client-ip.js';
 import type { ServerContext } from '../context.js';
-import { objectInput, publicProcedure, router, tenantProcedure, toTrpcError } from '../trpc.js';
+import {
+  mfaPendingProcedure,
+  objectInput,
+  publicProcedure,
+  router,
+  tenantProcedure,
+  toTrpcError,
+} from '../trpc.js';
 
 /** ADR-0045: satu bucket per alamat klien untuk login dan faktor kedua. */
 function throttleByAddress(ctx: ServerContext): void {
@@ -113,7 +121,7 @@ export const authRouter = router({
      * MFA sudah aktif, `currentTotpCode` wajib (step-up); bila belum,
      * `currentPassword` wajib (ADR-0045).
      */
-    enroll: tenantProcedure
+    enroll: mfaPendingProcedure
       .input(objectInput<{ currentTotpCode?: unknown; currentPassword?: unknown }>())
       .mutation(async ({ ctx, input }) => {
         const userId = ctx.request.userId as string;
@@ -134,15 +142,24 @@ export const authRouter = router({
         });
       }),
 
-    confirm: tenantProcedure
+    /** Sesi tanpa MFA diganti sesi baru; cookie lama tidak berlaku lagi (ADR-0049 §4). */
+    confirm: mfaPendingProcedure
       .input(objectInput<{ totpCode?: unknown }>())
-      .mutation(async ({ ctx, input }) =>
-        confirmMfaEnrollment(ctx.deps.authDeps, {
-          userId: ctx.request.userId as string,
-          totpCode: requireString(input.totpCode, 'totpCode', ctx.correlationId),
+      .mutation(async ({ ctx, input }) => {
+        const totpCode = requireString(input.totpCode, 'totpCode', ctx.correlationId);
+        const token = readCookie(ctx.req, SESSION_COOKIE) as string;
+        const session = await resolveSession(ctx.deps.authDeps, token);
+        if (session === null) {
+          throw new AppError('UNAUTHORIZED', 'Sesi tidak sah', ctx.correlationId);
+        }
+        const result = await confirmMfaEnrollment(ctx.deps.authDeps, {
+          session,
+          totpCode,
           correlationId: ctx.correlationId,
-        }),
-      ),
+        });
+        if (result.sessionToken !== null) setSessionCookie(ctx, result.sessionToken);
+        return { confirmed: true as const };
+      }),
   }),
 
   /** Mencabut session saat ini (bukan menghapus baris) dan menghapus cookie. */
@@ -165,7 +182,7 @@ export const authRouter = router({
 });
 
 export const contextRouter = router({
-  me: tenantProcedure.query(async ({ ctx }) => {
+  me: mfaPendingProcedure.query(async ({ ctx }) => {
     const request = ctx.request;
     const token = readCookie(ctx.req, SESSION_COOKIE) as string;
     const session = await resolveSession(ctx.deps.authDeps, token);
@@ -215,6 +232,8 @@ export const contextRouter = router({
             AND tm.status = 'ACTIVE'`,
         [request.tenantId],
       );
+      const mfa = await findMfaStatus(tx, request.tenantId as string, request.userId as string);
+      const held = mfa.required && !request.mfaSatisfied;
       const u = user.rows[0];
       const tn = tenant.rows[0];
       if (u === undefined || tn === undefined) {
@@ -231,8 +250,12 @@ export const contextRouter = router({
           timezone: c.timezone,
         })),
         activeCompanyId,
-        permissions: plainPermissionKeys(grants.grants.map((g) => `${g.permissionKey}@${g.scope}`)),
+        permissions: held
+          ? []
+          : plainPermissionKeys(grants.grants.map((g) => `${g.permissionKey}@${g.scope}`)),
         mfaSatisfied: request.mfaSatisfied,
+        mfaRequired: mfa.required,
+        mfaEnrolled: mfa.enrolled,
         singleOwnerWarning: (owners.rows[0]?.n ?? 0) === 1,
       };
     });

@@ -19,6 +19,13 @@ import { ApiError, isWireErrorCode } from './errors.js';
 
 const TRPC_BASE = '/api/trpc';
 
+let mfaHeldListener: (() => void) | null = null;
+
+/** Dipanggil saat server menahan sesi karena MFA wajib, mis. role baru diberikan (ADR-0049 §5). */
+export function onMfaHeld(listener: (() => void) | null): void {
+  mfaHeldListener = listener;
+}
+
 export interface CallOptions {
   readonly signal?: AbortSignal;
   /**
@@ -142,6 +149,9 @@ export async function callProcedure<TResult>(
     const inner = data?.['details'];
     const details =
       typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : data;
+    const reason = details?.['reason'];
+    if (reason === 'MFA_ENROLLMENT_REQUIRED' || reason === 'MFA_VERIFICATION_REQUIRED')
+      mfaHeldListener?.();
     throw new ApiError(
       {
         code: wire.code,

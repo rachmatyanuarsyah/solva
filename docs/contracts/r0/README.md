@@ -22,7 +22,7 @@
 ## Yang dikunci kontrak ini
 
 1. **Bentuk isolasi.** Setiap FK ke tabel company-scoped memakai `(tenant_id, company_id, …)`. `companies` punya `UNIQUE (tenant_id, id)` — tanpa itu, tidak ada FK komposit yang mungkin. (ADR-008)
-2. **Urutan pemeriksaan konteks.** Tujuh langkah berurutan di `03-kontrak-trpc.md` §2.1. Langkah 5 (company milik tenant) dan 6 (membership company) **terpisah dan keduanya wajib** — ini inti kriteria [K] isolasi company.
+2. **Urutan pemeriksaan konteks.** Langkah 1–7 (termasuk 4b, ADR-0049) berurutan di `03-kontrak-trpc.md` §2.1. Langkah 5 (company milik tenant) dan 6 (membership company) **terpisah dan keduanya wajib** — ini inti kriteria [K] isolasi company.
 3. **Satu bentuk error.** 30 kode (28 dari 10.3 + `INTERNAL_ERROR` + `RATE_LIMITED`, ADR-0033), satu `AppErrorShape`, tanpa kebocoran.
 4. **Satu envelope event.** Tanpa pengecualian, termasuk untuk event tenant-level. At-least-once → consumer wajib idempoten.
 5. **Role platform terpisah secara schema**, bukan konvensi — FR-020 ditegakkan FK dan trigger, bukan disiplin. (ADR-0032)
