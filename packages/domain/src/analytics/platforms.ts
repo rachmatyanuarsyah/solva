@@ -310,6 +310,9 @@ export function classifyResponse(
     if (typeof n === 'number' && Number.isInteger(n)) {
       const code = `META_${String(n).replace('-', 'N')}`;
       if (META_TOKEN.has(n)) return { kind: 'TOKEN', code };
+      // Pixel tidak ada atau tokennya tidak berhak: semua kiriman tujuan ini akan ditolak.
+      if (n === 100 && field(error, 'error_subcode') === 33)
+        return { kind: 'TOKEN', code: `${code}_33` };
       if (field(error, 'is_transient') === true || n < 0 || META_RETRY.has(n))
         return { kind: 'RETRY', code };
       return byStatus(status).kind === 'RETRY' ? { kind: 'RETRY', code } : { kind: 'FAILED', code };

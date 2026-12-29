@@ -20,7 +20,7 @@ import type { EventEnvelope } from '../outbox/outbox.js';
 import { getOrderPaidAt } from '../payment/payments.js';
 import { getPaidRefundContext } from '../payment/refunds.js';
 import { getStorefrontMailInfo } from '../storefront/sites.js';
-import { readOrderAttribution, readOrderIdentity } from './attribution.js';
+import { IDENTITY_RETENTION_DAYS, readOrderAttribution, readOrderIdentity } from './attribution.js';
 import { DESTINATIONS } from './notice.js';
 import type { ConsentChoice, Destination } from './notice.js';
 import {
@@ -143,8 +143,10 @@ export interface AnalyticsDeliveryDeps {
   readonly endpoints?: PlatformEndpoints;
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
-  /** Tujuan yang dikirimi bersamaan; satu tujuan yang diam tidak menahan yang lain [K]. */
+  /** Tujuan yang dikirimi bersamaan per platform; platform yang diam tidak menahan yang lain [K]. */
   readonly concurrency?: number;
+  /** Lama satu putaran; sesudahnya antrean dipindai lagi. */
+  readonly roundMs?: number;
   readonly signal?: AbortSignal;
   readonly onError?: (company: CompanyRef, error: unknown) => void;
 }
@@ -179,6 +181,7 @@ type Decision =
   | { readonly kind: 'SEND'; readonly request: PlatformRequest }
   | { readonly kind: 'SKIP'; readonly reason: DeliverySkipReason }
   | { readonly kind: 'FAIL'; readonly code: string }
+  | { readonly kind: 'BLOCKED' }
   | { readonly kind: 'WAIT'; readonly until: Date };
 
 interface Sending {
@@ -245,9 +248,11 @@ async function decide(
       Number(refund.goodsAmount) <= 0
     )
       return skip('NOT_APPLICABLE');
+    // FOR SHARE: ulang manual yang bersamaan terbaca di sini, atau membuka lagi refund ini sesudahnya.
     const { rows } = await tx.query<{ status: string; next_attempt_at: Date }>(
       `SELECT status, next_attempt_at FROM analytics_deliveries
-        WHERE tenant_id = $1 AND company_id = $2 AND event_id = $3 AND destination = $4`,
+        WHERE tenant_id = $1 AND company_id = $2 AND event_id = $3 AND destination = $4
+          FOR SHARE`,
       [c.tenantId, c.companyId, `purchase:${order.orderNumber}`, destination],
     );
     const purchase = rows[0];
@@ -258,10 +263,15 @@ async function decide(
   const consent = await consentFor(tx, c, d.order_id, destination);
   if ('skip' in consent) return skip(consent.skip);
   const id = await readOrderIdentity(tx, d.order_id);
-  if (id === null) return skip('NO_IDENTIFIER');
+  // Sesudah 180 hari tidak dikirim, juga sebelum job penghapusannya berjalan [K].
+  if (
+    id === null ||
+    d.now.getTime() - id.recordedAt.getTime() > IDENTITY_RETENTION_DAYS * 86_400_000
+  )
+    return skip('NO_IDENTIFIER');
 
   const secret = destinationSecret(c, deps.config.secretKey, row);
-  if (secret === null) return { kind: 'FAIL', code: 'SECRET_UNUSABLE' };
+  if (secret === null) return { kind: 'BLOCKED' };
   const account: PlatformAccount = {
     destination,
     publicId: row.public_id,
@@ -303,7 +313,7 @@ async function decide(
             }),
     };
   }
-  // Wajib untuk event web Meta; kosong juga sesudah penghapusan 180 hari.
+  // Wajib untuk event web Meta.
   if (destination === 'META' && id.userAgent === null) return skip('NO_IDENTIFIER');
   const host = (await getStorefrontMailInfo(tx, order.storefrontId))?.host ?? null;
   if (host === null) return { kind: 'FAIL', code: 'NO_DOMAIN' };
@@ -332,6 +342,7 @@ async function decide(
 
 type Step =
   | { readonly kind: 'EMPTY' }
+  | { readonly kind: 'BLOCKED' }
   | { readonly kind: 'DONE'; readonly result: 'skipped' | 'failed' | 'waiting' }
   | { readonly kind: 'SEND'; readonly sending: Sending };
 
@@ -374,15 +385,24 @@ async function claimNext(
   );
   const decision = await decide(tx, c, found[0], d, deps);
   if (decision.kind === 'SKIP') return finish('SKIPPED', decision.reason);
-  if (decision.kind === 'FAIL') {
-    if (decision.code === 'SECRET_UNUSABLE') {
-      await tx.query(
-        `UPDATE analytics_destinations SET problem = 'SECRET_UNUSABLE'
-          WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND destination = $4`,
-        [c.tenantId, c.companyId, storefrontId, destination],
-      );
-    }
-    return finish('FAILED', decision.code);
+  if (decision.kind === 'FAIL') return finish('FAILED', decision.code);
+  if (decision.kind === 'BLOCKED') {
+    // Kunci worker salah atau token perlu diisi ulang: antreannya menunggu, bukan gagal satu per satu.
+    await tx.query(
+      `UPDATE analytics_destinations
+          SET problem = 'SECRET_UNUSABLE', paused_until = now() + make_interval(secs => $6)
+        WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND destination = $4
+          AND secret_nonce IS NOT DISTINCT FROM $5`,
+      [
+        c.tenantId,
+        c.companyId,
+        storefrontId,
+        destination,
+        found[0]?.secret_nonce ?? null,
+        PAUSE_SECONDS,
+      ],
+    );
+    return { kind: 'BLOCKED' };
   }
   if (decision.kind === 'WAIT') {
     await tx.query(
@@ -503,6 +523,8 @@ async function dueTargets(pool: Pool, deps: AnalyticsDeliveryDeps): Promise<Targ
 
 /** Baris per tujuan per putaran, supaya satu toko tidak memonopoli. */
 const PER_TARGET = 50;
+/** Event yang masuk di tengah putaran tidak menunggu tujuan-tujuan yang lambat. */
+const ROUND_MS = 30_000;
 
 /** Satu putaran untuk semua company. Koneksi tidak dipegang selama menunggu platform. */
 export async function runAnalyticsDeliveries(
@@ -510,13 +532,16 @@ export async function runAnalyticsDeliveries(
   deps: AnalyticsDeliveryDeps,
 ): Promise<AnalyticsDeliveryReport> {
   const report = { sent: 0, skipped: 0, retried: 0, failed: 0, errors: 0 };
-  const queue = await dueTargets(pool, deps);
+  const due = await dueTargets(pool, deps);
+  const deadline = Date.now() + (deps.roundMs ?? ROUND_MS);
   const send = async (target: Target): Promise<void> => {
     for (let i = 0; i < PER_TARGET && deps.signal?.aborted !== true; i += 1) {
+      if (i > 0 && Date.now() >= deadline) return;
       const step = await withTenantContext(pool, target.company, (tx) =>
         claimNext(tx, target, deps),
       );
       if (step.kind === 'EMPTY') return;
+      if (step.kind === 'BLOCKED') throw new Error(`${target.destination}: SECRET_UNUSABLE`);
       if (step.kind === 'DONE') {
         if (step.result !== 'waiting') report[step.result] += 1;
         continue;
@@ -531,7 +556,7 @@ export async function runAnalyticsDeliveries(
       if (outcome.kind === 'RETRY' || outcome.kind === 'TOKEN') return;
     }
   };
-  const worker = async (): Promise<void> => {
+  const worker = async (queue: Target[]): Promise<void> => {
     for (let t = queue.shift(); t !== undefined; t = queue.shift()) {
       if (deps.signal?.aborted === true) return;
       try {
@@ -540,9 +565,16 @@ export async function runAnalyticsDeliveries(
         report.errors += 1;
         deps.onError?.(t.company, error);
       }
+      if (Date.now() >= deadline) return;
     }
   };
-  await Promise.all(Array.from({ length: deps.concurrency ?? 8 }, worker));
+  // Antrean per platform: gangguan satu platform tidak memakai tempat platform lain.
+  await Promise.all(
+    DESTINATIONS.flatMap((destination) => {
+      const queue = due.filter((t) => t.destination === destination);
+      return Array.from({ length: deps.concurrency ?? 4 }, () => worker(queue));
+    }),
+  );
   return report;
 }
 

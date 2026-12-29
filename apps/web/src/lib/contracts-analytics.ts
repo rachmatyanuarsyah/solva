@@ -276,6 +276,8 @@ export function deliveryErrorText(code: string): string {
     if (code === 'SECRET_UNUSABLE') return 'Token tidak dapat dibaca; isi ulang';
     if (code === 'NO_DOMAIN') return 'Toko belum punya domain aktif';
     if (code === 'VALIDATION') return 'Google menemukan kesalahan isi';
+    if (code === 'META_100_33')
+      return 'Pixel ID tidak ditemukan atau token tidak berhak mengirim ke sana; periksa keduanya';
     if (/^(META_(10|102|104|190|200|294)|TIKTOK_(40001|4010[2456])|HTTP_40[13])$/.test(code))
       return 'Token ditolak platform; isi ulang';
     if (/^HTTP_(408|429|5\d\d)$/.test(code)) return 'Platform sedang bermasalah';

@@ -376,7 +376,10 @@ async function saveDestination(
               secret_key_version = CASE WHEN $11 THEN secret_key_version ELSE $9 END,
               secret_set_at = CASE WHEN $11 THEN secret_set_at
                                    WHEN $6::bytea IS NOT NULL THEN clock_timestamp() END,
-              consecutive_failures = 0, paused_until = NULL, problem = NULL,
+              -- Kesehatan tetap berlaku selama akun dan tokennya sama.
+              consecutive_failures = CASE WHEN $11 THEN consecutive_failures ELSE 0 END,
+              paused_until = CASE WHEN $11 THEN paused_until END,
+              problem = CASE WHEN $11 THEN problem END,
               updated_at = clock_timestamp()
         WHERE id = $10`,
       [...values, id, keepOld],

@@ -113,5 +113,6 @@ it('S11: alasan dilewati dan kode galat pengiriman terbaca', () => {
   assert.match(deliveryErrorText('TIKTOK_40105'), /^Token ditolak/);
   assert.match(deliveryErrorText('HTTP_503'), /^Platform sedang bermasalah/);
   assert.match(deliveryErrorText('META_100'), /^Ditolak platform/);
+  assert.match(deliveryErrorText('META_100_33'), /^Pixel ID tidak ditemukan/);
   assert.match(deliveryErrorText('MAYBE_RECEIVED'), /^Mungkin sudah diterima/);
 });

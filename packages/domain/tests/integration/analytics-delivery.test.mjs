@@ -194,7 +194,8 @@ const run = (over = {}) =>
     publicScheme: 'https',
     timeoutMs: 400,
     onError: (c, e) => {
-      throw e;
+      // Kunci uji acak per proses: sisa antrean dari proses sebelumnya tidak dapat dibuka.
+      if (!e.message.endsWith('SECRET_UNUSABLE')) throw e;
     },
     ...over,
   });
@@ -497,6 +498,20 @@ describe('S11 persetujuan saat mengirim', () => {
     });
   });
 
+  it('AT-ANL-07: menyetujui lagi sesudah tujuan ditambahkan mencakup order yang belum dikirim', async () => {
+    const t = await store([GA4]);
+    const { subjectRef } = await choose(t.v, true, true);
+    const o = await order(t, tracking(t, subjectRef));
+    await save(await as(t), t, [
+      { ...TIKTOK, publicId: t.accounts.TIKTOK, secret: TOKENS.TIKTOK, serverEnabled: true },
+    ]);
+    await choose(t.v, true, true, subjectRef);
+    await pay(o.orderId);
+    await enqueue(t, 'payment.paid', { orderId: o.orderId });
+    await run();
+    assert.deepEqual(await states(o.orderId), { GA4: 'SENT', TIKTOK: 'SENT' });
+  });
+
   it('AT-ANL-07: identitas dikosongkan 180 hari sesudah order; sumber kunjungan tetap', async () => {
     const t = await store();
     const old = await purchase(t);
@@ -532,10 +547,15 @@ describe('S11 persetujuan saat mengirim', () => {
     });
     assert.equal((await identity(recent)).n, 9);
     await run();
-    assert.deepEqual(
-      { ...(await states(old.orderId)), TIKTOK: null },
-      { GA4: 'SKIPPED/NO_IDENTIFIER', META: 'SKIPPED/NO_IDENTIFIER', TIKTOK: null },
-    );
+    assert.deepEqual(await states(old.orderId), ALL('SKIPPED/NO_IDENTIFIER'));
+    assert.deepEqual(await states(recent.orderId), ALL('SENT'));
+
+    // Juga bila job penghapusannya belum sempat berjalan.
+    const late = await purchase(t);
+    await age(late, 181);
+    await run();
+    assert.equal((await identity(late)).n, 9);
+    assert.deepEqual(await states(late.orderId), ALL('SKIPPED/NO_IDENTIFIER'));
   });
 });
 
@@ -555,6 +575,8 @@ describe('S11 kegagalan pengiriman', () => {
       [['META', 200, null], 'RETRY NO_CONFIRMATION'],
       [['META', 200, meta(100)], 'FAILED META_100'],
       [['META', 400, meta(100, { is_transient: true })], 'RETRY META_100'],
+      [['META', 400, meta(100, { error_subcode: 33 })], 'TOKEN META_100_33'],
+      [['META', 400, meta(100, { error_subcode: 2804002 })], 'FAILED META_100'],
       [['META', 400, meta(190)], 'TOKEN META_190'],
       [['META', 400, meta(613)], 'RETRY META_613'],
       [['META', 400, meta(-1)], 'RETRY META_N1'],
@@ -646,6 +668,11 @@ describe('S11 kegagalan pengiriman', () => {
     );
     for (const s of Object.values(TOKENS)) assert.equal(rows[0].all.includes(s), false);
 
+    // Mengubah hal lain tidak menyembunyikan token yang masih ditolak.
+    const same = { ...META, publicId: t.accounts.META, serverEnabled: true };
+    await save(await as(t), t, [{ ...same, testEventCode: 'LAIN1' }]);
+    assert.equal((await destinationOf(t, 'META')).problem, 'TOKEN_REJECTED');
+
     answers.delete(t.accounts.META);
     await save(await as(t), t, [
       { ...META, publicId: t.accounts.META, secret: `${TOKENS.META}-baru`, serverEnabled: true },
@@ -703,25 +730,85 @@ describe('S11 kegagalan pengiriman', () => {
     answers.delete(a.accounts.META);
   });
 
-  it('AT-ANL-08: tujuan yang sedang gagal dikerjakan sesudah yang sehat', async () => {
-    const t = await store();
-    await purchase(t);
-    await force(
-      `UPDATE analytics_destinations SET consecutive_failures = 1
-        WHERE storefront_id = $1 AND destination IN ('GA4', 'META')`,
-      [t.storefrontId],
-    );
-    await run({ concurrency: 1 });
-    const mine = seen.filter((s) => Object.values(t.accounts).includes(s.account));
-    assert.equal(mine[0].destination, 'TIKTOK');
+  it('AT-ANL-08: per platform, tujuan yang sedang gagal dikerjakan sesudah yang sehat', async () => {
+    const pair = [await store([META]), await store([META])];
+    for (const t of pair) await purchase(t);
+    // Dua arah, supaya urutan company tidak dapat meluluskannya.
+    for (const [bad, good] of [pair, [...pair].reverse()]) {
+      const from = seen.length;
+      await force(
+        `UPDATE analytics_destinations SET consecutive_failures = 1 WHERE storefront_id = $1`,
+        [bad.storefrontId],
+      );
+      await run({ concurrency: 1 });
+      const mine = seen
+        .slice(from)
+        .map((s) => s.account)
+        .filter((a) => pair.some((t) => t.accounts.META === a));
+      assert.deepEqual(mine, [good.accounts.META, bad.accounts.META]);
+      for (const t of pair) await purchase(t);
+    }
   });
 
-  it('AT-ANL-08: kunci yang berganti gagal jelas; worker mati di tengah dikirim ulang sesudah sewa', async () => {
+  it('AT-ANL-08: platform yang diam di semua tempatnya tidak menahan platform lain', async () => {
+    const quiet = await store([META]);
+    const t = await store([TIKTOK]);
+    await purchase(quiet);
+    await purchase(t);
+    answers.set(quiet.accounts.META, ['DIAM']);
+    let silentAt = null;
+    let healthyAt = null;
+    let done = false;
+    const round = run({ concurrency: 1, timeoutMs: 1500 }).finally(() => (done = true));
+    while (!done) {
+      if (sentTo(quiet, 'META').length === 1) silentAt ??= Date.now();
+      if (sentTo(t, 'TIKTOK').length === 1) healthyAt ??= Date.now();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(silentAt !== null && healthyAt !== null);
+    assert.ok(healthyAt - silentAt < 1200, `sehat ${healthyAt - silentAt} ms kemudian`);
+    await round;
+    answers.delete(quiet.accounts.META);
+  });
+
+  it('AT-ANL-08: putaran berhenti sesudah batas waktunya; sisanya di putaran berikut', async () => {
+    const pair = [await store([GA4]), await store([GA4])];
+    for (const t of pair) for (let i = 0; i < 3; i += 1) await purchase(t);
+    const count = () => pair.map((t) => sentTo(t, 'GA4').length);
+    await run({ roundMs: 0, concurrency: 1 });
+    const [x, y] = count();
+    assert.ok(x + y <= 1, `${x} + ${y}`);
+    await run();
+    assert.deepEqual(count(), [3, 3]);
+  });
+
+  it('AT-ANL-08: kunci yang salah membuat antrean menunggu; worker mati di tengah dikirim ulang sesudah sewa', async () => {
     const t = await store([GA4]);
     const o = await purchase(t);
-    await run({ config: { environment: 'test', secretKey: KEY.map((x) => x ^ 1) } });
-    assert.deepEqual(await states(o.orderId), { GA4: 'FAILED/SECRET_UNUSABLE' });
-    assert.equal((await destinationOf(t, 'GA4')).problem, 'SECRET_UNUSABLE');
+    const second = await purchase(t);
+    const errors = [];
+    const wrongKey = {
+      config: { environment: 'test', secretKey: KEY.map((x) => x ^ 1) },
+      onError: (c, e) => c.companyId === t.companyId && errors.push(e.message),
+    };
+    await run(wrongKey);
+    await run(wrongKey);
+    // Satu galat untuk pengelola selama jeda; tidak ada percobaan yang terpakai.
+    assert.deepEqual(errors, ['GA4: SECRET_UNUSABLE']);
+    for (const x of [o, second]) {
+      const [r] = await rowsOf(x.orderId);
+      assert.deepEqual([r.status, r.attempts], ['PENDING', 0]);
+    }
+    assert.deepEqual(await destinationOf(t, 'GA4'), {
+      n: 0,
+      paused: true,
+      problem: 'SECRET_UNUSABLE',
+    });
+    // Kunci dibetulkan: terkirim tanpa campur tangan tenant.
+    await unpause(t);
+    await run();
+    for (const x of [o, second]) assert.deepEqual(await states(x.orderId), { GA4: 'SENT' });
+    assert.deepEqual(await destinationOf(t, 'GA4'), { n: 0, paused: null, problem: null });
 
     const crashed = await purchase(t);
     // Klaim tanpa hasil: seperti proses yang mati saat memanggil platform.
@@ -811,6 +898,46 @@ describe('S11 refund ke GA4', () => {
     answers.delete(t.accounts.GA4);
     const failed = (await rowsOf(o.orderId)).find((r) => r.event_name === 'purchase');
     await retryAnalyticsDeliveries(t.call, { deliveryIds: [failed.id], idempotencyKey: key() });
+    await run();
+    await dueNow(o.orderId);
+    await run();
+    assert.deepEqual([(await states(o.orderId)).GA4, await only(o.orderId)], ['SENT', 'SENT']);
+  });
+
+  it('AT-ANL-10: ulang manual yang bersamaan dengan penilaian refund tidak menghilangkannya', async () => {
+    const t = await store([GA4]);
+    const o = await purchase(t);
+    answers.set(t.accounts.GA4, [400, '']);
+    await run();
+    answers.delete(t.accounts.GA4);
+    await refund(t, o.orderId);
+    const id = (await rowsOf(o.orderId)).find((r) => r.event_name === 'purchase').id;
+    // Ulang manual sudah mengubah pembelian tetapi belum commit saat worker menilai refund.
+    const c = await admin.connect();
+    let round;
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `UPDATE analytics_deliveries SET status = 'PENDING', attempts = 0, last_error = NULL,
+                next_attempt_at = now() WHERE id = $1`,
+        [id],
+      );
+      round = run();
+      for (let waiting = 0; waiting === 0;) {
+        const { rows } = await q(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%FOR SHARE%'`,
+        );
+        waiting = rows[0].n;
+        if ((await only(o.orderId)) !== 'PENDING') break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      await c.query('COMMIT');
+    } finally {
+      c.release();
+    }
+    await round;
     await run();
     await dueNow(o.orderId);
     await run();

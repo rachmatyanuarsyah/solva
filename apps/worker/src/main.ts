@@ -52,15 +52,25 @@ if (publicScheme === 'http' && process.env['DEPLOYMENT_ENV'] === 'production') {
 
 // Kosong atau salah tidak menghentikan job lain (17 §8).
 const analytics = (() => {
-  try {
-    return readAnalyticsConfig(process.env, readPolicyGateConfig(process.env).deploymentEnv);
-  } catch (error) {
+  const invalid = (error: unknown): void =>
     log({
       level: 'error',
       msg: 'worker.analytics_config_invalid',
       error: error instanceof Error ? error.message : String(error),
     });
+  let environment;
+  try {
+    environment = readPolicyGateConfig(process.env).deploymentEnv;
+  } catch (error) {
+    invalid(error);
     return null;
+  }
+  try {
+    return readAnalyticsConfig(process.env, environment);
+  } catch (error) {
+    // Kunci yang salah bentuk = tanpa kunci: event tetap diantre dan menunggu.
+    invalid(error);
+    return readAnalyticsConfig({}, environment);
   }
 })();
 const analyticsKey = analytics?.secretKey;
