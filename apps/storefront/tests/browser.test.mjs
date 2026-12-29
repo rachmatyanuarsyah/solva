@@ -311,7 +311,7 @@ describe('S11 persetujuan di browser', () => {
   before(async () => {
     build = await import(join(root, 'build', 'server', 'index.js'));
     browser = await chromium.launch({
-      executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome',
+      executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
       // Default Playwright mematikan bfcache, padahal BRW-07 memerlukannya.
       ignoreDefaultArgs: ['--disable-back-forward-cache'],
       args: ['--no-sandbox', '--host-resolver-rules=MAP *.induk.test 127.0.0.1'],
