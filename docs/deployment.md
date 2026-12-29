@@ -277,7 +277,7 @@ bukan `/api/health`.
 - Caddy: HTTP/2 dan HTTP/3, kompresi gzip dan zstd (brotli lewat plugin bila diperlukan).
 - `Cache-Control`: aset ber-hash `public, max-age=31536000, immutable`; HTML storefront `public, max-age=0, must-revalidate` (cache HTML ada di aplikasi, 7.8); halaman admin dan akun `private, no-store`.
 - Gambar: worker mengonversi unggahan ke WebP dan AVIF dalam beberapa lebar (mis. 320/640/960/1280/1920) dan menyimpannya sebagai `media_renditions`; dilayani lewat CDN Spaces.
-- Staging dan admin mengirim `X-Robots-Tag: noindex`. Storefront mengirimnya sendiri bila `DEPLOYMENT_ENV` bukan `production`; untuk admin, Caddy production **wajib** memuat baris `header X-Robots-Tag noindex` seperti blok admin di `deploy/Caddyfile`, dan baris itu tidak boleh ada di blok domain toko.
+- Staging dan admin mengirim `X-Robots-Tag: noindex`. Storefront mengirimnya sendiri bila `DEPLOYMENT_ENV` bukan `production`; untuk admin, Caddy production **wajib** memuat baris `header X-Robots-Tag noindex` seperti blok admin di `deploy/Caddyfile`, dan baris itu tidak boleh ada di blok domain toko. Storefront menolak start bila `DEPLOYMENT_ENV` tidak dikenal, atau kosong saat `NODE_ENV=production`, dan mencatat `indexing` saat mulai. HTML yang ter-cache membawa keadaan lamanya paling lama 11 menit sesudah nilainya diganti.
 
 ### 13.7 Observability dan alert
 

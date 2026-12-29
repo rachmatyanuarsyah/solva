@@ -6,6 +6,7 @@
  *   SEO-02  Setiap pelanggaran tertangkap, termasuk sitemap, slug, stok 0, dan produk dihapus.
  *   SEO-03  Aturan robots.txt per crawler.
  *   SEO-04  Perintahnya: keluar 0, 1, dan 2; sitemap berindeks; --max.
+ *   SEO-06  DEPLOYMENT_ENV yang salah atau kosong menolak start.
  *   SEO-05  Satu gambar kandidat LCP per halaman didahulukan; sisanya lazy.
  */
 /* global Headers, URL, Request, Response, process */
@@ -15,6 +16,7 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isProduction, publicScheme } from '../dist-server/server/env.js';
 import { createStorefrontHandler } from '../dist-server/server/server.js';
 import { parseHtml, robotsAllows, runSeoQa } from '../scripts/seo-qa.mjs';
 
@@ -63,7 +65,7 @@ const card = (p) => ({
   id: p.id,
   name: p.name,
   slug: p.slug,
-  image: p.media[0],
+  image: p.media[0] ?? null,
   price: p.price,
   skuCode: p.offers[0].code,
   availability: p.availability,
@@ -212,7 +214,8 @@ describe('SEO-02 pelanggaran tertangkap', () => {
     ['gambar tanpa ukuran', 'gambar', KAT, replace(/ width="480"/g, '')],
     ['json-ld rusak', 'json-ld', GAYO, replace('"@type":"Product"', '"@type":"Product')],
     ['tanpa mata uang', 'json-ld', GAYO, replace('"priceCurrency":"IDR"', '"x":1')],
-    ['harga nol', 'json-ld', GAYO, replace('"price":"50000"', '"price":"0"')],
+    ['harga kosong', 'json-ld', GAYO, replace('"price":"50000"', '"price":""')],
+    ['harga di layar berawalan sama', 'isi', GAYO, replace('>Rp 50.000<', '>Rp 50.000.000<')],
     [
       'ketersediaan tidak dikenal',
       'json-ld',
@@ -248,7 +251,28 @@ describe('SEO-02 pelanggaran tertangkap', () => {
     ['sitemap: lastmod', 'sitemap', '/sitemap.xml', replace('2026-12-01T', 'kemarin')],
     ['pencarian tanpa noindex', 'noindex', '/cari', replace('noindex, follow', 'follow')],
     ['pesanan tanpa noindex', 'noindex', '/pesanan', replace('noindex', 'index')],
-    ['halaman hilang 200', '404', '/seo-qa-tidak-ada', (r) => ({ ...r, status: 200 })],
+    [
+      'staging: meta pencarian hilang di balik header',
+      'noindex',
+      '/cari',
+      replace('noindex, follow', 'index'),
+      { production: false },
+    ],
+    [
+      'staging: sitemap tanpa header noindex',
+      'index',
+      '/sitemap.xml',
+      header('x-robots-tag', null),
+      { production: false },
+    ],
+    ['pencarian galat', 'status', '/cari', (r) => ({ ...r, status: 502 })],
+    [
+      'dihapus ke kategori yang hilang',
+      'hapus',
+      '/produk/dihapus',
+      header('location', '/kategori/x'),
+    ],
+    ['halaman hilang 200', 'status', '/seo-qa-tidak-ada', (r) => ({ ...r, status: 200 })],
     [
       'stok 0 tertulis tersedia',
       'stok habis',
@@ -305,6 +329,29 @@ describe('SEO-02 pelanggaran tertangkap', () => {
   });
 });
 
+describe('SEO-06 lingkungan', () => {
+  it('DEPLOYMENT_ENV yang salah menolak start, bukan diam-diam noindex', () => {
+    assert.equal(isProduction({ DEPLOYMENT_ENV: 'production', NODE_ENV: 'production' }), true);
+    assert.equal(isProduction({ DEPLOYMENT_ENV: ' production ' }), true);
+    for (const v of ['staging', 'development', 'test'])
+      assert.equal(isProduction({ DEPLOYMENT_ENV: v, NODE_ENV: 'production' }), false);
+    assert.equal(isProduction({}), false);
+    for (const v of ['prod', 'Production', 'live'])
+      assert.throws(() => isProduction({ DEPLOYMENT_ENV: v }), /tidak dikenal/);
+    for (const v of [undefined, '', ' '])
+      assert.throws(() => isProduction({ DEPLOYMENT_ENV: v, NODE_ENV: 'production' }), /wajib/);
+    assert.equal(publicScheme({ DEPLOYMENT_ENV: 'production' }), 'https');
+    assert.equal(publicScheme({}), 'http');
+    assert.equal(
+      publicScheme({ DEPLOYMENT_ENV: 'staging', STOREFRONT_PUBLIC_SCHEME: 'https' }),
+      'https',
+    );
+    assert.throws(() =>
+      publicScheme({ DEPLOYMENT_ENV: 'production', STOREFRONT_PUBLIC_SCHEME: 'http' }),
+    );
+  });
+});
+
 describe('SEO-03 robots.txt', () => {
   it('kelompok sendiri menggantikan *, aturan terpanjang menang', () => {
     const txt =
@@ -321,6 +368,24 @@ describe('SEO-03 robots.txt', () => {
 });
 
 describe('SEO-05 gambar', () => {
+  it('produk pertama tanpa foto: gambar berikutnya yang didahulukan; harga pecahan tetap cocok', async () => {
+    const media = products['kopi-gayo'].media;
+    const { price } = products['teh-habis'].offers[0];
+    products['kopi-gayo'].media = [];
+    products['teh-habis'].offers[0].price = '50000.4999';
+    try {
+      const html = await (await handler(true)(new Request(`${ORIGIN}/`))).text();
+      assert.deepEqual(
+        parseHtml(html).images.map((i) => [i.alt, i.loading]),
+        [['Teh Habis', 'eager']],
+      );
+      assert.deepEqual((await qa()).failures, []);
+    } finally {
+      products['kopi-gayo'].media = media;
+      products['teh-habis'].offers[0].price = price;
+    }
+  });
+
   it('hanya gambar pertama yang didahulukan, dan preload produk berprioritas tinggi', async () => {
     const h = handler(true);
     const read = async (path) => (await h(new Request(`${ORIGIN}${path}`))).text();

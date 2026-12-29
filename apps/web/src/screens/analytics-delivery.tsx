@@ -273,7 +273,7 @@ function TestSend({
             <Banner tone="info" title="Uji kirim berhasil">
               <p>
                 {target.destination === 'GA4'
-                  ? 'Google menyatakan isinya benar. API secret tidak ikut diperiksa; pastikan lewat DebugView atau laporan Realtime.'
+                  ? 'Google menyatakan isinya benar. API secret tidak ikut diperiksa; pastikan lewat pembelian uji di laporan Realtime.'
                   : 'Diterima. Periksa halaman Test Events platform untuk memastikan kejadiannya tampil.'}
               </p>
             </Banner>

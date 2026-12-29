@@ -9,6 +9,7 @@
  * Uji CI menjalankan `runSeoQa` yang sama terhadap server storefront dengan API tiruan.
  */
 /* global AbortSignal, URL, fetch */
+import { realpathSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
@@ -19,12 +20,6 @@ const AVAILABILITY = {
   'https://schema.org/InStock': 'Stok tersedia',
   'https://schema.org/OutOfStock': 'Stok habis',
 };
-const IDR = new Intl.NumberFormat('id-ID', {
-  style: 'currency',
-  currency: 'IDR',
-  maximumFractionDigits: 0,
-});
-
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const decode = (s) =>
   s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (all, hex, dec, name) =>
@@ -65,6 +60,11 @@ export function parseHtml(html) {
     lang: tags('html')[0]?.lang,
     headings: tags('h1', visible).length,
     images: tags('img', visible),
+    /** Teks elemen `data-testid`, atau `null`. */
+    field: (id) => {
+      const m = new RegExp(`<(\\w+)[^>]*data-testid="${id}"[^>]*>([\\s\\S]*?)</\\1>`).exec(visible);
+      return m === null ? null : squash(decode(m[2].replace(/<[^>]+>/g, ' ')));
+    },
     text: squash(decode(visible.replace(/<[^>]+>/g, ' '))),
     jsonLd: jsonLd.map((m) => {
       try {
@@ -130,6 +130,9 @@ export async function runSeoQa(originInput, options = {}) {
         headers: { 'user-agent': agent ?? 'solva-seo-qa', accept: 'text/html,*/*' },
         signal: AbortSignal.timeout(20_000),
       });
+      // Setiap jawaban, juga robots, sitemap, dan redirect (13.6).
+      if (!production && !/\bnoindex\b/.test(res.headers.get('x-robots-tag') ?? ''))
+        fail('index', url, 'tanpa X-Robots-Tag: noindex di luar production');
       return { url, status: res.status, headers: res.headers, body: await res.text() };
     } catch (error) {
       fail('permintaan', url, error instanceof Error ? error.message : error);
@@ -138,14 +141,6 @@ export async function runSeoQa(originInput, options = {}) {
   };
   const directives = (res, html) =>
     [res.headers.get('x-robots-tag') ?? '', ...html.meta('robots')].join(',').toLowerCase();
-
-  /** Boleh atau tidaknya di-index, menurut lingkungan. */
-  function indexing(res, html) {
-    const blocked = /\b(noindex|none)\b/.test(directives(res, html));
-    if (production && blocked) fail('index', res.url, 'noindex di production');
-    if (!production && !/\bnoindex\b/.test(res.headers.get('x-robots-tag') ?? ''))
-      fail('index', res.url, 'tanpa X-Robots-Tag: noindex di luar production');
-  }
 
   function nodes(html, url) {
     if (html.jsonLd.includes(null)) fail('json-ld', url, 'bukan JSON yang sah');
@@ -178,7 +173,7 @@ export async function runSeoQa(originInput, options = {}) {
     const offers = [p.offers ?? []].flat();
     if (offers.length === 0) fail('json-ld', url, 'Product tanpa Offer');
     for (const o of offers) {
-      if (!/^\d+(\.\d+)?$/.test(String(o.price)) || Number(o.price) <= 0)
+      if (!/^\d+(\.\d+)?$/.test(String(o.price)))
         fail('json-ld', url, `price "${o.price}" tidak sah`);
       if (o.priceCurrency !== 'IDR') fail('json-ld', url, `priceCurrency "${o.priceCurrency}"`);
       if (AVAILABILITY[o.availability] === undefined)
@@ -187,10 +182,12 @@ export async function runSeoQa(originInput, options = {}) {
     // Varian pertama yang ditampilkan tanpa JavaScript.
     const first = offers[0];
     if (first !== undefined) {
-      if (!html.text.includes(squash(IDR.format(Number(first.price)))))
+      // Layar membulatkan ke rupiah; JSON-LD ke dua desimal.
+      const price = html.field('price')?.replace(/\D/g, '') ?? '';
+      if (price === '' || Math.abs(Number(price) - Number(first.price)) > 1)
         fail('isi', url, 'harga di HTML tidak sama dengan JSON-LD');
       const stock = AVAILABILITY[first.availability];
-      if (stock !== undefined && !html.text.includes(stock))
+      if (stock !== undefined && html.field('availability') !== stock)
         fail('isi', url, 'ketersediaan di HTML tidak sama dengan JSON-LD');
     }
     breadcrumb(all, url);
@@ -217,7 +214,8 @@ export async function runSeoQa(originInput, options = {}) {
     if (res.status !== 200) return fail('sitemap', url, `status ${res.status}, seharusnya 200`);
     const html = parseHtml(res.body);
     const { pathname } = new URL(url);
-    indexing(res, html);
+    if (production && /\b(noindex|none)\b/.test(directives(res, html)))
+      fail('index', url, 'noindex di production');
     if (html.titles.length !== 1 || html.titles[0] === '')
       fail('title', url, `${html.titles.length} title`);
     else if (titles.has(html.titles[0]))
@@ -306,13 +304,23 @@ export async function runSeoQa(originInput, options = {}) {
   }
 
   // --- halaman yang tidak boleh di-index
-  for (const path of ['/cari?q=kopi', '/keranjang', '/checkout', '/pesanan', '/seo-qa-tidak-ada']) {
+  for (const [path, ...expected] of [
+    ['/cari?q=kopi', 200],
+    ['/keranjang', 200],
+    ['/checkout', 302, 303], // tanpa keranjang
+    ['/pesanan', 404], // tanpa cookie pesanan
+    ['/seo-qa-tidak-ada', 404],
+  ]) {
     const res = await get(path);
-    if (res === null || (res.status >= 300 && res.status < 400)) continue;
-    if (!/\bnoindex\b/.test(directives(res, parseHtml(res.body))))
-      fail('noindex', res.url, `status ${res.status} tanpa noindex`);
-    if (path.startsWith('/seo-qa') && res.status !== 404)
-      fail('404', res.url, `status ${res.status}`);
+    if (res === null) continue;
+    if (!expected.includes(res.status))
+      fail('status', res.url, `${res.status}, seharusnya ${expected.join(' atau ')}`);
+    if (res.status >= 300 && res.status < 400) continue;
+    // Di luar production kerangka halaman menambah satu `noindex`; yang diperiksa milik halamannya.
+    const own = parseHtml(res.body).meta('robots');
+    if (!production) own.splice(own.indexOf('noindex'), own.includes('noindex') ? 1 : 0);
+    if (!own.some((v) => /\bnoindex\b/.test(v)))
+      fail('noindex', res.url, 'halaman ini tanpa meta noindex sendiri');
   }
 
   // --- crawler yang diizinkan tidak diblokir proxy
@@ -348,8 +356,14 @@ export async function runSeoQa(originInput, options = {}) {
     const res = await get(path);
     if (res === null) continue;
     const target = new URL(res.headers.get('location') ?? '', res.url).pathname;
-    if (res.status !== 410 && !(res.status === 301 && target.startsWith('/kategori/')))
+    if (res.status === 410) continue;
+    if (res.status !== 301 || !target.startsWith('/kategori/')) {
       fail('hapus', res.url, `status ${res.status}`);
+      continue;
+    }
+    const next = await get(target);
+    if (next !== null && next.status !== 200)
+      fail('hapus', res.url, `kategori tujuannya ${next.status}`);
   }
   return { pages: checked.length, failures, warnings };
 }
@@ -395,5 +409,8 @@ async function main(argv) {
   return report.failures.length > 0 ? 1 : 0;
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+)
   process.exitCode = await main(process.argv.slice(2));

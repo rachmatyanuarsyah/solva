@@ -265,7 +265,7 @@ Panduan QA di [`docs/integrations/qa-analytics.md`](../../integrations/qa-analyt
 | AT-ANL-08 | Ulang, batas 24 jam, `EXPIRED`, 4xx, galat di badan respons, token ditolak, dan kunci enkripsi kosong. Platform diam: kedaluwarsa pesanan, email, dan tujuan tenant lain tidak tertunda [K] |
 | AT-ANL-09 | Secret tidak pernah keluar lewat API, audit, atau ekspor; Marketing tidak dapat mengaktifkan modul server; baris lingkungan lain tidak dipakai; di luar production `test_event_code` wajib; perubahan pengaturan berlaku dalam 60 detik; tenant lain tidak terlihat [K] |
 | AT-ANL-10 | `refund` hanya untuk pembelian yang terkirim, menunggu `purchase` yang `PENDING`, terbuka lagi bila `purchase` diulang, dengan nilai barang saja, dan tidak diulang sesudah habis waktu |
-| AT-SEO-01 | Pemeriksaan §7.1 lulus di CI dan lewat `seo:qa`; Lighthouse dengan tag dan persetujuan tetap memenuhi target |
+| AT-SEO-01 | Pemeriksaan §7.1 lulus di CI dan lewat `seo:qa`; Lighthouse dengan tag dan persetujuan tetap memenuhi target. **LCP belum terpenuhi dengan foto asli; diuji ulang setelah S2d (DEF-R1A-148)** |
 
 ## 11. Urutan PR kode
 
