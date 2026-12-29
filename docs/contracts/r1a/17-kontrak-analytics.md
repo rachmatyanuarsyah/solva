@@ -70,7 +70,7 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 
 - Pilihan disimpan di cookie pihak pertama `solva_consent` (versi, id subjek acak, pilihan; 12 bulan) dan di `consent_records` lewat `storefront.consent.record`. Cookie ini dan `solva_attr` ditulis lewat `Set-Cookie` server storefront, per host, karena sebagian browser membatasi umur cookie yang ditulis JavaScript menjadi 7 hari. Sesudah 12 bulan ditanya lagi.
 - `consent_records`: storefront, `subject_ref` (UUID acak, bukan id perangkat checkout), kategori, **`recipients`** (tujuan yang disebut di banner untuk kategori yang disetujui), `policy_version`, `notice_hash` (SHA-256 teks yang ditampilkan), `granted_at`, `withdrawn_at`. Teksnya disimpan sekali per hash di `consent_notices`, supaya bukti dapat ditunjukkan. Pilihan baru menutup baris lama dan menambah baris; baris lama tidak diubah selain `withdrawn_at`. Penolakan juga dicatat.
-- `policy_version` naik otomatis saat penerima bertambah atau teks banner berubah, sehingga persetujuan untuk Meta tidak berlaku untuk TikTok yang ditambahkan kemudian, di browser maupun di server (§5.2) [K]. Server menolak catatan dengan `policy_version` atau `notice_hash` yang tidak berlaku, lalu banner dimuat ulang. Mengurangi penerima tidak menanyakan ulang.
+- `policy_version` naik otomatis saat penerima bertambah atau teks banner berubah, sehingga persetujuan untuk Meta tidak berlaku untuk TikTok yang ditambahkan kemudian, di browser maupun di server (§5.2) [K]. Server menolak **persetujuan** dengan `policy_version` atau `notice_hash` yang tidak berlaku, lalu banner dimuat ulang; penolakan dan penarikan selalu diterima. Mengurangi penerima tidak menanyakan ulang.
 - Tag baru dimuat sesudah server menjawab bahwa catatannya tersimpan. Bila gagal, banner tetap tampil.
 - Tanpa IP, email, atau id customer di catatan ini. Batas laju per alamat klien, karena satu alamat dapat dipakai banyak orang: 30 persetujuan dan, terpisah, 120 penolakan per 10 menit. Penolakan yang melewati batas tetap berlaku di browser, hanya tidak dicatat. Penarikan atas subjek yang sudah ada tidak dibatasi; penarikan yang berulang atau atas subjek yang tidak dikenal tidak menulis apa pun.
 
@@ -79,6 +79,8 @@ UU 27/2022 dan **PP 33/2026** (berlaku 16 Januari 2027) mensyaratkan persetujuan
 - Berlaku seketika di browser: tag kategori yang ditarik tidak dimuat lagi, sinyal Google-nya menjadi `denied`, dan cookienya dihapus: `_ga*` untuk Analytics; `_fbp`, `_fbc`, `_ttp`, dan click ID di `solva_attr` untuk Pemasaran. `solva_attr` dihapus seluruhnya bila keduanya ditarik. Kategori yang tidak ditarik tetap berjalan. Pesan "Pelacakan sudah dihentikan" tampil sesudah server mencatatnya. Bila gagal, tag tetap berhenti, browser mencoba lagi (juga pada kunjungan berikutnya), dan halaman menampilkan "Belum tercatat, akan dicoba lagi" [K].
 - Di server: setiap pengiriman membaca catatan **terbaru** milik subjek order itu, bukan salinan saat checkout. Order yang belum dibayar saat consent ditarik tidak dikirim [K].
 - **Perangkat lain atau cookie hilang:** "Pengaturan privasi" di `/pesanan` juga menampilkan dan menarik persetujuan order yang sedang dibuka, dibuktikan oleh akses ordernya. Bila customer menghubungi toko, staf mencatat penarikan dari rincian order dengan alasan; keduanya menutup catatan subjek order itu dan diaudit (§9 #16).
+- **Pilihan yang berlaku di browser dibaca dari `consent_records` setiap halaman dimuat**, bukan dari cookie [K]. Penarikan dari perangkat lain atau oleh staf karena itu menghentikan browser asal pada halaman berikutnya. Bila server tidak dapat menjawab, tidak ada yang dilacak.
+- Penarikan juga menghentikan tab lain di browser yang sama dan halaman yang dibuka lewat tombol Kembali [K]. Penarikan yang belum tercatat dikirim ulang dengan tanda "hanya mengurangi", sehingga tidak pernah menjadi persetujuan untuk penerima yang baru [K].
 - Penarikan dibaca lagi tepat sebelum panggilan ke platform. Pengiriman yang sudah berjalan saat itu tidak dapat dibatalkan.
 - Data yang sudah terkirim tidak dapat ditarik dari platform; teks penarikan menyebutkannya.
 
@@ -105,7 +107,7 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 |---|---|---|
 | `view_item_list` | Kategori dan pencarian tampil; paling banyak 50 item | acak |
 | `view_item` | Produk tampil; ganti varian mengirim lagi | acak |
-| `search` | Pencarian halaman pertama. Istilah yang memuat `@` atau 7 digit berurutan diganti `[disembunyikan]` | acak |
+| `search` | Pencarian halaman pertama. Istilah yang memuat `@` atau 7 digit atau lebih, juga bila dipisah spasi atau tanda baca, diganti `[disembunyikan]` | acak |
 | `add_to_cart` | Sesudah server menyimpan penambahan; hanya selisih jumlah yang bertambah | acak |
 | `begin_checkout` | `/checkout` dibuka, sekali per keranjang per sesi tab | acak |
 | `order_placed` | Sekali, tepat sesudah checkout berhasil; membuka ulang `/pesanan` tidak mengirim lagi | `order_placed:<nomor>` |
@@ -119,7 +121,7 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 
 ### 4.3 Atribusi
 
-- Saat mendarat, browser membaca lima UTM di 9.7 (`source`, `medium`, `campaign`, `content`, `term`), `gclid`, `fbclid`, `ttclid`, path, dan **host** perujuk. Path `/pesanan…` tidak pernah direkam, dan server juga menolaknya, karena dapat memuat token [K]. Nilai UTM yang memuat `@` atau berbentuk telepon Indonesia (`+62`, `62`, atau `0`, diikuti `8` dan 7 digit atau lebih) dibuang; id kampanye numerik tetap tersimpan. Sebelum memilih, nilainya hanya di `sessionStorage` tab itu dan tidak dikirim ke mana pun. Sesudah setuju dipindah ke cookie `solva_attr` (90 hari); sesudah menolak dihapus.
+- Saat mendarat, browser membaca lima UTM di 9.7 (`source`, `medium`, `campaign`, `content`, `term`), `gclid`, `fbclid`, `ttclid`, path, dan **host** perujuk. Path `/pesanan…` tidak pernah direkam, dan server juga menolaknya, karena dapat memuat token [K]. Nilai UTM yang memuat `@` atau berbentuk telepon Indonesia (`+62`, `62`, atau `0`, diikuti `8` dan 7 digit atau lebih, dengan pemisah apa pun, juga bila ter-*encode*) dibuang; id kampanye numerik tetap tersimpan. Sebelum memilih, nilainya hanya di `sessionStorage` tab itu dan tidak dikirim ke mana pun. Sesudah setuju dipindah ke cookie `solva_attr` (90 hari); sesudah menolak dihapus.
 - UTM, path, dan host perujuk memerlukan persetujuan Analytics **atau** Pemasaran; click ID memerlukan Pemasaran.
 - Kunjungan berparameter kampanye mengganti nilai lama seluruhnya; kunjungan langsung tidak mengubahnya (sentuhan terakhir bukan langsung).
 - Saat checkout, storefront meneruskan `solva_attr`, `solva_consent`, `_ga`, `_ga_<id>`, `_fbp`, `_fbc`, `_ttp`, dan user agent ke `order.checkout` di kolom terpisah, di luar hash idempotency (perubahan `09` §4.2 butir 1). API memvalidasi bentuk dan panjangnya. Yang menentukan persetujuan adalah `consent_records` untuk subjek itu di storefront dari `Host`, **bukan** isi cookie [K]; subjek yang tidak dikenal dianggap tidak setuju.
@@ -175,7 +177,7 @@ Job harian mengosongkan click ID, cookie platform, `ga_client_id`, `ga_session_i
 |---|---|
 | `storefront.consent.settings` (id publik, kategori, versi, dan teks banner) | Publik |
 | `storefront.consent.record` | Publik; Host menentukan storefront. Bernama `storefront.*` karena domain toko hanya meneruskan awalan itu (DEF-R1A-147). Dipanggil lewat rute storefront di bawah |
-| `storefront.consent.check` (pilihan yang masih berlaku untuk satu subjek) | Publik; 30 per 10 menit per alamat klien |
+| `storefront.consent.check` (pilihan yang masih berlaku untuk satu subjek) | Publik; 1.200 per 10 menit per alamat klien, karena dibaca sekali per halaman dan satu alamat dapat dipakai banyak orang |
 | `storefront.consent.withdrawForOrder` | Publik dengan akses order |
 | `analytics.consent.withdrawForOrder` | `customer.manage` (Owner, Tenant Administrator, Customer Support); alasan wajib |
 | `analytics.serverModule.set` (aktif atau nonaktif) | `module.manage`; memanggil `modules.setState` dan menolak aktivasi tanpa tujuan ber-`secret` |
@@ -190,7 +192,7 @@ Rute di server storefront, semuanya `no-store` dan di luar `/api/`, karena Caddy
 |---|---|
 | `GET /privasi/pengaturan` | Id publik, kategori, versi, dan teks banner |
 | `POST /privasi/consent` | Mencatat pilihan, lalu menulis `solva_consent` dan `solva_attr` |
-| `POST /privasi/atribusi` | Memperbarui `solva_attr` saat pengunjung yang sudah setuju datang lewat kampanye baru. Persetujuan dibaca dari `consent_records`; 30 per 10 menit per alamat klien |
+| `POST /privasi/atribusi` | Memperbarui `solva_attr` saat pengunjung yang sudah setuju datang lewat kampanye baru. Persetujuan dibaca dari `consent_records` lewat `storefront.consent.check`, dengan batas yang sama; tidak menulis ke database |
 
 Rute `POST` memeriksa Origin dan meneruskan alamat klien seperti `09` §4.1. Uji keduanya lewat Caddy, bukan hanya langsung ke server storefront.
 

@@ -2,6 +2,8 @@
  * Kamus event browser (Bagian 16.3, kontrak R1a `17` §4.2) dan padanannya per platform. Murni, tanpa
  * akses DOM. `purchase` sengaja tidak ada: hanya dikirim server [K].
  */
+import { hasContactOrNumber } from './contact.js';
+
 export type Destination = 'GA4' | 'META' | 'TIKTOK';
 
 export interface Item {
@@ -57,7 +59,7 @@ const priced = (items: readonly Item[]): TrackEvent['params'] => ({
 });
 
 /** Istilah yang mirip email atau nomor panjang disembunyikan. */
-export const maskSearch = (q: string): string => (/@|\d{7}/.test(q) ? HIDDEN_TERM : q);
+export const maskSearch = (q: string): string => (hasContactOrNumber(q) ? HIDDEN_TERM : q);
 
 export const pageView = (): TrackEvent => ({ name: 'page_view', id: random(), params: {} });
 export const viewItemList = (listId: string, items: readonly Item[]): TrackEvent => ({

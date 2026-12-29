@@ -38,6 +38,7 @@ interface EnabledSettings {
   readonly tags: readonly { readonly destination: Destination; readonly publicId: string }[];
   readonly choice: Choice | null;
   readonly pending: Choice | null;
+  readonly clicks: Attribution;
 }
 
 export type SaveResult = 'SAVED' | 'OUTDATED' | 'LIMITED' | 'PENDING' | 'FAILED';
@@ -59,10 +60,17 @@ type GtagWindow = Window & {
   solvaGtag?: unknown[];
 } & Record<`ga-disable-${string}`, boolean>;
 
+/**
+ * `false` selama persetujuan belum dipastikan ke server: sebelum mulai, saat halaman kembali dari
+ * bfcache, atau saat halaman galat tampil. Tidak ada yang dikirim.
+ */
+let live = false;
 let state: TrackerState = { notice: null, choice: null, unsaved: false };
 let settings: EnabledSettings | null = null;
 let started = false;
 let landing: Attribution = {};
+/** Nomor urut pembacaan pilihan: hanya jawaban terbaru yang diterapkan. */
+let turn = 0;
 let page = { href: '', previous: '' };
 interface PageEvent {
   readonly event: TrackEvent;
@@ -173,6 +181,9 @@ function startGoogle(id: string): (e: TrackEvent) => void {
     allow_google_signals: choice.marketing,
     allow_ad_personalization_signals: choice.marketing,
   });
+  googleHold = () => {
+    w[`ga-disable-${id}`] = true;
+  };
   googleConsent = (c) => {
     w[`ga-disable-${id}`] = !c.analytics;
     gtag('consent', 'update', consent(c));
@@ -196,6 +207,7 @@ function startGoogle(id: string): (e: TrackEvent) => void {
   };
 }
 let googleConsent: ((c: Choice) => void) | null = null;
+let googleHold: (() => void) | null = null;
 
 const frames = new Map<Destination, HTMLIFrameElement>();
 
@@ -219,7 +231,7 @@ function startPixel(destination: 'META' | 'TIKTOK', id: string): (e: TrackEvent)
   });
   // Click ID platform itu saja: dibaca Pixel dari alamat bingkai.
   const key = destination === 'META' ? CLICK_KEYS[1] : CLICK_KEYS[2];
-  const click = landing[key];
+  const click = landing[key] ?? settings?.clicks[key];
   frame.src = `/privasi/tag${click === undefined ? '' : `?${key}=${encodeURIComponent(click)}`}`;
   document.body.appendChild(frame);
   frames.set(destination, frame);
@@ -233,10 +245,13 @@ function startPixel(destination: 'META' | 'TIKTOK', id: string): (e: TrackEvent)
 
 function deliver(entry: PageEvent): void {
   const { event, sent } = entry;
-  if (state.choice === null || !granted(state.choice)) return;
+  if (!live || state.choice === null || !granted(state.choice)) return;
   if (!sent.has('dataLayer')) {
     sent.add('dataLayer');
-    if (entry.onceKey !== undefined) store('sessionStorage', entry.onceKey, true);
+    if (entry.onceKey !== undefined) {
+      seen.add(entry.onceKey);
+      store('sessionStorage', entry.onceKey, true);
+    }
     const w = window as unknown as GtagWindow;
     w.dataLayer = w.dataLayer ?? [];
     const { currency, value, items, ...rest } = event.params;
@@ -263,27 +278,46 @@ function dropGoogleCookies(): void {
   }
 }
 
-/** Terapkan pilihan: jalankan tag yang disetujui, hentikan yang tidak. */
-function apply(choice: Choice | null): void {
-  set({ choice });
-  const c = choice ?? NO_CHOICE;
-  for (const { destination, publicId } of settings?.tags ?? []) {
-    const allowed = destination === 'GA4' ? c.analytics : c.marketing;
-    if (allowed && !senders.has(destination)) {
-      quiet(() => {
-        if (destination !== 'GA4') senders.set(destination, startPixel(destination, publicId));
-        else if (googleConsent === null) googleSend = startGoogle(publicId);
-        if (destination === 'GA4' && googleSend !== null) senders.set('GA4', googleSend);
-      });
-    } else if (!allowed) {
-      senders.delete(destination);
-      frames.get(destination)?.remove();
-      frames.delete(destination);
-    }
+/** Hentikan tag yang tidak disetujui. Tidak pernah memulai apa pun. */
+function stop(c: Choice): void {
+  for (const destination of [...senders.keys()]) {
+    if (destination === 'GA4' ? c.analytics : c.marketing) continue;
+    senders.delete(destination);
+    frames.get(destination)?.remove();
+    frames.delete(destination);
   }
   quiet(() => googleConsent?.(c));
   if (!c.analytics) quiet(dropGoogleCookies);
+}
+
+/** Jalankan yang disetujui di server. Hanya untuk pilihan yang baru saja dijawab server [K]. */
+function apply(choice: Choice | null): void {
+  const c = choice ?? NO_CHOICE;
+  live = true;
+  set({ choice });
+  stop(c);
+  for (const { destination, publicId } of settings?.tags ?? []) {
+    if (senders.has(destination) || !(destination === 'GA4' ? c.analytics : c.marketing)) continue;
+    quiet(() => {
+      if (destination === 'GA4') googleSend = googleSend ?? startGoogle(publicId);
+      senders.set(
+        destination,
+        destination === 'GA4' && googleSend !== null
+          ? googleSend
+          : startPixel(destination as 'META' | 'TIKTOK', publicId),
+      );
+    });
+  }
   if (choice !== null) for (const e of pageEvents) deliver(e);
+}
+
+/** Tahan semua pengiriman tanpa mengubah pilihan; cookie Google tetap, supaya sesinya tidak putus. */
+export function pause(): void {
+  live = false;
+  quiet(() => googleHold?.());
+  for (const f of frames.values()) f.remove();
+  frames.clear();
+  senders.clear();
 }
 let googleSend: ((e: TrackEvent) => void) | null = null;
 
@@ -297,15 +331,16 @@ function enterPage(): void {
 }
 
 function add(event: TrackEvent, onceKey?: string): void {
-  if (seen.has(event.id) || pageEvents.length >= MAX_PAGE_EVENTS) return;
+  if (seen.has(event.id)) return;
   seen.add(event.id);
+  if (pageEvents.length >= MAX_PAGE_EVENTS) pageEvents.shift();
   const entry: PageEvent = {
     event,
     sent: new Set<string>(),
     ...(onceKey === undefined ? {} : { onceKey }),
   };
   pageEvents.push(entry);
-  if (started && settings !== null) deliver(entry);
+  deliver(entry);
 }
 
 /**
@@ -323,9 +358,10 @@ export function track(build: () => TrackEvent | null): void {
 /** Seperti `track`, sekali per tab untuk kunci yang sama. */
 export function trackOnce(key: string, build: () => TrackEvent): void {
   quiet(() => {
-    if (seen.has(key) || stored('sessionStorage', key) !== null) return;
-    seen.add(key);
     enterPage();
+    // Ditandai hanya sesudah terkirim: persetujuan dapat datang belakangan.
+    if (seen.has(key) || pageEvents.some((e) => e.onceKey === key)) return;
+    if (stored('sessionStorage', key) !== null) return;
     add(build(), key);
   });
 }
@@ -340,20 +376,30 @@ async function send(path: string, body: unknown): Promise<Response> {
   });
 }
 
+/** Sisa pilihan sesudah `wanted` diterapkan atas yang lama; tidak pernah menambah. */
+const intersect = (a: Choice, b: Choice): Choice => ({
+  analytics: a.analytics && b.analytics,
+  marketing: a.marketing && b.marketing,
+});
+
 /**
- * Simpan pilihan. Yang dikurangi berhenti seketika; yang ditambah baru berjalan sesudah server
- * menjawab bahwa catatannya tersimpan (§3.3, §3.4) [K].
+ * Simpan pilihan (§3.3, §3.4) [K]. Yang dikurangi berhenti seketika, dan ditulis dulu ke
+ * `localStorage`: tab yang ditutup selagi menyimpan tetap mencoba lagi, dan tab lain ikut berhenti
+ * lewat event `storage`. Yang ditambah baru berjalan sesudah server menjawab catatannya tersimpan.
  */
 export async function save(wanted: Choice): Promise<SaveResult> {
   if (settings === null) return 'FAILED';
   const before = state.choice ?? NO_CHOICE;
-  const kept: Choice = {
-    analytics: before.analytics && wanted.analytics,
-    marketing: before.marketing && wanted.marketing,
-  };
+  const kept = intersect(before, wanted);
   const reduces = kept.analytics !== before.analytics || kept.marketing !== before.marketing;
-  const refuses = !granted(wanted);
-  if (reduces) apply(kept);
+  const keeps = reduces || !granted(wanted);
+  // Jawaban pembacaan yang sedang berjalan sudah usang.
+  turn += 1;
+  if (keeps) {
+    store('localStorage', UNSENT_KEY, kept);
+    if (reduces) stop(kept);
+    set({ choice: kept });
+  }
   let result: SaveResult = 'FAILED';
   try {
     const res = await send('/privasi/consent', {
@@ -364,14 +410,12 @@ export async function save(wanted: Choice): Promise<SaveResult> {
     });
     const body = (await res.json().catch(() => null)) as {
       choice?: unknown;
-      code?: string;
       reason?: string;
     } | null;
     const choice = parseChoice(body?.choice);
     if (res.ok && choice !== null) {
-      store('localStorage', UNSENT_KEY, null);
-      store('sessionStorage', LANDING_KEY, null);
-      set({ unsaved: false });
+      turn += 1;
+      settled();
       apply(choice);
       return 'SAVED';
     }
@@ -381,59 +425,115 @@ export async function save(wanted: Choice): Promise<SaveResult> {
     // jaringan putus
   }
   if (result === 'OUTDATED') {
-    await load();
-    return result;
-  }
-  if (reduces || refuses) {
-    // Menolak atau menarik selalu berlaku di sini, dan dicoba lagi pada kunjungan berikutnya.
-    store('localStorage', UNSENT_KEY, kept);
-    apply(kept);
+    // Teks atau penerimanya berubah: persetujuan lama tidak berlaku lagi untuk yang baru.
+    pause();
+    await refresh();
+  } else if (keeps) {
     set({ unsaved: true });
     return 'PENDING';
   }
   return result;
 }
 
-async function load(): Promise<boolean> {
+function settled(): void {
+  store('localStorage', UNSENT_KEY, null);
+  store('sessionStorage', LANDING_KEY, null);
+  set({ unsaved: false });
+}
+
+/** Kirim ulang penarikan yang belum tercatat. Server hanya mengurangi, tidak pernah menambah [K]. */
+async function retry(choice: Choice, policyVersion: string, noticeHash: string): Promise<boolean> {
   try {
-    const res = await fetch('/privasi/pengaturan', { credentials: 'same-origin' });
+    const res = await send('/privasi/consent', {
+      categories: choice,
+      policyVersion,
+      noticeHash,
+      retry: true,
+    });
     if (!res.ok) return false;
-    const body = (await res.json()) as EnabledSettings | { enabled: false };
-    settings = body.enabled ? body : null;
-    set({ notice: body.enabled ? body.notice : null });
+    settled();
     return true;
   } catch {
     return false;
   }
 }
 
+async function load(): Promise<EnabledSettings | null | 'FAILED'> {
+  try {
+    const res = await fetch('/privasi/pengaturan', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) return 'FAILED';
+    const body = (await res.json()) as EnabledSettings | { enabled: false };
+    return body.enabled ? body : null;
+  } catch {
+    return 'FAILED';
+  }
+}
+
+/** Baca pilihan yang berlaku dari server, lalu terapkan. Selain itu tidak ada yang berjalan. */
+async function refresh(): Promise<void> {
+  const mine = (turn += 1);
+  let current = await load();
+  if (current !== null && current !== 'FAILED') {
+    const unsent = current.pending ?? parseChoice(stored('localStorage', UNSENT_KEY));
+    if (unsent !== null) {
+      if (mine !== turn) return;
+      settings = current;
+      stop(NO_CHOICE);
+      set({ notice: current.notice, choice: null, unsaved: true });
+      if (!(await retry(unsent, current.policyVersion, current.noticeHash))) return;
+      current = await load();
+    }
+  }
+  // Pembacaan yang lebih baru sudah berjalan; jawabannya yang dipakai.
+  if (mine !== turn || current === 'FAILED') return;
+  settings = current;
+  set({ notice: current?.notice ?? null });
+  if (current === null) {
+    set({ choice: null });
+    stop(NO_CHOICE);
+    return;
+  }
+  if (current.choice === null) store('sessionStorage', LANDING_KEY, landing);
+  else if (!granted(current.choice)) store('sessionStorage', LANDING_KEY, null);
+  apply(current.choice);
+}
+
 /** Jalankan sekali per dokumen, sesudah halaman selesai dimuat. */
-export async function start(): Promise<void> {
-  if (started) return;
+export function start(): void {
+  if (started) {
+    // Kembali dari halaman galat.
+    if (!live) void refresh();
+    return;
+  }
   started = true;
   const arrived = readLanding(window.location.href, document.referrer);
-  if (!(await load()) || settings === null) return;
-  const current = settings as EnabledSettings;
-  const unsent = current.pending ?? parseChoice(stored('localStorage', UNSENT_KEY));
-  if (unsent !== null) {
-    // Penarikan yang belum tercatat: tidak ada tag sampai berhasil.
-    set({ unsaved: true });
-    apply(NO_CHOICE);
-    if ((await save(unsent)) !== 'SAVED') return;
-  }
   const kept = sanitizeAttribution(stored('sessionStorage', LANDING_KEY));
   landing = arrived.touch || Object.keys(kept).length === 0 ? arrived.attribution : kept;
-  if (unsent !== null) return;
-  if (current.choice === null) {
-    store('sessionStorage', LANDING_KEY, landing);
-  } else if (granted(current.choice)) {
-    if (isTouch(arrived.attribution)) {
-      void send('/privasi/atribusi', { landing: arrived.attribution }).catch(() => undefined);
+  // Didaftarkan sebelum tag mana pun, jadi berjalan lebih dulu daripada pendengar milik tag.
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    pause();
+    void refresh();
+  });
+  window.addEventListener('storage', (e) => {
+    if (e.key !== UNSENT_KEY) return;
+    const reduced = e.newValue === null ? null : parseChoice(stored('localStorage', UNSENT_KEY));
+    if (reduced !== null) {
+      // Tab lain sedang menarik persetujuan.
+      const left = intersect(state.choice ?? NO_CHOICE, reduced);
+      stop(left);
+      set({ choice: left });
+    } else {
+      void refresh();
     }
-  } else {
-    store('sessionStorage', LANDING_KEY, null);
-  }
-  apply(current.choice);
+  });
+  void refresh().then(() => {
+    if (state.choice === null || !granted(state.choice) || !isTouch(arrived.attribution)) return;
+    void send('/privasi/atribusi', { landing: arrived.attribution }).catch(() => undefined);
+  });
 }
 
 export function visitPage(): void {

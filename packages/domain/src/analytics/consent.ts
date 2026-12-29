@@ -99,6 +99,11 @@ export interface RecordConsentInput {
   readonly categories: ConsentChoice;
   readonly policyVersion: string;
   readonly noticeHash: string;
+  /**
+   * Pengiriman ulang penarikan yang tertunda: hanya mengurangi catatan yang ada, tidak pernah menjadi
+   * persetujuan untuk teks atau penerima yang baru [K].
+   */
+  readonly reduceOnly?: boolean;
 }
 
 export interface RecordedConsent {
@@ -182,7 +187,9 @@ export async function recordConsent(
   }
   const { tenantId, companyId, storefrontId } = call.site;
   // Pengunjung baru: tahan sebelum memakai koneksi database.
-  if (given === null) call.throttle(some(choice) ? 'grant' : 'refuse');
+  if (given === null && input.reduceOnly !== true) {
+    call.throttle(some(choice) ? 'grant' : 'refuse');
+  }
   const work = async (tx: PoolClient): Promise<RecordedConsent> => {
     let current: OpenRecord | undefined;
     if (given !== null) {
@@ -201,9 +208,13 @@ export async function recordConsent(
       );
       current = rows[0];
     }
+    if (input.reduceOnly === true && current === undefined) return NOTHING;
     const policy = await currentPolicy(tx, call);
     const fresh =
-      policy !== null && input.policyVersion === policy.version && input.noticeHash === policy.hash;
+      input.reduceOnly !== true &&
+      policy !== null &&
+      input.policyVersion === policy.version &&
+      input.noticeHash === policy.hash;
     const withdraws =
       current !== undefined && CONSENT_CATEGORIES.some((k) => current.categories[k] && !choice[k]);
 
@@ -217,13 +228,13 @@ export async function recordConsent(
         policy_version: policy.version,
         notice_hash: policy.hash,
       };
-    } else if (withdraws && current !== undefined) {
+    } else if (current !== undefined && (withdraws || input.reduceOnly === true)) {
       // Teks lama: hanya boleh mengurangi, dengan penerima dan bukti yang lama.
       next = reduced(current, choice);
     } else {
-      if (given !== null && !some(choice)) {
-        // Tidak ada yang ditarik; menolak tidak pernah gagal.
-        return current === undefined ? NOTHING : recorded(given, current);
+      // Tidak ada yang ditarik; menolak tidak pernah gagal, juga atas teks lama.
+      if (!some(choice)) {
+        return current === undefined || given === null ? NOTHING : recorded(given, current);
       }
       throw new AppError(
         'CONFLICT',

@@ -95,6 +95,11 @@ function setup(over = {}) {
           return { ok: true, data: { categories: { analytics: true, marketing: false } } };
         case 'cart.get':
           return { ok: true, data: cart };
+        case 'order.checkout':
+          return {
+            ok: true,
+            data: { orderId: 'o1', orderNumber: 'SO-1', orderToken: 'o'.repeat(43) },
+          };
         case 'cart.setLine':
           return { ok: true, data: { cartToken: TOKEN, cart } };
         case 'catalog.home':
@@ -170,13 +175,90 @@ describe('S11 rute privasi', () => {
     const body = await first.json();
     assert.deepEqual([body.choice, body.pending], [null, null]);
     assert.deepEqual(await choiceWith(consent('10')), { analytics: true, marketing: false });
+    assert.deepEqual(await choiceWith(consent('00')), { analytics: false, marketing: false });
+    assert.equal(await choiceWith(consent('11', { at: NOW + 86_400_000 })), null, 'masa depan');
     assert.equal(await choiceWith(consent('11', { version: '1.1' })), null, 'penerima bertambah');
     assert.equal(await choiceWith(consent('11', { at: NOW - 366 * 86_400_000 })), null, '12 bulan');
     assert.equal(await choiceWith(consent('11', { pending: 'p' })), null, 'penarikan tertunda');
     assert.equal(await choiceWith('1~rusak'), null);
     assert.equal(calls.filter((c) => c.procedure === 'consent.settings').length, 1, 'memo 30 dtk');
     const off = setup({ 'consent.settings': () => ({ ok: true, data: { enabled: false } }) });
-    assert.deepEqual(await (await off.get('/privasi/pengaturan')).json(), { enabled: false });
+    const jar = { solva_consent: consent('11'), solva_attr: encodeAttribution(LANDING) };
+    const none = await off.get('/privasi/pengaturan', jar);
+    assert.deepEqual(await none.json(), { enabled: false });
+    assert.deepEqual(Object.keys(setCookies(none)).sort(), ['solva_attr', 'solva_consent']);
+  });
+
+  it('PRV-01: pilihan yang berlaku dari consent_records, bukan cookie', async () => {
+    const jar = { solva_consent: consent('11'), solva_attr: encodeAttribution(LANDING) };
+    const show = async (categories) => {
+      const { get } = setup({ 'consent.check': () => ({ ok: true, data: { categories } }) });
+      const res = await get('/privasi/pengaturan', jar);
+      return { body: await res.json(), cookies: setCookies(res) };
+    };
+    // Pemasaran ditarik di perangkat lain.
+    const less = await show({ analytics: true, marketing: false });
+    assert.deepEqual(less.body.choice, { analytics: true, marketing: false });
+    assert.deepEqual(less.body.clicks, {});
+    assert.match(less.cookies.solva_consent.value, /~10~/);
+    assert.equal(decodeAttribution(less.cookies.solva_attr.value).fbclid, undefined);
+    // Subjek karangan atau tidak dikenal.
+    const forged = await show(null);
+    assert.equal(forged.body.choice, null);
+    assert.match(forged.cookies.solva_consent.attributes, /Max-Age=0/);
+    const same = await show({ analytics: true, marketing: true });
+    assert.deepEqual([same.body.clicks, same.cookies], [{ fbclid: 'KLIK' }, {}]);
+    const down = setup({ 'consent.check': () => ({ ok: false, status: 502, code: 'X' }) });
+    const r = await down.get('/privasi/pengaturan', jar);
+    assert.deepEqual(
+      [r.status, r.headers.getSetCookie()],
+      [502, []],
+      'tidak pasti = tidak dilacak',
+    );
+  });
+
+  it('PRV-02: jawaban server yang menentukan, bukan permintaan', async () => {
+    const { post } = setup({
+      'consent.record': () => ({
+        ok: true,
+        data: {
+          subjectRef: SUBJECT,
+          categories: { analytics: true, marketing: false },
+          policyVersion: '1.1',
+          grantedAt: new Date(NOW - 86_400_000).toISOString(),
+        },
+      }),
+    });
+    const res = await post('/privasi/consent', wish(true, true, { landing: LANDING }));
+    assert.deepEqual((await res.json()).choice, { analytics: true, marketing: false });
+    const c = setCookies(res);
+    const saved = decodeConsent(c.solva_consent.value, NOW / 1000);
+    assert.deepEqual(
+      [saved.choice, saved.policyVersion, saved.grantedAt],
+      [{ analytics: true, marketing: false }, '1.1', NOW / 1000 - 86_400],
+    );
+    assert.equal(decodeAttribution(c.solva_attr.value).fbclid, undefined);
+  });
+
+  it('PRV-03: kirim ulang hanya mengurangi; versi baru dibaca sesudah ditolak', async () => {
+    const plain = setup();
+    await plain.post('/privasi/consent', wish(false, false, { retry: true }));
+    assert.equal(plain.calls.at(-1).input.reduceOnly, true);
+    await plain.post('/privasi/consent', wish(false, false));
+    assert.equal(plain.calls.at(-1).input.reduceOnly, undefined);
+    const outdated = setup({
+      'consent.record': () => ({
+        ok: false,
+        status: 409,
+        code: 'CONFLICT',
+        details: { reason: 'NOTICE_OUTDATED' },
+      }),
+    });
+    const reads = () => outdated.calls.filter((c) => c.procedure === 'consent.settings').length;
+    await outdated.get('/privasi/pengaturan');
+    await outdated.post('/privasi/consent', wish(true, true));
+    await outdated.get('/privasi/pengaturan');
+    assert.equal(reads(), 2);
   });
 
   it('PRV-02: pilihan dicatat dulu, lalu cookie HttpOnly', async () => {
@@ -265,6 +347,14 @@ describe('S11 rute privasi', () => {
         solva_consent: consent('10'),
       });
       assert.deepEqual(more.headers.getSetCookie(), [], 'yang lama tidak hilang');
+      const swap = await post('/privasi/consent', wish(true, false), {
+        solva_consent: consent('01'),
+      });
+      assert.deepEqual(
+        decodeConsent(setCookies(swap).solva_consent.value, NOW / 1000).choice,
+        { analytics: false, marketing: false },
+        'yang ditambah tidak berlaku',
+      );
       const less = await post('/privasi/consent', wish(true, false), {
         solva_consent: consent('11'),
         solva_attr: encodeAttribution(LANDING),
@@ -310,7 +400,7 @@ describe('S11 rute privasi', () => {
     const csp = frame.headers.get('content-security-policy');
     assert.match(csp, /^sandbox allow-scripts;/);
     assert.doesNotMatch(csp, /allow-same-origin/);
-    assert.match(csp, /frame-ancestors 'self'/);
+    assert.match(csp, /frame-ancestors 'self'$/);
     assert.equal(frame.headers.get('referrer-policy'), 'no-referrer');
     assert.doesNotMatch(await frame.text(), /1234567890/);
     const home = await get('/');
@@ -340,6 +430,22 @@ describe('S11 rute privasi', () => {
       const r = await form({ intent: 'add', skuId: SKU, qty: '1' }, j);
       assert.equal(setCookies(r).solva_event, undefined);
     }
+    const order = async (j) => {
+      const r = await post(
+        '/checkout',
+        new URLSearchParams({
+          expected: JSON.stringify({ lines: [], shippingAmount: '0', total: '0' }),
+          idempotencyKey: SUBJECT,
+          shippingMethodId: 'm1',
+        }).toString(),
+        j,
+        { 'content-type': 'application/x-www-form-urlencoded' },
+      );
+      assert.equal(r.status, 303);
+      return setCookies(r).solva_event?.value;
+    };
+    assert.equal(await order(jar), 'o.SO-1');
+    assert.equal(await order({ solva_cart: TOKEN }), undefined);
     const shown = await get('/keranjang', { ...jar, solva_event: `c.${SKU}.2` });
     assert.match(setCookies(shown).solva_event.attributes, /Max-Age=0/);
     assert.equal(setCookies(await get('/keranjang', jar)).solva_event, undefined);
@@ -355,7 +461,17 @@ describe('S11 sumber kunjungan dan kamus event', () => {
     });
     assert.equal(land('/', 'https://a.test/x').touch, false);
     assert.equal(land('/', '').touch, false);
-    for (const bad of ['budi@x.id', '+62 812-3456-7890', '081234567890', 'x'.repeat(151), 'a\nb'])
+    for (const bad of [
+      'budi@x.id',
+      'budi%2540x.id',
+      '+62 812-3456-7890',
+      '081234567890',
+      '(0812) 3456 7890',
+      '0812_3456_7890',
+      'promo ０８１２３４５６７８９０',
+      'x'.repeat(151),
+      'a\nb',
+    ])
       assert.deepEqual(sanitizeAttribution({ utm_campaign: bad }), {}, bad);
     assert.equal(
       sanitizeAttribution({ utm_campaign: '120212345678901234' }).utm_campaign,
@@ -375,6 +491,7 @@ describe('S11 sumber kunjungan dan kamus event', () => {
       sanitizeAttribution({ gclid: 'a b', fbclid: '<x>', referrer: 'x/y', lain: 1 }),
       {},
     );
+    assert.deepEqual(sanitizeAttribution({ gclid: '081234567890' }), {});
     assert.deepEqual(sanitizeAttribution(null), {});
   });
 
@@ -410,7 +527,7 @@ describe('S11 sumber kunjungan dan kamus event', () => {
       false,
     );
     assert.equal(events.maskSearch('kopi 250'), 'kopi 250');
-    for (const q of ['a@b.c', 'kopi 0812345'])
+    for (const q of ['a@b.c', 'a%40b.c', 'kopi 0812345', '0812-3456-7890', '(0812)3456 7890'])
       assert.equal(events.maskSearch(q), events.HIDDEN_TERM);
     const i = events.item('KG-250', 'Kopi', '50000.0000', 2);
     const e = events.addToCart(i, 'id-1');

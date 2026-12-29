@@ -219,3 +219,11 @@ button.link {
 .consent-actions button {
   padding-inline: 0.25rem;
 }
+/* Layar sangat pendek atau zoom besar: seluruh banner digulir, bukan hanya teksnya. */
+@media (max-height: 30rem) {
+  .consent {
+    display: block;
+    max-height: 85vh;
+    overflow-y: auto;
+  }
+}

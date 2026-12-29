@@ -44,7 +44,8 @@ export function decodeConsent(raw: string | null, nowSeconds: number): ConsentCo
   const m = raw === null ? null : COOKIE_RE.exec(raw);
   if (m === null) return null;
   const grantedAt = Number(m[5]);
-  if (nowSeconds - grantedAt > CONSENT_MAX_AGE) return null;
+  // Tanggal masa depan (jam klien tidak dipakai, jadi hanya mungkin dari cookie yang diubah).
+  if (nowSeconds - grantedAt > CONSENT_MAX_AGE || grantedAt > nowSeconds + 300) return null;
   return {
     subjectRef: m[1] === '-' ? null : (m[1] as string),
     policyVersion: m[2] as string,

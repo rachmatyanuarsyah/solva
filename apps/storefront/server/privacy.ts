@@ -14,6 +14,7 @@ import {
   decodeAttribution,
   encodeAttribution,
   isTouch,
+  CLICK_KEYS,
   restrictAttribution,
   sanitizeAttribution,
   type Attribution,
@@ -155,18 +156,58 @@ export function createPrivacyRoutes(opts: {
     return json(400, { code: 'BAD_REQUEST' });
   }
 
+  /**
+   * Pilihan yang berlaku selalu dari `consent_records`, bukan cookie: penarikan dari perangkat lain
+   * atau oleh staf menghentikan browser ini juga, dan cookie karangan tidak berarti apa-apa [K].
+   */
   async function show(r: PrivacyRequest): Promise<Response> {
     if (r.request.method !== 'GET') return json(405, { code: 'METHOD_NOT_ALLOWED' });
     const settings = await settingsOf(r);
     if (settings === null) return json(502, { code: 'BAD_GATEWAY' });
-    if (!settings.enabled) return json(200, { enabled: false });
     const c = consentOf(r);
-    const valid = c !== null && !c.pending && c.policyVersion === settings.policyVersion;
-    return json(200, {
-      ...settings,
-      choice: valid ? c.choice : null,
-      pending: c?.pending === true ? c.choice : null,
+    const stale = (name: string): boolean => readCookie(r.request, name) !== null;
+    const forget = [CONSENT_COOKIE, ATTRIBUTION_COOKIE]
+      .filter(stale)
+      .map((name) => clearCookie(name, r.secure));
+    if (!settings.enabled) return json(200, { enabled: false }, forget);
+    const base = { ...settings, choice: null, pending: null, clicks: {} };
+    if (c === null) return json(200, base, forget);
+    if (c.pending) return json(200, { ...base, pending: c.choice });
+    if (!granted(c.choice)) {
+      return json(200, {
+        ...base,
+        choice: c.policyVersion === settings.policyVersion ? c.choice : null,
+      });
+    }
+    if (c.subjectRef === null) return json(200, base, forget);
+    const res = await call<{ categories: Choice | null }>(r, 'consent.check', {
+      subjectRef: c.subjectRef,
     });
+    // Tidak dapat dipastikan = tidak dilacak, dan pengunjung tidak ditanya lagi.
+    if (!res.ok) return json(502, { code: 'BAD_GATEWAY' });
+    const actual = res.data.categories;
+    if (actual === null) return json(200, base, forget);
+    const changed =
+      actual.analytics !== c.choice.analytics || actual.marketing !== c.choice.marketing;
+    const cookies = changed
+      ? [consentCookie(r, { ...c, choice: actual }), ...attributionCookie(r, null, actual)]
+      : [];
+    if (c.policyVersion !== settings.policyVersion) return json(200, base, cookies);
+    const saved = decodeAttribution(readCookie(r.request, ATTRIBUTION_COOKIE));
+    return json(
+      200,
+      {
+        ...base,
+        choice: actual,
+        // Pixel hanya melihat alamat bingkainya, jadi click ID halaman pertama dikembalikan.
+        clicks: actual.marketing
+          ? Object.fromEntries(
+              Object.entries(saved).filter(([k]) => CLICK_KEYS.includes(k as never)),
+            )
+          : {},
+      },
+      cookies,
+    );
   }
 
   async function record(r: PrivacyRequest): Promise<Response> {
@@ -189,7 +230,9 @@ export function createPrivacyRoutes(opts: {
       categories: choice,
       policyVersion,
       noticeHash,
+      ...(input['retry'] === true ? { reduceOnly: true } : {}),
     });
+    if (!res.ok && res.details?.['reason'] === 'NOTICE_OUTDATED') memo.delete(r.host);
     if (res.ok) {
       const saved = res.data;
       const grantedAt =

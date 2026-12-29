@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 import { NO_CHOICE, granted, type Choice } from './lib/consent-cookie';
 import {
+  pause,
   save,
   serverSnapshot,
   snapshot,
@@ -11,6 +12,9 @@ import {
   visitPage,
   type SaveResult,
 } from './lib/tracker';
+
+/** Klik kedua dari klik ganda "Atur" jatuh di "Simpan pilihan"; abaikan. */
+const DOUBLE_CLICK_MS = 600;
 
 const MESSAGES: Readonly<Record<SaveResult, string>> = {
   SAVED: 'Pilihan Anda tersimpan.',
@@ -31,13 +35,18 @@ export function Privacy(): React.JSX.Element | null {
   const opener = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const box = useRef<HTMLElement>(null);
+  const customSince = useRef(0);
 
   useEffect(() => visitPage(), [pathname, search]);
   useEffect(() => {
-    const run = (): void => void start();
+    const run = (): void => start();
     if (document.readyState === 'complete') run();
     else window.addEventListener('load', run, { once: true });
-    return () => window.removeEventListener('load', run);
+    return () => {
+      window.removeEventListener('load', run);
+      // Halaman galat menggantikan halaman ini tanpa memuat ulang dokumen (§4.1) [K].
+      pause();
+    };
   }, []);
 
   const open = notice !== null && (reopened || (choice === null && !unsaved && !dismissed));
@@ -49,7 +58,10 @@ export function Privacy(): React.JSX.Element | null {
     const el = box.current;
     if (!open || el === null) return undefined;
     const fit = (): void => {
-      document.body.style.paddingBottom = `${String(el.offsetHeight)}px`;
+      const height = `${String(el.offsetHeight)}px`;
+      document.body.style.paddingBottom = height;
+      // Kontrol yang mendapat fokus digulir ke atas banner, bukan ke baliknya.
+      document.documentElement.style.scrollPaddingBottom = height;
     };
     fit();
     const observer = new ResizeObserver(fit);
@@ -57,12 +69,13 @@ export function Privacy(): React.JSX.Element | null {
     return () => {
       observer.disconnect();
       document.body.style.paddingBottom = '';
+      document.documentElement.style.scrollPaddingBottom = '';
     };
   }, [open]);
 
   if (notice === null) return null;
   const close = (): void => {
-    if (reopened) opener.current?.focus();
+    opener.current?.focus({ preventScroll: true });
     setReopened(false);
     setCustom(null);
   };
@@ -104,7 +117,7 @@ export function Privacy(): React.JSX.Element | null {
           Pengaturan privasi
         </button>
         <span role="status" className="muted">
-          {unsaved ? MESSAGES.PENDING : open ? '' : message}
+          {busy ? 'Menyimpan…' : unsaved ? MESSAGES.PENDING : open ? '' : message}
         </span>
       </footer>
       {open && (
@@ -154,15 +167,27 @@ export function Privacy(): React.JSX.Element | null {
             </button>
             {custom === null ? (
               <button
+                key="custom"
                 type="button"
                 disabled={busy}
                 // Belum pernah memilih: tidak ada yang tercentang [K].
-                onClick={() => setCustom(choice !== null && granted(choice) ? choice : NO_CHOICE)}
+                onClick={() => {
+                  customSince.current = performance.now();
+                  setCustom(choice !== null && granted(choice) ? choice : NO_CHOICE);
+                }}
               >
                 Atur
               </button>
             ) : (
-              <button type="button" disabled={busy} onClick={() => void choose(custom)}>
+              <button
+                key="save"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (performance.now() - customSince.current < DOUBLE_CLICK_MS) return;
+                  void choose(custom);
+                }}
+              >
                 Simpan pilihan
               </button>
             )}

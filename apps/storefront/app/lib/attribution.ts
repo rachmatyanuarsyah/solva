@@ -5,6 +5,7 @@
  * email atau nomor telepon dibuang.
  */
 import type { Choice } from './consent-cookie.js';
+import { hasContact } from './contact.js';
 
 export const ATTRIBUTION_COOKIE = 'solva_attr';
 export const ATTRIBUTION_MAX_AGE = 90 * 24 * 3600;
@@ -23,14 +24,13 @@ export type Attribution = Readonly<Partial<Record<Key, string>>>;
 
 const CLICK_RE = /^[A-Za-z0-9._-]{1,500}$/;
 const HOST_RE = /^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+$/;
-const PHONE_RE = /(?:\+?62|0)[\s.-]?8(?:[\s.-]?\d){7,}/;
 const CONTROL_RE = /\p{Cc}/u;
 
 /** Nilai bebas tanpa email atau nomor telepon; `null` bila harus dibuang. */
 export function safeText(raw: unknown, max: number): string | null {
   if (typeof raw !== 'string') return null;
   const v = raw.trim();
-  if (v === '' || v.length > max || v.includes('@') || CONTROL_RE.test(v) || PHONE_RE.test(v)) {
+  if (v === '' || v.length > max || CONTROL_RE.test(v) || hasContact(v)) {
     return null;
   }
   return v;
@@ -63,7 +63,8 @@ export function sanitizeAttribution(raw: unknown): Attribution {
   for (const k of UTM_KEYS) put(k, safeText(r[k], 150));
   for (const k of CLICK_KEYS) {
     const v = r[k];
-    put(k, typeof v === 'string' && CLICK_RE.test(v) ? v : null);
+    // Click ID bukan angka semata; angka panjang saja mungkin nomor telepon.
+    put(k, typeof v === 'string' && CLICK_RE.test(v) && !/^\d+$/.test(v) ? v : null);
   }
   put('path', safePath(r['path']));
   const host = r['referrer'];
