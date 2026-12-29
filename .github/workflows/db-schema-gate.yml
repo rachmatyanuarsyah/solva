@@ -133,6 +133,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0028_opening_deposits.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0029_reconciliation.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0030_audit_read.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0031_export_jobs.sql
           # idempotensi 0023–0030: run kedua WAJIB exit 0 juga
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0023_shipments.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0024_refunds.sql
@@ -142,6 +143,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0028_opening_deposits.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0029_reconciliation.sql
           psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0030_audit_read.sql
+          psql -v ON_ERROR_STOP=1 -f packages/db/migrations/0031_export_jobs.sql
 
       - name: Lint schema bersih — WAJIB exit 0
         run: node packages/db/scripts/schema-lint.mjs

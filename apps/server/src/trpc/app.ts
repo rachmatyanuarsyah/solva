@@ -39,9 +39,10 @@ import { purchasingRouter } from './routers/purchasing.js';
 import { refundRouter } from './routers/refund.js';
 import { shipmentRouter } from './routers/shipment.js';
 import { auditRouter } from './routers/audit.js';
+import { exportRouter } from './routers/export.js';
 import { orderRouter } from './routers/order.js';
 import { paymentRouter } from './routers/payment.js';
-import { loadObjectStore } from '../storage/s3.js';
+import { loadObjectStore } from '@solva/domain/storage-s3';
 import { loadCaptchaVerifier } from '../captcha/turnstile.js';
 
 export const appRouter = router({
@@ -61,6 +62,7 @@ export const appRouter = router({
   order: orderRouter,
   payment: paymentRouter,
   audit: auditRouter,
+  export: exportRouter,
 });
 
 export type AppRouter = typeof appRouter;

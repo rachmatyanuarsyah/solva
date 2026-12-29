@@ -11,9 +11,13 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { MemoryObjectStore, type ObjectStore, type PresignGetOptions } from '@solva/domain';
+import type { Readable } from 'node:stream';
+import { MemoryObjectStore } from './object-store.js';
+import type { ObjectStore, PresignGetOptions, PutStreamOptions } from './object-store.js';
 
 export class S3ObjectStore implements ObjectStore {
+  readonly shared = true;
+
   constructor(
     private readonly client: S3Client,
     private readonly bucket: string,
@@ -29,6 +33,21 @@ export class S3ObjectStore implements ObjectStore {
         ContentLength: bytes.length,
         ACL: 'private',
       }),
+    );
+  }
+
+  async putStream(key: string, body: Readable, options: PutStreamOptions): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: options.contentType,
+        ContentLength: options.sizeBytes,
+        ContentMD5: options.md5,
+        ACL: 'private',
+      }),
+      { abortSignal: options.signal },
     );
   }
 
@@ -78,9 +97,31 @@ export function loadObjectStore(
     warn('OBJECT_STORAGE_* kosong: bukti transfer disimpan di memori proses (bukan production)');
     return new MemoryObjectStore();
   }
+  return createS3ObjectStore(env);
+}
+
+/**
+ * Untuk worker (`16` §5.2): tanpa konfigurasi lengkap mengembalikan `null`, tidak pernah
+ * menghentikan proses. Ekspor berakhir `STORAGE_NOT_CONFIGURED`; pekerjaan lain tetap jalan.
+ */
+export function loadSharedObjectStore(
+  env: NodeJS.ProcessEnv,
+  onMissing: (names: readonly string[]) => void,
+): ObjectStore | null {
+  const missing = KEYS.filter((k) => (env[k] ?? '').trim() === '');
+  if (missing.length === 0) return createS3ObjectStore(env);
+  onMissing(missing);
+  return null;
+}
+
+function createS3ObjectStore(env: NodeJS.ProcessEnv): S3ObjectStore {
   const client = new S3Client({
     endpoint: env['OBJECT_STORAGE_ENDPOINT'] as string,
     region: env['OBJECT_STORAGE_REGION'] as string,
+    // Checksum tambahan SDK mengubah unggahan aliran menjadi `aws-chunked` dengan trailer, yang tidak
+    // didukung semua storage S3-compatible. Isi dijaga SigV4 (buffer) atau Content-MD5 (aliran).
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     forcePathStyle: env['OBJECT_STORAGE_FORCE_PATH_STYLE'] === 'true',
     credentials: {
       accessKeyId: env['OBJECT_STORAGE_ACCESS_KEY_ID'] as string,

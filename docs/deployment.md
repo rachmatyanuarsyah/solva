@@ -48,6 +48,7 @@ flowchart LR
 - Setiap proses yang memposting jurnal (server; kelak worker/CLI) wajib memanggil `configurePolicyGate(readPolicyGateConfig(env))` saat start. Tanpa itu gerbang memakai mode ketat (hanya pengesahan `INTERNAL`), sehingga staging dengan `PRE_SIGNOFF_TEST` akan menolak posting.
 - Seluruh state persisten berada di Managed PostgreSQL dan Spaces. Droplet aplikasi stateless sehingga dapat dibangun ulang dari CI.
 - Bukti transfer (kontrak R1a `10` §3, DEC-R1A-27) disimpan di bucket Spaces **privat** terpisah dari bucket media publik. Api membaca `OBJECT_STORAGE_ENDPOINT`, `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET_PRIVATE`, `OBJECT_STORAGE_ACCESS_KEY_ID`, `OBJECT_STORAGE_SECRET_ACCESS_KEY` dan gagal start di production bila salah satunya kosong. Kunci akses dibatasi ke bucket itu (baca, tulis, hapus). Tidak ada CORS dan tidak ada ACL publik: storefront mengirim file lewat api, dan admin membuka bukti lewat signed URL 5 menit. Di development tanpa env, bukti disimpan di memori proses dan hilang saat restart.
+- Ekspor data company (kontrak R1a `16` §5.2) memakai bucket privat dan `OBJECT_STORAGE_*` yang **sama** di api dan worker. Worker tanpa konfigurasi itu tetap berjalan, mencatat `worker.export_storage_missing`, dan ekspor berakhir gagal. Bucket **wajib** punya aturan hapus otomatis 2 hari untuk awalan `exports/`, karena berkas milik tenant yang ditangguhkan tidak dibersihkan worker. Worker dibatasi 256 MB dengan `NODE_OPTIONS=--max-old-space-size=128 --max-semi-space-size=1`, dan butuh ruang disk sementara sampai 2 GB di direktori temp.
 - Captcha checkout (kontrak R1a `10` §10, DEC-R1A-28): api membaca `TURNSTILE_SITE_KEY` dan `TURNSTILE_SECRET_KEY` (secret). Keduanya kosong = captcha mati (mode efektif `OFF`); hanya salah satu = gagal start. Widget Cloudflare dibuat mode Managed dengan hostname storefront terdaftar (≤ 10 per widget, DEF-R1A-67). Kunci uji Cloudflare (`1x…AA`) hanya untuk development/staging/E2E dan ditolak saat start di production.
 - Email transaksional (kontrak R1a `10` §7.1, email.md): worker membaca `RESEND_API_KEY` (secret) dan `EMAIL_FROM`; api membaca `RESEND_WEBHOOK_SECRET` (secret). Secret webhook diambil dari endpoint webhook di dashboard Resend yang menunjuk ke `POST /webhooks/resend` di host api, dengan event `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed`, `email.failed`. Di production setiap proses gagal start bila env miliknya kosong. Domain `EMAIL_FROM` diverifikasi di Resend dengan SPF, DKIM, dan DMARC. Di development tanpa env, email hanya dicatat di log tanpa alamat dan isi, dan route webhook 404. Env lama `EMAIL_PROVIDER`/`EMAIL_API_KEY` di `.env.example` diganti bersama PR kode S5c.
 - Konfigurasi Caddy production **WAJIB** menyaring token tautan email dari log akses storefront (kontrak R1a `10` §7.2): field `request>uri` dan `resp_headers>Location` dengan regexp `(?i)/pesanan/akses/[^?#]*` → `/pesanan/akses/[redacted]`. Contoh: blok storefront `deploy/Caddyfile` (development).
@@ -149,11 +150,11 @@ schema R0 dimiliki R0-06 (Data Engineer). Tidak ada schema karangan di sini.
 | redis | 128 MB | `maxmemory` 64 MB + overhead; `noeviction` karena menyimpan antrean BullMQ |
 | caddy | 96 MB | reverse proxy, tanpa TLS di dev |
 | api | 256 MB | server Node tanpa worker |
-| worker | 128 MB | relay outbox + invalidasi cache storefront (profil `app`) |
+| worker | 256 MB | relay outbox, job terjadwal, rekonsiliasi, dan ekspor data (profil `app`); `NODE_OPTIONS=--max-old-space-size=128 --max-semi-space-size=1` menahan kenaikan saat ekspor |
 | storefront | 192 MB | SSR React Router + cache HTML (profil `app`) |
 
 Total batas ±864 MB untuk postgres, redis, caddy, dan api; dengan worker dan storefront
-±1,18 GB, sehingga swap 2 GB (13.3.1) wajib saat semua layanan dinyalakan di droplet
+±1,31 GB, sehingga swap 2 GB (13.3.1) wajib saat semua layanan dinyalakan di droplet
 1 GB. `make up-app` membangun tiga image (termasuk build Vite storefront); di droplet
 1 GB sebaiknya image dibangun di CI atau mesin lain (13.3). Tanpa
 batas ini satu container bisa menghabiskan seluruh RAM droplet dan memicu OOM pada
@@ -257,6 +258,7 @@ bukan `/api/health`.
 - **Khusus rilis S7b (`0023_shipments.sql`):** setelah layanan di-restart, jalankan `packages/db/scripts/backfill-shipping-collected.sql` dengan role migrator. Skrip ini mengisi titipan ongkir untuk receipt yang dicatat API lama di antara migration dan restart, tanpa mengunci tabel. Ulangi sampai exit 0 dan tabel selisih di akhir keluarannya kosong (kontrak R1a `11` §8.7).
 - **Khusus rilis S9 (`0024_refunds.sql`):** skrip S7b di atas wajib selesai sebelum refund disetujui, karena porsi ongkir refund dihitung dari titipan `COLLECTED`. Refund yang dibuat sebelum skrip selesai tetap tercatat, dan persetujuannya ditolak sampai skrip selesai (kontrak R1a `12` §2.4). Urutan restart: migration, hentikan semua worker lama, jalankan worker baru, lalu api. Worker lama melewatkan event `refund.paid`, sehingga email "refund dibayar" tidak pernah dibuat.
 - **Khusus rilis S10b (`0029_reconciliation.sql`):** jalankan migration, lalu ganti api dan worker. Selama api lama masih berjalan, persetujuan refund ditolak database tanpa menulis apa pun; ulangi setelah api baru berjalan. Worker lama tidak menjalankan rekonsiliasi dan melewatkan event-nya. Worker memakai satu koneksi database tambahan untuk rekonsiliasi (kontrak R1a `15` §4).
+- **Khusus rilis S10c (`0031_export_jobs.sql`):** jalankan migration, lalu ganti api dan worker. Sebelum rilis, pastikan `OBJECT_STORAGE_*` terisi di api **dan** worker, dan aturan hapus otomatis 2 hari untuk awalan `exports/` sudah terpasang di bucket. Ekspor pertama dicoba di staging dengan bucket yang sebenarnya.
 - Checklist rilis dan approval manusia untuk production; agen AI tidak men-deploy production (12.7).
 
 ### 13.5 Backup dan DR

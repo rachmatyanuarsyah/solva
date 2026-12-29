@@ -5,7 +5,7 @@
 #   redis     cache + antrean BullMQ (bukan sumber kebenaran; outbox di PG)
 #   caddy     reverse proxy dev: :8080 api + web admin, :8081 storefront
 #   api       server hasil build (profil "app"; tidak wajib untuk `pnpm dev`)
-#   worker    relay outbox + invalidasi cache storefront (profil "app")
+#   worker    relay outbox, job terjadwal, rekonsiliasi, ekspor data (profil "app")
 #   storefront SSR storefront publik (profil "app")
 #
 # Pendekatan memori (1 GB, jangan dilewati):
@@ -194,7 +194,9 @@ services:
       NODE_ENV: development
       APP_DATABASE_URL: ${COMPOSE_APP_DATABASE_URL:-}
       REDIS_URL: redis://redis:6379
-    mem_limit: 128m
+      # Ekspor data (kontrak R1a 16 §5.2): tanpa ini kenaikan memorinya ±80 MB, dengan ini ±15 MB.
+      NODE_OPTIONS: --max-old-space-size=128 --max-semi-space-size=1
+    mem_limit: 256m
 
   storefront:
     # SSR storefront + cache HTML Redis (ADR-015, kontrak R1a 08). Memanggil API di

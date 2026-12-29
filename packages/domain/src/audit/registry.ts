@@ -4,6 +4,7 @@
  * Setiap aksi punya kelompok, izin rincian, kalimat awam, dan daftar kunci snapshot. Hanya kunci
  * yang terdaftar dan bukan `internal` yang keluar ke tenant; kunci lain dibuang.
  */
+import { EXPORT_DATASETS, isExportDataset } from '../export/registry.js';
 import type { AuditAction } from './audit.js';
 
 export const AUDIT_CATEGORIES = {
@@ -45,7 +46,8 @@ export type AuditFieldKind =
   | 'report'
   | 'lineType'
   | 'category'
-  | 'action';
+  | 'action'
+  | 'dataset';
 
 const F = (label: string, kind: AuditFieldKind = 'text') => ({ label, kind });
 const INTERNAL = F('', 'internal');
@@ -113,6 +115,7 @@ export const AUDIT_FIELDS = {
   filterAction: F('Tindakan', 'action'),
   flag: F('Tanda', 'status'),
   allCompanies: F('Semua company', 'bool'),
+  datasets: F('Jenis data', 'dataset'),
   warehouseId: F('Gudang', 'warehouse'),
   defaultWarehouseId: F('Gudang default', 'warehouse'),
   warehouseIds: F('Urutan gudang', 'warehouse'),
@@ -605,6 +608,8 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
   ),
 
   'report.exported': A('DATA', 'mengunduh laporan', 'report', 'lineType', 'rowCount'),
+  'export.requested': A('DATA', 'meminta ekspor data', 'datasets'),
+  'export.downloaded': A('DATA', 'mengunduh ekspor data', 'datasets'),
   'audit.exported': A(
     'DATA',
     'mengunduh audit log',
@@ -748,6 +753,7 @@ export function codeLabel(kind: AuditFieldKind, value: string): string | undefin
   }[kind as string];
   if (map !== undefined) return map[value];
   if (kind === 'category') return AUDIT_CATEGORIES[value as AuditCategory]?.label;
+  if (kind === 'dataset') return isExportDataset(value) ? EXPORT_DATASETS[value].label : undefined;
   if (kind === 'action') return AUDIT_ACTIONS[value as AuditAction]?.label;
   return undefined;
 }

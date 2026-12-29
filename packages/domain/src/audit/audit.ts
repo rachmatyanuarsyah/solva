@@ -99,6 +99,8 @@ export type AuditAction =
   | 'pricing.price_list.items_changed'
   | 'shipping.method.created'
   | 'shipping.method.updated'
+  | 'export.requested'
+  | 'export.downloaded'
   | 'audit.exported'
   | 'tenant.provisioned';
 

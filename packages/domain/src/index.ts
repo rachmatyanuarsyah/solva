@@ -146,6 +146,15 @@ export type {
   ReplaceLinesResult,
 } from './opening/documents.js';
 export * from './opening/corrections.js';
+export * from './export/registry.js';
+export * from './export/api.js';
+export {
+  EXPORT_TEMP_PREFIX,
+  removeStaleExportFiles,
+  runExportCleanup,
+  runNextExport,
+} from './export/worker.js';
+export type { ExportJobOptions, ExportLimits } from './export/worker.js';
 export * from './reconciliation/api.js';
 export * from './reconciliation/deposits.js';
 export type { ReportExport } from './accounting/report-export.js';

@@ -304,6 +304,8 @@ function validValue(k, v) {
       return str(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
     case 'count':
       return Array.isArray(v) && v.every((x) => !/[\s@]/.test(JSON.stringify(x)));
+    case 'dataset':
+      return Array.isArray(v) && v.every((x) => codeLabel(kind, x) !== undefined);
     case 'fields':
       return Array.isArray(v) && v.every((x) => Object.hasOwn(CHANGED_LABELS, x));
     case 'totals':

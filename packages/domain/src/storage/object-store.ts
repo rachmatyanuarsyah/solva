@@ -2,19 +2,32 @@
  * Port object storage — kontrak R1a `10` §3 (DEC-R1A-27).
  *
  * Bukti transfer tidak pernah memakai signed PUT: byte diterima route API, divalidasi,
- * di-hash, lalu di-`put` server ke kunci final. Adapter S3 (Spaces/MinIO) ada di
- * `apps/server`; adapter memori untuk tes dan untuk lingkungan non-production tanpa env.
+ * di-hash, lalu di-`put` server ke kunci final. Adapter S3 (Spaces/MinIO) ada di `s3.ts`
+ * (`@solva/domain/storage-s3`); adapter memori untuk tes dan untuk lingkungan non-production tanpa env.
  * Panggilan storage tidak pernah dilakukan di dalam transaksi DB (AGENTS §4).
  */
 import { createHash } from 'node:crypto';
+import type { Readable } from 'node:stream';
 
 export interface PresignGetOptions {
   readonly contentType: string;
   readonly contentDisposition: string;
 }
 
+export interface PutStreamOptions {
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  /** MD5 isi, base64: storage menolak berkas yang rusak atau terpotong. */
+  readonly md5: string;
+  readonly signal: AbortSignal;
+}
+
 export interface ObjectStore {
+  /** `false` = memori proses: proses lain (worker) tidak dapat membacanya. */
+  readonly shared: boolean;
   put(key: string, bytes: Buffer, contentType: string): Promise<void>;
+  /** Unggah aliran; tidak diulang di sini karena aliran hanya terbaca sekali. */
+  putStream(key: string, body: Readable, options: PutStreamOptions): Promise<void>;
   /** URL GET bertanda tangan; `ttlSeconds` ≤ 300 (security.md 12.4). */
   presignGet(key: string, ttlSeconds: number, options: PresignGetOptions): Promise<string>;
   delete(key: string): Promise<void>;
@@ -24,9 +37,27 @@ export interface ObjectStore {
 export class MemoryObjectStore implements ObjectStore {
   readonly objects = new Map<string, { bytes: Buffer; contentType: string }>();
 
+  /** `shared`: tes yang menjalankan api dan worker di satu proses. */
+  constructor(readonly shared = false) {}
+
   put(key: string, bytes: Buffer, contentType: string): Promise<void> {
     this.objects.set(key, { bytes: Buffer.from(bytes), contentType });
     return Promise.resolve();
+  }
+
+  async putStream(key: string, body: Readable, options: PutStreamOptions): Promise<void> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) {
+      options.signal.throwIfAborted();
+      chunks.push(chunk as Buffer);
+    }
+    const bytes = Buffer.concat(chunks);
+    if (
+      bytes.length !== options.sizeBytes ||
+      createHash('md5').update(bytes).digest('base64') !== options.md5
+    )
+      throw new Error('Isi unggahan tidak cocok dengan ukuran atau MD5-nya');
+    await this.put(key, bytes, options.contentType);
   }
 
   presignGet(key: string, ttlSeconds: number, options: PresignGetOptions): Promise<string> {
