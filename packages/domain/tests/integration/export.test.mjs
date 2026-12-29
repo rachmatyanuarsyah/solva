@@ -503,8 +503,9 @@ describe('S10c ekspor: isi', () => {
           step: async () => {},
         });
         const text = [...unzip(await readFile(file)).values()].map((b) => b.toString()).join('\n');
+        // Huruf ikut jadi batas: `7000212` dapat muncul kebetulan di dalam UUID atau hash.
         out[d] = new Set(
-          [...text.matchAll(/Z\d{6}Z|(?<![\d.])7\d{6}(?![\d])/g)]
+          [...text.matchAll(/Z\d{6}Z|(?<![0-9A-Za-z.])7\d{6}(?![0-9A-Za-z])/g)]
             .map(([m]) => marks.get(m))
             .filter((x) => x !== undefined),
         );
