@@ -36,7 +36,8 @@ type ScreenKey =
 interface NavItem {
   readonly key: ScreenKey;
   readonly label: string;
-  readonly permission: string | null;
+  /** Satu izin, atau salah satu dari beberapa. */
+  readonly permission: string | readonly string[] | null;
 }
 
 const NAV_ITEMS: readonly NavItem[] = [
@@ -53,7 +54,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   // Operator gudang hanya memegang `purchasing.receipt.post` scope gudang (kontrak `13` §4).
   { key: 'purchasing', label: 'Pembelian', permission: null },
   { key: 'accounting', label: 'Akuntansi', permission: 'accounting.read' },
-  { key: 'audit', label: 'Audit & data', permission: 'audit.read' },
+  { key: 'audit', label: 'Audit & data', permission: ['audit.read', 'export.create'] },
 ];
 
 export function AppShell(): JSX.Element {
@@ -136,7 +137,8 @@ export function AppShell(): JSX.Element {
         <nav className="app-nav" aria-label="Navigasi utama">
           <p className="app-nav-label">Operasional</p>
           {NAV_ITEMS.map((item) => {
-            const allowed = item.permission === null || me.permissions.includes(item.permission);
+            const needed = item.permission === null ? [] : [item.permission].flat();
+            const allowed = needed.length === 0 || needed.some((p) => me.permissions.includes(p));
             return (
               <button
                 key={item.key}
@@ -145,7 +147,7 @@ export function AppShell(): JSX.Element {
                 aria-current={screen === item.key ? 'page' : undefined}
                 onClick={() => setScreen(item.key)}
                 disabled={!allowed}
-                title={allowed ? undefined : `Butuh permission ${item.permission ?? ''}`}
+                title={allowed ? undefined : `Butuh permission ${needed.join(' atau ')}`}
               >
                 <span>{item.label}</span>
                 {!allowed && <span className="subtle small">terkunci</span>}

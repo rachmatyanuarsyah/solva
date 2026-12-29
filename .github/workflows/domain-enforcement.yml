@@ -187,6 +187,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0028_opening_deposits.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0029_reconciliation.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0030_audit_read.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0031_export_jobs.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -459,12 +460,20 @@ jobs:
       # validasi, CSRF 415/405, no-store, IDOR, X-Company-Id, MFA (ADR-0044),
       # error internal tanpa bocor, inventory baca dan kelola gudang (RTR-17, RTR-18), storefront dari Host (RTR-20). RTR-01…20. Butuh `pnpm build` di langkah awal job.
       # Kredensial LOKAL service container CI — bukan secret.
-      - name: Integrasi router tRPC (apps/server) — WAJIB 38/38
+      - name: Integrasi router tRPC (apps/server) — WAJIB 39/39
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
           AUTH_DATABASE_URL: postgres://app_auth:app_auth@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/server test:integration
+
+      # R1a S10c: ekspor data company (kontrak r1a 16 §4–§6, AT-EXP-01…08). Sesudah suite lain:
+      # AT-EXP-03 juga memeriksa kunci jsonb yang ditulis semua suite di atas.
+      - name: Integrasi ekspor data (S10c) — WAJIB 23/23
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:export
 
       # R1a S10c: audit log tenant (kontrak r1a 16 §2–§3, AT-AUD-01…05). Paling akhir: AT-AUD-02
       # juga memeriksa kunci snapshot dari audit yang ditulis semua suite di atas.

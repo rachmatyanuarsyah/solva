@@ -1,4 +1,4 @@
-/** SCR-033 — "Audit & data": audit log tenant (kontrak R1a `16` §3, §6). */
+/** SCR-033 — "Audit & data": audit log tenant dan ekspor data (kontrak R1a `16` §3–§6). */
 import { Fragment, useEffect, useState } from 'react';
 import {
   AUDIT_CATEGORY_OPTIONS,
@@ -18,23 +18,61 @@ import { describeError } from '../lib/errors.js';
 import { formatDateTime } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
+import { ExportData } from './export-data.js';
 import { Pager, useCursorPager } from '../components/pager.js';
 import type { ReportExport } from '../components/report-card.js';
 import { AsyncBoundary, Badge, Banner, LoadingState, Spinner } from '../components/states.js';
 
+const TABS = [
+  { key: 'log', label: 'Audit log', permission: 'audit.read' },
+  { key: 'export', label: 'Ekspor data', permission: 'export.create' },
+] as const;
+
 export function AuditDataScreen(): JSX.Element {
   const tz = useCompanyTimeZone();
+  const { hasPermission } = useSession();
+  const tabs = TABS.filter((t) => hasPermission(t.permission));
+  const [chosen, setChosen] = useState<(typeof TABS)[number]['key'] | null>(null);
+  const tab = tabs.find((t) => t.key === chosen) ?? tabs[0];
   return (
     <div className="stack">
       <header className="page-head">
         <div>
           <h1 className="page-title">Audit &amp; data</h1>
-          <p className="page-subtitle">
-            Siapa melakukan apa, dan kapan. Catatan ini tidak dapat diubah atau dihapus.
-          </p>
+          <p className="page-subtitle">Siapa melakukan apa, dan salinan data company Anda.</p>
         </div>
       </header>
-      {tz === null ? <LoadingState /> : <AuditLog tz={tz} />}
+      {tabs.length > 1 && (
+        <div className="row" role="tablist" aria-label="Bagian audit dan data">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              id={`audit-tab-${t.key}`}
+              aria-controls="audit-tabpanel"
+              aria-selected={tab?.key === t.key}
+              className={tab?.key === t.key ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+              onClick={() => setChosen(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {tz === null || tab === undefined ? (
+        <LoadingState />
+      ) : (
+        <div
+          className="stack"
+          id="audit-tabpanel"
+          {...(tabs.length > 1
+            ? { role: 'tabpanel', 'aria-labelledby': `audit-tab-${tab.key}` }
+            : {})}
+        >
+          {tab.key === 'log' ? <AuditLog tz={tz} /> : <ExportData tz={tz} />}
+        </div>
+      )}
     </div>
   );
 }

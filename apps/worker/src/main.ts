@@ -4,12 +4,18 @@
  *   REDIS_URL         Redis cache HTML storefront
  *   RESEND_API_KEY, EMAIL_FROM                  email notifikasi (kontrak R1a 10 §7.1)
  *   CHECKOUT_IDENTITY_HASH_KEY, ORDER_ACCESS_TOKEN_KEY  hash penerima + tautan order (09 §2.0)
+ *   OBJECT_STORAGE_*  bucket privat yang sama dengan api; kosong = ekspor data gagal, job lain jalan
  *   STOREFRONT_PUBLIC_SCHEME  skema tautan storefront (default https)
  */
 import process from 'node:process';
 import pg from 'pg';
 import { Redis } from 'ioredis';
-import { RECONCILIATION_STATEMENT_MS, readCheckoutSecrets } from '@solva/domain';
+import {
+  RECONCILIATION_STATEMENT_MS,
+  readCheckoutSecrets,
+  removeStaleExportFiles,
+} from '@solva/domain';
+import { loadSharedObjectStore } from '@solva/domain/storage-s3';
 import { loadEmailSender } from './email-config.js';
 import { redisHtmlInvalidator } from './redis-invalidator.js';
 import { DEFAULT_SCHEDULED_JOBS, notificationJobs, runWorkerLoop } from './worker.js';
@@ -40,6 +46,17 @@ const publicScheme: 'http' | 'https' =
 if (publicScheme === 'http' && process.env['DEPLOYMENT_ENV'] === 'production') {
   throw new Error('STOREFRONT_PUBLIC_SCHEME=http tidak boleh di production');
 }
+
+const exportStore = loadSharedObjectStore(process.env, (missing) =>
+  log({ level: 'error', msg: 'worker.export_storage_missing', missing }),
+);
+await removeStaleExportFiles().catch((error: unknown) =>
+  log({
+    level: 'error',
+    msg: 'worker.export_temp_cleanup',
+    error: error instanceof Error ? error.message : String(error),
+  }),
+);
 
 const pool = new pg.Pool({
   connectionString: required('APP_DATABASE_URL'),
@@ -72,6 +89,7 @@ try {
     {
       pool,
       reconciliationPool,
+      exportStore,
       cache: redisHtmlInvalidator(redis),
       notifications: { identityKey: secrets.identityKey },
       jobs: [

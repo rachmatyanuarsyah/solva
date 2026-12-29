@@ -15,6 +15,8 @@ import {
   runPaymentExpiryJob,
   runReconciliationJob,
   runReviewSlaJob,
+  runExportCleanup,
+  runNextExport,
   runShipmentAutoDeliverJob,
   consumersTransport,
   handleHtmlCacheEvent,
@@ -22,6 +24,7 @@ import {
   runRelayForPendingTenants,
   type HtmlCacheInvalidator,
   type NotificationSendDeps,
+  type ObjectStore,
   type TenantRelayReport,
 } from '@solva/domain';
 
@@ -35,6 +38,8 @@ export interface WorkerDeps {
   readonly notifications?: { readonly identityKey: Buffer };
   /** Rekonsiliasi (15 §4): loop dan pool sendiri; tanpa ini tidak dijalankan. */
   readonly reconciliationPool?: Pool;
+  /** Bucket ekspor (16 §5.2); `null` = belum dikonfigurasi, ekspor berakhir gagal. */
+  readonly exportStore?: ObjectStore | null;
 }
 
 /**
@@ -229,6 +234,7 @@ function defaultLog(entry: Record<string, unknown>): void {
 }
 
 const RECONCILIATION_IDLE_MS = 15_000;
+const EXPORT_CLEANUP_MS = 60 * 60_000;
 
 /** Tunggu `ms`, atau sampai dibatalkan. */
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -245,16 +251,24 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Loop rekonsiliasi (kontrak R1a `15` §4), berjalan di samping loop utama supaya pemeriksaan yang
- * lama tidak menunda kedaluwarsa pesanan atau email.
+ * Loop rekonsiliasi (kontrak R1a `15` §4) dan ekspor (`16` §5.2), berjalan di samping loop utama
+ * supaya pekerjaan yang lama tidak menunda kedaluwarsa pesanan atau email. Setiap putaran: seluruh
+ * antrean rekonsiliasi, lalu paling banyak satu ekspor.
  */
 export async function runReconciliationLoop(
   pool: Pool,
   log: (entry: Record<string, unknown>) => void,
   signal: AbortSignal,
+  exportStore: ObjectStore | null = null,
   idleMs = RECONCILIATION_IDLE_MS,
 ): Promise<void> {
   const invalid = new Set<string>();
+  const exportOptions = {
+    store: exportStore,
+    signal,
+    onError: companyErrorLogger('export', log),
+  };
+  let nextCleanup = 0;
   while (!signal.aborted) {
     try {
       const report = await runReconciliationJob(pool, {
@@ -276,7 +290,24 @@ export async function runReconciliationLoop(
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    await pause(idleMs, signal);
+    let exported = false;
+    try {
+      if (Date.now() >= nextCleanup) {
+        nextCleanup = Date.now() + EXPORT_CLEANUP_MS;
+        const report = await runExportCleanup(pool, exportOptions);
+        if (report.processed + report.failures > 0) log({ msg: 'job.export.cleanup', report });
+      }
+      exported = await runNextExport(pool, exportOptions);
+      if (exported) log({ msg: 'job.export' });
+    } catch (error) {
+      log({
+        level: 'error',
+        msg: 'job.export.error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // Antrean ekspor berikutnya langsung dikerjakan, sesudah rekonsiliasi diperiksa lagi.
+    if (!exported) await pause(idleMs, signal);
   }
 }
 
@@ -293,7 +324,12 @@ export async function runWorkerLoop(
   const reconciliation =
     deps.reconciliationPool === undefined
       ? Promise.resolve()
-      : runReconciliationLoop(deps.reconciliationPool, deps.log ?? defaultLog, signal);
+      : runReconciliationLoop(
+          deps.reconciliationPool,
+          deps.log ?? defaultLog,
+          signal,
+          deps.exportStore ?? null,
+        );
   await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation]);
 }
 

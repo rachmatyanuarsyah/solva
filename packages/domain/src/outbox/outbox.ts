@@ -112,6 +112,8 @@ export const EVENT_CATALOG = [
   'inventory.reconciliation.completed',
   'inventory.reconciliation.failed',
   'inventory.projection.rebuilt',
+  // S10c (kontrak r1a 16 §5.2).
+  'export.completed',
 ] as const;
 
 export type EventName = (typeof EVENT_CATALOG)[number];

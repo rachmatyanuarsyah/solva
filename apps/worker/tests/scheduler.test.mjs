@@ -5,7 +5,7 @@
 /* global AbortController, setTimeout */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runDueJobs, runWorkerLoop } from '../dist/worker.js';
+import { runDueJobs, runReconciliationLoop, runWorkerLoop } from '../dist/worker.js';
 
 test('runDueJobs: jadwal per job, galat dicatat', async () => {
   const runs = [];
@@ -75,4 +75,27 @@ test('AT-REC-04: rekonsiliasi yang lama tidak menahan job lain', async () => {
   release();
   await loop;
   assert.ok(logs.some((l) => l.msg === 'job.inventory.reconciliation.error'));
+});
+
+test('AT-EXP-07: rekonsiliasi dan ekspor bergantian; galat ekspor tidak menghentikan keduanya', async () => {
+  const controller = new AbortController();
+  const logs = [];
+  let calls = 0;
+  await runReconciliationLoop(
+    {
+      // Setiap iterasi company gagal: satu dari rekonsiliasi, satu dari pembersihan, satu dari ekspor.
+      query: async () => {
+        calls += 1;
+        if (calls >= 6) controller.abort();
+        throw new Error('database mati');
+      },
+    },
+    (e) => logs.push(e),
+    controller.signal,
+    null,
+    1,
+  );
+  const errors = logs.filter((l) => l.level === 'error').map((l) => l.msg);
+  assert.ok(errors.filter((m) => m === 'job.inventory.reconciliation.error').length >= 2);
+  assert.ok(errors.filter((m) => m === 'job.export.error').length >= 2);
 });

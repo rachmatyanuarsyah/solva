@@ -55,6 +55,7 @@
  *   RTR-38  MFA wajib (ADR-0049): sesi Owner tanpa MFA ditolak di setiap procedure staf dan route
  *           unggah staf; role diberikan di tengah sesi langsung menahan.
  *   RTR-39  auth.mfa.confirm menerbitkan sesi baru; cookie lama dan sesi lain tanpa MFA → 401.
+ *   RTR-40  Ekspor data (kontrak R1a 16 §6): pilihan, permission, dan tanpa bucket.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -80,7 +81,7 @@ import {
 } from '@solva/domain';
 import { createApiServer } from '../../dist/index.js';
 import { appRouter, loadServerDeps } from '../../dist/trpc/app.js';
-import { loadObjectStore } from '../../dist/storage/s3.js';
+import { loadObjectStore } from '@solva/domain/storage-s3';
 import { clientAddress, parseTrustedProxies } from '../../dist/trpc/client-ip.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -1825,6 +1826,36 @@ describe('Router tRPC', () => {
       const r = await client().call('context.me', {}, { cookie });
       assert.equal(r.error?.code, 'UNAUTHORIZED');
     }
+  });
+
+  it('RTR-40: ekspor data lewat router; tanpa bucket → INTEGRATION_NOT_CONFIGURED', async () => {
+    const owner = await makeOwner('ekspor');
+    const c = client();
+    await loginOk(c, owner.email);
+    const options = await c.call('export.options');
+    assert.equal(options.status, 200, JSON.stringify(options.error));
+    assert.equal(options.data.items.length, 11);
+    assert.ok(
+      options.data.items.every((o) => o.allowed),
+      'Owner boleh semua jenis',
+    );
+    const input = { datasets: ['catalog'], idempotencyKey: randomUUID() };
+    const r = await c.call('export.request', input);
+    assert.deepEqual([r.status, r.error?.code], [409, 'INTEGRATION_NOT_CONFIGURED']);
+    // `tenantId`/`companyId` dari input tidak pernah dipakai.
+    const bad = await c.call('export.request', {
+      ...input,
+      companyId: a.companyId,
+      datasets: ['x'],
+    });
+    assert.equal(bad.error?.code, 'VALIDATION_FAILED');
+    assert.deepEqual((await c.call('export.list', {})).data, { items: [], nextCursor: null });
+    const url = await c.call('export.downloadUrl', { exportJobId: randomUUID() });
+    assert.equal(url.error?.code, 'NOT_FOUND');
+    const staff = client();
+    await loginOk(staff, (await makeStaff(owner, 'READ_ONLY_AUDITOR')).email);
+    for (const path of ['export.options', 'export.list', 'export.request', 'export.downloadUrl'])
+      assert.equal((await staff.call(path, input)).error?.code, 'FORBIDDEN', path);
   });
 
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {

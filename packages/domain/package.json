@@ -11,6 +11,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./storage-s3": {
+      "types": "./dist/storage/s3.d.ts",
+      "import": "./dist/storage/s3.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
@@ -54,6 +58,7 @@
     "test:supplier-bills": "node --test tests/integration/supplier-bills.test.mjs",
     "test:opening-balance": "node --test tests/integration/opening-balance.test.mjs",
     "test:audit": "node --test tests/integration/audit.test.mjs",
+    "test:export": "node --test tests/integration/export.test.mjs",
     "test:audit:coverage": "node --test tests/integration/audit-coverage.test.mjs",
     "test:reconciliation": "node --test tests/integration/reconciliation.test.mjs",
     "test:refunds": "node --test tests/integration/refunds.test.mjs",
@@ -62,14 +67,18 @@
     "test:order:admin": "node --test tests/integration/order-admin.test.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1196.0",
+    "@aws-sdk/s3-request-presigner": "3.1196.0",
     "@node-rs/argon2": "^2.2.2",
     "@solva/db": "workspace:*",
     "@solva/shared": "workspace:*",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
     "@types/pg": "^8.11.10",
+    "@types/yazl": "^3.3.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3"
   }

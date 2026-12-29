@@ -27,6 +27,8 @@ import { orderIdsOfDeliveries } from '../fulfillment/shipments.js';
 import { getOrderNumbers } from '../order/payment-ops.js';
 import { orderIdsOfPaymentDocuments } from '../payment/payments.js';
 import { purchasingDocumentNumbers } from '../purchasing/common.js';
+import { loadCompanyAccess } from '../rbac/company-access.js';
+import type { CompanyAccess } from '../rbac/company-access.js';
 import { userNames } from '../rbac/enforce.js';
 import { auditStaff } from './audit.js';
 import {
@@ -100,56 +102,6 @@ export interface AuditPage {
 // Jangkauan dan izin
 // ---------------------------------------------------------------------------
 
-interface Access {
-  readonly tenantWide: boolean;
-  /** Izin dengan scope efektif minimal COMPANY dan keanggotaan ACTIVE di company itu. */
-  readonly can: (companyId: string, permission: string) => boolean;
-  /** Izin dengan scope efektif TENANT. */
-  readonly canTenant: (permission: string) => boolean;
-}
-
-/**
- * Scope efektif = yang lebih sempit antara grant dan assignment (R0 `05` §1). Dibaca langsung
- * dari assignment, karena konteks permintaan tidak menyimpan scope assignment-nya.
- */
-async function loadAccess(tx: PoolClient, scope: CompanyScope): Promise<Access> {
-  const { rows } = await tx.query<{
-    permission_key: string;
-    company_id: string | null;
-    tenant_grant: boolean;
-  }>(
-    `SELECT rp.permission_key, ra.company_id, bool_or(rp.scope = 'TENANT') AS tenant_grant
-       FROM role_assignments ra
-       JOIN role_permissions rp ON rp.tenant_id = ra.tenant_id AND rp.role_id = ra.role_id
-      WHERE ra.tenant_id = $1 AND ra.user_id = $2 AND ra.revoked_at IS NULL
-        AND ra.scope_type IN ('TENANT', 'COMPANY') AND rp.scope IN ('TENANT', 'COMPANY')
-      GROUP BY rp.permission_key, ra.company_id`,
-    [scope.tenantId, scope.userId],
-  );
-  const { rows: members } = await tx.query<{ company_id: string }>(
-    `SELECT company_id FROM company_memberships
-      WHERE tenant_id = $1 AND user_id = $2 AND status = 'ACTIVE'`,
-    [scope.tenantId, scope.userId],
-  );
-  const everywhere = new Set<string>();
-  const tenant = new Set<string>();
-  const byCompany = new Set<string>();
-  for (const r of rows) {
-    if (r.company_id === null) {
-      everywhere.add(r.permission_key);
-      if (r.tenant_grant) tenant.add(r.permission_key);
-    } else byCompany.add(`${r.company_id}|${r.permission_key}`);
-  }
-  const member = new Set(members.map((m) => m.company_id));
-  return {
-    tenantWide: tenant.has(READ),
-    can: (companyId, permission) =>
-      member.has(companyId) &&
-      (everywhere.has(permission) || byCompany.has(`${companyId}|${permission}`)),
-    canTenant: (permission) => tenant.has(permission),
-  };
-}
-
 const setCompany = (tx: PoolClient, companyId: string): Promise<unknown> =>
   tx.query(`SELECT set_config('app.company_id', $1, true)`, [companyId]);
 
@@ -160,7 +112,7 @@ const setCompany = (tx: PoolClient, companyId: string): Promise<unknown> =>
 async function readAudit<T>(
   call: DomainCall,
   validate: (errors: FieldErrors) => void,
-  fn: (tx: PoolClient, scope: CompanyScope, access: Access) => Promise<T>,
+  fn: (tx: PoolClient, scope: CompanyScope, access: CompanyAccess) => Promise<T>,
 ): Promise<T> {
   const scope = requireCompanyScope(call.ctx);
   requirePermission(call.ctx, READ);
@@ -172,8 +124,8 @@ async function readAudit<T>(
       call.pool,
       { ...call.ctx, companyId: null },
       async (tx) => {
-        const access = await loadAccess(tx, scope);
-        if (!access.tenantWide) {
+        const access = await loadCompanyAccess(tx, scope);
+        if (!access.canTenant(READ)) {
           if (!access.can(scope.companyId, READ)) {
             throw forbidden(scope.correlationId, 'Tidak berhak melakukan tindakan ini');
           }
@@ -224,11 +176,11 @@ function checkFilter(errors: FieldErrors, f: AuditFilter): void {
 async function companyFilter(
   tx: PoolClient,
   scope: CompanyScope,
-  access: Access,
+  access: CompanyAccess,
   requested: string | null | undefined,
 ): Promise<string | null> {
   const id = requested?.toLowerCase() ?? null;
-  if (!access.tenantWide) {
+  if (!access.canTenant(READ)) {
     if (id !== null && id !== scope.companyId) {
       throw forbidden(scope.correlationId, 'Tidak berhak atas company ini');
     }
@@ -493,6 +445,8 @@ function render(key: AuditFieldKey, value: unknown, labels: Labels): string | nu
       return scalar === undefined ? null : money(scalar);
     case 'count':
       return Array.isArray(value) ? String(value.length) : null;
+    case 'dataset':
+      return each((v) => codeLabel(kind, v) ?? 'lainnya');
     case 'fields':
       return each((v) => CHANGED_LABELS[v] ?? 'lainnya');
     case 'warehouse':
@@ -514,7 +468,7 @@ function render(key: AuditFieldKey, value: unknown, labels: Labels): string | nu
 
 function present(
   r: AuditRow,
-  access: Access,
+  access: CompanyAccess,
   labels: Labels,
   names: ReadonlyMap<string, string>,
   companies: ReadonlyMap<string, string>,
@@ -570,12 +524,12 @@ function present(
 async function companyNames(
   tx: PoolClient,
   scope: CompanyScope,
-  access: Access,
+  access: CompanyAccess,
 ): Promise<Map<string, string>> {
   const { rows } = await tx.query<{ id: string; display_name: string }>(
     `SELECT id, display_name FROM companies
       WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY display_name, id`,
-    [scope.tenantId, access.tenantWide ? null : scope.companyId],
+    [scope.tenantId, access.canTenant(READ) ? null : scope.companyId],
   );
   return new Map(rows.map((r) => [r.id, r.display_name]));
 }
@@ -583,11 +537,11 @@ async function companyNames(
 async function presentAll(
   tx: PoolClient,
   rows: readonly AuditRow[],
-  access: Access,
+  access: CompanyAccess,
   companies: ReadonlyMap<string, string>,
   timeZone: string,
 ): Promise<AuditItem[]> {
-  const labels = await loadLabels(tx, rows, access.tenantWide, timeZone);
+  const labels = await loadLabels(tx, rows, access.canTenant(READ), timeZone);
   const names = await userNames(
     tx,
     rows.map((r) => r.actor_id),
@@ -624,7 +578,7 @@ export function listAudit(
         bounds.timezone,
       );
       return {
-        tenantWide: access.tenantWide,
+        tenantWide: access.canTenant(READ),
         companies: [...companies].map(([id, name]) => ({ id, name })),
         items,
         nextCursor: rows.length > page.limit ? (items.at(-1) as AuditItem).id : null,
@@ -642,11 +596,11 @@ export function listAuditActors(
     () => {},
     async (tx, scope, access) => {
       const { rows } = await tx.query<{ user_id: string }>(
-        access.tenantWide
+        access.canTenant(READ)
           ? `SELECT user_id FROM tenant_memberships WHERE tenant_id = $1 AND status <> 'INVITED'`
           : `SELECT user_id FROM company_memberships
               WHERE tenant_id = $1 AND company_id = $2 AND status <> 'INVITED'`,
-        access.tenantWide ? [scope.tenantId] : [scope.tenantId, scope.companyId],
+        access.canTenant(READ) ? [scope.tenantId] : [scope.tenantId, scope.companyId],
       );
       const names = await userNames(
         tx,
