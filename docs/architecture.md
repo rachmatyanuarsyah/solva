@@ -223,6 +223,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Penutupan titipan ongkir | Setiap jam | 3.1.10.5 |
 | Rekonsiliasi inventory dan control account | `inventory.reconciliation.schedule` | 3.1.12.10 |
 | Hapus berkas ekspor kedaluwarsa | Setiap jam | 3.1.1.9 |
+| Pengosongan identitas pelacakan 180 hari | Harian | Kontrak R1a `17` §5.5 |
 | Alert transfer menua [R1b] | Harian | 3.1.12.9 |
 | Verifikasi ulang custom domain | Harian | 3.1.3.1 |
 | Alert rasio order kedaluwarsa | Setiap jam | 3.1.3.4 |

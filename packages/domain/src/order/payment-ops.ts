@@ -433,3 +433,79 @@ export async function getOrderNotificationContext(
     createdBy: r.created_by,
   };
 }
+
+/** Order storefront sebagai event pembelian (kontrak R1a `17` §5.3). Konteks company (RLS). */
+export interface OrderPurchaseContext {
+  readonly orderNumber: string;
+  readonly storefrontId: string;
+  readonly email: string | null;
+  readonly phone: string | null;
+  /** Nilai barang sesudah diskon termasuk PPN, tanpa ongkir dan kode unik. */
+  readonly value: string;
+  readonly tax: string;
+  readonly shipping: string;
+  /** Seluruh baris seperti saat dipesan; pembatalan per baris tidak mengurangi. */
+  readonly items: readonly {
+    readonly skuCode: string;
+    readonly name: string;
+    readonly unitPrice: string;
+    readonly qty: string;
+  }[];
+}
+
+export async function getOrderPurchaseContext(
+  tx: PoolClient,
+  orderId: string,
+): Promise<OrderPurchaseContext | null> {
+  const { rows } = await tx.query<{
+    order_number: string;
+    storefront_id: string;
+    email: string | null;
+    phone: string | null;
+    value: string;
+    tax: string;
+    shipping: string;
+  }>(
+    `SELECT order_number, storefront_id, snapshot #>> '{customer,email}' AS email,
+            snapshot #>> '{customer,phone}' AS phone,
+            round(subtotal_amount - discount_amount
+              + CASE WHEN prices_include_tax THEN 0 ELSE tax_amount END, 2)::text AS value,
+            round(tax_amount, 2)::text AS tax, round(shipping_amount, 2)::text AS shipping
+       FROM orders WHERE id = $1`,
+    [orderId],
+  );
+  const o = rows[0];
+  if (o === undefined) return null;
+  // Platform hanya menerima jumlah bulat: qty pecahan menjadi satu item senilai barisnya.
+  const { rows: lines } = await tx.query<{
+    sku_code: string;
+    name: string;
+    unit_price: string;
+    qty: string;
+  }>(
+    `SELECT l.sku_code, l.product_name || ' ' || l.sku_name AS name,
+            round(a.amount / CASE WHEN l.qty = trunc(l.qty) THEN l.qty ELSE 1 END, 2)::text
+              AS unit_price,
+            CASE WHEN l.qty = trunc(l.qty) THEN trunc(l.qty) ELSE 1 END::text AS qty
+       FROM order_lines l JOIN orders o ON o.id = l.order_id,
+            LATERAL (SELECT l.line_gross_amount - l.discount_amount
+              + CASE WHEN o.prices_include_tax THEN 0 ELSE l.tax_amount END AS amount) a
+      WHERE l.order_id = $1 ORDER BY l.line_no`,
+    [orderId],
+  );
+  return {
+    orderNumber: o.order_number,
+    storefrontId: o.storefront_id,
+    email: o.email,
+    phone: o.phone,
+    value: o.value,
+    tax: o.tax,
+    shipping: o.shipping,
+    items: lines.map((l) => ({
+      skuCode: l.sku_code,
+      name: l.name,
+      unitPrice: l.unit_price,
+      qty: l.qty,
+    })),
+  };
+}

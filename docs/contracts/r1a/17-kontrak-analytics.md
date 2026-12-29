@@ -137,7 +137,9 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 - Dikirim di **loop dan pool koneksi sendiri** (paling banyak 1 koneksi, tidak dipegang selama menunggu platform; `max_connections` development hanya 20), terpisah dari loop utama dan rekonsiliasi, supaya platform yang diam tidak menunda kedaluwarsa pesanan atau email [K]. Sewa per baris seperti notifikasi (`10` §7.1), panggilan di luar transaksi, batas 10 detik per panggilan, satu event per permintaan. Tujuan yang gagal 3 kali beruntun dijeda 5 menit, sehingga tidak menahan tujuan dan tenant lain.
 - Ulang 5 kali: 1, 5, dan 30 menit, 2 jam, lalu 12 jam; semuanya di dalam 24 jam. Sesudah itu `FAILED`. Setiap pengiriman, yang pertama maupun ulang, menjadi `EXPIRED` bila melewati batas platform sejak waktu eventnya (`paid_at` untuk `purchase`, waktu refund dibayar untuk `refund`): GA4 72 jam, Meta dan TikTok 7 hari.
 - Hasil ditentukan dari status HTTP **dan** isi jawaban: kode galat Meta dan `code` TikTok (0 = berhasil), karena keduanya dapat melaporkan galat di badan respons. Galat jaringan, 408, 429, 5xx, dan kode sementara platform diulang; selain itu langsung `FAILED`. Daftar kodenya diperiksa ke dokumentasi resmi di PR 3.
-- Token yang ditolak menandai tujuannya "bermasalah" dan tampil di admin.
+- **Kode yang dipakai (diperiksa 2026-12-29).** Meta: diulang 1, 2, 4, 17, 32, 341, 613, kode negatif, dan `is_transient`; token ditolak 10, 102, 104, 190, 200, 294. TikTok: diulang 40016, 40100, 40132, 40133, 5xxxx, 60001; token ditolak 40001, 40102, 40104, 40105, 40106. HTTP 401 dan 403 juga berarti token ditolak. Kode TikTok berasal dari pihak ketiga yang membaca halaman resminya, karena halaman itu tidak terbaca tanpa browser; dipastikan lagi saat QA (§7.2).
+- `last_error` hanya kode, tidak pernah teks dari platform [K]. Kegagalan karena isi satu order tidak dihitung sebagai kegagalan tujuan.
+- Token yang ditolak menandai tujuannya "bermasalah" dan tampil di admin; kirimannya `FAILED` dan dapat diulang sesudah token diganti.
 - GA4 menjawab 2xx walau payload-nya salah, jadi `SENT` berarti **diterima, belum tentu tercatat**. Layar menuliskannya begitu; kebenaran bentuknya diuji lewat server validasi GA4 di "Uji kirim".
 
 ### 5.2 Siapa yang dikirim
@@ -158,18 +160,18 @@ Untuk ketiganya, tujuan itu harus ada di `recipients` persetujuannya; tujuan yan
 
 - `value` = nilai barang sesudah diskon termasuk PPN, tanpa ongkir dan kode unik; `shipping`, `tax`, dan `items[]` menurut 16.3, dari **seluruh baris order seperti saat dipesan**. Pembatalan per baris hanya mungkin sesudah lunas dan dilaporkan lewat `refund`, jadi tidak mengurangi `purchase` walau pengirimannya tertunda [K]. Kelebihan bayar tidak menambah `value`.
 - Waktu event = `paid_at`, bukan waktu checkout.
-- **Meta dan TikTok:** email dan telepon order di-normalisasi (huruf kecil tanpa spasi; `62…` tanpa `+`; TikTok memakai bentuk yang diminta dokumennya) lalu di-hash SHA-256; click ID, cookie platform, dan user agent apa adanya; `action_source` = web; URL = beranda storefront. **Alamat IP tidak dikirim** (§9 #8).
+- **Meta dan TikTok:** email dan telepon order di-normalisasi (huruf kecil tanpa spasi; `62…` tanpa `+`; TikTok memakai `+62…`) lalu di-hash SHA-256; click ID, cookie platform, dan user agent apa adanya (Meta menerima click ID dalam bentuk `fbc`, yang disusun dari `fbclid` bila cookie `_fbc` tidak ada); `action_source` = web; URL = beranda storefront. **Alamat IP tidak dikirim** (§9 #8).
 - **GA4:** tanpa email dan telepon.
 - Nama, alamat, dan isi catatan tidak pernah dikirim [K].
 - Token Meta dan TikTok dikirim di header atau badan permintaan. `api_secret` GA4 hanya dapat lewat query, jadi URL permintaan tidak pernah masuk log atau `last_error` [K].
 
 ### 5.4 `refund`
 
-Hanya ke GA4 (16.3), dan hanya untuk alasan `ORDER_CANCELLED` atau `LINE_CANCELLED` pada order yang `purchase`-nya `SENT` ke GA4; selain itu `NOT_APPLICABLE`, karena nilainya tidak pernah dihitung sebagai pembelian. Selama `purchase` masih `PENDING`, `refund` menunggu. Mengulang `purchase` yang `FAILED` secara manual membuka lagi `refund` yang dilewati karenanya, supaya GA4 tidak mencatat pembelian tanpa refund. `value` = jumlah refund dikurangi porsi ongkirnya; tanpa `items[]`, karena refund tidak menyimpan barisnya (DEF-R1A-146). Panggilan `refund` yang habis waktu tidak diulang otomatis, karena GA4 tidak menjamin deduplikasinya; statusnya `FAILED` dengan catatan "mungkin sudah diterima".
+Hanya ke GA4 (16.3), dan hanya untuk alasan `ORDER_CANCELLED` atau `LINE_CANCELLED` pada order yang `purchase`-nya `SENT` ke GA4; selain itu `NOT_APPLICABLE`, karena nilainya tidak pernah dihitung sebagai pembelian. Selama `purchase` masih `PENDING`, `refund` menunggu. Mengulang `purchase` yang `FAILED` secara manual membuka lagi `refund` yang dilewati karenanya, supaya GA4 tidak mencatat pembelian tanpa refund. `value` = jumlah refund dikurangi porsi ongkirnya; tanpa `items[]`, karena refund tidak menyimpan barisnya (DEF-R1A-146). Panggilan `refund` yang habis waktu tidak diulang otomatis, karena GA4 tidak menjamin deduplikasinya; statusnya `FAILED` dengan catatan "mungkin sudah diterima". Hal yang sama berlaku bila sambungan terputus atau worker berhenti sebelum hasilnya tercatat.
 
 ### 5.5 Penghapusan identitas
 
-Job harian mengosongkan click ID, cookie platform, `ga_client_id`, `ga_session_id`, dan user agent **180 hari** sesudah order dibuat. Saat consent ditarik, kolom kategori itu dikosongkan di transaksi penarikannya, di semua order milik subjek yang sama: `ga_client_id` dan `ga_session_id` untuk Analytics; click ID, cookie platform, dan user agent untuk Pemasaran. UTM, path, dan host perujuk tetap untuk penghapusan 180 hari, tetapi ikut dikosongkan bila tidak ada lagi kategori yang disetujui order itu. Checkout yang berjalan bersamaan dengan penarikan ikut dikosongkan [K]. Refund sesudah itu menjadi `NO_IDENTIFIER`. `consent_records` disimpan sebagai bukti sampai OD-12 diputuskan.
+Job harian mengosongkan click ID, cookie platform, `ga_client_id`, `ga_session_id`, dan user agent **180 hari** sesudah order dibuat; UTM, path, dan host perujuk tidak ikut. Saat consent ditarik, kolom kategori itu dikosongkan di transaksi penarikannya, di semua order milik subjek yang sama: `ga_client_id` dan `ga_session_id` untuk Analytics; click ID, cookie platform, dan user agent untuk Pemasaran. UTM, path, dan host perujuk tetap untuk penghapusan 180 hari, tetapi ikut dikosongkan bila tidak ada lagi kategori yang disetujui order itu. Checkout yang berjalan bersamaan dengan penarikan ikut dikosongkan [K]. Refund sesudah itu menjadi `NO_IDENTIFIER`. `consent_records` disimpan sebagai bukti sampai OD-12 diputuskan.
 
 ## 6. Procedure dan layar
 
@@ -199,7 +201,7 @@ Rute `POST` memeriksa Origin dan meneruskan alamat klien seperti `09` §4.1. Uji
 - **SCR-032**, banner di storefront (§3.2).
 - **SCR-035**, layar baru "Analytics": pengaturan per storefront, tombol pengiriman server untuk pemegang `module.manage`, "Uji kirim", jumlah terkirim, dilewati, dan gagal beserta alasannya, dan ringkasan consent.
 - **SCR-012**, rincian order: sumber kunjungan (UTM dan host perujuk) untuk pemegang `analytics.read`; keadaan persetujuan, "Lihat bukti persetujuan", dan "Catat penarikan persetujuan" menurut permission di atas.
-- "Uji kirim" memakai data sintetis: GA4 lewat server validasi, tanpa masuk laporan; Meta dan TikTok dengan `test_event_code` yang diketik saat itu.
+- "Uji kirim" memakai data sintetis: GA4 lewat server validasi, tanpa masuk laporan; Meta dan TikTok dengan `test_event_code` yang diketik saat itu. Server validasi GA4 tidak memeriksa API secret; layar menyebutkannya. Paling banyak 10 kali per 10 menit per pengguna.
 - Ekspor data (`16` §4): UTM, path, dan host perujuk masuk jenis "Order"; kolom lain, `consent_records`, dan `analytics_destinations` tidak ikut.
 
 ## 7. QA

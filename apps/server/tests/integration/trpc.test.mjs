@@ -1916,7 +1916,8 @@ describe('Router tRPC', () => {
     ]);
     // Consent per order: alurnya diuji di domain; di sini kabelnya.
     const orderId = randomUUID();
-    for (const [r, message] of [
+    assert.deepEqual((await c.call('analytics.delivery.list')).data.failures, []);
+    for (const [r, message, code = 'NOT_FOUND'] of [
       [await shop('storefront.consent.withdrawForOrder', { orderToken: 'x' }), 'Pesanan tidak'],
       [await c.call('analytics.consent.forOrder', { orderId }), 'catatan persetujuan'],
       [
@@ -1927,8 +1928,24 @@ describe('Router tRPC', () => {
         }),
         'catatan persetujuan',
       ],
+      [
+        await c.call('analytics.settings.testSend', {
+          storefrontId: randomUUID(),
+          destination: 'GA4',
+        }),
+        'token',
+        'INTEGRATION_NOT_CONFIGURED',
+      ],
+      [
+        await c.call('analytics.delivery.retry', {
+          deliveryIds: [randomUUID()],
+          idempotencyKey: randomUUID(),
+        }),
+        'pengiriman dari server',
+        'CONFLICT',
+      ],
     ]) {
-      assert.equal(r.error?.code, 'NOT_FOUND');
+      assert.equal(r.error?.code, code);
       assert.match(r.error.message, new RegExp(message));
     }
   });

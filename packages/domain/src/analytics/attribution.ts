@@ -4,8 +4,11 @@
  * Masukan dari storefront tidak tepercaya: nilai yang tidak sah dibuang, tidak pernah menjadi galat.
  * Yang menentukan persetujuan adalah `consent_records`, bukan cookie [K].
  */
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { withTenantContext } from '@solva/db';
 import { isUuid, uuidv7 } from '@solva/shared';
+import { forEachCompany } from '../jobs/scheduled.js';
+import type { CompanyRef, JobReport } from '../jobs/scheduled.js';
 import type { StorefrontSite } from '../storefront/sites.js';
 import type { ConsentChoice, Destination } from './notice.js';
 
@@ -360,4 +363,70 @@ export type OrderConsentState = 'GRANTED' | 'WITHDRAWN' | null;
 export function orderConsentState(a: OrderAttribution | null): OrderConsentState {
   if (a === null || (!a.atCheckout.analytics && !a.atCheckout.marketing)) return null;
   return a.current.analytics || a.current.marketing ? 'GRANTED' : 'WITHDRAWN';
+}
+
+// ---------------------------------------------------------------------------
+// Pengiriman server dan penghapusan 180 hari
+// ---------------------------------------------------------------------------
+
+export interface OrderIdentity {
+  readonly gaClientId: string | null;
+  readonly gaSessionId: string | null;
+  readonly userAgent: string | null;
+  readonly fbclid: string | null;
+  readonly fbp: string | null;
+  readonly fbc: string | null;
+  readonly ttclid: string | null;
+  readonly ttp: string | null;
+  readonly recordedAt: Date;
+}
+
+/** Hanya untuk dikirim ke platform; tidak pernah keluar lewat API. */
+export async function readOrderIdentity(
+  tx: PoolClient,
+  orderId: string,
+): Promise<OrderIdentity | null> {
+  const { rows } = await tx.query<OrderIdentity>(
+    `SELECT ga_client_id AS "gaClientId", ga_session_id AS "gaSessionId",
+            user_agent AS "userAgent", fbclid, fbp, fbc, ttclid, ttp, created_at AS "recordedAt"
+       FROM order_attributions
+      WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND order_id = $1`,
+    [orderId],
+  );
+  return rows[0] ?? null;
+}
+
+export const IDENTITY_RETENTION_DAYS = 180;
+const IDENTITY_COLUMNS = [...ANALYTICS_COLUMNS, ...MARKETING_COLUMNS];
+
+/** Job harian (§5.5): UTM, path, dan host perujuk tetap. */
+export function runIdentityErasureJob(
+  pool: Pool,
+  options: { readonly onError?: (company: CompanyRef, error: unknown) => void } = {},
+): Promise<JobReport> {
+  return forEachCompany(
+    pool,
+    async (c) => {
+      let erased = 0;
+      for (;;) {
+        const n = await withTenantContext(pool, c, async (tx) => {
+          const res = await tx.query(
+            `UPDATE order_attributions SET ${IDENTITY_COLUMNS.map((k) => `${k} = NULL`).join(', ')}
+              WHERE id IN (
+                SELECT id FROM order_attributions
+                 WHERE tenant_id = $1 AND company_id = $2
+                   AND created_at < now() - make_interval(days => $3)
+                   AND num_nonnulls(${IDENTITY_COLUMNS.join(', ')}) > 0
+                 LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+            [c.tenantId, c.companyId, IDENTITY_RETENTION_DAYS],
+          );
+          return res.rowCount ?? 0;
+        });
+        erased += n;
+        if (n < 1000) return erased;
+      }
+    },
+    options.onError,
+  );
 }

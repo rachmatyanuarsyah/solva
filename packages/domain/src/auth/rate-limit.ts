@@ -44,6 +44,8 @@ export type RateLimitedOperation =
   | 'storefront.consent.refuse.ip'
   /** Baca persetujuan yang berlaku, sekali per halaman (kontrak R1a `17` §6). */
   | 'storefront.consent.check.ip'
+  /** "Uji kirim" analytics per pengguna (kontrak R1a `17` §6). */
+  | 'analytics.test_send.user'
   /** Webhook status email Resend per alamat klien (kontrak R1a `10` §7.1, §11). */
   | 'webhook.resend.ip';
 
@@ -82,6 +84,7 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'storefront.consent.grant.ip': { maxAttempts: 30, windowSeconds: 600 },
   'storefront.consent.refuse.ip': { maxAttempts: 120, windowSeconds: 600 },
   'storefront.consent.check.ip': { maxAttempts: 1200, windowSeconds: 600 },
+  'analytics.test_send.user': { maxAttempts: 10, windowSeconds: 600 },
   // Kontrak R1a 10 §11: IP Svix dipakai bersama, jadi praktis global; 429 diulang Svix.
   'webhook.resend.ip': { maxAttempts: 600, windowSeconds: 60 },
 };

@@ -190,6 +190,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0031_export_jobs.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0032_analytics.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0033_order_attributions.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0034_analytics_deliveries.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -475,6 +476,14 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:analytics
+
+      # R1a S11: pengiriman purchase/refund dari server (kontrak r1a 17 §5, AT-ANL-06…10).
+      # Platform = server HTTP lokal; tidak ada panggilan keluar.
+      - name: Integrasi pengiriman analytics (S11) — WAJIB 23/23
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:analytics-delivery
 
       # R1a S10c: ekspor data company (kontrak r1a 16 §4–§6, AT-EXP-01…08). Sesudah suite lain:
       # AT-EXP-03 juga memeriksa kunci jsonb yang ditulis semua suite di atas.

@@ -311,8 +311,8 @@ order_attributions(id PK, order_id UNIQUE per company, tenant_id, company_id, ut
   storefront_id, subject_ref NULL, ga_client_id NULL, ga_session_id NULL, analytics_withdrawn_at NULL, marketing_withdrawn_at NULL)
 consent_notices(notice_hash, tenant_id, company_id, storefront_id, body)
 consent_records(id PK, tenant_id, company_id, storefront_id, subject_ref, categories JSONB, recipients, policy_version, notice_hash, granted_at, withdrawn_at NULL)
-analytics_deliveries(id PK, tenant_id, company_id, event_id, destination CHECK (destination IN ('GA4','META','TIKTOK')),
-  status, skip_reason NULL, attempts, last_error, UNIQUE (tenant_id, company_id, event_id, destination))
+analytics_deliveries(id PK, tenant_id, company_id, storefront_id, order_id, refund_id NULL, event_name, event_id, destination CHECK (destination IN ('GA4','META','TIKTOK')),
+  status, skip_reason NULL, attempts, next_attempt_at, last_error NULL, sent_at NULL, UNIQUE (tenant_id, company_id, event_id, destination))
 
 notification_templates(id PK, tenant_id, company_id, storefront_id NULL, template_key, channel, subject, body, version, active)
 notification_deliveries(id PK, tenant_id, company_id, event_id, template_key, recipient_hash, channel, status, attempts,

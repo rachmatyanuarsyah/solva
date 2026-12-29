@@ -2,6 +2,9 @@
 export const ANALYTICS_PROCEDURES = {
   get: 'analytics.settings.get',
   update: 'analytics.settings.update',
+  testSend: 'analytics.settings.testSend',
+  deliveries: 'analytics.delivery.list',
+  retryDeliveries: 'analytics.delivery.retry',
   serverModule: 'analytics.serverModule.set',
   consentSummary: 'analytics.consent.summary',
   consentForOrder: 'analytics.consent.forOrder',
@@ -207,4 +210,76 @@ export function noticeText(body: string): readonly string[] {
   } catch {
     return [body];
   }
+}
+
+/** Pengiriman dari server (`17` §5, §6). */
+export interface AnalyticsDeliveries {
+  readonly days: number;
+  readonly destinations: readonly {
+    readonly storefrontId: string;
+    readonly destination: Destination;
+    readonly sent: number;
+    readonly pending: number;
+    readonly failed: number;
+    readonly skipped: Readonly<Record<string, number>>;
+    readonly problem: 'TOKEN_REJECTED' | 'SECRET_UNUSABLE' | null;
+    readonly pausedUntil: string | null;
+  }[];
+  readonly failures: readonly {
+    readonly id: string;
+    readonly storefrontId: string;
+    readonly destination: Destination;
+    readonly event: 'purchase' | 'refund';
+    readonly orderId: string;
+    readonly orderNumber: string;
+    readonly error: string;
+    readonly failedAt: string;
+  }[];
+}
+
+export interface TestSendResult {
+  readonly ok: boolean;
+  readonly code: string | null;
+  readonly findings: readonly string[];
+}
+
+const SKIP_LABELS: Readonly<Record<string, string>> = {
+  NO_CONSENT: 'tidak disetujui customer',
+  WITHDRAWN: 'persetujuan ditarik',
+  NO_IDENTIFIER: 'tanpa pengenal kunjungan',
+  EXPIRED: 'melewati batas waktu platform',
+  NOT_APPLICABLE: 'tidak perlu dikirim',
+  DISABLED: 'pengiriman dimatikan',
+  WRONG_ENVIRONMENT: 'lingkungan lain',
+};
+
+/** `12: 10 tidak disetujui customer, 2 persetujuan ditarik`. */
+export function skippedText(skipped: Readonly<Record<string, number>>): string {
+  const rows = Object.entries(skipped)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1]);
+  if (rows.length === 0) return '0';
+  const total = rows.reduce((sum, [, n]) => sum + n, 0);
+  return `${total.toLocaleString('id-ID')}: ${rows
+    .map(([reason, n]) => `${n.toLocaleString('id-ID')} ${SKIP_LABELS[reason] ?? reason}`)
+    .join(', ')}`;
+}
+
+/** Penjelasan kode galat pengiriman; kodenya tetap disebut untuk pengelola sistem. */
+export function deliveryErrorText(code: string): string {
+  const text = ((): string => {
+    if (code === 'MAYBE_RECEIVED')
+      return 'Mungkin sudah diterima Google. Periksa di GA4 sebelum mengulang, supaya tidak tercatat dua kali';
+    if (code === 'TIMEOUT') return 'Platform tidak menjawab';
+    if (code === 'NETWORK') return 'Platform tidak dapat dihubungi';
+    if (code === 'NO_CONFIRMATION') return 'Platform tidak memastikan penerimaannya';
+    if (code === 'SECRET_UNUSABLE') return 'Token tidak dapat dibaca; isi ulang';
+    if (code === 'NO_DOMAIN') return 'Toko belum punya domain aktif';
+    if (code === 'VALIDATION') return 'Google menemukan kesalahan isi';
+    if (/^(META_(10|102|104|190|200|294)|TIKTOK_(40001|4010[2456])|HTTP_40[13])$/.test(code))
+      return 'Token ditolak platform; isi ulang';
+    if (/^HTTP_(408|429|5\d\d)$/.test(code)) return 'Platform sedang bermasalah';
+    return 'Ditolak platform';
+  })();
+  return `${text} (${code}).`;
 }

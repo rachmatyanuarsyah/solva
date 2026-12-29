@@ -631,6 +631,7 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'status',
   ),
   'analytics.consent.withdrawn': A('ORDER', 'menarik persetujuan pelacakan', 'reasonLength'),
+  'analytics.delivery.retried': A('STORE', 'mengulang pengiriman analytics yang gagal', 'rowCount'),
 
   'report.exported': A('DATA', 'mengunduh laporan', 'report', 'lineType', 'rowCount'),
   'export.requested': A('DATA', 'meminta ekspor data', 'datasets'),

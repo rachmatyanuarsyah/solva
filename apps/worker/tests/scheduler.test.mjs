@@ -2,7 +2,7 @@
  * Penjadwal job worker — kontrak R1a `10` §9: jatuh tempo per `everyMs`, galat satu job
  * tidak menghentikan job lain atau loop. Rekonsiliasi berjalan di loop sendiri (`15` §4).
  */
-/* global AbortController, setTimeout */
+/* global AbortController, Buffer, setTimeout */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runDueJobs, runReconciliationLoop, runWorkerLoop } from '../dist/worker.js';
@@ -98,4 +98,49 @@ test('AT-EXP-07: rekonsiliasi dan ekspor bergantian; galat ekspor tidak menghent
   const errors = logs.filter((l) => l.level === 'error').map((l) => l.msg);
   assert.ok(errors.filter((m) => m === 'job.inventory.reconciliation.error').length >= 2);
   assert.ok(errors.filter((m) => m === 'job.export.error').length >= 2);
+});
+
+test('AT-ANL-08: pengiriman analytics yang macet tidak menahan job lain', async () => {
+  const controller = new AbortController();
+  const logs = [];
+  let runs = 0;
+  let release;
+  const stuck = new Promise((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  const loop = runWorkerLoop(
+    {
+      pool: { connect: () => Promise.reject(new Error('tanpa database')) },
+      cache: {},
+      log: (e) => logs.push(e),
+      analyticsDelivery: {
+        pool: {
+          query: async () => {
+            started = true;
+            await stuck;
+            throw new Error('selesai');
+          },
+        },
+        deps: { config: { environment: 'test', secretKey: Buffer.alloc(32) } },
+      },
+      jobs: [
+        {
+          name: 'lain',
+          everyMs: 0,
+          run: async () => {
+            runs += 1;
+            if (runs === 3) controller.abort();
+          },
+        },
+      ],
+    },
+    controller.signal,
+    1,
+  );
+  while (runs < 3) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(started, 'pengiriman sedang berjalan');
+  release();
+  await loop;
+  assert.ok(logs.some((l) => l.msg === 'job.analytics.delivery.error'));
 });
