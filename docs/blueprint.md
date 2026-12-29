@@ -61,7 +61,7 @@ Dokumen saling merujuk dengan nomor bagian blueprint (mis. "3.1.12.4"). Nomor it
 | Teknis | [integrations/](integrations/README.md) | Kontrak adapter + 10 integrasi | R1a/R1b final; integrasi R3 kerangka |
 | Teknis | [security.md](security.md) | Kontrol, audit, break-glass, klasifikasi data, UU PDP, ancaman | Final v.1; tenggat UU PDP menunggu OD-16 |
 | Teknis | [deployment.md](deployment.md) | Lingkungan, topologi DigitalOcean, CI/CD, backup/DR, biaya | Final v.1 |
-| Produk | [design-system.md](design-system.md) | Prinsip UI, SCR-001–SCR-034, komponen | Benih — wireframe per layar menyusul |
+| Produk | [design-system.md](design-system.md) | Prinsip UI, SCR-001–SCR-035, komponen | Benih — wireframe per layar menyusul |
 | Growth | [seo.md](seo.md) | URL, metadata, JSON-LD, performa, AI search, checklist QA | Final v.1 |
 | Growth | [analytics.md](analytics.md) | KPI, kamus event per tahap funnel, atribusi, consent | Final v.1; nama event platform dicek saat implementasi |
 | Delivery | [roadmap.md](roadmap.md) | Fase, urutan, kriteria selesai, AT-INV, DoR/DoD, panduan kontraktor, risiko | Final v.1 |
