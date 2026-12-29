@@ -302,6 +302,7 @@ Pembatalan per line/qty: `order.cancelLines`, S7a (`11` §6, DEF-R1A-68). Sejak 
 | `shipment.status_changed` → `DELIVERED` (S7b) | `order_delivered` (`11` §8.8) | Customer |
 | `payment.review_sla_breached`     | `review_sla_breached`                | Admin            |
 | `storefront.expired_ratio_spiked` | `expired_ratio_spiked`               | Admin            |
+| `customer.access_requested`, `customer.password_changed` (S2b) | `customer_activate`, `customer_reset_password`, `customer_password_changed` (`18` §7) | Email permintaan akses / customer |
 
 `payment.paid` untuk pembayaran yang memulihkan order kedaluwarsa (§6.2; payload `latePayment: true`, dipancarkan dalam transaksi yang sama dengan `order.late_payment_restored`) tidak mengirim `payment_confirmed`, karena customer sudah menerima `late_payment_restored` dari event yang sama (DEF-R1A-81). Notifikasi resi, retur, dan refund dibayar ditambahkan S7/S9.
 
