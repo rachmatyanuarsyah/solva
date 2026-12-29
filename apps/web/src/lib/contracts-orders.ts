@@ -3,6 +3,7 @@
  * keluaran handler domain (`packages/domain/src/order/admin.ts`,
  * `.../fulfillment/shipping-methods.ts`). Uang = STRING desimal (ADR-011).
  */
+import type { OrderSource } from './contracts-analytics.js';
 import type { OrderPaymentProofs, PaymentMethod } from './contracts-payments.js';
 
 export const ORDER_PROCEDURES = {
@@ -142,6 +143,9 @@ export interface OrderDetail {
   } | null;
   /** Bukti + receipt (S5a); `null` tanpa `payment.read` atau tanpa payment. */
   readonly paymentProofs: OrderPaymentProofs | null;
+  /** `null` tanpa `analytics.read` atau bila tidak tercatat (kontrak R1a `17` §6). */
+  readonly source: OrderSource | null;
+  readonly trackingConsent: 'GRANTED' | 'WITHDRAWN' | null;
 }
 
 export interface StorefrontOption {

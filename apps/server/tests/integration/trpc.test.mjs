@@ -1914,6 +1914,23 @@ describe('Router tRPC', () => {
     assert.deepEqual((await c.call('analytics.consent.summary')).data.items, [
       { storefrontId, total: 31, analytics: 0, marketing: 0 },
     ]);
+    // Consent per order: alurnya diuji di domain; di sini kabelnya.
+    const orderId = randomUUID();
+    for (const [r, message] of [
+      [await shop('storefront.consent.withdrawForOrder', { orderToken: 'x' }), 'Pesanan tidak'],
+      [await c.call('analytics.consent.forOrder', { orderId }), 'catatan persetujuan'],
+      [
+        await c.call('analytics.consent.withdrawForOrder', {
+          orderId,
+          reason: 'uji',
+          idempotencyKey: randomUUID(),
+        }),
+        'catatan persetujuan',
+      ],
+    ]) {
+      assert.equal(r.error?.code, 'NOT_FOUND');
+      assert.match(r.error.message, new RegExp(message));
+    }
   });
 
   it('RTR-32: alur refund lengkap lewat HTTP dengan dua pengguna', async () => {

@@ -17,6 +17,7 @@ import {
   placeGuestOrder,
   viewGuestOrder,
   recordConsent,
+  withdrawGuestOrderConsent,
   redeemOrderLink,
   getHomePage,
   getLiveOffers,
@@ -186,6 +187,9 @@ export const storefrontRouter = router({
           input,
         ),
       ),
+    withdrawForOrder: storefrontProcedure
+      .input(orderViewInput)
+      .mutation(({ ctx, input }) => withdrawGuestOrderConsent(call(ctx), input)),
   }),
   cart: router({
     get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),

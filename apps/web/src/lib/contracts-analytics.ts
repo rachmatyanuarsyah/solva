@@ -4,6 +4,8 @@ export const ANALYTICS_PROCEDURES = {
   update: 'analytics.settings.update',
   serverModule: 'analytics.serverModule.set',
   consentSummary: 'analytics.consent.summary',
+  consentForOrder: 'analytics.consent.forOrder',
+  consentWithdrawForOrder: 'analytics.consent.withdrawForOrder',
 } as const;
 
 export type Destination = 'GA4' | 'META' | 'TIKTOK';
@@ -132,3 +134,77 @@ export const share = (n: number, total: number): string =>
   total === 0
     ? 'Belum ada'
     : `${n.toLocaleString('id-ID')} dari ${total.toLocaleString('id-ID')} (${String(Math.round((n / total) * 100))}%)`;
+
+/** Sumber kunjungan di detail pesanan (`17` §4.3). */
+export interface OrderSource {
+  readonly utmSource: string | null;
+  readonly utmMedium: string | null;
+  readonly utmCampaign: string | null;
+  readonly utmContent: string | null;
+  readonly utmTerm: string | null;
+  readonly landingPath: string | null;
+  readonly referrer: string | null;
+}
+
+export function sourceRows(s: OrderSource): readonly (readonly [string, string])[] {
+  const rows: readonly (readonly [string, string | null])[] = [
+    ['Sumber (utm_source)', s.utmSource],
+    ['Media (utm_medium)', s.utmMedium],
+    ['Kampanye (utm_campaign)', s.utmCampaign],
+    ['Konten (utm_content)', s.utmContent],
+    ['Kata kunci (utm_term)', s.utmTerm],
+    ['Situs perujuk', s.referrer],
+    ['Halaman pertama', s.landingPath],
+  ];
+  return rows.flatMap(([label, value]) => (value === null ? [] : [[label, value] as const]));
+}
+
+interface ConsentChoice {
+  readonly analytics: boolean;
+  readonly marketing: boolean;
+}
+
+export interface OrderConsentEvidence {
+  readonly atCheckout: ConsentChoice;
+  readonly current: ConsentChoice;
+  readonly records: readonly {
+    readonly categories: ConsentChoice;
+    readonly recipients: readonly string[];
+    readonly policyVersion: string;
+    readonly grantedAt: string;
+    readonly endedAt: string | null;
+    readonly noticeHash: string;
+    readonly notice: string;
+  }[];
+}
+
+export function choiceText(c: ConsentChoice): string {
+  const yes = [c.analytics ? 'Analytics' : '', c.marketing ? 'Pemasaran' : ''].filter(
+    (x) => x !== '',
+  );
+  return yes.length === 0 ? 'menolak semua' : `menyetujui ${yes.join(' dan ')}`;
+}
+
+/** Teks bukti disimpan sebagai JSON persis seperti yang di-hash; tampilkan per paragraf. */
+export function noticeText(body: string): readonly string[] {
+  try {
+    const n = JSON.parse(body) as {
+      title: string;
+      intro: string;
+      necessary: { label: string; purpose: string };
+      categories: readonly { label: string; purpose: string; recipients: readonly string[] }[];
+      change: string;
+      privacyPolicyUrl: string;
+    };
+    return [
+      n.title,
+      n.intro,
+      `${n.necessary.label}: ${n.necessary.purpose}`,
+      ...n.categories.map((c) => `${c.label}: ${c.purpose} Penerima: ${c.recipients.join(', ')}.`),
+      n.change,
+      `Kebijakan privasi: ${n.privacyPolicyUrl}`,
+    ];
+  } catch {
+    return [body];
+  }
+}

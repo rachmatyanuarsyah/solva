@@ -1,7 +1,14 @@
 /** SCR-035 — isian tujuan analytics (kontrak R1a `17` §2.1). */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { destinationInputs, draftOf, share } from '../src/lib/contracts-analytics.js';
+import {
+  choiceText,
+  destinationInputs,
+  draftOf,
+  noticeText,
+  share,
+  sourceRows,
+} from '../src/lib/contracts-analytics.js';
 
 const blank = draftOf(undefined);
 const META = {
@@ -46,4 +53,50 @@ describe('Analytics', () => {
     assert.equal(share(3, 12), '3 dari 12 (25%)');
     assert.equal(share(0, 0), 'Belum ada');
   });
+});
+
+it('S11: sumber kunjungan hanya menampilkan yang terisi', () => {
+  assert.deepEqual(
+    sourceRows({
+      utmSource: 'ig',
+      utmMedium: null,
+      utmCampaign: null,
+      utmContent: null,
+      utmTerm: null,
+      landingPath: '/produk/kopi',
+      referrer: null,
+    }),
+    [
+      ['Sumber (utm_source)', 'ig'],
+      ['Halaman pertama', '/produk/kopi'],
+    ],
+  );
+});
+
+it('S11: pilihan dan teks bukti persetujuan terbaca', () => {
+  assert.equal(
+    choiceText({ analytics: true, marketing: true }),
+    'menyetujui Analytics dan Pemasaran',
+  );
+  assert.equal(choiceText({ analytics: false, marketing: true }), 'menyetujui Pemasaran');
+  assert.equal(choiceText({ analytics: false, marketing: false }), 'menolak semua');
+  const body = JSON.stringify({
+    title: 'Privasi Anda',
+    intro: 'Pembuka.',
+    necessary: { label: 'Diperlukan', purpose: 'Selalu.' },
+    categories: [
+      { key: 'analytics', label: 'Analytics', purpose: 'Ukur.', recipients: ['A', 'B'] },
+    ],
+    change: 'Dapat diubah.',
+    privacyPolicyUrl: 'https://toko.example/privasi',
+  });
+  assert.deepEqual(noticeText(body), [
+    'Privasi Anda',
+    'Pembuka.',
+    'Diperlukan: Selalu.',
+    'Analytics: Ukur. Penerima: A, B.',
+    'Dapat diubah.',
+    'Kebijakan privasi: https://toko.example/privasi',
+  ]);
+  assert.deepEqual(noticeText('bukan json'), ['bukan json']);
 });

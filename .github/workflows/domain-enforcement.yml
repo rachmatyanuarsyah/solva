@@ -189,6 +189,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0030_audit_read.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0031_export_jobs.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0032_analytics.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0033_order_attributions.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -469,7 +470,7 @@ jobs:
         run: pnpm --filter @solva/server test:integration
 
       # R1a S11: tujuan analytics dan consent (kontrak r1a 17 §2–§3, AT-ANL-02, 03, 09).
-      - name: Integrasi analytics dan consent (S11) — WAJIB 24/24
+      - name: Integrasi analytics dan consent (S11) — WAJIB 35/35
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

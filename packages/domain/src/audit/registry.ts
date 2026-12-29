@@ -630,6 +630,7 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'mengubah pengiriman analytics dari server',
     'status',
   ),
+  'analytics.consent.withdrawn': A('ORDER', 'menarik persetujuan pelacakan', 'reasonLength'),
 
   'report.exported': A('DATA', 'mengunduh laporan', 'report', 'lineType', 'rowCount'),
   'export.requested': A('DATA', 'meminta ekspor data', 'datasets'),

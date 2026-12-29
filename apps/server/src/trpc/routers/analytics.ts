@@ -1,9 +1,11 @@
 /** `analytics.*` — kontrak R1a `17` §6 (S11). Aturan akses ada di `@solva/domain`. */
 import {
   getAnalyticsSettings,
+  getConsentForOrder,
   getConsentSummary,
   setAnalyticsServerModule,
   updateAnalyticsSettings,
+  withdrawConsentForOrder,
 } from '@solva/domain';
 import type { AnalyticsCall, RequestContext, UpdateAnalyticsSettingsInput } from '@solva/domain';
 import { companyProcedure, objectInput, router } from '../trpc.js';
@@ -29,5 +31,11 @@ export const analyticsRouter = router({
   }),
   consent: router({
     summary: companyProcedure.query(({ ctx }) => getConsentSummary(call(ctx))),
+    forOrder: companyProcedure
+      .input(objectInput<{ orderId: string }>())
+      .query(({ ctx, input }) => getConsentForOrder(call(ctx), input)),
+    withdrawForOrder: companyProcedure
+      .input(objectInput<{ orderId: string; reason: string; idempotencyKey: string }>())
+      .mutation(({ ctx, input }) => withdrawConsentForOrder(call(ctx), input)),
   }),
 });

@@ -35,7 +35,8 @@ export const EXPORT_DATASETS = {
   },
   order: {
     label: 'Order',
-    description: 'Order, barisnya, riwayat status, metode kirim, channel, dan storefront.',
+    description:
+      'Order, barisnya, riwayat status, sumber kunjungan, metode kirim, channel, dan storefront.',
     permissions: ['order.read'],
   },
   fulfillment: {
@@ -663,6 +664,27 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   analytics_settings: 'SETTINGS',
   analytics_destinations: 'SECRET',
   consent_notices: 'TRACKING',
+  order_attributions: one(
+    'order',
+    'order_id utm_source utm_medium utm_campaign utm_content utm_term landing_path referrer created_at',
+    {
+      id: 'INTERNAL',
+      storefront_id: 'DERIVED',
+      consent_state: 'TRACKING',
+      subject_ref: 'TRACKING',
+      analytics_withdrawn_at: 'TRACKING',
+      marketing_withdrawn_at: 'TRACKING',
+      ga_client_id: 'TRACKING',
+      ga_session_id: 'TRACKING',
+      gclid: 'TRACKING',
+      fbclid: 'TRACKING',
+      ttclid: 'TRACKING',
+      fbp: 'TRACKING',
+      fbc: 'TRACKING',
+      ttp: 'TRACKING',
+      user_agent: 'TRACKING',
+    },
+  ),
   consent_records: 'TRACKING',
   users: 'IDENTITY',
   user_credentials: 'IDENTITY',

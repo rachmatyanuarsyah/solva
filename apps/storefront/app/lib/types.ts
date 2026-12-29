@@ -217,4 +217,6 @@ export interface GuestOrder {
   }[];
   /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
   readonly canCancel?: boolean;
+  /** Persetujuan pelacakan order ini (`17` §3.4); `null` bila tidak pernah ada. */
+  readonly trackingConsent?: 'GRANTED' | 'WITHDRAWN' | null;
 }

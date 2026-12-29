@@ -5,9 +5,14 @@
  * hari; dicabut dengan mengosongkan `access_token_hash`. Email/telepon disamarkan, alamat
  * hanya kota/provinsi; tanpa `companyId`, cost, atau hash identitas.
  */
+import type { PoolClient } from 'pg';
 import { AppError } from '@solva/shared';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
+import { orderConsentState, readOrderAttribution } from '../analytics/attribution.js';
+import type { OrderConsentState } from '../analytics/attribution.js';
+import { withdrawOrderConsent } from '../analytics/consent.js';
+import { mapDatabaseError } from '../catalog/mutation.js';
 import { courierLabel, listCustomerShipments } from '../fulfillment/shipments.js';
 import {
   getPaymentProofSummary,
@@ -15,7 +20,7 @@ import {
   latePaymentOpen,
 } from '../payment/payments.js';
 import { proofAcceptance } from '../payment/proofs.js';
-import { withStorefrontContext } from '../storefront/sites.js';
+import { withStorefrontContext, withStorefrontWriteContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from './secrets.js';
 
@@ -91,6 +96,8 @@ export interface GuestOrderView {
   }[];
   /** Customer boleh membatalkan (order `PLACED`, 10 §6.3). */
   readonly canCancel: boolean;
+  /** Persetujuan pelacakan order ini (`17` §3.4); `null` bila tidak pernah ada. */
+  readonly trackingConsent: OrderConsentState;
 }
 
 export function maskEmail(email: string): string {
@@ -109,6 +116,62 @@ function maskName(name: string): string {
     .filter((p) => p !== '')
     .map((p, i) => (i === 0 ? p : `${p.slice(0, 1)}.`))
     .join(' ');
+}
+
+/** Token berlaku sampai status akhir + 30 hari (09 §3.3). */
+async function tokenExpired(
+  tx: PoolClient,
+  call: StorefrontCall,
+  o: { readonly id: string; readonly status: string; readonly updated_at: Date },
+): Promise<boolean> {
+  if (!FINAL_STATUSES.has(o.status)) return false;
+  // Masa tenggang dihitung dari transisi ke status akhir (riwayat append-only), bukan
+  // `updated_at` yang dapat berubah oleh tulis lain.
+  const { rows } = await tx.query<{ at: Date | null }>(
+    `SELECT max(occurred_at) AS at FROM order_status_history
+      WHERE order_id = $1 AND to_status = $2`,
+    [o.id, o.status],
+  );
+  const since = rows[0]?.at ?? o.updated_at;
+  const now = call.at ?? new Date();
+  return now.getTime() - since.getTime() > TOKEN_GRACE_DAYS * 86_400_000;
+}
+
+/**
+ * `storefront.consent.withdrawForOrder` — kontrak R1a `17` §3.4. Dibuktikan oleh akses ordernya,
+ * dengan aturan token yang sama dengan `order.view`. Tanpa batas laju, seperti penarikan lain [K].
+ */
+export async function withdrawGuestOrderConsent(
+  call: StorefrontCall,
+  input: { orderToken?: unknown },
+): Promise<{ withdrawn: boolean }> {
+  const cid = call.correlationId;
+  const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
+  const token = input.orderToken;
+  if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
+  try {
+    return await withStorefrontWriteContext(call.pool, call.site, cid, async (tx) => {
+      const { rows } = await tx.query<{ id: string; status: string; updated_at: Date }>(
+        `SELECT id, status, updated_at FROM orders
+          WHERE access_token_hash = $1 AND storefront_id = $2`,
+        [hashOrderToken(token), call.site.storefrontId],
+      );
+      const o = rows[0];
+      if (o === undefined || (await tokenExpired(tx, call, o))) throw notFound();
+      const withdrawn = await withdrawOrderConsent(
+        tx,
+        { tenantId: call.site.tenantId, companyId: call.site.companyId, correlationId: cid },
+        {
+          orderId: o.id,
+          attribution: await readOrderAttribution(tx, o.id),
+          actor: { type: 'CUSTOMER' },
+        },
+      );
+      return { withdrawn };
+    });
+  } catch (error) {
+    return mapDatabaseError(error, cid);
+  }
 }
 
 export function viewGuestOrder(
@@ -149,18 +212,7 @@ export function viewGuestOrder(
     );
     const o = rows[0];
     if (o === undefined) throw notFound();
-    if (FINAL_STATUSES.has(o.status)) {
-      // Masa tenggang dihitung dari transisi ke status akhir (riwayat append-only), bukan
-      // `updated_at` yang dapat berubah oleh tulis lain.
-      const { rows: fin } = await tx.query<{ at: Date | null }>(
-        `SELECT max(occurred_at) AS at FROM order_status_history
-          WHERE order_id = $1 AND to_status = $2`,
-        [o.id, o.status],
-      );
-      const since = fin[0]?.at ?? o.updated_at;
-      const now = call.at ?? new Date();
-      if (now.getTime() - since.getTime() > TOKEN_GRACE_DAYS * 86_400_000) throw notFound();
-    }
+    if (await tokenExpired(tx, call, o)) throw notFound();
     const { rows: lines } = await tx.query<{
       sku_code: string;
       product_name: string;
@@ -266,6 +318,7 @@ export function viewGuestOrder(
         deliveryBasis: s.deliveryBasis,
       })),
       canCancel: o.status === 'PLACED',
+      trackingConsent: orderConsentState(await readOrderAttribution(tx, o.id)),
     };
   });
 }

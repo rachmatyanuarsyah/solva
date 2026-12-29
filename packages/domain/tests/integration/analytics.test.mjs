@@ -6,26 +6,36 @@
  *   AT-ANL-03 [K]  consent_records: append, hash, isolasi, batas laju, teks lama, subjek dari server.
  *   AT-ANL-09 [K]  Secret, lingkungan, kode uji, permission, tenant.
  *
- * Banner, cookie, dan pengiriman diuji di PR berikutnya. Data sintetis.
- * Prasyarat: migration 0001…0032, role app_rw.
+ *   AT-ANL-05 [K]  Atribusi order: persetujuan per kolom, nilai rusak, galat database, checkout ulang.
+ *   AT-ANL-07 [K]  Penarikan dari browser, `/pesanan`, dan staf mengosongkan identitas order.
+ *
+ * Banner dan cookie diuji di apps/storefront; pengiriman di PR berikutnya. Data sintetis.
+ * Prasyarat: migration 0001…0033, role app_rw.
  */
-/* global process */
+/* global process, setTimeout */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   checkConsent,
+  getConsentForOrder,
+  getOrder,
   getAnalyticsSettings,
   getConsentSettings,
   getConsentSummary,
   loadActorGrants,
+  placeGuestOrder,
   openIntegrationSecret,
   provisionTenant,
   recordConsent,
   seedRegistry,
   setAnalyticsServerModule,
+  setCartLine,
   updateAnalyticsSettings,
+  viewGuestOrder,
+  withdrawConsentForOrder,
+  withdrawGuestOrderConsent,
 } from '../../dist/index.js';
 
 const ADMIN_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/solva';
@@ -948,5 +958,602 @@ describe('S11 consent', () => {
         ),
         { code: '23514' },
       );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Atribusi dan consent per order (S11 PR 2b)
+// ---------------------------------------------------------------------------
+
+const SECRETS = { identityKey: randomBytes(32), orderTokenKey: randomBytes(32) };
+const AGENT = 'Mozilla/5.0 (Uji) Contoh/1.0';
+const TRACKING = {
+  attribution: {
+    utm_source: 'facebook',
+    utm_medium: 'cpc',
+    utm_campaign: 'promo akhir tahun',
+    utm_content: '120211234567890123',
+    utm_term: 'kopi',
+    path: '/produk/kopi',
+    referrer: 'l.facebook.com',
+    gclid: 'Cj0KCQ-klik',
+    fbclid: 'IwAR0-klik',
+    ttclid: 'E.C.P.klik',
+  },
+  cookies: {
+    _ga: 'GA1.1.123456789.1700000000',
+    _ga_ABC1234: 'GS2.1.s1747136532$o1$g0$t1747136532$j60$l0$h0',
+    _ga_LAIN999: 'GS1.1.999.1.0.0.0.0.0',
+    _fbp: 'fb.1.1700000000000.1234567890',
+    _fbc: 'fb.1.1700000000000.IwAR0-klik',
+    _ttp: 'abcDEF-123',
+  },
+  userAgent: AGENT,
+};
+const SOURCE = {
+  utm_source: 'facebook',
+  utm_medium: 'cpc',
+  utm_campaign: 'promo akhir tahun',
+  utm_content: '120211234567890123',
+  utm_term: 'kopi',
+  landing_path: '/produk/kopi',
+  referrer: 'l.facebook.com',
+};
+const GA = { ga_client_id: '123456789.1700000000', ga_session_id: '1747136532' };
+const ADS = {
+  gclid: 'Cj0KCQ-klik',
+  fbclid: 'IwAR0-klik',
+  ttclid: 'E.C.P.klik',
+  fbp: 'fb.1.1700000000000.1234567890',
+  fbc: 'fb.1.1700000000000.IwAR0-klik',
+  ttp: 'abcDEF-123',
+  user_agent: AGENT,
+};
+
+/** Toko siap checkout dengan ketiga tujuan aktif. */
+async function shop() {
+  const t = await tenant();
+  await save(await as(t), t, [GA4, META, TIKTOK]);
+  const [uom, product, sku, method] = [key(), key(), key(), key()];
+  const base = [t.tenantId, t.companyId];
+  await q(
+    `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by)
+     VALUES ($1, $2, $3, 'UJI', 'Uji', $4)`,
+    [uom, ...base, t.owner],
+  );
+  await q(
+    `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+     VALUES ($1, $2, $3, 'Kopi', $4, 'ACTIVE', $5)`,
+    [product, ...base, `kopi-${product.slice(0, 8)}`, t.owner],
+  );
+  await q(
+    `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id, base_price,
+        track_inventory, created_by)
+     VALUES ($1, $2, $3, $4, $5, '250 g', $6, 25000, false, $7)`,
+    [sku, ...base, product, `S-${sku.slice(0, 8)}`, uom, t.owner],
+  );
+  await q(
+    `INSERT INTO cash_bank_accounts (id, tenant_id, company_id, code, kind, name, bank_name,
+        account_number, account_holder, show_for_transfer, created_by)
+     VALUES ($1, $2, $3, 'BANK-UJI', 'BANK', 'Bank', 'Bank Contoh', '1234567890', 'PT', true, $4)`,
+    [key(), ...base, t.owner],
+  );
+  await q(
+    `INSERT INTO company_policy_approvals (id, tenant_id, company_id, policy_version_id,
+        approval_kind, approved_by, signer_title, build_ref, checklist_ref, created_by)
+     SELECT $1, $2, $3, v.id, 'INTERNAL', $4, 'Direktur', 'test', 'C.1 sintetis', $4
+       FROM posting_policy_versions v
+      WHERE v.effective_from <= now() ORDER BY v.version_no DESC LIMIT 1`,
+    [key(), ...base, t.owner],
+  );
+  await q(
+    `INSERT INTO shipping_methods (id, tenant_id, company_id, storefront_id, code, name, method_type,
+        pickup_note, created_by)
+     VALUES ($1, $2, $3, $4, 'AMBILUJI', 'Ambil', 'PICKUP', 'Jl. Contoh 1', $5)`,
+    [method, ...base, t.storefrontId, t.owner],
+  );
+  return { ...t, sku, method };
+}
+
+let ipSeq = 0;
+async function draft(t, tracking) {
+  const call = { pool, site: t.site, correlationId: key() };
+  const { cartToken } = await setCartLine(call, { skuId: t.sku, qty: 1 });
+  ipSeq += 1;
+  return [
+    { ...call, secrets: SECRETS, clientIp: `10.8.0.${String(ipSeq)}`, requestHost: 'toko.test' },
+    {
+      cartToken,
+      idempotencyKey: key(),
+      customer: {
+        email: `budi-${key().slice(0, 6)}@contoh.test`,
+        fullName: 'Budi Santoso',
+        phone: '081234567890',
+      },
+      shippingMethodId: t.method,
+      deviceId: key(),
+      expected: {
+        lines: [{ skuId: t.sku, unitPrice: '25000' }],
+        shippingAmount: '0',
+        total: '25000',
+      },
+      ...(tracking === undefined ? {} : { tracking }),
+    },
+  ];
+}
+const order = async (t, tracking) => placeGuestOrder(...(await draft(t, tracking)));
+
+const EMPTY = Object.fromEntries(Object.keys({ ...SOURCE, ...GA, ...ADS }).map((k) => [k, null]));
+/** Kolom nilai saja, plus keadaan consent. */
+async function row(orderId) {
+  const { rows } = await q(`SELECT * FROM order_attributions WHERE order_id = $1`, [orderId]);
+  assert.equal(rows.length, 1);
+  return rows[0];
+}
+const values = (r) => Object.fromEntries(Object.keys(EMPTY).map((k) => [k, r[k]]));
+
+describe('S11 atribusi dan consent per order', () => {
+  it('AT-ANL-05: kolom terisi hanya menurut persetujuan yang tercatat, bukan kiriman klien', async () => {
+    const t = await shop();
+    const v = visitor(t);
+    for (const [analytics, marketing, expected] of [
+      [true, true, { ...SOURCE, ...GA, ...ADS }],
+      [true, false, { ...SOURCE, ...GA }],
+      [false, true, { ...SOURCE, ...ADS }],
+      [false, false, {}],
+    ]) {
+      const { subjectRef } = await choose(v, analytics, marketing);
+      const r = await row((await order(t, { ...TRACKING, subjectRef })).orderId);
+      assert.deepEqual(values(r), { ...EMPTY, ...expected });
+      assert.deepEqual(r.consent_state, { analytics, marketing });
+      assert.equal(r.subject_ref, analytics || marketing ? subjectRef : null);
+      assert.equal(r.storefront_id, t.storefrontId);
+    }
+    // Subjek karangan, milik toko lain, atau lewat 12 bulan: dianggap tidak setuju.
+    const other = await secondStore(t);
+    await save(await as(t), other, [GA4]);
+    const foreign = await choose(visitor(other), true, false);
+    const old = await choose(v, true, true);
+    await force(
+      `UPDATE consent_records SET granted_at = now() - interval '13 months' WHERE subject_ref = $1`,
+      [old.subjectRef],
+    );
+    for (const subjectRef of [key(), foreign.subjectRef, old.subjectRef, undefined]) {
+      const r = await row((await order(t, { ...TRACKING, subjectRef })).orderId);
+      assert.deepEqual(values(r), EMPTY);
+      assert.deepEqual(r.consent_state, { analytics: false, marketing: false });
+      assert.equal(r.subject_ref, null);
+    }
+  });
+
+  it('AT-ANL-05: nilai rusak, bertoken, atau mirip data pribadi dibuang tanpa menggagalkan checkout', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    const place = async (tracking) => row((await order(t, tracking)).orderId);
+    const attribution = {
+      utm_source: 'budi@contoh.test',
+      utm_medium: 'budi%40contoh.test%',
+      utm_campaign: '+62 812-3456-7890',
+      utm_content: 'x'.repeat(151),
+      utm_term: 'baris\u0000nul',
+      referrer: 'https://situs.test/jalur?token=1',
+      gclid: '6281234567890',
+      fbclid: 'a b',
+      ttclid: { a: 1 },
+    };
+    for (const path of [
+      '/pesanan/akses/RAHASIA',
+      '/PESANAN',
+      '/%70esanan/akses/x',
+      '/%2570esanan/akses/x',
+      '/a@b.test',
+      '/pesan%61n%/x',
+      '/a%40b.test%FF',
+      'tanpa-garis',
+      `/${'a'.repeat(300)}`,
+    ]) {
+      const r = await place({
+        subjectRef,
+        attribution: { ...attribution, path },
+        cookies: {
+          _ga: 'GA1.1.budi',
+          _ga_ABC1234: 'rusak',
+          _fbp: 'x',
+          _fbc: 'fb.1.1.<script>',
+          _ttp: 'a b',
+        },
+        userAgent: 'x'.repeat(1001),
+      });
+      assert.deepEqual(values(r), EMPTY, path);
+    }
+    // Query dibuang; format lama cookie sesi GA4 terbaca.
+    const kept = await place({
+      subjectRef,
+      attribution: { path: '/produk/kopi?email=budi@contoh.test#x' },
+      cookies: { _ga_ABC1234: 'GS1.1.1747136532.3.1.1747136999.0.0.0' },
+    });
+    assert.equal(kept.landing_path, '/produk/kopi');
+    assert.equal(kept.ga_session_id, '1747136532');
+    for (const tracking of ['teks', 7, [], null, { subjectRef, attribution: 1, cookies: 'x' }]) {
+      assert.deepEqual(values(await place(tracking)), EMPTY);
+    }
+  });
+
+  it('AT-ANL-05: telepon dan email dengan pemisah atau encoding apa pun tidak tersimpan', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    for (const bad of [
+      '0812\u20133456\u20137890',
+      '0812,3456,7890',
+      '0812:3456*7890',
+      '62|812\u00b73456\u200b7890',
+      'budi%252525252540contoh.test',
+      'budi%40contoh.test%FF',
+    ]) {
+      const r = await row(
+        (
+          await order(t, {
+            subjectRef,
+            attribution: { utm_source: bad, path: `/${bad}` },
+          })
+        ).orderId,
+      );
+      assert.deepEqual(values(r), EMPTY, bad);
+    }
+    const r = await row(
+      (
+        await order(t, {
+          subjectRef,
+          attribution: {
+            gclid: '0812-3456-7890',
+            fbclid: 'x.0812_3456_7890',
+            ttclid: '62-81234567890',
+          },
+          cookies: { _fbc: 'fb.1.1700000000000.0812-3456-7890', _ttp: '081234567890' },
+        })
+      ).orderId,
+    );
+    assert.deepEqual(values(r), EMPTY);
+    // Yang wajar tetap tersimpan.
+    const ok = { utm_campaign: 'diskon 50% 2026-12-25', utm_content: '120211234567890123' };
+    const kept = await row((await order(t, { subjectRef, attribution: ok })).orderId);
+    assert.deepEqual(values(kept), { ...EMPTY, ...ok });
+  });
+
+  it('AT-ANL-05: data pencocokan hanya untuk platform yang disebut di persetujuannya', async () => {
+    const t = await shop();
+    const placed = async (destinations) => {
+      const off = [GA4, META, TIKTOK].map((d) => ({
+        ...d,
+        browserEnabled: destinations.includes(d),
+      }));
+      await save(await as(t), t, off);
+      const { subjectRef } = await choose(visitor(t), true, true);
+      return values(await row((await order(t, { ...TRACKING, subjectRef })).orderId));
+    };
+    const { gclid, fbclid, fbp, fbc, ttclid, ttp, user_agent } = ADS;
+    assert.deepEqual(await placed([GA4]), { ...EMPTY, ...SOURCE, ...GA, gclid });
+    assert.deepEqual(await placed([META]), {
+      ...EMPTY,
+      ...SOURCE,
+      fbclid,
+      fbp,
+      fbc,
+      user_agent,
+    });
+    assert.deepEqual(await placed([TIKTOK]), { ...EMPTY, ...SOURCE, ttclid, ttp, user_agent });
+  });
+
+  it('AT-ANL-05: galat database hanya membatalkan atribusinya', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    const c = await admin.connect();
+    try {
+      // Subjek terkunci melebihi batas tunggu 1 detik.
+      await c.query('BEGIN');
+      await c.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `consent:${t.storefrontId}:${subjectRef}`,
+      ]);
+      const placed = await order(t, { ...TRACKING, subjectRef });
+      const { rows } = await q(
+        `SELECT (SELECT count(*)::int FROM orders WHERE id = $1) AS orders,
+                (SELECT count(*)::int FROM order_attributions WHERE order_id = $1) AS attributions,
+                (SELECT count(*)::int FROM outbox_events WHERE aggregate_id = $1) AS events`,
+        [placed.orderId],
+      );
+      assert.deepEqual(rows[0], { orders: 1, attributions: 0, events: 1 });
+      const [call] = await draft(t);
+      const view = await viewGuestOrder(call, { orderToken: placed.orderToken });
+      assert.equal(view.trackingConsent, null);
+      assert.deepEqual(await withdrawGuestOrderConsent(call, { orderToken: placed.orderToken }), {
+        withdrawn: false,
+      });
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
+  });
+
+  it('AT-ANL-05: checkout ulang dengan kunci sama tidak menulis lagi, juga bila atribusinya berbeda', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    const [call, input] = await draft(t, { ...TRACKING, subjectRef });
+    const first = await placeGuestOrder(call, input);
+    const again = await placeGuestOrder(call, {
+      ...input,
+      tracking: { ...TRACKING, subjectRef, attribution: { utm_source: 'lain' } },
+    });
+    assert.equal(again.orderId, first.orderId);
+    assert.equal((await row(first.orderId)).utm_source, 'facebook');
+  });
+
+  it('AT-ANL-07: penarikan di browser mengosongkan kategori itu di semua order subjek yang sama', async () => {
+    const t = await shop();
+    const v = visitor(t);
+    const { subjectRef } = await choose(v, true, true);
+    const mine = [
+      await order(t, { ...TRACKING, subjectRef }),
+      await order(t, { ...TRACKING, subjectRef }),
+    ];
+    const bystander = await choose(v, true, true);
+    const other = await order(t, { ...TRACKING, subjectRef: bystander.subjectRef });
+
+    await choose(v, true, false, subjectRef);
+    for (const o of mine) {
+      const r = await row(o.orderId);
+      assert.deepEqual(values(r), { ...EMPTY, ...SOURCE, ...GA });
+      assert.ok(r.marketing_withdrawn_at);
+      assert.equal(r.analytics_withdrawn_at, null);
+    }
+    // Menyetujui lagi tidak menghidupkan order lama.
+    await choose(v, true, true, subjectRef);
+    assert.ok((await row(mine[0].orderId)).marketing_withdrawn_at);
+    await choose(v, false, false, subjectRef);
+    for (const o of mine) {
+      const r = await row(o.orderId);
+      assert.deepEqual(values(r), EMPTY);
+      assert.ok(r.analytics_withdrawn_at);
+      assert.deepEqual(r.consent_state, { analytics: true, marketing: true });
+    }
+    assert.deepEqual(values(await row(other.orderId)), { ...EMPTY, ...SOURCE, ...GA, ...ADS });
+
+    // Hanya Analytics yang pernah disetujui: menariknya mengosongkan sumbernya juga.
+    const single = await choose(v, true, false);
+    const o = await order(t, { ...TRACKING, subjectRef: single.subjectRef });
+    await choose(v, false, false, single.subjectRef);
+    assert.deepEqual(values(await row(o.orderId)), EMPTY);
+  });
+
+  it('AT-ANL-07: checkout yang sedang berjalan ikut dikosongkan oleh penarikan bersamaan', async () => {
+    const t = await shop();
+    const v = visitor(t);
+    const waiting = async (sql) => {
+      for (let i = 0; i < 400; i += 1) {
+        if ((await q(sql)).rows.length > 0) return;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      assert.fail(`tidak pernah menunggu: ${sql}`);
+    };
+    let raced = 0;
+    // Checkout ditahan sesudah membaca persetujuan; batas tunggunya pendek, jadi dapat terlewat.
+    for (let i = 0; i < 10 && raced < 2; i += 1) {
+      const { subjectRef } = await choose(v, true, true);
+      const [call, input] = await draft(t, { ...TRACKING, subjectRef });
+      const c = await admin.connect();
+      let placing;
+      let withdrawing;
+      try {
+        await c.query('BEGIN');
+        await c.query('LOCK TABLE order_attributions IN EXCLUSIVE MODE');
+        placing = placeGuestOrder(call, input);
+        await waiting(`SELECT 1 FROM pg_locks WHERE NOT granted
+                         AND relation = 'order_attributions'::regclass`);
+        withdrawing = choose(v, false, false, subjectRef);
+        await waiting(`SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory'`);
+      } finally {
+        await c.query('COMMIT');
+        c.release();
+      }
+      const [placed] = await Promise.all([placing, withdrawing]);
+      const { rows } = await q(`SELECT * FROM order_attributions WHERE order_id = $1`, [
+        placed.orderId,
+      ]);
+      if (rows[0] === undefined) continue;
+      raced += 1;
+      assert.deepEqual(rows[0].consent_state, { analytics: true, marketing: true });
+      assert.ok(rows[0].marketing_withdrawn_at);
+      assert.deepEqual(values(rows[0]), EMPTY);
+    }
+    assert.ok(raced > 0, 'balapannya harus terjadi');
+  });
+
+  it('AT-ANL-07: customer menarik lewat akses pesanan, dari perangkat mana pun', async () => {
+    const t = await shop();
+    const v = visitor(t);
+    const { subjectRef } = await choose(v, true, true);
+    const a = await order(t, { ...TRACKING, subjectRef });
+    const b = await order(t, { ...TRACKING, subjectRef });
+    const refused = await order(t);
+    const [call] = await draft(t);
+    const state = async (o) => (await viewGuestOrder(call, o)).trackingConsent;
+    const token = { orderToken: a.orderToken };
+    assert.equal(await state(token), 'GRANTED');
+    assert.equal(await state({ orderToken: refused.orderToken }), null);
+
+    const foreign = { ...call, site: (await secondStore(t)).site };
+    await rejectsCode(withdrawGuestOrderConsent(foreign, token), 'NOT_FOUND');
+    await rejectsCode(withdrawGuestOrderConsent(call, { orderToken: 'x' }), 'NOT_FOUND');
+    await rejectsCode(withdrawGuestOrderConsent(call, {}), 'NOT_FOUND');
+    assert.equal(await state(token), 'GRANTED');
+
+    assert.deepEqual(await withdrawGuestOrderConsent(call, token), { withdrawn: true });
+    assert.deepEqual(await withdrawGuestOrderConsent(call, token), { withdrawn: false });
+    for (const o of [a, b]) {
+      assert.equal(await state({ orderToken: o.orderToken }), 'WITHDRAWN');
+      assert.deepEqual(values(await row(o.orderId)), EMPTY);
+    }
+    // Browser asal membaca pilihan ini pada halaman berikutnya.
+    assert.deepEqual(await checkConsent(v, { subjectRef }), {
+      categories: { analytics: false, marketing: false },
+    });
+    const records = (await recordsOf(t)).filter((r) => r.subject_ref === subjectRef);
+    assert.deepEqual(
+      records.map((r) => [r.recipients, r.closed]),
+      [
+        [['GA4', 'META', 'TIKTOK'], true],
+        [[], false],
+      ],
+    );
+    const { rows } = await q(
+      `SELECT actor_type, actor_id, resource_id, after_snapshot AS after FROM audit_logs
+        WHERE tenant_id = $1 AND action = 'analytics.consent.withdrawn'`,
+      [t.tenantId],
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.actor_type, r.actor_id, r.resource_id]),
+      [['CUSTOMER', null, a.orderId]],
+    );
+
+    // Token kedaluwarsa 30 hari sesudah status akhir, sama dengan halaman pesanannya.
+    const late = await choose(v, true, true);
+    const ended = await order(t, { ...TRACKING, subjectRef: late.subjectRef });
+    await force(`UPDATE orders SET status = 'CANCELLED' WHERE id = $1`, [ended.orderId]);
+    await force(
+      `INSERT INTO order_status_history (id, tenant_id, company_id, order_id, from_status, to_status,
+          actor_type, occurred_at)
+       VALUES ($1, $2, $3, $4, 'PLACED', 'CANCELLED', 'CUSTOMER', now() - interval '31 days')`,
+      [key(), t.tenantId, t.companyId, ended.orderId],
+    );
+    await rejectsCode(
+      withdrawGuestOrderConsent(call, { orderToken: ended.orderToken }),
+      'NOT_FOUND',
+    );
+    assert.equal((await row(ended.orderId)).marketing_withdrawn_at, null);
+  });
+
+  it('AT-ANL-07: staf mencatat penarikan dengan alasan; bukti dan sumber menurut permission', async () => {
+    const t = await shop();
+    const v = visitor(t);
+    const { subjectRef } = await choose(v, true, true);
+    const { orderId } = await order(t, { ...TRACKING, subjectRef });
+    const plain = await order(t);
+    const owner = await as(t);
+    const support = await as(t, await staff(t, 'CUSTOMER_SUPPORT'));
+    const warehouse = await as(t, await staff(t, 'WAREHOUSE_OPERATOR'));
+
+    const detail = await getOrder(owner, { orderId });
+    assert.deepEqual(detail.source, {
+      utmSource: 'facebook',
+      utmMedium: 'cpc',
+      utmCampaign: 'promo akhir tahun',
+      utmContent: '120211234567890123',
+      utmTerm: 'kopi',
+      landingPath: '/produk/kopi',
+      referrer: 'l.facebook.com',
+    });
+    assert.equal(detail.trackingConsent, 'GRANTED');
+    const seen = await getOrder(support, { orderId });
+    assert.equal(seen.source, null);
+    assert.equal(seen.trackingConsent, 'GRANTED');
+    const none = await getOrder(owner, { orderId: plain.orderId });
+    assert.deepEqual([none.source, none.trackingConsent], [null, null]);
+
+    const evidence = await getConsentForOrder(owner, { orderId });
+    assert.deepEqual(evidence.atCheckout, { analytics: true, marketing: true });
+    assert.equal(evidence.records.length, 1);
+    assert.deepEqual(evidence.records[0].recipients, ['GA4', 'META', 'TIKTOK']);
+    assert.equal(JSON.parse(evidence.records[0].notice).privacyPolicyUrl, POLICY);
+    assert.ok(!JSON.stringify(evidence).includes(subjectRef));
+    await rejectsCode(getConsentForOrder(warehouse, { orderId }), 'FORBIDDEN');
+
+    const withdraw = (call, input = {}) =>
+      withdrawConsentForOrder(call, {
+        orderId,
+        reason: 'Customer meminta lewat telepon',
+        idempotencyKey: key(),
+        ...input,
+      });
+    await rejectsCode(withdraw(warehouse), 'FORBIDDEN');
+    // Boleh melihat pesanan dan customer, tetapi tidak mengubah datanya.
+    const finance = await as(t, await staff(t, 'FINANCE'));
+    assert.equal((await getOrder(finance, { orderId })).trackingConsent, null);
+    await rejectsCode(withdraw(finance), 'FORBIDDEN');
+    await rejectsField(withdraw(support, { reason: ' x ' }), 'reason');
+    await rejectsCode(withdraw(support, { orderId: key() }), 'NOT_FOUND');
+    await rejectsCode(withdraw(await as(await tenant())), 'NOT_FOUND');
+    const idempotencyKey = key();
+    assert.deepEqual(await withdraw(support, { idempotencyKey }), { orderId, withdrawn: true });
+    assert.deepEqual(await withdraw(support, { idempotencyKey }), { orderId, withdrawn: true });
+    assert.deepEqual(await withdraw(support), { orderId, withdrawn: false });
+    assert.deepEqual(await withdraw(support, { orderId: plain.orderId }), {
+      orderId: plain.orderId,
+      withdrawn: false,
+    });
+    assert.deepEqual(values(await row(orderId)), EMPTY);
+    assert.equal((await getOrder(owner, { orderId })).trackingConsent, 'WITHDRAWN');
+    const after = await getConsentForOrder(owner, { orderId });
+    assert.deepEqual(after.current, { analytics: false, marketing: false });
+    assert.deepEqual(
+      after.records.map((r) => [r.categories.analytics, r.endedAt === null]),
+      [
+        [false, true],
+        [true, false],
+      ],
+    );
+    const { rows } = await q(
+      `SELECT actor_type, after_snapshot AS after FROM audit_logs
+        WHERE tenant_id = $1 AND action = 'analytics.consent.withdrawn'`,
+      [t.tenantId],
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.actor_type, r.after]),
+      [['USER', { reasonLength: 30 }]],
+    );
+  });
+
+  it('AT-ANL-07: penjaga database order_attributions: hanya dikosongkan, per kategori, dan RLS', async () => {
+    const t = await shop();
+    const { subjectRef } = await choose(visitor(t), true, true);
+    const { orderId } = await order(t, { ...TRACKING, subjectRef });
+    const refused = await order(t);
+    const inTenant = async (at, sql, params) => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT set_config('app.tenant_id', $1, true)`, [at.tenantId]);
+        await c.query(`SELECT set_config('app.company_id', $1, true)`, [at.companyId]);
+        return await c.query(sql, params);
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+    };
+    const rejects = (sql, id, code) =>
+      assert.rejects(inTenant(t, sql, [id]), (e) => {
+        assert.equal(e.code, code, `${sql}: ${e.message}`);
+        return true;
+      });
+    const upd = (set) => `UPDATE order_attributions SET ${set} WHERE order_id = $1`;
+    await rejects(upd(`utm_source = 'lain'`), orderId, '23514');
+    await rejects(upd(`consent_state = '{"analytics":true,"marketing":true}'`), orderId, '42501');
+    await rejects(upd(`marketing_withdrawn_at = now()`), orderId, '23514');
+    await rejects(upd(`fbclid = 'x'`), refused.orderId, '23514');
+    await rejects(upd(`analytics_withdrawn_at = now()`), refused.orderId, '23514');
+    await rejects(`DELETE FROM order_attributions WHERE order_id = $1`, orderId, '42501');
+    assert.equal((await inTenant(t, upd('gclid = NULL'), [orderId])).rowCount, 1);
+    const stranger = await tenant();
+    const { rows } = await inTenant(
+      stranger,
+      `SELECT count(*)::int AS n FROM order_attributions WHERE order_id = $1`,
+      [orderId],
+    );
+    assert.equal(rows[0].n, 0);
+    // Superuser pun tidak dapat menghidupkan lagi penarikan.
+    await withdrawConsentForOrder(await as(t), {
+      orderId,
+      reason: 'uji',
+      idempotencyKey: key(),
+    });
+    await assert.rejects(q(upd('analytics_withdrawn_at = NULL'), [orderId]), { code: '23514' });
   });
 });

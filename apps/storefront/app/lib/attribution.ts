@@ -64,7 +64,10 @@ export function sanitizeAttribution(raw: unknown): Attribution {
   for (const k of CLICK_KEYS) {
     const v = r[k];
     // Click ID bukan angka semata; angka panjang saja mungkin nomor telepon.
-    put(k, typeof v === 'string' && CLICK_RE.test(v) && !/^\d+$/.test(v) ? v : null);
+    put(
+      k,
+      typeof v === 'string' && CLICK_RE.test(v) && !/^\d+$/.test(v) && !hasContact(v) ? v : null,
+    );
   }
   put('path', safePath(r['path']));
   const host = r['referrer'];

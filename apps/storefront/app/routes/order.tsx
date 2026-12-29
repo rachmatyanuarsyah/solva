@@ -13,7 +13,7 @@ import { Form, Link, data, redirect, useNavigation } from 'react-router';
 import { EVENT_COOKIE, ORDER_COOKIE, clearCookie, readOrderEvent, readToken } from '../lib/cookies';
 import { amount, item, orderPlaced } from '../lib/events';
 import { formatDay, formatDeadline, formatPrice, sumDecimals } from '../lib/format';
-import { track } from '../lib/tracker';
+import { pause, track } from '../lib/tracker';
 import type { GuestOrder } from '../lib/types';
 import type { Route } from './+types/order';
 
@@ -113,12 +113,35 @@ async function cancelAction(
   );
 }
 
+/** Menarik persetujuan pelacakan order ini, juga dari perangkat lain (kontrak R1a `17` §3.4). */
+async function withdrawAction(context: Route.ActionArgs['context'], orderToken: string) {
+  const res = await context.api.call<{ withdrawn: boolean }>(
+    context.host,
+    'consent.withdrawForOrder',
+    { orderToken },
+    context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
+  );
+  if (res.ok) return redirect('/pesanan', 303);
+  if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
+  if (res.code === 'NOT_FOUND') throw data(null, { status: 404 });
+  return data(
+    {
+      error: 'Penarikan belum tercatat. Silakan coba lagi.',
+      intent: 'withdraw-consent' as const,
+    },
+    { status: res.status >= 400 ? res.status : 502 },
+  );
+}
+
 export async function action({ context, request }: Route.ActionArgs) {
   const orderToken = readToken(request, ORDER_COOKIE);
   if (orderToken === null) throw data(null, { status: 404 });
   const form = await readFormBounded(request);
   if (form !== null && form.get('intent') === 'cancel') {
     return cancelAction(context, orderToken, form);
+  }
+  if (form !== null && form.get('intent') === 'withdraw-consent') {
+    return withdrawAction(context, orderToken);
   }
   if (form === null) {
     // Hanya unggahan multipart yang wajar sebesar ini; body lain mendapat pesan umum.
@@ -235,8 +258,9 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
   }, [placed, order.orderNumber]);
   const pay = order.payment;
   const busy = useNavigation().state !== 'idle';
-  const isCancel =
-    actionData !== undefined && 'intent' in actionData && actionData.intent === 'cancel';
+  const intent = actionData !== undefined && 'intent' in actionData ? actionData.intent : undefined;
+  const isCancel = intent === 'cancel';
+  const isWithdraw = intent === 'withdraw-consent';
   return (
     <section className="order">
       <h1>Pesanan {order.orderNumber}</h1>
@@ -311,7 +335,7 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
       {pay !== null && pay.canUploadProof === true && (
         <Form method="post" encType="multipart/form-data" className="upload-proof">
           <h2>Unggah bukti transfer</h2>
-          {actionData?.error !== undefined && !isCancel && (
+          {actionData?.error !== undefined && intent === undefined && (
             <p role="alert" className="alert">
               {actionData.error}
             </p>
@@ -405,6 +429,34 @@ export default function OrderPage({ loaderData, actionData }: Route.ComponentPro
             Batalkan pesanan
           </button>
         </Form>
+      )}
+      {order.trackingConsent === 'GRANTED' && (
+        // Dokumen dimuat ulang, supaya browser ini membaca lagi pilihannya dan berhenti melacak.
+        <Form method="post" reloadDocument id="privasi-pesanan" onSubmit={() => pause()}>
+          <h2>Privasi pesanan ini</h2>
+          {isWithdraw && (
+            <p role="alert" className="alert">
+              {actionData?.error}
+            </p>
+          )}
+          <p>
+            Anda menyetujui pelacakan saat memesan. Bila ditarik, pesanan ini dan pesanan lain dari
+            browser yang sama tidak lagi dikirim ke layanan analytics dan iklan. Data yang sudah
+            terkirim tidak dapat ditarik kembali.
+          </p>
+          <input type="hidden" name="intent" value="withdraw-consent" />
+          <button type="submit" disabled={busy}>
+            Tarik persetujuan
+          </button>
+        </Form>
+      )}
+      {order.trackingConsent === 'WITHDRAWN' && (
+        <div id="privasi-pesanan">
+          <h2>Privasi pesanan ini</h2>
+          <p>
+            Persetujuan pelacakan sudah ditarik. Pesanan ini tidak dikirim lagi ke layanan lain.
+          </p>
+        </div>
       )}
       <p>
         <Link to="/">Kembali belanja</Link>
