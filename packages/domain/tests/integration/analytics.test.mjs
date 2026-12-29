@@ -833,6 +833,8 @@ describe('S11 atribusi dan consent per order', () => {
       '/PESANAN',
       '/%70esanan/akses/x',
       '/%2570esanan/akses/x',
+      '/akun/akses/RAHASIA',
+      '/AKUN/%61kses/x',
       '/a@b.test',
       '/pesan%61n%/x',
       '/a%40b.test%FF',

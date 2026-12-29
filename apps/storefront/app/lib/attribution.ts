@@ -48,7 +48,8 @@ function safePath(raw: unknown): string | null {
       return null;
     }
   }
-  if (decoded.includes('pesanan') || safeText(decoded, 300) === null) return null;
+  if (decoded.includes('pesanan') || decoded.includes('/akun/akses')) return null;
+  if (safeText(decoded, 300) === null) return null;
   return path.length <= 300 ? path : null;
 }
 

@@ -56,7 +56,7 @@
  *           unggah staf; role diberikan di tengah sesi langsung menahan.
  *   RTR-39  auth.mfa.confirm menerbitkan sesi baru; cookie lama dan sesi lain tanpa MFA → 401.
  *   RTR-40  Ekspor data (kontrak R1a 16 §6): pilihan, permission, dan tanpa bucket.
- *   RTR-41  storefront.account.* (kontrak R1a 18 §8): sesi lewat `Authorization`; sesi tidak sah
+ *   RTR-42  storefront.account.* (kontrak R1a 18 §8): sesi lewat `Authorization`; sesi tidak sah
  *           → 401 juga di procedure publik; jawaban permintaan tautan sama untuk setiap email;
  *           captcha mulai permintaan ke-5 dan 429 sesudah 10 per alamat.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
@@ -2106,7 +2106,7 @@ describe('Router tRPC', () => {
     assert.equal(list.error.code, 'FORBIDDEN');
   });
 
-  it('RTR-41: storefront.account.* — sesi Authorization, captcha, batas laju', async () => {
+  it('RTR-42: storefront.account.* — sesi Authorization, captcha, batas laju', async () => {
     const siteOf = async (tenantId) =>
       (
         await admin.query(
@@ -2154,12 +2154,21 @@ describe('Router tRPC', () => {
       assert.equal(res.status, 401, authorization);
     }
     // Basic (gerbang di depan staging) bukan sesi customer.
-    const basic = await hostCall(host, 'storefront.context.get', {}, { authorization: 'Basic eDp5' });
+    const basic = await hostCall(
+      host,
+      'storefront.context.get',
+      {},
+      { authorization: 'Basic eDp5' },
+    );
     assert.equal(basic.status, 200);
     assert.equal((await hostCall(otherHost, 'storefront.account.me', {}, bearer)).status, 401);
     // Sesi customer bukan sesi staf.
-    const staff = await client().call('context.me', {}, bearer);
-    assert.equal(staff.status, 401);
+    const staff = await client().call(
+      'context.me',
+      {},
+      { cookie: `solva_session=${set.data.sessionToken}` },
+    );
+    assert.equal(staff.status, 403, JSON.stringify(staff.error));
 
     const login = await hostCall(
       host,
@@ -2170,6 +2179,24 @@ describe('Router tRPC', () => {
     assert.equal(login.status, 200, JSON.stringify(login.error));
     assert.equal((await hostCall(host, 'storefront.account.logout', {}, bearer)).status, 200);
     assert.equal((await hostCall(host, 'storefront.account.me', {}, bearer)).status, 401);
+
+    // 60 / 10 menit per alamat untuk masuk dan simpan password.
+    const statuses = [];
+    for (let i = 0; i < 61; i += 1) {
+      const res = await hostCall(
+        host,
+        'storefront.account.setPassword',
+        { token: 'x', requestId: 'x', password: 'x' },
+        from(4),
+      );
+      statuses.push(res.status);
+    }
+    assert.deepEqual([...new Set(statuses.slice(0, 60))], [404]);
+    assert.equal(statuses[60], 429);
+    assert.equal(
+      (await hostCall(host, 'storefront.account.login', { email, password: 'x' }, from(4))).status,
+      429,
+    );
 
     // Captcha mulai permintaan ke-5; 429 sesudah 10 per alamat.
     const seen = [];

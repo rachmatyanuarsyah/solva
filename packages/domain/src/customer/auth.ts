@@ -119,7 +119,9 @@ async function findAccountByEmail(
   const { rows } = await tx.query<AccountRow>(
     `SELECT id, email, full_name, phone, kind FROM customer_accounts
       WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
-        AND email_normalized = $1 ${lock ? 'FOR UPDATE' : ''}`,
+        -- NO KEY: FOR UPDATE bertabrakan dengan kunci FK dari INSERT sesi (login bersamaan),
+        -- sehingga atur ulang password dapat deadlock dengan login.
+        AND email_normalized = $1 ${lock ? 'FOR NO KEY UPDATE' : ''}`,
     [email],
   );
   return rows[0] ?? null;

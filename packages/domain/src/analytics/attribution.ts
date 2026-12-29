@@ -93,9 +93,11 @@ function safePath(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.startsWith('/') || raw.length > 300) return undefined;
   const path = raw.split(/[?#]/)[0] as string;
   if (safeText(path, 300) === undefined) return undefined;
-  // `/pesanan…` dapat memuat token; juga bila ter-encode berlapis [K].
+  // `/pesanan…` dan `/akun/akses/…` dapat memuat token; juga bila ter-encode berlapis [K].
   const text = plain(path).toLowerCase();
-  return text.includes('%') || text.includes('pesanan') ? undefined : path;
+  return text.includes('%') || text.includes('pesanan') || text.includes('/akun/akses')
+    ? undefined
+    : path;
 }
 
 const match = (raw: unknown, re: RegExp): string | undefined =>

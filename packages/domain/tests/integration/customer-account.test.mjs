@@ -629,6 +629,56 @@ describe('Akun customer (S2b)', () => {
     }
   });
 
+  it('AT-ACC-03: atur ulang bersamaan dengan login tidak deadlock', async () => {
+    limiter = createInMemoryRateLimiter();
+    const fx = await company();
+    const site = await store(fx);
+    const email = newEmail();
+    await register(fx, site, email);
+    const reset = await link(fx, site, email);
+    const waiting = async (count) => {
+      for (let i = 0; ; i += 1) {
+        const { rows } = await q(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if (rows[0].n >= count) return;
+        assert.ok(i < 400, `menunggu ${String(count)} transaksi tertahan`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const outcome = (promise) =>
+      promise.then(
+        (value) => value,
+        (error) => error.code ?? error.message,
+      );
+    const holder = await admin.connect();
+    let login;
+    let save;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM customer_credentials WHERE company_id = $1 FOR UPDATE`, [
+        fx.co,
+      ]);
+      // Login antre lebih dulu pada kredensial, lalu atur ulang (sudah memegang baris akun).
+      login = outcome(loginCustomer(call(site), { email, password: PASSWORD }));
+      await waiting(1);
+      save = outcome(setCustomerPassword(call(site), { ...reset, password: NEW_PASSWORD }));
+      await waiting(2);
+      await holder.query('COMMIT');
+    } finally {
+      holder.release();
+    }
+    const [first, second] = await Promise.all([login, save]);
+    assert.equal(typeof second.sessionToken, 'string', String(second));
+    assert.equal(typeof first.sessionToken, 'string', String(first));
+    // Sesi dari password lama ikut dicabut.
+    await assert.rejects(
+      resolveCustomerSession(sfCall(site), first.sessionToken),
+      code('UNAUTHORIZED'),
+    );
+  });
+
   it('AT-ACC-03: hash token disimpan, bukan token', async () => {
     const fx = await company();
     const site = await store(fx);
