@@ -8,5 +8,5 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["server", "app/lib/cache-key.ts", "app/lib/api.server.ts"]
+  "include": ["server", "app/lib/cache-key.ts", "app/lib/api.server.ts", "app/lib/events.ts"]
 }

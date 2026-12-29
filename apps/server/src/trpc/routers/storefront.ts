@@ -8,6 +8,7 @@
  */
 import {
   cancelGuestOrder,
+  checkConsent,
   enforceRateLimit,
   getCart,
   getCategoryPage,
@@ -156,6 +157,17 @@ export const storefrontRouter = router({
     settings: storefrontProcedure.query(({ ctx }) =>
       getConsentSettings({ ...call(ctx), environment: ctx.deps.analytics.environment }),
     ),
+    check: storefrontProcedure
+      .input(objectInput<{ subjectRef: string }>())
+      .query(({ ctx, input }) => {
+        enforceRateLimit(
+          ctx.deps.authDeps.rateLimiter,
+          'storefront.consent.check.ip',
+          clientAddress(ctx.req, ctx.deps.trustedProxies),
+          ctx.correlationId,
+        );
+        return checkConsent(call(ctx), input);
+      }),
     record: storefrontProcedure
       .input(objectInput<RecordConsentInput>())
       .mutation(({ ctx, input }) =>

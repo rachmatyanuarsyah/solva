@@ -298,6 +298,25 @@ export async function recordConsent(
   }
 }
 
+/** `storefront.consent.check` — persetujuan yang masih berlaku untuk subjek di toko ini. */
+export async function checkConsent(
+  call: Omit<ConsentCall, 'environment'>,
+  input: { readonly subjectRef: string },
+): Promise<{ readonly categories: ConsentChoice | null }> {
+  if (typeof input.subjectRef !== 'string' || !isUuid(input.subjectRef)) {
+    throw new AppError('VALIDATION_FAILED', 'Subjek tidak sah', call.correlationId);
+  }
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const { rows } = await tx.query<{ categories: ConsentChoice }>(
+      `SELECT categories FROM consent_records
+        WHERE tenant_id = $1 AND company_id = $2 AND storefront_id = $3 AND subject_ref = $4
+          AND withdrawn_at IS NULL AND granted_at > now() - interval '12 months'`,
+      [call.site.tenantId, call.site.companyId, call.site.storefrontId, input.subjectRef],
+    );
+    return { categories: rows[0]?.categories ?? null };
+  });
+}
+
 export interface ConsentSummaryItem {
   readonly storefrontId: string;
   /** Pengunjung yang memilih dalam 30 hari terakhir, menurut pilihan terbarunya. */

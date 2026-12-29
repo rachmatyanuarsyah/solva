@@ -1,6 +1,10 @@
+import { useEffect } from 'react';
 import { Pager, ProductGrid } from '../components';
+import { cardItems } from '../lib/listing';
+import { search, viewItemList } from '../lib/events';
 import { pageParam, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
+import { track } from '../lib/tracker';
 import type { Listing } from '../lib/types';
 import type { Route } from './+types/search';
 
@@ -40,6 +44,11 @@ export function meta({ data }: Route.MetaArgs) {
 
 export default function SearchPage({ loaderData }: Route.ComponentProps) {
   const { q } = loaderData;
+  useEffect(() => {
+    if (q === '') return;
+    if (loaderData.page === 1) track(() => search(q));
+    track(() => viewItemList('search', cardItems(loaderData.products)));
+  }, [q, loaderData.page, loaderData.sort, loaderData.categorySlug]);
   return (
     <>
       <h1>{q === '' ? 'Cari produk' : `Hasil pencarian "${q}"`}</h1>

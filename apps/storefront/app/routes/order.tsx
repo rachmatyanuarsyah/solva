@@ -8,9 +8,12 @@
  * (`intent=cancel`, urlencoded + konfirmasi, `10` §6.3; batas laju ADR-0047 di API).
  */
 import { randomUUID } from 'node:crypto';
+import { useEffect } from 'react';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
-import { ORDER_COOKIE, readToken } from '../lib/cookies';
-import { formatDay, formatDeadline, formatPrice } from '../lib/format';
+import { EVENT_COOKIE, ORDER_COOKIE, clearCookie, readOrderEvent, readToken } from '../lib/cookies';
+import { amount, item, orderPlaced } from '../lib/events';
+import { formatDay, formatDeadline, formatPrice, sumDecimals } from '../lib/format';
+import { track } from '../lib/tracker';
 import type { GuestOrder } from '../lib/types';
 import type { Route } from './+types/order';
 
@@ -24,7 +27,13 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     throw data(null, { status: 502 });
   }
   // Kunci idempotency baru per tampilan form unggah (api.md 10.4).
-  return { order: res.data, uploadKey: randomUUID() };
+  const placed = readOrderEvent(request);
+  return data(
+    { order: res.data, uploadKey: randomUUID(), placed: placed === res.data.orderNumber },
+    placed === null
+      ? {}
+      : { headers: { 'set-cookie': clearCookie(EVENT_COOKIE, context.secureCookies) } },
+  );
 }
 
 /** Body form: file ≤ 5 MiB + bagian form lain (kontrak R1a `10` §4.1). */
@@ -212,7 +221,18 @@ const PROOF_LABEL: Record<string, string> = {
 };
 
 export default function OrderPage({ loaderData, actionData }: Route.ComponentProps) {
-  const { order, uploadKey } = loaderData;
+  const { order, uploadKey, placed } = loaderData;
+  useEffect(() => {
+    if (!placed) return;
+    track(() => {
+      const { subtotal, tax, pricesIncludeTax } = order.totals;
+      return orderPlaced(
+        order.orderNumber,
+        amount(pricesIncludeTax ? subtotal : sumDecimals([subtotal, tax])),
+        order.lines.map((l) => item(l.skuCode, l.productName, l.unitPrice, l.qty)),
+      );
+    });
+  }, [placed, order.orderNumber]);
   const pay = order.payment;
   const busy = useNavigation().state !== 'idle';
   const isCancel =

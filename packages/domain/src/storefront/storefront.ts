@@ -60,6 +60,8 @@ export interface ProductCardView {
   readonly image: PublicMedia | null;
   /** Harga terendah di antara SKU dapat dijual (string desimal). */
   readonly price: string | null;
+  /** Kode SKU pemilik harga itu: `item_id` analytics (16.3). */
+  readonly skuCode: string | null;
   readonly availability: Availability;
 }
 
@@ -158,7 +160,7 @@ export interface Offer {
 export async function offersFor(
   tx: PoolClient,
   call: StorefrontCall,
-  skus: readonly PublicSkuRef[],
+  skus: readonly Pick<PublicSkuRef, 'id' | 'trackInventory'>[],
 ): Promise<Map<string, Offer>> {
   const out = new Map<string, Offer>();
   if (skus.length === 0) return out;
@@ -210,12 +212,15 @@ async function cardsView(
   );
   return cards.map((c) => {
     const own = c.skus.map((s) => offers.get(s.id)).filter((o): o is Offer => o !== undefined);
+    const price = minPrice(own.map((o) => o.price));
     return {
       id: c.id,
       name: c.name,
       slug: c.slug,
       image: c.image,
-      price: minPrice(own.map((o) => o.price)),
+      price,
+      skuCode:
+        c.skus.find((s) => price !== null && offers.get(s.id)?.price === price)?.code ?? null,
       availability: own.some((o) => o.availability === 'IN_STOCK') ? 'IN_STOCK' : 'OUT_OF_STOCK',
     };
   });

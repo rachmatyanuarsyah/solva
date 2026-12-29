@@ -91,10 +91,11 @@ Memakai mode **basic**: tag Google tidak dimuat sebelum ada persetujuan, dan tid
 ### 4.1 Tag
 
 - Dimuat storefront sendiri sesudah persetujuan dan sesudah halaman selesai dimuat: `gtag.js`, Meta Pixel, dan TikTok Pixel. `window.dataLayer` menurut 16.3 baru dibuat sesudah persetujuan; sebelumnya event halaman yang terbuka hanya ada di memori halaman itu.
+- **Pixel Meta dan TikTok berjalan di bingkai terisolasi** `/privasi/tag` (`sandbox` tanpa `allow-same-origin`) [K]. Diuji dengan skrip aslinya (2026-12-29): keduanya selalu mengirim alamat halaman lengkap dengan query, dan TikTok menulis cookie di domain induk. Di bingkai itu alamat yang terbaca hanya `/privasi/tag` beserta click ID platformnya, cookie toko tidak terjangkau, dan form checkout tidak dapat dibaca. Akibatnya semua event browser di laporan Meta dan TikTok beralamat `/privasi/tag`, dan cookie pihak pertama `_fbp`, `_fbc`, `_ttp` tidak ada (§9 #17); pencocokan bertumpu pada click ID, cookie pihak ketiga, dan data server.
 - Pengumpulan otomatis dimatikan sejauh API-nya mengizinkan: event otomatis dan pencocokan lanjutan Meta, serta pencocokan otomatis TikTok. Pengaturan di sisi akun platform (misalnya *enhanced measurement* GA4) diperiksa lewat checklist (§7.2).
 - **Tidak ada tag** di `/pesanan/akses/…`, karena URL-nya memuat token [K], di admin, dan di halaman galat.
-- Alamat dan perujuk yang dilaporkan ke platform hanya origin dan path, ditambah parameter kampanye; query lain dibuang. Pixel dapat membaca alamat halaman sendiri, jadi permintaannya direkam di uji; bila query atau perujuk ber-query tetap terkirim, Pixel itu tidak diaktifkan di R1a dan pemilik diberi tahu, karena berpindah halaman tidak memuat ulang tag.
-- **Cookie platform per host** [K]. Toko di subdomain platform berbagi domain induk, sehingga cookie tingkat domain akan terbaca toko milik tenant lain. `gtag` disetel per host. Bila Pixel Meta atau TikTok tidak dapat dibatasi, cookie pihak pertamanya dimatikan, atau Pixel itu hanya tersedia di domain custom (§9 #17).
+- Alamat dan perujuk yang dilaporkan ke Google hanya origin dan path, ditambah parameter kampanye; query lain dibuang, dan judul halaman pencarian diganti karena memuat istilahnya. Selain event 16.3, GA4 menerima `page_view` per halaman untuk menghitung kunjungan.
+- **Cookie platform per host** [K]. Toko di subdomain platform berbagi domain induk, sehingga cookie tingkat domain akan terbaca toko milik tenant lain. `gtag` disetel per host; Pixel tidak dapat menulis cookie dari bingkainya.
 
 ### 4.2 Event
 
@@ -109,7 +110,7 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 | `begin_checkout` | `/checkout` dibuka, sekali per keranjang per sesi tab | acak |
 | `order_placed` | Sekali, tepat sesudah checkout berhasil; membuka ulang `/pesanan` tidak mengirim lagi | `order_placed:<nomor>` |
 
-- `add_to_cart` dan `order_placed` terjadi sebelum redirect 303. Server menitipkan penanda sekali pakai di cookie berumur 60 detik, yang dihapus halaman berikutnya sebelum event dikirim.
+- `add_to_cart` dan `order_placed` terjadi sebelum redirect 303. Server menitipkan penanda sekali pakai di cookie berumur 60 detik, yang dihapus halaman berikutnya sebelum event dikirim. Penanda itu hanya ditulis bila pengunjung sudah menyetujui sesuatu.
 - `event_id` acak hanya untuk event yang semata-mata dari browser; tidak ada pasangan server yang perlu dideduplikasi (DEF-R1A-145).
 - `purchase` tidak pernah dikirim dari browser [K].
 - Nama platform mengikuti 16.3; `purchase` di TikTok = **`Purchase`** (nama baru untuk `CompletePayment`, diperiksa 2026-12-29).
@@ -174,6 +175,7 @@ Job harian mengosongkan click ID, cookie platform, `ga_client_id`, `ga_session_i
 |---|---|
 | `storefront.consent.settings` (id publik, kategori, versi, dan teks banner) | Publik |
 | `storefront.consent.record` | Publik; Host menentukan storefront. Bernama `storefront.*` karena domain toko hanya meneruskan awalan itu (DEF-R1A-147). Dipanggil lewat rute storefront di bawah |
+| `storefront.consent.check` (pilihan yang masih berlaku untuk satu subjek) | Publik; 30 per 10 menit per alamat klien |
 | `storefront.consent.withdrawForOrder` | Publik dengan akses order |
 | `analytics.consent.withdrawForOrder` | `customer.manage` (Owner, Tenant Administrator, Customer Support); alasan wajib |
 | `analytics.serverModule.set` (aktif atau nonaktif) | `module.manage`; memanggil `modules.setState` dan menolak aktivasi tanpa tujuan ber-`secret` |
@@ -260,6 +262,6 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 ## 11. Urutan PR kode
 
 1. Migration `0032_analytics`, pengaturan tujuan, aktivasi modul server, catatan dan ringkasan consent, audit, registry ekspor, dan layar SCR-035.
-2. Banner, tag browser, data layer, atribusi saat checkout, serta bukti dan penarikan consent per order.
+2. Dipecah dua: (a) banner, tag browser, data layer, dan cookie sumber kunjungan; (b) atribusi saat checkout serta bukti dan penarikan consent per order.
 3. Antrean dan pengiriman server, uji kirim, status pengiriman, dan penghapusan identitas.
 4. QA SEO, `seo:qa`, Lighthouse, dan panduan QA analytics.

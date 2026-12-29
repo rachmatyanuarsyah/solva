@@ -15,7 +15,8 @@
  * Turnstile (`10` §10) tampil bila mode efektif bukan `OFF`; token dikirim sebagai
  * `captchaToken` (kosong → null). Server yang memutuskan wajib atau tidak (`ADAPTIVE`).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { useEffect } from 'react';
 import {
   Form,
   Link,
@@ -32,11 +33,15 @@ import {
   ORDER_COOKIE,
   ORDER_MAX_AGE,
   clearCookie,
+  eventCookie,
   readDeviceId,
   readToken,
   setCookie,
+  tracksEvents,
 } from '../lib/cookies';
+import { beginCheckout, item } from '../lib/events';
 import { formatPrice, sumDecimals } from '../lib/format';
+import { trackOnce } from '../lib/tracker';
 import { TurnstileWidget } from '../lib/turnstile';
 import type { CheckoutOptions, CheckoutResult } from '../lib/types';
 import type { Route } from './+types/checkout';
@@ -72,7 +77,9 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   if (options.cart.lines.length === 0 || options.cart.hasUnsellable) {
     throw redirect('/keranjang', 303);
   }
-  return { options, idempotencyKey: randomUUID() };
+  // Pengenal keranjang untuk `begin_checkout` sekali per tab; bukan token dan tidak dapat dibalik.
+  const cartKey = createHash('sha256').update(cartToken).digest('hex').slice(0, 16);
+  return { options, idempotencyKey: randomUUID(), cartKey };
 }
 
 const ADDRESS_FIELDS = [
@@ -181,6 +188,9 @@ export async function action({ context, request }: Route.ActionArgs) {
       }),
     );
     headers.append('set-cookie', clearCookie(CART_COOKIE, context.secureCookies));
+    if (tracksEvents(request)) {
+      headers.append('set-cookie', eventCookie(`o.${res.data.orderNumber}`, context.secureCookies));
+    }
     return redirect('/pesanan', { status: 303, headers });
   }
   if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
@@ -274,7 +284,14 @@ function FieldError({ errors, name }: { errors: ActionError | undefined; name: s
 }
 
 export default function CheckoutPage({ loaderData, actionData }: Route.ComponentProps) {
-  const { options } = loaderData;
+  const { options, cartKey } = loaderData;
+  useEffect(() => {
+    trackOnce(`solva_checkout_${cartKey}`, () =>
+      beginCheckout(
+        options.cart.lines.map((l) => item(l.skuCode, l.productName, l.unitPrice, l.qty)),
+      ),
+    );
+  }, [cartKey]);
   const busy = useNavigation().state !== 'idle';
   const error = actionData?.error;
   const values = actionData?.values ?? {};

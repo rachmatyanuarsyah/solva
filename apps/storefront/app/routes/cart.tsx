@@ -5,10 +5,24 @@
  * harga). Form biasa (POST) supaya berfungsi tanpa JavaScript. Halaman `no-store` dan tidak
  * di-cache (server.ts).
  */
+import { randomUUID } from 'node:crypto';
+import { useEffect } from 'react';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
 import { actionError, intField, strField } from '../lib/checkout.server';
-import { CART_COOKIE, CART_MAX_AGE, readToken, setCookie } from '../lib/cookies';
+import {
+  CART_COOKIE,
+  CART_MAX_AGE,
+  EVENT_COOKIE,
+  clearCookie,
+  eventCookie,
+  readCartEvent,
+  readToken,
+  setCookie,
+  tracksEvents,
+} from '../lib/cookies';
+import { addToCart, item } from '../lib/events';
 import { formatPrice, mediaUrl } from '../lib/format';
+import { track } from '../lib/tracker';
 import type { Cart } from '../lib/types';
 import type { Route } from './+types/cart';
 
@@ -23,7 +37,14 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     else if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
     else throw data(null, { status: 502 });
   }
-  return { cart, cdnBaseUrl: context.cdnBaseUrl };
+  const event = readCartEvent(request);
+  const added = event === null ? null : { ...event, id: randomUUID() };
+  return data(
+    { cart, cdnBaseUrl: context.cdnBaseUrl, added },
+    added === null
+      ? {}
+      : { headers: { 'set-cookie': clearCookie(EVENT_COOKIE, context.secureCookies) } },
+  );
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -32,10 +53,12 @@ export async function action({ context, request }: Route.ActionArgs) {
   const skuId = strField(form, 'skuId');
   const token = readToken(request, CART_COOKIE);
   let qty: number | null;
+  let before = 0;
   if (intent === 'remove') {
     qty = 0;
   } else if (intent === 'set') {
     qty = intField(form, 'qty', 0, 999);
+    before = intField(form, 'before', 0, 999) ?? qty ?? 0;
   } else if (intent === 'add') {
     const add = intField(form, 'qty', 1, 999);
     if (add === null) {
@@ -53,6 +76,7 @@ export async function action({ context, request }: Route.ActionArgs) {
         current = res.data.lines.find((l) => l.skuId === skuId)?.qty ?? 0;
       }
       qty = Math.min(999, current + add);
+      before = current;
     }
   } else {
     return data(
@@ -86,6 +110,12 @@ export async function action({ context, request }: Route.ActionArgs) {
       }),
     );
   }
+  if (qty > before && tracksEvents(request)) {
+    headers.append(
+      'set-cookie',
+      eventCookie(`c.${skuId}.${String(qty - before)}`, context.secureCookies),
+    );
+  }
   return redirect('/keranjang', { status: 303, headers });
 }
 
@@ -99,7 +129,18 @@ export function meta() {
 }
 
 export default function CartPage({ loaderData, actionData }: Route.ComponentProps) {
-  const { cart, cdnBaseUrl } = loaderData;
+  const { cart, cdnBaseUrl, added } = loaderData;
+  useEffect(() => {
+    track(() => {
+      const line = cart.lines.find((l) => l.skuId === added?.skuId);
+      if (added === null || line === undefined) return null;
+      return addToCart(
+        item(line.skuCode, line.productName, line.unitPrice, added.quantity),
+        added.id,
+      );
+    });
+    // Penanda ini milik satu penambahan; perubahan keranjang sesudahnya tidak mengulangnya.
+  }, [added?.id]);
   const busy = useNavigation().state !== 'idle';
   const error = actionData?.error;
   return (
@@ -149,6 +190,7 @@ export default function CartPage({ loaderData, actionData }: Route.ComponentProp
                 </div>
                 <Form method="post" className="cart-qty">
                   <input type="hidden" name="intent" value="set" />
+                  <input type="hidden" name="before" value={l.qty} />
                   <input type="hidden" name="skuId" value={l.skuId} />
                   <label htmlFor={`qty-${l.skuId}`} className="sr-only">
                     Jumlah {l.productName}

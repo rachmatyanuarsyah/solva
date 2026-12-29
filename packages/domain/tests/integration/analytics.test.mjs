@@ -15,6 +15,7 @@ import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
+  checkConsent,
   getAnalyticsSettings,
   getConsentSettings,
   getConsentSummary,
@@ -579,6 +580,28 @@ describe('S11 consent', () => {
     assert.equal(b.subjectRef, a.subjectRef);
     assert.equal((await recordsOf(t)).length, 2);
     assert.ok(Date.parse(b.grantedAt) > Date.now() - 60_000);
+  });
+
+  it('AT-ANL-05: persetujuan yang berlaku dibaca dari catatan, per toko dan 12 bulan', async () => {
+    const t = await tenant();
+    const two = await secondStore(t);
+    await save(await as(t), t, [GA4, META]);
+    const v = visitor(t);
+    const a = await choose(v, true, true);
+    const check = async (x) => (await checkConsent(x, { subjectRef: a.subjectRef })).categories;
+    assert.deepEqual(await check(v), { analytics: true, marketing: true });
+    assert.equal(await check(visitor(two)), null);
+    assert.equal((await checkConsent(v, { subjectRef: key() })).categories, null);
+    await choose(v, true, false, a.subjectRef);
+    assert.deepEqual(await check(v), { analytics: true, marketing: false });
+    await force(
+      `UPDATE consent_records SET granted_at = now() - interval '13 months',
+              withdrawn_at = CASE WHEN withdrawn_at IS NOT NULL THEN now() END
+        WHERE storefront_id = $1`,
+      [t.storefrontId],
+    );
+    assert.equal(await check(v), null);
+    await rejectsCode(checkConsent(v, { subjectRef: 'x' }), 'VALIDATION_FAILED');
   });
 
   it('AT-ANL-03: dua toko di satu company tidak berbagi subjek', async () => {

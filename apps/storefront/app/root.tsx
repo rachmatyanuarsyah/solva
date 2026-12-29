@@ -10,6 +10,7 @@ import {
   useRouteLoaderData,
 } from 'react-router';
 import type { ReactNode } from 'react';
+import { Privacy } from './privacy';
 import type { Route } from './+types/root';
 import './app.css';
 
@@ -60,6 +61,8 @@ export function Layout({ children }: { children: ReactNode }) {
           </Form>
         </header>
         <main>{children}</main>
+        {/* Halaman galat tanpa tag: alamatnya dapat memuat token pesanan (17 §4.1) [K]. */}
+        {error === undefined || error === null ? <Privacy /> : null}
         <ScrollRestoration />
         <Scripts />
       </body>

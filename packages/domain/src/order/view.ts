@@ -37,6 +37,7 @@ export interface GuestOrderView {
     readonly province: string | null;
   };
   readonly lines: readonly {
+    readonly skuCode: string;
     readonly productName: string;
     readonly skuName: string;
     readonly qty: number;
@@ -161,13 +162,14 @@ export function viewGuestOrder(
       if (now.getTime() - since.getTime() > TOKEN_GRACE_DAYS * 86_400_000) throw notFound();
     }
     const { rows: lines } = await tx.query<{
+      sku_code: string;
       product_name: string;
       sku_name: string;
       qty: string;
       unit_price: string;
       line_gross_amount: string;
     }>(
-      `SELECT product_name, sku_name, qty, unit_price, line_gross_amount
+      `SELECT sku_code, product_name, sku_name, qty, unit_price, line_gross_amount
          FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
       [o.id],
     );
@@ -212,6 +214,7 @@ export function viewGuestOrder(
         province: snap.address?.province ?? null,
       },
       lines: lines.map((l) => ({
+        skuCode: l.sku_code,
         productName: l.product_name,
         skuName: l.sku_name,
         qty: Number(l.qty),
