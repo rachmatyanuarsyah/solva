@@ -49,7 +49,7 @@ erDiagram
 | Pricing/Promosi | `price_lists`, `price_list_items`, `pricing_rules`, `price_change_requests` [R2], `customer_groups` [R2], `promotions`, `promotion_rules`, `vouchers`, `voucher_redemptions` | Company |
 | Pajak | `company_tax_profiles`, `company_tax_profile_history`, `tax_point_entries`, `tax_exports` | Company |
 | Customer | `customer_accounts`, `customer_credentials`, `customer_addresses`, `carts`, `cart_lines`, `checkout_identity_counters`, `data_subject_requests` | Company |
-| Order | `orders`, `order_lines`, `order_status_history`, `order_promotions`, `order_attributions` | Company |
+| Order | `orders`, `order_lines`, `order_status_history`, `order_promotions` | Company |
 | Pembayaran | `payments`, `payment_receipts`, `payment_proofs`, `payment_events`, `bank_statement_imports`, `bank_statement_lines`, `refunds`, `refund_destinations`, `refund_proofs`, `refund_events` | Company |
 | Fulfillment | `fulfillments`, `fulfillment_lines`, `shipping_methods`, `shipping_quotes`, `shipments`, `shipment_lines`, `shipment_events`, `shipping_pass_through_entries`, `shipment_charges`, `fulfillment_billing_waivers` | Company |
 | Retur | `return_requests`, `return_lines`, `sales_credit_notes` | Company |
@@ -59,7 +59,7 @@ erDiagram
 | Saldo awal | `opening_balances`, `opening_balance_lines` (juga `opening_grni_items` milik Purchasing dan `opening_deposits` milik Payment) | Company |
 | Notifikasi | `notification_templates`, `notification_deliveries` | Company |
 | CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
-| Analytics | `consent_records`, `analytics_deliveries` | Company |
+| Analytics | `analytics_settings`, `analytics_destinations`, `consent_notices`, `consent_records`, `order_attributions`, `analytics_deliveries` | Company |
 | Integrasi | `integration_connections`, `integration_external_ids`, `accounting_sync_jobs` [R3] | Company |
 | Infrastruktur | `outbox_events`, `inbox_processed_events`, `idempotency_records`, `job_runs`, `audit_logs`, `export_jobs`, `export_objects` | Tenant/Company |
 | Manufacturing [R5] | `bom_headers`, `bom_components`, `production_orders`, `production_material_consumptions`, `production_output_lots` | Company |
@@ -303,11 +303,16 @@ shipping_pass_through_entries(
   amount NUMERIC(19,4) NOT NULL, source_type, source_id, reversal_of_id NULL, created_at
 )   -- saldo titipan per order = SUM(COLLECTED, COURIER_BILL_VOIDED, SURPLUS_REOPENED) − SUM(lainnya) ≥ 0
 
+analytics_settings(storefront_id PK, tenant_id, company_id, privacy_policy_url, policy_version)
+analytics_destinations(id PK, tenant_id, company_id, storefront_id, destination, public_id, secret terenkripsi, test_event_code NULL,
+  environment, browser_enabled, server_enabled, UNIQUE(storefront_id, destination))
 order_attributions(order_id PK, tenant_id, company_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-  gclid, fbclid, ttclid, fbp, fbc, ttp, landing_path, referrer, consent_state JSONB, client_ip_hash, user_agent)
-consent_records(id PK, tenant_id, company_id, storefront_id, subject_ref, categories JSONB, policy_version, granted_at, withdrawn_at NULL)
+  gclid, fbclid, ttclid, fbp, fbc, ttp, landing_path, referrer, consent_state JSONB, user_agent,
+  subject_ref NULL, ga_client_id NULL, ga_session_id NULL)
+consent_notices(notice_hash, tenant_id, company_id, storefront_id, body)
+consent_records(id PK, tenant_id, company_id, storefront_id, subject_ref, categories JSONB, recipients, policy_version, notice_hash, granted_at, withdrawn_at NULL)
 analytics_deliveries(id PK, tenant_id, company_id, event_id, destination CHECK (destination IN ('GA4','META','TIKTOK')),
-  status, attempts, last_error, UNIQUE (event_id, destination))
+  status, skip_reason NULL, attempts, last_error, UNIQUE (tenant_id, company_id, event_id, destination))
 
 notification_templates(id PK, tenant_id, company_id, storefront_id NULL, template_key, channel, subject, body, version, active)
 notification_deliveries(id PK, tenant_id, company_id, event_id, template_key, recipient_hash, channel, status, attempts,

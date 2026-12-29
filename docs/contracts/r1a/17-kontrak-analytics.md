@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [Bagian 16](../../analytics.md), [3.1.19](../../requirements/19-analytics.md), [Bagian 15](../../seo.md), [security 12.4–12.5](../../security.md), [data-model 9.7](../../data-model.md), ADR-022, ADR-046, kontrak [`08`](08-erd-storefront.md), [`09`](09-kontrak-checkout.md), [`10` §7](10-kontrak-pembayaran.md), [`12`](12-kontrak-refund.md), dan [`16` §4](16-kontrak-audit-ekspor.md). FR: FR-136–FR-140. Bila kontrak ini bertentangan dengan Bagian 15 atau 16, Bagian itu yang berlaku kecuali disebut di sini sebagai DEF.
 >
-> Status: **menunggu persetujuan pemilik** (§9).
+> Status: **disetujui pemilik** 2026-12-29 (#222); §9 disetujui sebagai DEC-R1A-125–141, berurutan dengan nomor barisnya.
 
 ## 0. Lingkup
 
@@ -208,9 +208,9 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 - `payment.paid` tidak pernah menunggu analytics.
 - Uji memakai server HTTP tiruan; tidak ada panggilan ke platform dari CI.
 
-## 9. Keputusan yang perlu persetujuan pemilik
+## 9. Keputusan kontrak (disetujui pemilik DEC-R1A-125–141)
 
-| # | Aturan | Usulan | Alasan |
+| # | Aturan | Nilai | Alasan |
 |---|---|---|---|
 | 1 | Pengunjung yang belum memilih atau menolak | Tidak dilacak sama sekali, termasuk GA4 | Persetujuan harus eksplisit. Akibatnya jumlah kunjungan di GA4 lebih kecil dari sebenarnya |
 | 2 | Google Consent Mode | **Basic**. Pilihan lain: advanced, yang mengirim ping tanpa cookie ke Google sebelum ada persetujuan | Lebih aman secara hukum; yang hilang adalah perkiraan konversi yang lebih rinci dari Google |
@@ -219,7 +219,7 @@ Panduan QA di `docs/integrations/`: DebugView, Test Events Meta, dan uji TikTok;
 | 5 | Siapa mengaturnya | Tujuan dan tag browser: pemegang `storefront.manage` (Owner, Tenant Administrator, Marketing / Content Editor). Mengaktifkan pengiriman server: hanya Owner dan Tenant Administrator (`module.manage`) | Mengikuti matriks permission; perubahan diaudit |
 | 6 | URL kebijakan privasi | Wajib sebelum tujuan pertama aktif | Tanpa informasi, persetujuannya tidak sah. **Pekerjaan pemilik:** menyiapkan halamannya |
 | 7 | Umur pilihan | 12 bulan, dan ditanya lagi bila penerima data bertambah | Persetujuan harus spesifik |
-| 8 | Alamat IP | Tidak dikirim ke platform dan tidak disimpan | Meminimalkan data pribadi; pencocokan iklan sedikit berkurang, masih ada email, telepon, dan click ID |
+| 8 | Alamat IP | Tidak dikirim ke platform dan tidak disimpan untuk analytics (hash pembatas checkout di `orders` tetap ada) | Meminimalkan data pribadi; pencocokan iklan sedikit berkurang, masih ada email, telepon, dan click ID |
 | 9 | Atribusi sebelum memilih | Disimpan di tab itu saja, dihapus bila menolak | Tanpa ini sumber iklan hilang bila customer baru setuju di halaman kedua |
 | 10 | Model atribusi | Sentuhan terakhir yang bukan kunjungan langsung, 90 hari | Paling umum dan mudah dijelaskan |
 | 11 | Consent ditarik sebelum order dibayar | Tidak dikirim | Penarikan berlaku untuk pemrosesan sesudahnya |

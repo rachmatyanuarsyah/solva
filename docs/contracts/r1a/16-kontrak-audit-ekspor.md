@@ -123,7 +123,7 @@ Satu ZIP: satu CSV per tabel, ditambah `manifest.json`. Pemohon memilih jenis da
 - Nama pengirim transfer, kontak, dan alamat hanya di "Customer". `orders.snapshot` tidak pernah keluar utuh; hanya penerima, telepon, dan alamatnya yang diambil, ke "Customer".
 - Angka saldo buku besar (selisih R-11) hanya di "Akuntansi", sama dengan layarnya (`15` §7).
 - **Teks bebas** yang diketik staf (alasan, catatan, keterangan pengecualian) tidak ikut, karena dapat memuat nama atau telepon customer. Tiga kolom tetap ikut karena menjadi isi dokumennya: keterangan jurnal dan barisnya, nomor surat jalan, dan referensi pembayaran supplier. Layar menyebutkan ini.
-- **Atribut produk, opsi varian, dan alamat gudang** tidak ikut: isinya JSON dengan kunci bebas, sehingga tidak dapat diputuskan per kunci (dikonfirmasi pemilik 2026-12-29).
+- **Atribut produk, opsi varian, dan alamat gudang** tidak ikut: isinya JSON dengan kunci bebas, sehingga tidak dapat diputuskan per kunci (DEC-R1A-124, pemilik 2026-12-29).
 - **Tidak pernah ikut:** rekening bank customer dan supplier, berkas bukti, hash, token, dan kunci. Nomor rekening kas/bank company sendiri hanya 4 digit terakhir, tanpa nama pemiliknya.
 - **Tabel yang tidak ikut:** data berkas bukti bayar dan bukti refund, audit log (punya unduhan sendiri, §3.3), data tenant, company, cabang, dan paket, versi kebijakan posting, pengguna dan role, sesi, keranjang, pengaturan modul dan domain, redirect, notifikasi, idempotency, outbox, dan tabel penghitung atau antrean internal.
 

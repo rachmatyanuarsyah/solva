@@ -120,7 +120,7 @@ flowchart TB
 | Audit & ekspor | Membaca audit log tenant, pekerjaan ekspor data company | `export_jobs`, `export_objects` | Service baca semua modul bisnis (kontrak R1a `16` §1) |
 | Notifications | Template, pengiriman, log | `notification_*` | — |
 | CMS & SEO | Konten, redirect, sitemap | `content_items`, `redirects` | Catalog |
-| Analytics | Atribusi, consent, pengiriman server-side | `order_attributions`, `analytics_deliveries` | — |
+| Analytics | Atribusi, consent, pengiriman server-side | `analytics_settings`, `analytics_destinations`, `consent_*`, `order_attributions`, `analytics_deliveries` | Order, Payment (kontrak R1a `17` §1) |
 
 Modul dilarang query tabel modul lain secara langsung; gunakan application service modul pemilik atau event. Satu transaksi database boleh mencakup beberapa modul melalui unit-of-work (mis. posting inventory + jurnal). Panggilan provider eksternal di dalam transaksi database dilarang.
 

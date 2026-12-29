@@ -52,7 +52,7 @@ Append-only; snapshot sensitif di-redact. Wajib untuk aksi sensitif (3.1.2.4), p
 - **Peran:** dalam SaaS shared/dedicated, tenant adalah **pengendali** data customer-nya dan vendor Solva adalah **prosesor**. Untuk bisnis pemilik produk (A-01), entitas yang sama berperan sebagai pengendali. Untuk self-hosted [R6], pelanggan adalah pengendali sekaligus operator.
 - **Perjanjian pemrosesan data (DPA):** template wajib disiapkan dan ditandatangani tenant sebelum SaaS GA; ditinjau legal (OD-16).
 - **Hak subjek data [R1b]:** customer dapat meminta salinan data (ekspor JSON/CSV), koreksi, dan penghapusan (anonimisasi data identitas; dokumen transaksi tetap disimpan sesuai kewajiban retensi). Permintaan dicatat di `data_subject_requests` dengan tenggat yang ditetapkan legal.
-- **Consent:** pencatatan consent untuk tracking/pemasaran (Bagian 16) di `consent_records` dengan versi kebijakan.
+- **Consent:** pencatatan consent untuk tracking/pemasaran (Bagian 16) di `consent_records` dengan versi kebijakan, penerima data, dan teks yang ditampilkan. Aturannya di kontrak R1a `17` §3, mengikuti PP 33/2026 (berlaku 16 Januari 2027): layanan tidak dikurangi bila ditolak, dan pemrosesan berhenti paling lambat 3 × 24 jam sesudah ditarik. Tinjauan legal wajib sebelum go-live storefront pertama (OD-16).
 - **Insiden kebocoran:** runbook berisi deteksi, penahanan, penilaian dampak, notifikasi ke tenant (pengendali), dan dukungan notifikasi ke subjek data dan otoritas. Tenggat notifikasi mengikuti UU PDP dan peraturan turunannya yang berlaku, dicek legal (OD-16).
 
 ### 12.6 Ancaman utama
