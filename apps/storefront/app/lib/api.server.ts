@@ -24,6 +24,10 @@ export interface CallOptions {
    * (ADR-0046). API hanya membacanya karena storefront termasuk `TRUSTED_PROXY_CIDRS`.
    */
   readonly forwardedFor?: string;
+  /** `Bearer <token sesi customer>` (kontrak R1a `18` §8); tidak pernah masuk input. */
+  readonly authorization?: string;
+  /** User agent browser, untuk hash audit akun (`16` §2.1). */
+  readonly userAgent?: string;
 }
 
 export interface ProofUploadInput {
@@ -161,6 +165,10 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
               ...(options.forwardedFor === undefined
                 ? {}
                 : { 'x-forwarded-for': options.forwardedFor }),
+              ...(options.authorization === undefined
+                ? {}
+                : { authorization: options.authorization }),
+              ...(options.userAgent === undefined ? {} : { 'user-agent': options.userAgent }),
             },
           },
           (res) => {

@@ -15,7 +15,9 @@ import {
   CART_MAX_LINES,
   CART_MAX_QTY,
   createCart,
+  findAccountCart,
   findActiveCart,
+  lockAccountCart,
   isCartTokenShape,
   pruneCarts,
   setCartLineQty,
@@ -133,12 +135,23 @@ export async function cartView(
   };
 }
 
-/** `cart.get` — cart kosong bila token tidak ada, salah bentuk, kedaluwarsa, atau sudah order. */
-export function getCart(call: StorefrontCall, input: { cartToken?: unknown }): Promise<CartView> {
+/**
+ * `cart.get` — cart akun bila `accountId` (sesi, `18` §5; token diabaikan), selain itu cart
+ * token. Kosong bila token tidak ada, salah bentuk, kedaluwarsa, atau sudah order.
+ */
+export function getCart(
+  call: StorefrontCall,
+  input: { cartToken?: unknown },
+  accountId: string | null = null,
+): Promise<CartView> {
   const token = tokenOf(input.cartToken);
-  if (token === null) return Promise.resolve(EMPTY_CART);
+  if (accountId === null && token === null) return Promise.resolve(EMPTY_CART);
   return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
-    const cart = await findActiveCart(tx, { storefrontId: call.site.storefrontId, token });
+    const storefrontId = call.site.storefrontId;
+    const cart =
+      accountId === null
+        ? await findActiveCart(tx, { storefrontId, token: token as string })
+        : await findAccountCart(tx, { storefrontId, accountId });
     return cartView(tx, call, cart);
   });
 }
@@ -152,6 +165,7 @@ export function getCart(call: StorefrontCall, input: { cartToken?: unknown }): P
 export async function setCartLine(
   call: StorefrontCall,
   input: { cartToken?: unknown; skuId: unknown; qty: unknown },
+  accountId: string | null = null,
 ): Promise<{ cartToken: string | null; cart: CartView }> {
   const { skuId: rawSku, qty } = input;
   if (typeof rawSku !== 'string' || !isUuid(rawSku)) {
@@ -164,9 +178,12 @@ export async function setCartLine(
   const token = tokenOf(input.cartToken);
   return withStorefrontWriteContext(call.pool, call.site, call.correlationId, async (tx) => {
     const storefrontId = call.site.storefrontId;
-    let cart =
-      token === null ? null : await findActiveCart(tx, { storefrontId, token, lock: true });
-    let cartToken = token;
+    let cart: CartRecord | null = null;
+    if (accountId !== null) cart = await lockAccountCart(tx, { storefrontId, accountId });
+    else if (token !== null) {
+      cart = await findActiveCart(tx, { storefrontId, token, lock: true });
+    }
+    let cartToken = accountId === null ? token : null;
     if (qty > 0) {
       const [sku] = await describeCartSkus(tx, {
         channelId: call.site.channelId,
@@ -188,8 +205,11 @@ export async function setCartLine(
     if (outcome === 'MAX_LINES') {
       throw validation(call, 'skuId', `Maksimal ${CART_MAX_LINES} produk berbeda per keranjang`);
     }
-    const fresh = await findActiveCart(tx, { storefrontId, token: cartToken as string });
-    return { cartToken: cartToken as string, cart: await cartView(tx, call, fresh) };
+    const fresh =
+      accountId === null
+        ? await findActiveCart(tx, { storefrontId, token: cartToken as string })
+        : await findAccountCart(tx, { storefrontId, accountId });
+    return { cartToken, cart: await cartView(tx, call, fresh) };
   });
 }
 

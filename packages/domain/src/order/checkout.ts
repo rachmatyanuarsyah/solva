@@ -175,6 +175,27 @@ function money(errors: FieldErrors, field: string, value: unknown): bigint {
   return toScaledInteger(value);
 }
 
+/** Satu alamat (`09` §4.1); dipakai checkout dan alamat tersimpan akun (`18` §2). */
+export function parseAddress(errors: FieldErrors, a: Record<string, unknown>): CheckoutAddress {
+  const recipientPhone = normalizePhone(a['phone']);
+  if (recipientPhone === null) errors.add('address.phone', 'Nomor telepon Indonesia');
+  const postal = a['postalCode'];
+  if (typeof postal !== 'string' || !POSTAL_RE.test(postal)) {
+    errors.add('address.postalCode', '5 digit');
+  }
+  return {
+    recipientName: text(errors, 'address.recipientName', a['recipientName'], 120) ?? '',
+    phone: recipientPhone ?? '',
+    line1: text(errors, 'address.line1', a['line1'], 200) ?? '',
+    line2: text(errors, 'address.line2', a['line2'], 200, true),
+    district: text(errors, 'address.district', a['district'], 100) ?? '',
+    city: text(errors, 'address.city', a['city'], 100) ?? '',
+    province: text(errors, 'address.province', a['province'], 100) ?? '',
+    postalCode: typeof postal === 'string' ? postal : '',
+    note: text(errors, 'address.note', a['note'], 500, true),
+  };
+}
+
 /**
  * Validasi customer + alamat (`09` §4.2), dipakai checkout dan order manual (`10` §7.3).
  * Galat ditambahkan ke `errors` dengan nama field `customer.*` / `address.*`.
@@ -210,24 +231,7 @@ export function parseContact(
     if (typeof rawAddress !== 'object') {
       errors.add('address', 'Objek');
     } else {
-      const a = rawAddress as Record<string, unknown>;
-      const recipientPhone = normalizePhone(a['phone']);
-      if (recipientPhone === null) errors.add('address.phone', 'Nomor telepon Indonesia');
-      const postal = a['postalCode'];
-      if (typeof postal !== 'string' || !POSTAL_RE.test(postal)) {
-        errors.add('address.postalCode', '5 digit');
-      }
-      address = {
-        recipientName: text(errors, 'address.recipientName', a['recipientName'], 120) ?? '',
-        phone: recipientPhone ?? '',
-        line1: text(errors, 'address.line1', a['line1'], 200) ?? '',
-        line2: text(errors, 'address.line2', a['line2'], 200, true),
-        district: text(errors, 'address.district', a['district'], 100) ?? '',
-        city: text(errors, 'address.city', a['city'], 100) ?? '',
-        province: text(errors, 'address.province', a['province'], 100) ?? '',
-        postalCode: typeof postal === 'string' ? postal : '',
-        note: text(errors, 'address.note', a['note'], 500, true),
-      };
+      address = parseAddress(errors, rawAddress as Record<string, unknown>);
     }
   }
   return { customer: { email, fullName, phone: phone ?? '' }, address };

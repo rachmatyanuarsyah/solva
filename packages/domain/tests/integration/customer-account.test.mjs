@@ -22,6 +22,12 @@ import {
   createAccessRequest,
   createArgonSlots,
   createInMemoryRateLimiter,
+  deleteCustomerAddress,
+  getCart,
+  listCustomerAddresses,
+  saveCustomerAddress,
+  setCartLine,
+  updateCustomerProfile,
   customerAccessToken,
   getAccessInfo,
   getCustomerProfile,
@@ -115,6 +121,52 @@ async function store(fx, name = 'Toko Kopi Nusantara') {
     isPrimaryHost: true,
   };
 }
+
+async function sku(fx) {
+  if (fx.uom === undefined) {
+    fx.uom = randomUUID();
+    await q(
+      `INSERT INTO uoms (id, tenant_id, company_id, code, name, created_by)
+       VALUES ($1, $2, $3, 'PCS', 'PCS', $4)`,
+      [fx.uom, fx.tenantId, fx.co, ACTOR],
+    );
+  }
+  const product = randomUUID();
+  await q(
+    `INSERT INTO products (id, tenant_id, company_id, name, slug, status, created_by)
+     VALUES ($1, $2, $3, 'Kopi', $4, 'ACTIVE', $5)`,
+    [product, fx.tenantId, fx.co, `kopi-${product}`, ACTOR],
+  );
+  const id = randomUUID();
+  await q(
+    `INSERT INTO skus (id, tenant_id, company_id, product_id, sku_code, name, base_uom_id,
+        base_price, track_inventory, status, created_by)
+     VALUES ($1, $2, $3, $4, $5, 'Kopi 250g', $6, 25000, false, 'ACTIVE', $7)`,
+    [id, fx.tenantId, fx.co, product, `S-${id}`, fx.uom, ACTOR],
+  );
+  return id;
+}
+
+/** Cart tamu baru berisi `[skuId, qty]`; mengembalikan token. */
+async function guestCart(site, lines) {
+  let cartToken;
+  for (const [skuId, qty] of lines) {
+    ({ cartToken } = await setCartLine(sfCall(site), { cartToken, skuId, qty }));
+  }
+  return cartToken;
+}
+
+const contents = (cart) => Object.fromEntries(cart.lines.map((l) => [l.skuId, l.qty]));
+
+const ADDRESS = {
+  recipientName: 'Ani',
+  phone: '081234567890',
+  line1: 'Jl. Melati 1',
+  district: 'Coblong',
+  city: 'Bandung',
+  province: 'Jawa Barat',
+  postalCode: '40132',
+};
 
 const sfCall = (site) => ({ pool, site, correlationId: randomUUID() });
 
@@ -721,5 +773,187 @@ describe('Akun customer (S2b)', () => {
       l.requestId,
     ]);
     assert.ok(Buffer.from(rows[0].token_hash).equals(Buffer.from(hashAccessToken(l.token))));
+  });
+
+  it('AT-ACC-05: cart tamu digabung saat aktivasi dan masuk — jumlah terbesar, sekali', async () => {
+    limiter = createInMemoryRateLimiter();
+    const fx = await company();
+    const site = await store(fx);
+    const email = newEmail();
+    const [a, b, c] = [await sku(fx), await sku(fx), await sku(fx)];
+
+    const first = await guestCart(site, [[a, 2]]);
+    const l = await link(fx, site, email);
+    const activated = await setCustomerPassword(call(site), {
+      ...l,
+      password: PASSWORD,
+      fullName: 'Ani',
+      phone: '081234567890',
+      cartToken: first,
+    });
+    assert.equal(activated.cartDropped, 0);
+    const { customerAccountId: account } = await resolveCustomerSession(
+      sfCall(site),
+      activated.sessionToken,
+    );
+    const mine = async () => contents(await getCart(sfCall(site), {}, account));
+    assert.deepEqual(await mine(), { [a]: 2 });
+    assert.deepEqual((await getCart(sfCall(site), { cartToken: first })).lines, [], 'tamu dihapus');
+
+    // Ubah cart akun: tanpa token, dan token yang dikirim diabaikan.
+    const other = await guestCart(site, [[c, 9]]);
+    const changed = await setCartLine(
+      sfCall(site),
+      { cartToken: other, skuId: b, qty: 4 },
+      account,
+    );
+    assert.equal(changed.cartToken, null);
+    assert.deepEqual(contents(changed.cart), { [a]: 2, [b]: 4 });
+    assert.deepEqual(contents(await getCart(sfCall(site), { cartToken: other })), { [c]: 9 });
+
+    // Masuk berulang tidak menggandakan: jumlah terbesar, bukan penjumlahan.
+    for (let i = 0; i < 2; i += 1) {
+      const token = await guestCart(site, [
+        [a, 5],
+        [b, 1],
+      ]);
+      await loginCustomer(call(site), { email, password: PASSWORD, cartToken: token });
+      assert.deepEqual(await mine(), { [a]: 5, [b]: 4 });
+    }
+
+    // Dua masuk bersamaan dengan cart tamu berbeda: keduanya tergabung.
+    const x = await guestCart(site, [[a, 7]]);
+    const y = await guestCart(site, [[c, 3]]);
+    await Promise.all(
+      [x, y].map((cartToken) =>
+        loginCustomer(call(site), { email, password: PASSWORD, cartToken }),
+      ),
+    );
+    assert.deepEqual(await mine(), { [a]: 7, [b]: 4, [c]: 3 });
+
+    // Toko lain company yang sama punya cart akun sendiri.
+    const second = await store(fx, 'Toko Kedua');
+    assert.deepEqual((await getCart(sfCall(second), {}, account)).lines, []);
+
+    // Cart akun kedaluwarsa tidak tampil, lalu dikosongkan dan dipakai lagi.
+    await raw(
+      `UPDATE carts SET expires_at = now() - interval '1 day'
+                WHERE customer_account_id = $1`,
+      [account],
+    );
+    assert.deepEqual(await mine(), {});
+    await loginCustomer(call(site), {
+      email,
+      password: PASSWORD,
+      cartToken: await guestCart(site, [[b, 1]]),
+    });
+    assert.deepEqual(await mine(), { [b]: 1 });
+    const carts = await q(`SELECT count(*)::int AS n FROM carts WHERE customer_account_id = $1`, [
+      account,
+    ]);
+    assert.equal(carts.rows[0].n, 1);
+  });
+
+  it('AT-ACC-05: lewat 50 baris, baris tamu berlebih dibuang dan dilaporkan', async () => {
+    limiter = createInMemoryRateLimiter();
+    const fx = await company();
+    const site = await store(fx);
+    const email = newEmail();
+    const done = await register(fx, site, email);
+    const { customerAccountId: account } = await resolveCustomerSession(
+      sfCall(site),
+      done.sessionToken,
+    );
+    const skus = [];
+    for (let i = 0; i < 52; i += 1) skus.push(await sku(fx));
+    for (const skuId of skus.slice(0, 49)) {
+      await setCartLine(sfCall(site), { skuId, qty: 1 }, account);
+    }
+    const token = await guestCart(
+      site,
+      [skus[0], skus[49], skus[50], skus[51]].map((skuId) => [skuId, 2]),
+    );
+    const login = await loginCustomer(call(site), { email, password: PASSWORD, cartToken: token });
+    assert.equal(login.cartDropped, 2);
+    const cart = contents(await getCart(sfCall(site), {}, account));
+    assert.equal(Object.keys(cart).length, 50);
+    assert.equal(cart[skus[0]], 2, 'SKU yang sudah ada tetap naik');
+  });
+
+  it('AT-ACC-08: alamat paling banyak 10, selalu satu default, milik sendiri saja', async () => {
+    limiter = createInMemoryRateLimiter();
+    const fx = await company();
+    const site = await store(fx);
+    const sessionOf = async () => {
+      const done = await register(fx, site, newEmail());
+      return resolveCustomerSession(sfCall(site), done.sessionToken);
+    };
+    const me = await sessionOf();
+    const save = (input, who = me) =>
+      saveCustomerAddress(sfCall(site), who, { address: ADDRESS, ...input });
+    const defaults = (list) => list.filter((a) => a.isDefault).map((a) => a.label);
+
+    await assert.rejects(
+      async () => save({ label: ' ', address: { ...ADDRESS, postalCode: '1' } }),
+      code('VALIDATION_FAILED'),
+    );
+    assert.deepEqual(defaults(await save({ label: 'Rumah' })), ['Rumah'], 'pertama jadi default');
+    let list = await save({ label: 'Kantor' });
+    assert.deepEqual(defaults(list), ['Rumah']);
+    const office = list.find((a) => a.label === 'Kantor');
+    list = await save({ id: office.id, label: 'Kantor', isDefault: true });
+    assert.deepEqual(defaults(list), ['Kantor']);
+    // Menyimpan default tanpa mencentang tidak menghilangkan default.
+    list = await save({ id: office.id, label: 'Kantor', isDefault: false });
+    assert.deepEqual(defaults(list), ['Kantor']);
+
+    for (let i = 3; i <= 9; i += 1) await save({ label: `A${String(i)}` });
+    const results = await Promise.allSettled([save({ label: 'X' }), save({ label: 'Y' })]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'VALIDATION_FAILED');
+    assert.equal((await listCustomerAddresses(sfCall(site), me)).length, 10);
+
+    // Default baru = yang terakhir dipakai atau diubah.
+    const home = list.find((a) => a.label === 'Rumah');
+    await save({ id: home.id, label: 'Rumah' });
+    list = await deleteCustomerAddress(sfCall(site), me, { id: office.id });
+    assert.deepEqual(defaults(list), ['Rumah']);
+
+    const stranger = await sessionOf();
+    assert.deepEqual(await listCustomerAddresses(sfCall(site), stranger), []);
+    await assert.rejects(
+      async () => save({ id: home.id, label: 'Curi' }, stranger),
+      code('NOT_FOUND'),
+    );
+    await assert.rejects(
+      async () => deleteCustomerAddress(sfCall(site), stranger, { id: home.id }),
+      code('NOT_FOUND'),
+    );
+  });
+
+  it('profil: nama dan telepon wajib, email tidak berubah', async () => {
+    limiter = createInMemoryRateLimiter();
+    const fx = await company();
+    const site = await store(fx);
+    const email = newEmail();
+    const done = await register(fx, site, email);
+    const session = await resolveCustomerSession(sfCall(site), done.sessionToken);
+    for (const input of [
+      { fullName: '', phone: '081234567890' },
+      { fullName: 'Budi', phone: '' },
+    ]) {
+      await assert.rejects(
+        async () => updateCustomerProfile(sfCall(site), session, input),
+        code('VALIDATION_FAILED'),
+      );
+    }
+    assert.deepEqual(
+      await updateCustomerProfile(sfCall(site), session, {
+        fullName: ' Budi ',
+        phone: '0813-1111-2222',
+        email: 'lain@contoh.test',
+      }),
+      { email, fullName: 'Budi', phone: '+6281311112222' },
+    );
   });
 });

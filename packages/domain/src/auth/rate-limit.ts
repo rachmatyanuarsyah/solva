@@ -53,7 +53,9 @@ export type RateLimitedOperation =
   | 'storefront.account.request.ip'
   | 'storefront.account.login.email_ip'
   | 'storefront.account.login.email'
-  | 'storefront.account.password.account';
+  | 'storefront.account.password.account'
+  /** Ubah cart akun per akun (kontrak R1a `18` §4.1). */
+  | 'storefront.account.cart';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -99,6 +101,7 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'storefront.account.login.email_ip': { maxAttempts: 10, windowSeconds: 300 },
   'storefront.account.login.email': { maxAttempts: 50, windowSeconds: 3600 },
   'storefront.account.password.account': { maxAttempts: 10, windowSeconds: 900 },
+  'storefront.account.cart': { maxAttempts: 120, windowSeconds: 300 },
 };
 
 /** Sapu bucket kedaluwarsa setiap N panggilan supaya peta tidak tumbuh tanpa batas. */

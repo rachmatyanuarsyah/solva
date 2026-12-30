@@ -10,15 +10,20 @@ import {
   changeCustomerPassword,
   createAccessRequest,
   customerEmailOf,
+  deleteCustomerAddress,
   enforceRateLimit,
   getAccessInfo,
   getCustomerProfile,
+  listCustomerAddresses,
   loginCustomer,
   logoutCustomer,
   normalizeHost,
+  saveCustomerAddress,
   setCustomerPassword,
+  updateCustomerProfile,
   type CustomerAuthCall,
   type CustomerSession,
+  type SaveAddressInput,
   type SetPasswordInput,
   type StorefrontSite,
 } from '@solva/domain';
@@ -64,9 +69,11 @@ function throttleAuth(ctx: Ctx): void {
 async function verifyCaptcha(ctx: Ctx, token: unknown): Promise<void> {
   const verifier = ctx.deps.captcha;
   if (verifier === undefined) return;
+  // Site key ikut di galat: halaman baru menampilkan widget sesudah server memintanya.
   const fail = (): never => {
     throw new AppError('VALIDATION_FAILED', 'Verifikasi captcha gagal', ctx.correlationId, {
       fieldErrors: { captchaToken: ['Verifikasi captcha gagal; ulangi'] },
+      captchaSiteKey: verifier.siteKey,
     });
   };
   if (typeof token !== 'string' || token === '' || token.length > 4096) fail();
@@ -97,7 +104,15 @@ async function verifyCaptcha(ctx: Ctx, token: unknown): Promise<void> {
 const requestInput = objectInput<{ email: string; captchaToken?: string }>();
 const tokenInput = objectInput<{ token: string }>();
 const setPasswordInput = objectInput<SetPasswordInput>();
-const loginInput = objectInput<{ email: string; password: string; captchaToken?: string }>();
+const loginInput = objectInput<{
+  email: string;
+  password: string;
+  captchaToken?: string;
+  cartToken?: string;
+}>();
+const profileInput = objectInput<{ fullName: string; phone: string }>();
+const addressInput = objectInput<SaveAddressInput>();
+const addressIdInput = objectInput<{ id: string }>();
 const changeInput = objectInput<{ oldPassword: string; newPassword: string }>();
 
 export const storefrontAccountRouter = router({
@@ -140,6 +155,26 @@ export const storefrontAccountRouter = router({
   me: customerProcedure.query(({ ctx }) =>
     getCustomerProfile(call(ctx), ctx.customer as CustomerSession),
   ),
+  updateProfile: customerProcedure
+    .input(profileInput)
+    .mutation(({ ctx, input }) =>
+      updateCustomerProfile(call(ctx), ctx.customer as CustomerSession, input),
+    ),
+  address: router({
+    list: customerProcedure.query(({ ctx }) =>
+      listCustomerAddresses(call(ctx), ctx.customer as CustomerSession),
+    ),
+    save: customerProcedure
+      .input(addressInput)
+      .mutation(({ ctx, input }) =>
+        saveCustomerAddress(call(ctx), ctx.customer as CustomerSession, input),
+      ),
+    delete: customerProcedure
+      .input(addressIdInput)
+      .mutation(({ ctx, input }) =>
+        deleteCustomerAddress(call(ctx), ctx.customer as CustomerSession, input),
+      ),
+  }),
   changePassword: customerProcedure
     .input(changeInput)
     .mutation(({ ctx, input }) =>

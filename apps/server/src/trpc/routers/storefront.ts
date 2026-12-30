@@ -31,8 +31,10 @@ import {
   type RecordConsentInput,
   type StorefrontCall,
   type StorefrontSite,
+  type CustomerSession,
 } from '@solva/domain';
-import { objectInput, router, storefrontProcedure } from '../trpc.js';
+import { AppError } from '@solva/shared';
+import { objectInput, router, storefrontProcedure, toTrpcError } from '../trpc.js';
 import { storefrontAccountRouter } from './storefront-account.js';
 import type { ServerContext } from '../context.js';
 import { clientAddress } from '../client-ip.js';
@@ -65,6 +67,11 @@ const orderViewInput = objectInput<{ orderToken: string }>();
  * aturan ADR-0045 (`apps/storefront` termasuk proxy tepercaya dan menambahkan
  * `X-Forwarded-For`).
  */
+/** Akun sesi customer, atau `null` untuk tamu (kontrak R1a `18` §5). */
+function accountOf(ctx: object): string | null {
+  return (ctx as { customer?: CustomerSession | null }).customer?.customerAccountId ?? null;
+}
+
 function captchaOf(ctx: Ctx): { captcha?: CaptchaVerifier } {
   return ctx.deps.captcha === undefined ? {} : { captcha: ctx.deps.captcha };
 }
@@ -113,6 +120,13 @@ export const storefrontRouter = router({
   }),
   order: router({
     checkout: storefrontProcedure.input(checkoutInput).mutation(({ ctx, input: i }) => {
+      // Checkout customer menyusul (S2b PR 3). Sampai itu, sesi tidak boleh diam-diam
+      // membuat order tamu.
+      if (accountOf(ctx) !== null) {
+        throw toTrpcError(
+          new AppError('FORBIDDEN', 'Checkout akun belum tersedia', ctx.correlationId),
+        );
+      }
       const clientIp = clientAddress(ctx.req, ctx.deps.trustedProxies);
       const limiter = ctx.deps.authDeps.rateLimiter;
       // Porsi bucket SEBELUM permintaan ini (09 §6 "sudah memakai ≥ 50%").
@@ -194,10 +208,17 @@ export const storefrontRouter = router({
       .mutation(({ ctx, input }) => withdrawGuestOrderConsent(call(ctx), input)),
   }),
   cart: router({
-    get: storefrontProcedure.input(cartInput).query(({ ctx, input: i }) => getCart(call(ctx), i)),
+    get: storefrontProcedure
+      .input(cartInput)
+      .query(({ ctx, input: i }) => getCart(call(ctx), i, accountOf(ctx))),
     setLine: storefrontProcedure.input(setLineInput).mutation(({ ctx, input: i }) => {
-      throttleCartWrite(ctx, i.cartToken);
-      return setCartLine(call(ctx), i);
+      const account = accountOf(ctx);
+      throttleCartWrite(ctx, account === null ? i.cartToken : undefined);
+      if (account !== null) {
+        const limiter = ctx.deps.authDeps.rateLimiter;
+        enforceRateLimit(limiter, 'storefront.account.cart', account, ctx.correlationId);
+      }
+      return setCartLine(call(ctx), i, account);
     }),
   }),
 });

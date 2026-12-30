@@ -58,6 +58,7 @@ main {
 }
 .search input {
   flex: 1;
+  min-width: 0;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
@@ -228,4 +229,32 @@ button.link {
     max-height: 85vh;
     overflow-y: auto;
   }
+}
+
+/* Halaman akun (SCR-009). */
+.account {
+  max-width: 32rem;
+}
+.account label {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+.account input:not([type='checkbox'], [type='hidden']) {
+  display: block;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font: inherit;
+}
+.account .field-error {
+  display: block;
+}
+.addresses {
+  list-style: none;
+  padding: 0;
+}
+.addresses li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
 }

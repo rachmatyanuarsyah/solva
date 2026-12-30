@@ -1,5 +1,5 @@
 /**
- * Widget Cloudflare Turnstile untuk `/checkout` — kontrak R1a `10` §10 (DEC-R1A-28).
+ * Widget Cloudflare Turnstile untuk `/checkout` dan halaman akun — kontrak R1a `10` §10 (DEC-R1A-28).
  *
  * Render eksplisit (`?render=explicit`) agar widget juga muncul setelah navigasi klien
  * (render implisit hanya memindai DOM saat script pertama dimuat). Token masuk ke input
@@ -54,9 +54,13 @@ function loadTurnstile(): Promise<TurnstileApi> {
 export function TurnstileWidget({
   siteKey,
   resetKey,
+  action = 'checkout',
+  noscript = 'Aktifkan JavaScript untuk melanjutkan checkout.',
 }: {
   readonly siteKey: string;
   readonly resetKey: string;
+  readonly action?: 'checkout' | 'account';
+  readonly noscript?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -67,7 +71,7 @@ export function TurnstileWidget({
         if (cancelled || ref.current === null) return;
         id = api.render(ref.current, {
           sitekey: siteKey,
-          action: 'checkout',
+          action,
           'response-field-name': 'captchaToken',
           language: 'id',
         });
@@ -79,12 +83,12 @@ export function TurnstileWidget({
       cancelled = true;
       if (id !== undefined) window.turnstile?.remove(id);
     };
-  }, [siteKey, resetKey]);
+  }, [siteKey, resetKey, action]);
   return (
     <div className="captcha">
       <div ref={ref} />
       <noscript>
-        <p className="alert">Aktifkan JavaScript untuk melanjutkan checkout.</p>
+        <p className="alert">{noscript}</p>
       </noscript>
     </div>
   );
