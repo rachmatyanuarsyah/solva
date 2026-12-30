@@ -19,6 +19,8 @@ import {
   requireCompanyScope,
   requirePermission,
   resolveStorefrontHost,
+  resolveCustomerSession,
+  uploadAccountProof,
   uploadGuestProof,
   uploadRefundProof,
   uploadStaffProof,
@@ -193,10 +195,13 @@ export async function handleProofUpload(
     const limiter = deps.authDeps.rateLimiter;
     const hasToken = req.headers['x-order-token'] !== undefined;
     const hasOrderId = req.headers['x-order-id'] !== undefined;
-    if (hasToken === hasOrderId) {
+    // Customer yang masuk (`18` §8): sesi + nomor order. Header `Authorization` milik admin
+    // tidak dipakai di jalur ini, jadi keduanya hanya dihitung bila ada nomor order.
+    const hasAccount = req.headers['x-order-number'] !== undefined;
+    if ([hasToken, hasOrderId, hasAccount].filter(Boolean).length !== 1) {
       throw new AppError(
         'BAD_REQUEST',
-        'Kirim tepat satu dari X-Order-Token atau X-Order-Id',
+        'Kirim tepat satu dari X-Order-Token, X-Order-Number, atau X-Order-Id',
         correlationId,
       );
     }
@@ -217,16 +222,35 @@ export async function handleProofUpload(
     if (resolved.kind === 'SUSPENDED') {
       throw new AppError('TENANT_SUSPENDED', 'Toko sedang tidak tersedia', correlationId);
     }
-    const result = await uploadGuestProof(
-      { pool: deps.appPool, site: resolved.site, correlationId, store: deps.objectStore },
-      {
+    const call = {
+      pool: deps.appPool,
+      site: resolved.site,
+      correlationId,
+      store: deps.objectStore,
+    };
+    const upload = {
+      idempotencyKey: req.headers['idempotency-key'],
+      beforeBody: (orderId: string) =>
+        enforceRateLimit(limiter, 'storefront.upload.order', orderId, correlationId),
+      readBody: () => readLimitedBody(req, PROOF_MAX_BYTES, correlationId),
+    };
+    let result;
+    if (hasAccount) {
+      const bearer = /^bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+      if (bearer === undefined) {
+        throw new AppError('UNAUTHORIZED', 'Silakan masuk kembali', correlationId);
+      }
+      const session = await resolveCustomerSession(call, bearer);
+      result = await uploadAccountProof(call, session, {
+        ...upload,
+        orderNumber: req.headers['x-order-number'],
+      });
+    } else {
+      result = await uploadGuestProof(call, {
+        ...upload,
         orderToken: req.headers['x-order-token'],
-        idempotencyKey: req.headers['idempotency-key'],
-        beforeBody: (orderId) =>
-          enforceRateLimit(limiter, 'storefront.upload.order', orderId, correlationId),
-        readBody: () => readLimitedBody(req, PROOF_MAX_BYTES, correlationId),
-      },
-    );
+      });
+    }
     sendJson(res, 200, result);
   } catch (error) {
     sendFailure(req, res, error, 'upload.payment_proof', correlationId);

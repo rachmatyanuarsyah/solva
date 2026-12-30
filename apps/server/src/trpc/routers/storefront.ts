@@ -33,8 +33,7 @@ import {
   type StorefrontSite,
   type CustomerSession,
 } from '@solva/domain';
-import { AppError } from '@solva/shared';
-import { objectInput, router, storefrontProcedure, toTrpcError } from '../trpc.js';
+import { objectInput, router, storefrontProcedure } from '../trpc.js';
 import { storefrontAccountRouter } from './storefront-account.js';
 import type { ServerContext } from '../context.js';
 import { clientAddress } from '../client-ip.js';
@@ -116,25 +115,22 @@ export const storefrontRouter = router({
   checkout: router({
     options: storefrontProcedure
       .input(cartInput)
-      .query(({ ctx, input: i }) => getCheckoutOptions({ ...call(ctx), ...captchaOf(ctx) }, i)),
+      .query(({ ctx, input: i }) =>
+        getCheckoutOptions({ ...call(ctx), ...captchaOf(ctx) }, i, accountOf(ctx)),
+      ),
   }),
   order: router({
     checkout: storefrontProcedure.input(checkoutInput).mutation(({ ctx, input: i }) => {
-      // Checkout customer menyusul (S2b PR 3). Sampai itu, sesi tidak boleh diam-diam
-      // membuat order tamu.
-      if (accountOf(ctx) !== null) {
-        throw toTrpcError(
-          new AppError('FORBIDDEN', 'Checkout akun belum tersedia', ctx.correlationId),
-        );
-      }
       const clientIp = clientAddress(ctx.req, ctx.deps.trustedProxies);
       const limiter = ctx.deps.authDeps.rateLimiter;
       // Porsi bucket SEBELUM permintaan ini (09 §6 "sudah memakai ≥ 50%").
       const usage = limiter.usage('storefront.checkout.ip', clientIp);
       enforceRateLimit(limiter, 'storefront.checkout.ip', clientIp, ctx.correlationId);
+      const account = accountOf(ctx);
       return placeGuestOrder(
         {
           ...call(ctx),
+          ...(account === null ? {} : { accountId: account }),
           ...captchaOf(ctx),
           secrets: ctx.deps.checkoutSecrets,
           clientIp,

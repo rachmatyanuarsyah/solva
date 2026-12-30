@@ -46,6 +46,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   STRICT_POLICY_GATE,
+  cancelAccountOrder,
+  claimOrders,
+  listAccountOrders,
+  listClaimableOrders,
+  listCustomerAddresses,
+  saveCustomerAddress,
+  MemoryObjectStore,
+  uploadAccountProof,
+  viewAccountOrder,
   configurePolicyGate,
   ensureCompanyWarehouses,
   captchaIdempotencyKey,
@@ -1263,6 +1272,246 @@ describe('S4a checkout guest', () => {
       (await q(`SELECT warehouse_id FROM order_lines WHERE order_id = $1`, [r2.orderId])).rows[0]
         .warehouse_id,
       fy.warehouse,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S2b PR 3: customer yang masuk (kontrak R1a 18 §6)
+// ---------------------------------------------------------------------------
+
+async function account(fx, email = `ani-${randomUUID().slice(0, 8)}@contoh.test`) {
+  const id = randomUUID();
+  await q(
+    `INSERT INTO customer_accounts (id, tenant_id, company_id, email_normalized, email, full_name)
+     VALUES ($1, $2, $3, $4, $4, 'Ani')`,
+    [id, fx.tenantId, fx.co, email],
+  );
+  return { id, email, session: { customerAccountId: id } };
+}
+
+/** Isi cart akun lalu siapkan input checkout-nya. */
+async function accountCheckout(fx, who, skuId, { qty = 1, extra = {} } = {}) {
+  await setCartLine(sfCall(fx.site), { skuId, qty }, who.id);
+  return checkoutInput(undefined, [{ skuId, qty, unitPrice: '25000' }], {
+    shippingMethodId: fx.pickup,
+    extra,
+  });
+}
+
+const asCustomer = (fx, who, opts) => ({ ...coCall(fx.site, opts), accountId: who.id });
+
+describe('S2b checkout dan pesanan customer', () => {
+  it('AT-ACC-06: email terkunci, batas waktu 24 jam, order masuk akun, tanpa token', async () => {
+    const fx = await company();
+    const who = await account(fx);
+    const item = await sku(fx);
+    const input = await accountCheckout(fx, who, item);
+    const result = await placeGuestOrder(asCustomer(fx, who), input);
+    assert.equal(result.orderToken, '');
+    const row = await orderRow(result.orderId);
+    assert.equal(row.customer_account_id, who.id);
+    assert.ok(row.account_linked_at !== null);
+    assert.equal(row.snapshot.customer.email, who.email);
+    assert.ok(row.access_token_hash !== null, 'tautan email tetap berfungsi');
+    const hours = (row.payment_deadline_at - row.placed_at) / 3_600_000;
+    assert.equal(hours, 24);
+    // Kirim ulang: hasil asal, tetap tanpa token.
+    const again = await placeGuestOrder(asCustomer(fx, who), input);
+    assert.deepEqual([again.orderId, again.orderToken], [result.orderId, '']);
+    // Kunci milik checkout customer tidak dapat diputar ulang sebagai tamu.
+    await rejectsCode(
+      placeGuestOrder(coCall(fx.site), { ...input, cartToken: await cartWith(fx, [[item, 1]]) }),
+      'IDEMPOTENCY_CONFLICT',
+      'replay sebagai tamu',
+    );
+  });
+
+  it('AT-ACC-06: batas 3 per akun tahan paralel; order tamu tidak dihitung', async () => {
+    const fx = await company();
+    const who = await account(fx);
+    const item = await sku(fx);
+    // Order tamu dengan email yang sama tidak menghabiskan batas akun.
+    const guest = checkoutInput(await cartWith(fx, [[item, 1]]), [
+      { skuId: item, qty: 1, unitPrice: '25000' },
+    ]);
+    guest.shippingMethodId = fx.pickup;
+    guest.customer.email = who.email;
+    await placeGuestOrder(coCall(fx.site), guest);
+    for (let i = 0; i < 2; i += 1) {
+      await placeGuestOrder(asCustomer(fx, who), await accountCheckout(fx, who, item));
+    }
+    const last = await accountCheckout(fx, who, item);
+    const results = await Promise.allSettled([
+      placeGuestOrder(asCustomer(fx, who), last),
+      placeGuestOrder(asCustomer(fx, who), { ...last, idempotencyKey: randomUUID() }),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    await rejectsCode(
+      placeGuestOrder(asCustomer(fx, who), await accountCheckout(fx, who, item)),
+      'UNPAID_ORDER_LIMIT_REACHED',
+      'order ke-4',
+    );
+  });
+
+  it('AT-ACC-06: batas jumlah lepas sesudah satu pesanan dibayar; tamu dimatikan', async () => {
+    const fx = await company();
+    const who = await account(fx);
+    const item = await sku(fx);
+    await q(
+      `INSERT INTO config_parameters (id, tenant_id, company_id, storefront_id, parameter_key,
+          value, created_by)
+       VALUES ($1, $2, $3, $4, 'checkout.guest.enabled', 'false', $5)`,
+      [randomUUID(), fx.tenantId, fx.co, fx.sf, ACTOR],
+    );
+    const big = await accountCheckout(fx, who, item, { qty: 11 });
+    await rejectsCode(
+      placeGuestOrder(asCustomer(fx, who), big),
+      'QTY_LIMIT_EXCEEDED',
+      'belum pernah bayar',
+    );
+    const small = await accountCheckout(fx, who, item);
+    const paid = await placeGuestOrder(asCustomer(fx, who), small);
+    // Pesanan yang belum dibayar tidak melepas batas.
+    await rejectsCode(
+      placeGuestOrder(asCustomer(fx, who), await accountCheckout(fx, who, item, { qty: 11 })),
+      'QTY_LIMIT_EXCEEDED',
+      'belum dibayar',
+    );
+    await q(
+      `INSERT INTO order_status_history (id, tenant_id, company_id, order_id, from_status,
+          to_status, actor_type, occurred_at)
+       VALUES ($1, $2, $3, $4, 'PLACED', 'CONFIRMED', 'SYSTEM', now())`,
+      [randomUUID(), fx.tenantId, fx.co, paid.orderId],
+    );
+    await placeGuestOrder(asCustomer(fx, who), await accountCheckout(fx, who, item, { qty: 11 }));
+    const options = await getCheckoutOptions(sfCall(fx.site), {}, who.id);
+    assert.deepEqual(
+      [options.maxQtyPerSku, options.captchaMode, options.paymentDeadlineHours],
+      [0, 'OFF', 24],
+    );
+    assert.equal(options.guestCheckoutEnabled, true);
+  });
+
+  it('AT-ACC-06/08: "Simpan alamat ini"; alamat penuh tidak menggagalkan pesanan', async () => {
+    const fx = await company();
+    const who = await account(fx);
+    const item = await sku(fx);
+    const place = async () => {
+      const input = await accountCheckout(fx, who, item, {
+        extra: { address: ADDRESS, saveAddress: { label: 'Rumah' } },
+      });
+      input.shippingMethodId = fx.flat;
+      input.expected.shippingAmount = '15000';
+      input.expected.total = '40000';
+      return placeGuestOrder(asCustomer(fx, who), input);
+    };
+    assert.equal((await place()).addressSaved, true);
+    const saved = await listCustomerAddresses(sfCall(fx.site), who.session);
+    assert.deepEqual(
+      saved.map((a) => [a.label, a.isDefault]),
+      [['Rumah', true]],
+    );
+    for (let i = 1; i < 10; i += 1) {
+      await saveCustomerAddress(sfCall(fx.site), who.session, {
+        label: `A${String(i)}`,
+        address: ADDRESS,
+      });
+    }
+    const full = await place();
+    assert.equal(full.addressSaved, false);
+    assert.equal((await listCustomerAddresses(sfCall(fx.site), who.session)).length, 10);
+  });
+
+  it('AT-ACC-07: daftar, rincian, batal; milik orang lain dan acak → 404 yang sama', async () => {
+    const fx = await company();
+    const other = await company();
+    const who = await account(fx);
+    const stranger = await account(fx);
+    const item = await sku(fx);
+    const mine = await placeGuestOrder(asCustomer(fx, who), await accountCheckout(fx, who, item));
+    const number = mine.orderNumber;
+    const list = await listAccountOrders(sfCall(fx.site), who.session, {});
+    assert.deepEqual(
+      list.orders.map((o) => [o.orderNumber, o.status]),
+      [[number, 'PLACED']],
+    );
+    for (const [site, session, orderNumber] of [
+      [fx.site, stranger.session, number],
+      [other.site, who.session, number],
+      [fx.site, who.session, 'SO-2000-000001'],
+    ]) {
+      const input = { orderNumber };
+      for (const run of [viewAccountOrder, cancelAccountOrder]) {
+        await rejectsCode(run(sfCall(site), session, input), 'NOT_FOUND', 'bukan pemilik');
+      }
+    }
+    // Unggah bukti dari akun: sesi dan nomor order menggantikan token.
+    const upload = (site, session, orderNumber) =>
+      uploadAccountProof(
+        { pool, site, correlationId: randomUUID(), store: new MemoryObjectStore() },
+        session,
+        {
+          orderNumber,
+          idempotencyKey: randomUUID(),
+          readBody: async () =>
+            Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(64)]),
+        },
+      );
+    await rejectsCode(upload(fx.site, stranger.session, number), 'NOT_FOUND', 'bukti orang lain');
+    await rejectsCode(upload(other.site, who.session, number), 'NOT_FOUND', 'bukti toko lain');
+    assert.equal((await upload(fx.site, who.session, number)).paymentStatus, 'UNDER_REVIEW');
+
+    // Tetap terbuka walau token dicabut staf.
+    await q(`UPDATE orders SET access_token_hash = NULL WHERE id = $1`, [mine.orderId]);
+    const view = await viewAccountOrder(sfCall(fx.site), who.session, { orderNumber: number });
+    assert.equal(view.canCancel, true);
+    assert.match(view.customer.email, /\*\*\*/);
+    const cancelled = await cancelAccountOrder(sfCall(fx.site), who.session, {
+      orderNumber: number,
+    });
+    assert.equal(cancelled.orderStatus, 'CANCELLED');
+  });
+
+  it('AT-ACC-07: klaim hanya email sama, belum diklaim, token belum dicabut; sekali', async () => {
+    const fx = await company();
+    const who = await account(fx);
+    const stranger = await account(fx);
+    const item = await sku(fx);
+    const guest = async () => {
+      const input = checkoutInput(await cartWith(fx, [[item, 1]]), [
+        { skuId: item, qty: 1, unitPrice: '25000' },
+      ]);
+      input.shippingMethodId = fx.pickup;
+      input.customer.email = who.email;
+      return placeGuestOrder(coCall(fx.site), input);
+    };
+    const keep = await guest();
+    const revoked = await guest();
+    await q(`UPDATE orders SET access_token_hash = NULL WHERE id = $1`, [revoked.orderId]);
+    const offered = await listClaimableOrders(sfCall(fx.site), who.session);
+    assert.deepEqual(
+      offered.map((o) => o.orderNumber),
+      [keep.orderNumber],
+    );
+    const numbers = { orderNumbers: [keep.orderNumber, revoked.orderNumber] };
+    assert.equal((await claimOrders(sfCall(fx.site), stranger.session, numbers)).claimed, 0);
+    const both = await Promise.all([
+      claimOrders(sfCall(fx.site), who.session, numbers),
+      claimOrders(sfCall(fx.site), who.session, numbers),
+    ]);
+    assert.equal(both[0].claimed + both[1].claimed, 1);
+    const { rows } = await q(
+      `SELECT actor_type, actor_id FROM audit_logs
+        WHERE action = 'customer.order.claimed' AND resource_id = $1`,
+      [keep.orderId],
+    );
+    assert.deepEqual(rows, [{ actor_type: 'CUSTOMER', actor_id: who.id }]);
+    // Token lama tetap berfungsi.
+    const byToken = await viewGuestOrder(sfCall(fx.site), { orderToken: keep.orderToken });
+    assert.equal(byToken.orderNumber, keep.orderNumber);
+    await assert.rejects(
+      q(`UPDATE orders SET account_linked_at = NULL WHERE id = $1`, [keep.orderId]),
     );
   });
 });

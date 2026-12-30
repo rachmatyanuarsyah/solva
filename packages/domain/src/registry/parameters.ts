@@ -548,6 +548,44 @@ const CHECKOUT_KEYS = [
 ] as const;
 
 /**
+ * Parameter checkout customer yang masuk (kontrak R1a `18` §6.1): batas order belum lunas per
+ * akun dan batas waktu bayar transfer manual (tanpa batas waktu tamu).
+ */
+export async function readCustomerCheckoutParameters(
+  tx: PoolClient,
+  storefrontId: string,
+): Promise<{ maxUnpaidOrders: number; paymentDeadlineHours: number }> {
+  const keys = [
+    'checkout.customer.max_unpaid_orders',
+    'payments.manual_transfer.deadline_hours',
+  ] as const;
+  const { rows } = await tx.query<{
+    parameter_key: string;
+    storefront_id: string | null;
+    value: unknown;
+  }>(
+    `SELECT parameter_key, storefront_id, value FROM config_parameters
+      WHERE parameter_key = ANY($1::text[])
+        AND company_id = nullif(current_setting('app.company_id', true), '')::uuid
+        AND (storefront_id = $2 OR storefront_id IS NULL)`,
+    [keys, storefrontId],
+  );
+  const value = (key: (typeof keys)[number]): number => {
+    const def = PARAMETER_DEFINITIONS.find((d) => d.parameterKey === key);
+    if (def === undefined) throw new Error(`Parameter ${key} tidak terdaftar`);
+    const pick =
+      rows.find((r) => r.parameter_key === key && r.storefront_id === storefrontId) ??
+      rows.find((r) => r.parameter_key === key && r.storefront_id === null);
+    const ok = pick !== undefined && validateParameterValue(def, pick.value).length === 0;
+    return (ok ? pick.value : def.defaultValue) as number;
+  };
+  return {
+    maxUnpaidOrders: value('checkout.customer.max_unpaid_orders'),
+    paymentDeadlineHours: value('payments.manual_transfer.deadline_hours'),
+  };
+}
+
+/**
  * Nilai efektif parameter checkout untuk satu storefront: baris tersimpan (scope STOREFRONT
  * memakai baris storefront ini, scope COMPANY memakai baris company) > default registry. Dijalankan di transaksi berkonteks company (RLS). Nilai tersimpan yang
  * tidak lolos validasi registry diabaikan (default dipakai), tidak pernah dipercaya mentah.

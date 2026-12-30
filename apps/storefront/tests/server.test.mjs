@@ -37,6 +37,7 @@
  *           status bukti tampil.
  */
 /* global Request, setTimeout, Blob, URLSearchParams, FormData, Buffer */
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { join, dirname } from 'node:path';
@@ -1538,12 +1539,6 @@ describe('storefront SSR', () => {
       assert.equal(call.input.cartToken, undefined);
     }
 
-    const checkout = await get(h, 'https://a.test/checkout', { headers: { cookie } });
-    assert.match(await checkout.text(), /Checkout dengan akun belum tersedia/);
-    const order = await post(h, 'https://a.test/checkout', { expected: '{}' }, { cookie });
-    assert.equal(order.status, 303);
-    assert.equal(callsTo(api, 'order.checkout').length, 0);
-
     cart = { ok: false, status: 401, code: 'UNAUTHORIZED' };
     const stale = await get(h, 'https://a.test/keranjang', { headers: { cookie } });
     assert.equal(stale.status, 303);
@@ -1582,5 +1577,195 @@ describe('storefront SSR', () => {
     assert.equal(call.input.address.city, 'Bandung');
     assert.equal(call.input.isDefault, false);
     assert.equal(call.options.authorization, `Bearer ${SESSION}`);
+  });
+
+  const ME_HASH = createHash('sha256').update('ani@contoh.test').digest('hex').slice(0, 16);
+  const accountOrder = {
+    orderNumber: 'ORD-2026-000009',
+    status: 'PLACED',
+    placedAt: '2026-12-30T01:00:00.000Z',
+    paymentDeadlineAt: '2026-12-31T01:00:00.000Z',
+    customer: { email: 'a***@contoh.test', phone: '*********890', fullName: 'A*** L***' },
+    shipping: {
+      name: 'Ambil di toko',
+      methodType: 'PICKUP',
+      fee: '0.0000',
+      pickupNote: 'Jl. Contoh 1',
+      city: null,
+      province: null,
+    },
+    lines: [],
+    totals: {
+      subtotal: '50000.0000',
+      shipping: '0.0000',
+      tax: '0.0000',
+      total: '50000.0000',
+      pricesIncludeTax: true,
+    },
+    payment: null,
+    canCancel: true,
+    trackingConsent: null,
+  };
+  const orderForm = (extra = {}) => ({
+    idempotencyKey: '0192f0a0-0000-7000-8000-000000000001',
+    buyer: ME_HASH,
+    'customer.fullName': 'Ani Lestari',
+    'customer.phone': '081234567890',
+    shippingMethodId: PICKUP,
+    expected: JSON.stringify({
+      lines: [{ skuId: SKU, qty: 2, unitPrice: '50000.0000' }],
+      shippingAmount: '0.0000',
+      total: '100000.0000',
+    }),
+    ...extra,
+  });
+  const orderingApi = (extra = {}) =>
+    accountApi({
+      'checkout.options': () => checkoutApi().call('a.test', 'checkout.options', {}),
+      'order.checkout': () => ({
+        ok: true,
+        data: {
+          orderId: 'o1',
+          orderNumber: 'ORD-2026-000009',
+          orderToken: '',
+          addressSaved: false,
+        },
+      }),
+      'account.order.view': () => ({ ok: true, data: accountOrder }),
+      'account.order.list': () => ({
+        ok: true,
+        data: {
+          orders: [
+            {
+              orderNumber: 'ORD-2026-000009',
+              status: 'PLACED',
+              methodType: 'PICKUP',
+              placedAt: '2026-12-30T01:00:00.000Z',
+              total: '50000.0000',
+            },
+          ],
+          page: 1,
+          hasNext: true,
+        },
+      }),
+      'account.order.claimable': () => ({
+        ok: true,
+        data: [
+          {
+            orderNumber: 'ORD-2026-000001',
+            status: 'PLACED',
+            methodType: 'PICKUP',
+            placedAt: '2026-12-01T01:00:00.000Z',
+            total: '25000.0000',
+          },
+        ],
+      }),
+      'account.order.claim': () => ({ ok: true, data: { claimed: 1 } }),
+      'account.order.cancel': () => ({ ok: true, data: {} }),
+      ...extra,
+    });
+
+  it('SSR-18g: checkout customer memakai sesi, email akun, dan tanpa cookie order', async () => {
+    const { h, api } = handlerWith({ api: orderingApi() });
+    const page = await get(h, 'https://a.test/checkout', { headers: { cookie: CUST } });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /Email: <strong>ani@contoh\.test<\/strong>/);
+    assert.match(html, new RegExp(`name="buyer" value="${ME_HASH}"`));
+    assert.match(html, /value="Ani Lestari"/);
+    const sent = await post(h, 'https://a.test/checkout', orderForm(), { cookie: CUST });
+    assert.equal(sent.status, 303);
+    assert.equal(sent.headers.get('location'), '/akun/pesanan/ORD-2026-000009');
+    assert.ok(cookiesOf(sent).every((c) => !c.startsWith('solva_order=')));
+    assert.ok(cookiesOf(sent).some((c) => c.startsWith('solva_addr_full=1')));
+    const [call] = callsTo(api, 'order.checkout');
+    assert.equal(call.options.authorization, `Bearer ${SESSION}`);
+    assert.equal(call.input.cartToken, undefined);
+  });
+
+  it('SSR-18h: pembeli berubah sejak form dibuat → tidak ada order [K]', async () => {
+    const { h, api } = handlerWith({ api: orderingApi() });
+    const cases = [
+      [orderForm({ buyer: 'guest' }), { cookie: CUST }],
+      [orderForm({ buyer: '0'.repeat(16) }), { cookie: CUST }],
+      [orderForm(), { cookie: `solva_cart=${CART_TOKEN}` }],
+    ];
+    for (const [fields, headers] of cases) {
+      const res = await post(h, 'https://a.test/checkout', fields, headers);
+      assert.equal(res.status, 409);
+      assert.match(await res.text(), /Keadaan masuk Anda berubah/);
+    }
+    assert.equal(callsTo(api, 'order.checkout').length, 0);
+  });
+
+  it('SSR-18i: daftar, klaim, rincian, dan batal pesanan akun', async () => {
+    let view = { ok: true, data: accountOrder };
+    const { h, api } = handlerWith({ api: orderingApi({ 'account.order.view': () => view }) });
+    const anonymous = await get(h, 'https://a.test/akun/pesanan');
+    assert.equal(anonymous.headers.get('location'), '/akun/masuk?lanjut=%2Fakun%2Fpesanan');
+    const list = await get(h, 'https://a.test/akun/pesanan', { headers: { cookie: CUST } });
+    assert.equal(list.headers.get('cache-control'), 'no-store');
+    const html = await list.text();
+    assert.match(html, /href="\/akun\/pesanan\/ORD-2026-000009"/);
+    assert.match(html, /href="\/akun\/pesanan\?halaman=2"/);
+    assert.match(html, /name="orderNumber" value="ORD-2026-000001"/);
+    const claimed = await post(
+      h,
+      'https://a.test/akun/pesanan',
+      { orderNumber: 'ORD-2026-000001' },
+      { cookie: CUST },
+    );
+    assert.equal(claimed.status, 303);
+    assert.deepEqual(callsTo(api, 'account.order.claim')[0].input, {
+      orderNumbers: ['ORD-2026-000001'],
+    });
+
+    const url = 'https://a.test/akun/pesanan/ORD-2026-000009';
+    const page = await get(h, url, { headers: { cookie: CUST } });
+    assert.equal(page.status, 200);
+    const body = await page.text();
+    assert.match(body, /Batalkan pesanan/);
+    assert.doesNotMatch(body, /peramban yang sama/);
+    const cancelled = await post(h, url, { intent: 'cancel', confirm: 'yes' }, { cookie: CUST });
+    assert.equal(cancelled.status, 303);
+    assert.equal(cancelled.headers.get('location'), '/akun/pesanan/ORD-2026-000009');
+    const [cancel] = callsTo(api, 'account.order.cancel');
+    assert.equal(cancel.options.authorization, `Bearer ${SESSION}`);
+    assert.deepEqual(cancel.input, { orderNumber: 'ORD-2026-000009' });
+
+    view = { ok: false, status: 404, code: 'NOT_FOUND' };
+    const other = await get(h, url, { headers: { cookie: CUST } });
+    assert.equal(other.status, 404);
+  });
+
+  it('SSR-18j: sign_up ditandai sekali, hanya sesudah aktivasi yang disetujui', async () => {
+    let activated = true;
+    const { h } = handlerWith({
+      api: accountApi({
+        'account.setPassword': () => ({
+          ok: true,
+          data: { sessionToken: SESSION, cartDropped: 0, activated },
+        }),
+      }),
+    });
+    const fields = {
+      password: 'rahasia-panjang-sekali',
+      passwordConfirm: 'rahasia-panjang-sekali',
+      fullName: 'Ani',
+      phone: '081234567890',
+    };
+    const set = async (cookie) =>
+      cookiesOf(await post(h, 'https://a.test/akun/password', fields, { cookie })).filter((c) =>
+        c.startsWith('solva_event='),
+      );
+    const access = `solva_akses=${ACCESS}`;
+    const now = Math.floor(Date.now() / 1000);
+    const consent = `solva_consent=1~0192f0a0-0000-7000-8000-0000000000c1~1.1~10~${now}~-`;
+
+    assert.equal((await set(access)).length, 0);
+    const [event] = await set(`${access}; ${consent}`);
+    assert.match(event, /^solva_event=u;/);
+    activated = false;
+    assert.equal((await set(`${access}; ${consent}`)).length, 0);
   });
 });

@@ -12,6 +12,8 @@
  * `SUBMITTED` ditolak (`ORDER_CANCELLED`), payment dibatalkan (`PAID` tetap `PAID`), refund
  * `ORDER_CANCELLED` sebesar penerimaan yang belum direfund, order `CANCELLED`.
  */
+import { findAccountOrderId } from './account-orders.js';
+import type { CustomerSession } from '../auth/customer-session.js';
 import { cancelOrderFulfillments } from '../fulfillment/fulfillments.js';
 import type { PoolClient } from 'pg';
 import { AppError, uuidv7 } from '@solva/shared';
@@ -145,13 +147,35 @@ export async function cancelGuestOrder(
   const token = input.orderToken;
   if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
   const tokenHash = hashOrderToken(token);
+  return cancelByCustomer(call, async (tx) => {
+    const orderId = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
+    if (orderId === null) throw notFound();
+    return orderId;
+  });
+}
+
+/** `storefront.account.order.cancel` (`18` §6.2): sama, dibuktikan sesi dan nomor order. */
+export function cancelAccountOrder(
+  call: StorefrontCall,
+  session: CustomerSession,
+  input: { orderNumber?: unknown },
+): Promise<CancelOrderResult> {
+  return cancelByCustomer(call, (tx) =>
+    findAccountOrderId(tx, call, session, input.orderNumber, true),
+  );
+}
+
+function cancelByCustomer(
+  call: StorefrontCall,
+  findAndLock: (tx: PoolClient) => Promise<string>,
+): Promise<CancelOrderResult> {
+  const cid = call.correlationId;
   return withStorefrontWriteContext(call.pool, call.site, cid, async (tx) => {
     // Batas tunggu lock seperti runMutation (04 §5.5): permintaan publik tidak menggantung
     // di belakang posting inventory yang lama.
     await tx.query(`SET LOCAL lock_timeout = '5s'`);
     await tx.query(`SET LOCAL statement_timeout = '30s'`);
-    const orderId = await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true);
-    if (orderId === null) throw notFound();
+    const orderId = await findAndLock(tx);
     const order = await lockOrder(tx, orderId, cid);
     // Ulang setelah respons hilang (api.md 10.4): order yang sudah dibatalkan mengembalikan
     // hasil yang sama, bukan galat. Idempotensi alami lewat status di bawah lock.

@@ -26,7 +26,8 @@ import type { CartRecord } from '../customer/carts.js';
 import { listTransferAccounts } from '../accounting/admin.js';
 import { listCheckoutShippingMethods } from '../fulfillment/shipping-methods.js';
 import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
-import { readCheckoutParameters } from '../registry/parameters.js';
+import { readCheckoutParameters, readCustomerCheckoutParameters } from '../registry/parameters.js';
+import { hasPaidOrder } from '../order/checkout.js';
 import type { CaptchaMode } from '../registry/parameters.js';
 import { effectiveCaptchaMode } from './captcha.js';
 import type { CaptchaVerifier } from './captcha.js';
@@ -233,23 +234,32 @@ export interface CheckoutOptions {
 export function getCheckoutOptions(
   call: StorefrontCall & { readonly captcha?: CaptchaVerifier },
   input: { cartToken?: unknown },
+  accountId: string | null = null,
 ): Promise<CheckoutOptions> {
   const token = tokenOf(input.cartToken);
   return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
     const storefrontId = call.site.storefrontId;
     const params = await readCheckoutParameters(tx, storefrontId);
-    const cart = token === null ? null : await findActiveCart(tx, { storefrontId, token });
-    return {
-      guestCheckoutEnabled: params.guestEnabled,
-      captchaMode: effectiveCaptchaMode(params.captcha, call.captcha),
-      captchaSiteKey:
-        effectiveCaptchaMode(params.captcha, call.captcha) === 'OFF'
+    const own = accountId === null ? null : await readCustomerCheckoutParameters(tx, storefrontId);
+    const cart =
+      accountId !== null
+        ? await findAccountCart(tx, { storefrontId, accountId })
+        : token === null
           ? null
-          : (call.captcha?.siteKey ?? null),
+          : await findActiveCart(tx, { storefrontId, token });
+    // Customer tanpa captcha; batas tamu per SKU lepas sesudah satu pesanan dibayar (18 §6.1).
+    const captchaMode =
+      accountId === null ? effectiveCaptchaMode(params.captcha, call.captcha) : 'OFF';
+    const maxQtyPerSku =
+      accountId !== null && (await hasPaidOrder(tx, accountId)) ? 0 : params.maxQtyPerSku;
+    return {
+      guestCheckoutEnabled: accountId !== null || params.guestEnabled,
+      captchaMode,
+      captchaSiteKey: captchaMode === 'OFF' ? null : (call.captcha?.siteKey ?? null),
       transferReady: (await listTransferAccounts(tx)).length > 0,
       shippingMethods: await listCheckoutShippingMethods(tx, storefrontId),
-      maxQtyPerSku: params.maxQtyPerSku,
-      paymentDeadlineHours: params.paymentDeadlineHours,
+      maxQtyPerSku,
+      paymentDeadlineHours: own?.paymentDeadlineHours ?? params.paymentDeadlineHours,
       cart: await cartView(tx, call, cart),
     };
   });

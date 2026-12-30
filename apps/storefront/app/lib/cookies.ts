@@ -76,7 +76,7 @@ export const ORDER_MAX_AGE = 30 * 24 * 3600;
 
 /**
  * Penanda event sekali pakai melewati redirect 303 (kontrak R1a `17` §4.2): `c.<skuId>.<jumlah>` untuk
- * tambah ke keranjang, `o.<nomor>` untuk pesanan. Hanya ditulis bila pengunjung sudah menyetujui.
+ * tambah ke keranjang, `o.<nomor>` untuk pesanan, `u` untuk akun baru. Hanya ditulis bila pengunjung sudah menyetujui.
  */
 export const EVENT_COOKIE = 'solva_event';
 const CART_EVENT_RE = /^c\.([0-9a-f-]{36})\.([1-9]\d{0,2})$/;
@@ -98,6 +98,10 @@ export function readCartEvent(request: Request): { skuId: string; quantity: numb
 
 export function readOrderEvent(request: Request): string | null {
   return ORDER_EVENT_RE.exec(readCookie(request, EVENT_COOKIE) ?? '')?.[1] ?? null;
+}
+
+export function readSignUpEvent(request: Request): boolean {
+  return readCookie(request, EVENT_COOKIE) === 'u';
 }
 
 const PLATFORM_COOKIE_RE = /^(?:_ga|_ga_[A-Z0-9]{4,20}|_fbp|_fbc|_ttp)$/;

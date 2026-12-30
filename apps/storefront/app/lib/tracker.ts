@@ -14,7 +14,7 @@ import {
   type Attribution,
 } from './attribution';
 import { NO_CHOICE, granted, parseChoice, type Choice } from './consent-cookie';
-import { pageView, pixelEvent, type Destination, type TrackEvent } from './events';
+import { pageView, pixelEvent, type Destination, type TrackEvent, reportedPath } from './events';
 
 export interface Notice {
   readonly title: string;
@@ -132,7 +132,7 @@ export function cleanLocation(href: string, choice: Choice): string {
   const click = sanitizeAttribution({ gclid: url.searchParams.get('gclid') }).gclid;
   if (choice.marketing && click !== undefined) keep.set('gclid', click);
   const query = keep.toString();
-  return `${url.origin}${url.pathname}${query === '' ? '' : `?${query}`}`;
+  return `${url.origin}${reportedPath(url.pathname)}${query === '' ? '' : `?${query}`}`;
 }
 
 /** Judul halaman pencarian memuat istilahnya, jadi diganti. */

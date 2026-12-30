@@ -13,6 +13,8 @@
  *      payment `PENDING → UNDER_REVIEW`, event.
  *   4. Gagal / replay bersamaan → object baru dihapus.
  */
+import { findAccountOrderId } from '../order/account-orders.js';
+import type { CustomerSession } from '../auth/customer-session.js';
 import type { PoolClient } from 'pg';
 import { AppError, isUuid, requestHash, uuidv7 } from '@solva/shared';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
@@ -162,14 +164,36 @@ export async function uploadGuestProof(
   const notFound = () => new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
   const token = input.orderToken;
   if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) throw notFound();
-  const idempotencyKey = parseIdempotencyKey(input.idempotencyKey, cid);
   const tokenHash = hashOrderToken(token);
-
-  // 0. Read-only: token → order (sebelum body dibaca).
-  const orderId = await withStorefrontContext(call.pool, call.site, cid, (tx) =>
-    findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId),
+  return uploadCustomerProof(call, input, (tx, lock) =>
+    findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, lock),
   );
-  if (orderId === null) throw notFound();
+}
+
+/** Unggah bukti dari akun (`18` §6.2): sesi dan nomor order menggantikan token. */
+export async function uploadAccountProof(
+  call: GuestProofUploadCall,
+  session: CustomerSession,
+  input: Omit<GuestProofUploadInput, 'orderToken'> & { readonly orderNumber: unknown },
+): Promise<ProofUploadResult> {
+  return uploadCustomerProof(call, input, (tx, lock) =>
+    findAccountOrderId(tx, call, session, input.orderNumber, lock),
+  );
+}
+
+async function uploadCustomerProof(
+  call: GuestProofUploadCall,
+  input: Omit<GuestProofUploadInput, 'orderToken'>,
+  findOrder: (tx: PoolClient, lock: boolean) => Promise<string | null>,
+): Promise<ProofUploadResult> {
+  const cid = call.correlationId;
+  const idempotencyKey = parseIdempotencyKey(input.idempotencyKey, cid);
+
+  // 0. Read-only: bukti akses → order (sebelum body dibaca).
+  const orderId = await withStorefrontContext(call.pool, call.site, cid, (tx) =>
+    findOrder(tx, false),
+  );
+  if (orderId === null) throw new AppError('NOT_FOUND', 'Pesanan tidak ditemukan', cid);
   input.beforeBody?.(orderId);
   return uploadProof({
     tenantId: call.site.tenantId,
@@ -183,8 +207,7 @@ export async function uploadGuestProof(
     uploader: { kind: 'CUSTOMER' },
     read: (fn) => withStorefrontContext(call.pool, call.site, cid, fn),
     write: (fn) => withStorefrontWriteContext(call.pool, call.site, cid, fn),
-    lockOrder: async (tx) =>
-      (await findOrderIdByAccessToken(tx, tokenHash, call.site.storefrontId, true)) === orderId,
+    lockOrder: async (tx) => (await findOrder(tx, true)) === orderId,
     readBody: input.readBody,
   });
 }

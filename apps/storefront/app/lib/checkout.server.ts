@@ -25,7 +25,8 @@ const MESSAGES: Record<string, string> = {
   RATE_LIMITED: 'Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.',
   CONFLICT: 'Toko sedang ramai. Coba kirim ulang.',
   PROVIDER_UNAVAILABLE: 'Verifikasi sedang tidak tersedia. Coba lagi sebentar lagi.',
-  IDEMPOTENCY_CONFLICT: 'Formulir sudah dikirim dengan isi berbeda. Muat ulang halaman.',
+  IDEMPOTENCY_CONFLICT:
+    'Formulir sudah dikirim dengan isi berbeda. Periksa email Anda: pesanannya mungkin sudah dibuat.',
 };
 
 export function actionError(result: ApiResult<unknown>): ActionError {

@@ -655,6 +655,7 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
   'customer.account.activated': A('CUSTOMER', 'mengaktifkan akun', 'status'),
   'customer.password.reset': A('CUSTOMER', 'mengatur ulang password', 'status'),
   'customer.password.changed': A('CUSTOMER', 'mengganti password', 'status'),
+  'customer.order.claimed': A('CUSTOMER', 'menambahkan pesanan tamu ke akun', 'status'),
 };
 
 export const AUDIT_FLAGS: Readonly<Record<string, string>> = {

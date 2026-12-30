@@ -23,6 +23,8 @@ import { proofAcceptance } from '../payment/proofs.js';
 import { withStorefrontContext, withStorefrontWriteContext } from '../storefront/sites.js';
 import type { StorefrontCall } from '../storefront/storefront.js';
 import { ORDER_TOKEN_RE, hashOrderToken } from './secrets.js';
+import { findAccountOrderId } from './account-orders.js';
+import type { CustomerSession } from '../auth/customer-session.js';
 
 const FINAL_STATUSES = new Set(['COMPLETED', 'EXPIRED', 'CANCELLED']);
 const TOKEN_GRACE_DAYS = 30;
@@ -174,6 +176,34 @@ export async function withdrawGuestOrderConsent(
   }
 }
 
+/** Kolom order yang dibutuhkan halaman customer, untuk jalur token dan akun. */
+const VIEW_COLUMNS = `id, order_number, status, placed_at, payment_deadline_at, subtotal_amount,
+  tax_amount, shipping_amount, total_amount, prices_include_tax, snapshot, updated_at`;
+
+interface ViewRow {
+  id: string;
+  order_number: string;
+  status: string;
+  placed_at: Date | null;
+  payment_deadline_at: Date | null;
+  subtotal_amount: string;
+  tax_amount: string;
+  shipping_amount: string;
+  total_amount: string;
+  prices_include_tax: boolean;
+  snapshot: {
+    customer?: { email?: string; phone?: string; fullName?: string };
+    address?: { city?: string; province?: string } | null;
+    shippingMethod?: {
+      name?: string;
+      methodType?: string;
+      fee?: string;
+      pickupNote?: string | null;
+    };
+  };
+  updated_at: Date;
+}
+
 export function viewGuestOrder(
   call: StorefrontCall,
   input: { orderToken?: unknown },
@@ -182,145 +212,146 @@ export function viewGuestOrder(
   const token = input.orderToken;
   if (typeof token !== 'string' || !ORDER_TOKEN_RE.test(token)) return Promise.reject(notFound());
   return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
-    const { rows } = await tx.query<{
-      id: string;
-      order_number: string;
-      status: string;
-      placed_at: Date | null;
-      payment_deadline_at: Date | null;
-      subtotal_amount: string;
-      tax_amount: string;
-      shipping_amount: string;
-      total_amount: string;
-      prices_include_tax: boolean;
-      snapshot: {
-        customer?: { email?: string; phone?: string; fullName?: string };
-        address?: { city?: string; province?: string } | null;
-        shippingMethod?: {
-          name?: string;
-          methodType?: string;
-          fee?: string;
-          pickupNote?: string | null;
-        };
-      };
-      updated_at: Date;
-    }>(
-      `SELECT id, order_number, status, placed_at, payment_deadline_at, subtotal_amount,
-              tax_amount, shipping_amount, total_amount, prices_include_tax, snapshot, updated_at
-         FROM orders WHERE access_token_hash = $1 AND storefront_id = $2`,
+    const { rows } = await tx.query<ViewRow>(
+      `SELECT ${VIEW_COLUMNS} FROM orders WHERE access_token_hash = $1 AND storefront_id = $2`,
       [hashOrderToken(token), call.site.storefrontId],
     );
     const o = rows[0];
-    if (o === undefined) throw notFound();
-    if (await tokenExpired(tx, call, o)) throw notFound();
-    const { rows: lines } = await tx.query<{
-      sku_code: string;
-      product_name: string;
-      sku_name: string;
-      qty: string;
-      unit_price: string;
-      line_gross_amount: string;
-    }>(
-      `SELECT sku_code, product_name, sku_name, qty, unit_price, line_gross_amount
-         FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
-      [o.id],
-    );
-    const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
-    const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
-    // Bukti & receipt lewat modul payment (ADR-001).
-    const summary =
-      payment === undefined ? undefined : await getPaymentProofSummary(tx, payment.id);
-    const proofs = summary?.proofs ?? [];
-    const lateOpen =
-      payment !== undefined &&
-      payment.status === 'EXPIRED' &&
-      (await latePaymentOpen(tx, payment.id));
-    const canUploadProof =
-      payment !== undefined &&
-      proofAcceptance({
-        status: payment.status,
-        deadlineAt: new Date(payment.deadlineAt),
-        submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
-        total: proofs.length,
-        now: call.at ?? new Date(),
-        lateOpen,
-      }).accepting;
-    const snap = o.snapshot;
-    const shipments = await listCustomerShipments(tx, call.site, o.id);
-    return {
-      orderNumber: o.order_number,
-      status: o.status,
-      placedAt: o.placed_at?.toISOString() ?? null,
-      paymentDeadlineAt: o.payment_deadline_at?.toISOString() ?? null,
-      customer: {
-        email: maskEmail(snap.customer?.email ?? ''),
-        phone: maskPhone(snap.customer?.phone ?? ''),
-        fullName: maskName(snap.customer?.fullName ?? ''),
-      },
-      shipping: {
-        name: snap.shippingMethod?.name ?? '',
-        methodType: snap.shippingMethod?.methodType ?? '',
-        fee: snap.shippingMethod?.fee ?? o.shipping_amount,
-        pickupNote: snap.shippingMethod?.pickupNote ?? null,
-        city: snap.address?.city ?? null,
-        province: snap.address?.province ?? null,
-      },
-      lines: lines.map((l) => ({
-        skuCode: l.sku_code,
-        productName: l.product_name,
-        skuName: l.sku_name,
-        qty: Number(l.qty),
-        unitPrice: l.unit_price,
-        lineTotal: l.line_gross_amount,
-      })),
-      totals: {
-        subtotal: o.subtotal_amount,
-        shipping: o.shipping_amount,
-        tax: o.tax_amount,
-        total: o.total_amount,
-        pricesIncludeTax: o.prices_include_tax,
-      },
-      payment:
-        payment === undefined
-          ? null
-          : {
-              status: payment.status,
-              amountDue: payment.amountDue,
-              deadlineAt: payment.deadlineAt,
-              reference: o.order_number,
-              accounts,
-              proofs: proofs.map((x) => ({
-                status: x.status,
-                uploadedAt: x.uploadedAt,
-                // Alasan sistem tidak ditampilkan mentah.
-                rejectReason:
-                  x.rejectReason === 'ORDER_CANCELLED' || x.rejectReason === 'PAYMENT_CLOSED'
-                    ? null
-                    : x.rejectReason,
-              })),
-              canUploadProof,
-              partiallyReceived: summary?.partiallyReceived ?? false,
-              amountReceived: summary?.amountReceived ?? '0.0000',
-              latePaymentOpen: lateOpen,
-              refunds: (summary?.refunds ?? []).map((r) => ({
-                amount: r.amount,
-                reason: r.reason,
-                status: r.status === 'PAID' ? ('PAID' as const) : ('PROCESSING' as const),
-                transferredOn: r.transferredOn,
-              })),
-            },
-      shipments: shipments.map((s) => ({
-        courier: courierLabel(s.courierCode, s.courierName),
-        trackingNumber: s.trackingNumber,
-        status: s.status,
-        bookedAt: s.bookedAt?.toISOString() ?? null,
-        deliveredOn: s.deliveredOn,
-        deliveryBasis: s.deliveryBasis,
-      })),
-      canCancel: o.status === 'PLACED',
-      trackingConsent: orderConsentState(await readOrderAttribution(tx, o.id)),
-    };
+    if (o === undefined || (await tokenExpired(tx, call, o))) throw notFound();
+    return buildView(tx, call, o);
   });
+}
+
+/**
+ * Rincian order milik akun (`18` §6.2): hanya yang sudah masuk ke akun di storefront ini.
+ * Order akun lain, toko lain, dan nomor yang tidak ada mendapat 404 yang sama [K]. Tetap
+ * terbuka walau tokennya dicabut atau masa berlakunya habis.
+ */
+export function viewAccountOrder(
+  call: StorefrontCall,
+  session: CustomerSession,
+  input: { orderNumber?: unknown },
+): Promise<GuestOrderView> {
+  return withStorefrontContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const id = await findAccountOrderId(tx, call, session, input.orderNumber);
+    const { rows } = await tx.query<ViewRow>(`SELECT ${VIEW_COLUMNS} FROM orders WHERE id = $1`, [
+      id,
+    ]);
+    return buildView(tx, call, rows[0] as ViewRow);
+  });
+}
+
+async function buildView(
+  tx: PoolClient,
+  call: StorefrontCall,
+  o: ViewRow,
+): Promise<GuestOrderView> {
+  const { rows: lines } = await tx.query<{
+    sku_code: string;
+    product_name: string;
+    sku_name: string;
+    qty: string;
+    unit_price: string;
+    line_gross_amount: string;
+  }>(
+    `SELECT sku_code, product_name, sku_name, qty, unit_price, line_gross_amount
+         FROM order_lines WHERE order_id = $1 ORDER BY line_no`,
+    [o.id],
+  );
+  const payment = (await getPaymentsForOrders(tx, [o.id])).get(o.id);
+  const accounts = payment?.status === 'PENDING' ? await listTransferAccounts(tx) : [];
+  // Bukti & receipt lewat modul payment (ADR-001).
+  const summary = payment === undefined ? undefined : await getPaymentProofSummary(tx, payment.id);
+  const proofs = summary?.proofs ?? [];
+  const lateOpen =
+    payment !== undefined &&
+    payment.status === 'EXPIRED' &&
+    (await latePaymentOpen(tx, payment.id));
+  const canUploadProof =
+    payment !== undefined &&
+    proofAcceptance({
+      status: payment.status,
+      deadlineAt: new Date(payment.deadlineAt),
+      submitted: proofs.filter((x) => x.status === 'SUBMITTED').length,
+      total: proofs.length,
+      now: call.at ?? new Date(),
+      lateOpen,
+    }).accepting;
+  const snap = o.snapshot;
+  const shipments = await listCustomerShipments(tx, call.site, o.id);
+  return {
+    orderNumber: o.order_number,
+    status: o.status,
+    placedAt: o.placed_at?.toISOString() ?? null,
+    paymentDeadlineAt: o.payment_deadline_at?.toISOString() ?? null,
+    customer: {
+      email: maskEmail(snap.customer?.email ?? ''),
+      phone: maskPhone(snap.customer?.phone ?? ''),
+      fullName: maskName(snap.customer?.fullName ?? ''),
+    },
+    shipping: {
+      name: snap.shippingMethod?.name ?? '',
+      methodType: snap.shippingMethod?.methodType ?? '',
+      fee: snap.shippingMethod?.fee ?? o.shipping_amount,
+      pickupNote: snap.shippingMethod?.pickupNote ?? null,
+      city: snap.address?.city ?? null,
+      province: snap.address?.province ?? null,
+    },
+    lines: lines.map((l) => ({
+      skuCode: l.sku_code,
+      productName: l.product_name,
+      skuName: l.sku_name,
+      qty: Number(l.qty),
+      unitPrice: l.unit_price,
+      lineTotal: l.line_gross_amount,
+    })),
+    totals: {
+      subtotal: o.subtotal_amount,
+      shipping: o.shipping_amount,
+      tax: o.tax_amount,
+      total: o.total_amount,
+      pricesIncludeTax: o.prices_include_tax,
+    },
+    payment:
+      payment === undefined
+        ? null
+        : {
+            status: payment.status,
+            amountDue: payment.amountDue,
+            deadlineAt: payment.deadlineAt,
+            reference: o.order_number,
+            accounts,
+            proofs: proofs.map((x) => ({
+              status: x.status,
+              uploadedAt: x.uploadedAt,
+              // Alasan sistem tidak ditampilkan mentah.
+              rejectReason:
+                x.rejectReason === 'ORDER_CANCELLED' || x.rejectReason === 'PAYMENT_CLOSED'
+                  ? null
+                  : x.rejectReason,
+            })),
+            canUploadProof,
+            partiallyReceived: summary?.partiallyReceived ?? false,
+            amountReceived: summary?.amountReceived ?? '0.0000',
+            latePaymentOpen: lateOpen,
+            refunds: (summary?.refunds ?? []).map((r) => ({
+              amount: r.amount,
+              reason: r.reason,
+              status: r.status === 'PAID' ? ('PAID' as const) : ('PROCESSING' as const),
+              transferredOn: r.transferredOn,
+            })),
+          },
+    shipments: shipments.map((s) => ({
+      courier: courierLabel(s.courierCode, s.courierName),
+      trackingNumber: s.trackingNumber,
+      status: s.status,
+      bookedAt: s.bookedAt?.toISOString() ?? null,
+      deliveredOn: s.deliveredOn,
+      deliveryBasis: s.deliveryBasis,
+    })),
+    canCancel: o.status === 'PLACED',
+    trackingConsent: orderConsentState(await readOrderAttribution(tx, o.id)),
+  };
 }
 
 /**
