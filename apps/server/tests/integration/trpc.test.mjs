@@ -2139,7 +2139,13 @@ describe('Router tRPC', () => {
     const set = await hostCall(
       host,
       'storefront.account.setPassword',
-      { token, requestId: rows[0].id, password: 'kuda-laut-biru-42', fullName: 'Ani' },
+      {
+        token,
+        requestId: rows[0].id,
+        password: 'kuda-laut-biru-42',
+        fullName: 'Ani',
+        phone: '081234567890',
+      },
       from(2),
     );
     assert.equal(set.status, 200, JSON.stringify(set.error));

@@ -157,7 +157,12 @@ async function link(fx, site, email) {
 
 async function register(fx, site, email, password = PASSWORD) {
   const l = await link(fx, site, email);
-  return setCustomerPassword(call(site), { ...l, password, fullName: 'Ani Lestari' });
+  return setCustomerPassword(call(site), {
+    ...l,
+    password,
+    fullName: 'Ani Lestari',
+    phone: '081234567890',
+  });
 }
 
 async function envelope(eventType, aggregateId) {
@@ -253,6 +258,26 @@ describe('Akun customer (S2b)', () => {
       }),
       code('CONFLICT'),
     );
+    // Nama dan telepon wajib saat aktivasi (DEC-R1A-156).
+    for (const phone of [undefined, '', 'bukan-nomor']) {
+      await assert.rejects(
+        setCustomerPassword(call(site), {
+          token,
+          requestId: row.id,
+          password: PASSWORD,
+          fullName: 'Ani',
+          phone,
+        }),
+        (error) => {
+          assert.equal(error.code, 'VALIDATION_FAILED');
+          assert.ok(
+            error.fieldErrors?.phone ?? error.details?.fieldErrors?.phone,
+            'galat di phone',
+          );
+          return true;
+        },
+      );
+    }
     const done = await setCustomerPassword(call(site), {
       token,
       requestId: row.id,
@@ -353,7 +378,12 @@ describe('Akun customer (S2b)', () => {
     const second = await link(fx, other, email);
     const attempts = await Promise.allSettled(
       [PASSWORD, NEW_PASSWORD].map((password) =>
-        setCustomerPassword(call(site), { ...first, password, fullName: 'Ani' }),
+        setCustomerPassword(call(site), {
+          ...first,
+          password,
+          fullName: 'Ani',
+          phone: '0812345678',
+        }),
       ),
     );
     assert.equal(attempts.filter((a) => a.status === 'fulfilled').length, 1);
@@ -519,7 +549,11 @@ describe('Akun customer (S2b)', () => {
       sessionOf(first.sessionToken, await store(await company())),
       code('UNAUTHORIZED'),
     );
-    await assert.rejects(sessionOf('bukan-token'), code('UNAUTHORIZED'));
+    await assert.rejects(sessionOf('bukan-token'), (error) => {
+      assert.equal(error.code, 'UNAUTHORIZED');
+      assert.equal(error.message, 'Silakan masuk kembali');
+      return true;
+    });
     // Satu akun per company: masuk per toko dengan password yang sama.
     const elsewhere = await loginCustomer(call(other), { email, password: PASSWORD });
     await sessionOf(elsewhere.sessionToken, other);

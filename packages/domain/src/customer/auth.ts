@@ -204,10 +204,8 @@ export async function setCustomerPassword(
     if (fullName.length < 1 || fullName.length > 120) {
       throw invalid(call, 'fullName', 'Teks 1–120 karakter');
     }
-    if (input.phone !== undefined && input.phone !== null && input.phone !== '') {
-      phone = normalizePhone(input.phone);
-      if (phone === null) throw invalid(call, 'phone', 'Nomor telepon Indonesia, mis. 0812…');
-    }
+    phone = typeof input.phone === 'string' ? normalizePhone(input.phone) : null;
+    if (phone === null) throw invalid(call, 'phone', 'Nomor telepon Indonesia, mis. 0812…');
   }
   const passwordHash = await hashCustomerPassword(call.correlationId, input.password as string);
 
@@ -353,18 +351,23 @@ export async function loginCustomer(
   });
 }
 
+/** Sesi yang berakhir bukan masuk yang gagal: pesannya berbeda (DEC-R1A-157). */
+const sessionEnded = (correlationId: string): AppError =>
+  unauthorized(correlationId, 'Silakan masuk kembali');
+
 /** Kunci kredensial; password yang sudah diganti membatalkan verifikasi lama (`18` §3.3). */
 async function assertHashUnchanged(
   tx: PoolClient,
   call: StorefrontCall,
   accountId: string,
   verified: string,
+  denied: (correlationId: string) => AppError = unauthorized,
 ): Promise<void> {
   const { rows } = await tx.query<{ password_hash: string }>(
     `SELECT password_hash FROM customer_credentials WHERE customer_account_id = $1 FOR UPDATE`,
     [accountId],
   );
-  if (rows[0]?.password_hash !== verified) throw unauthorized(call.correlationId);
+  if (rows[0]?.password_hash !== verified) throw denied(call.correlationId);
 }
 
 /** Sesi sah atau `UNAUTHORIZED`; tidak pernah turun menjadi tamu (`18` §4). */
@@ -377,7 +380,7 @@ export function resolveCustomerSession(
       token,
       storefrontId: call.site.storefrontId,
     });
-    if (session === null) throw unauthorized(call.correlationId);
+    if (session === null) throw sessionEnded(call.correlationId);
     return session;
   });
 }
@@ -392,7 +395,7 @@ export function getCustomerProfile(
       [session.customerAccountId],
     );
     const row = rows[0];
-    if (row === undefined) throw unauthorized(call.correlationId);
+    if (row === undefined) throw sessionEnded(call.correlationId);
     return { email: row.email, fullName: row.full_name, phone: row.phone };
   });
 }
@@ -438,7 +441,7 @@ export async function changeCustomerPassword(
     },
   );
   const row = current.row;
-  if (row === undefined) throw unauthorized(call.correlationId);
+  if (row === undefined) throw sessionEnded(call.correlationId);
   const oldPassword = typeof input.oldPassword === 'string' ? input.oldPassword : '';
   const ok =
     oldPassword.length <= 1024 &&
@@ -456,12 +459,12 @@ export async function changeCustomerPassword(
     await setAuditClient(tx, call);
     // Urutan kunci sama dengan `setCustomerPassword`: email, lalu kredensial, lalu sesi.
     await lockCustomerEmail(tx, row.email_normalized);
-    await assertHashUnchanged(tx, call, session.customerAccountId, row.password_hash);
+    await assertHashUnchanged(tx, call, session.customerAccountId, row.password_hash, sessionEnded);
     // Sesi dapat dicabut (atur ulang, keluar) selagi Argon2 berjalan.
     const still = await tx.query(`SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL`, [
       session.id,
     ]);
-    if ((still.rowCount ?? 0) === 0) throw unauthorized(call.correlationId);
+    if ((still.rowCount ?? 0) === 0) throw sessionEnded(call.correlationId);
     await tx.query(
       `UPDATE customer_credentials SET password_hash = $2, password_changed_at = now(),
               updated_at = now() WHERE customer_account_id = $1`,

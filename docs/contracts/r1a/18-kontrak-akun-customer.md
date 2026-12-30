@@ -54,7 +54,7 @@ Modul **Customer** memiliki `customer_accounts`, `customer_credentials`, `custom
 3. Worker memeriksa keberadaan akun dan memilih emailnya:
    - **sudah punya akun:** tautan atur password baru. Masa berlakunya diperpendek menjadi 60 menit sejak permintaan, di transaksi yang sama dengan pembuatan delivery;
    - **belum punya akun**, termasuk yang pernah belanja sebagai tamu: tautan aktivasi, 24 jam.
-4. Tautan membuka form password, ditambah nama dan telepon (opsional) untuk aktivasi. Sesudah disimpan, customer langsung masuk.
+4. Tautan membuka form password, ditambah nama dan telepon (keduanya wajib, DEC-R1A-156) untuk aktivasi. Sesudah disimpan, customer langsung masuk.
 
 - **Password dibuat sesudah email terbukti, bukan saat mendaftar** [K] (DEF-R1A-150). Bila password diisi di awal, orang lain dapat mendaftarkan email korban dengan password pilihannya, menunggu korban menekan tautan verifikasi, lalu masuk ke akun korban.
 - Jawaban, status HTTP, dan pekerjaan di server sama untuk setiap email, sehingga keberadaan akun tidak dapat ditebak [K].
@@ -83,7 +83,7 @@ Modul **Customer** memiliki `customer_accounts`, `customer_credentials`, `custom
 - `/akun/masuk`: email dan password. Email tidak dikenal, belum aktif, dan password salah menghasilkan jawaban dan waktu kerja yang sama [K].
 - Sesi: token acak 32 byte, hanya SHA-256-nya yang disimpan; cookie `__Host-solva_cust` (`solva_cust` tanpa HTTPS di development), `httpOnly`, `Secure`, `SameSite=Lax`, tanpa `Domain`, sehingga toko lain di domain induk yang sama tidak dapat membaca maupun menimpanya; **30 hari** sejak masuk. Setiap masuk membuat token baru. `last_seen_at` diisi saat sesi dibuat saja.
 - Setiap permintaan memeriksa sesi belum dicabut, belum kedaluwarsa, `audience = CUSTOMER`, dan `storefront_id` sama dengan storefront dari `Host` [K]. Sesi customer tidak pernah diterima procedure staf, dan sebaliknya [K].
-- **Sesi yang dikirim tetapi tidak sah selalu dijawab `UNAUTHORIZED`, juga di procedure publik; tidak pernah turun menjadi tamu** [K]. Storefront menghapus cookienya dan mengarahkan ke halaman masuk.
+- **Sesi yang dikirim tetapi tidak sah selalu dijawab `UNAUTHORIZED`, juga di procedure publik; tidak pernah turun menjadi tamu** [K]. Pesannya "Silakan masuk kembali", bukan pesan gagal masuk (DEC-R1A-157). Storefront menghapus cookienya dan mengarahkan ke halaman masuk.
 - Akun berlaku untuk satu company: di dua toko milik company yang sama, email dan password-nya sama, tetapi masuk dilakukan per toko.
 - Keluar mencabut sesi itu dan juga menghapus cookie `solva_order`, supaya pesanan tidak tetap terbuka di perangkat bersama. Atur ulang password mencabut **semua** sesi akun; ganti password mencabut semua sesi selain yang sedang dipakai [K]. Keduanya mengirim email "Password Anda diubah" tanpa tautan masuk.
 - Ganti password meminta password lama.
