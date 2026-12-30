@@ -835,18 +835,15 @@ describe('Akun customer (S2b)', () => {
     const second = await store(fx, 'Toko Kedua');
     assert.deepEqual((await getCart(sfCall(second), {}, account)).lines, []);
 
-    // Cart akun kedaluwarsa tidak tampil, lalu dikosongkan dan dipakai lagi.
+    // Cart akun kedaluwarsa tidak tampil, lalu dikosongkan dan dipakai lagi. Cart tamu dibuat
+    // lebih dulu: membuat cart memicu pembersihan yang akan menghapus cart kedaluwarsa.
+    const late = await guestCart(site, [[b, 1]]);
     await raw(
-      `UPDATE carts SET expires_at = now() - interval '1 day'
-                WHERE customer_account_id = $1`,
+      `UPDATE carts SET expires_at = now() - interval '1 day' WHERE customer_account_id = $1`,
       [account],
     );
     assert.deepEqual(await mine(), {});
-    await loginCustomer(call(site), {
-      email,
-      password: PASSWORD,
-      cartToken: await guestCart(site, [[b, 1]]),
-    });
+    await loginCustomer(call(site), { email, password: PASSWORD, cartToken: late });
     assert.deepEqual(await mine(), { [b]: 1 });
     const carts = await q(`SELECT count(*)::int AS n FROM carts WHERE customer_account_id = $1`, [
       account,
