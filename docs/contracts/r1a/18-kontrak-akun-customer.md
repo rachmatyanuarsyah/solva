@@ -236,7 +236,7 @@ Disetujui 2026-12-29: usulan #1–#14 = DEC-R1A-142–155.
 | AT-ACC-06 | Checkout customer: batas 3 per akun tahan checkout paralel, tidak dihabiskan order tamu orang lain, batas waktu 24 jam, batas jumlah sampai ada pesanan dibayar, email terkunci; masuk, keluar, atau ganti akun di tab lain tidak membuat order untuk akun yang salah; kunci idempotency sebelum dan sesudah masuk; tamu dimatikan; alur tamu tidak berubah [K] |
 | AT-ACC-07 | Pesanan akun: daftar, rincian, unggah bukti, dan batal; order akun lain, toko lain, dan nomor acak mendapat 404 yang sama; klaim hanya untuk email yang sama, belum diklaim, dan token yang belum dicabut, tahan klaim bersamaan; `account_linked_at` tidak dapat dikosongkan atau diganti di database; token lama tetap berfungsi; penarikan persetujuan dari akun [K] |
 | AT-ACC-08 | Alamat: paling banyak 10, satu default, dan default baru saat yang lama dihapus; mengubahnya tidak mengubah order lama |
-| AT-ACC-09 | `sign_up` sekali sesudah aktivasi, tidak sesudah atur ulang, dan hanya bila disetujui; tanpa tag di halaman bertoken; nomor pesanan tidak dilaporkan ke platform [K] |
+| AT-ACC-09 | `sign_up` sekali sesudah aktivasi, tidak sesudah atur ulang, dan hanya bila disetujui; tanpa tag di halaman bertoken; nomor pesanan tidak dilaporkan ke platform, di alamat, perujuk, maupun parameter event (`17` §4.2, DEC-R1A-158) [K] |
 | AT-ACC-10 | Seluruh alur di ponsel, dan tanpa JavaScript selama captcha tidak wajib |
 
 ## 12. Urutan PR kode

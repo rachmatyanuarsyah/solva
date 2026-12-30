@@ -40,7 +40,7 @@ Setujui semua, lalu belanja sekali: cari produk, buka kategori, buka produk, tam
 | Produk tampil | `view_item` | `ViewContent` | `ViewContent` | Item, nilai, `IDR` |
 | Tambah ke keranjang | `add_to_cart` | `AddToCart` | `AddToCart` | Item, nilai, `IDR` |
 | Checkout dibuka | `begin_checkout` | `InitiateCheckout` | `InitiateCheckout` | Item, nilai, `IDR` |
-| Pesanan dibuat | `order_placed` | `AddPaymentInfo` | `AddPaymentInfo` | Item, nilai, `IDR`, nomor pesanan |
+| Pesanan dibuat | `order_placed` | `AddPaymentInfo` | `AddPaymentInfo` | Item, nilai, `IDR`, id order (bukan nomor pesanan) |
 
 - **GA4:** Admin → DebugView. Aktifkan mode debug untuk browser Anda dengan Tag Assistant (tagassistant.google.com). Bila DebugView tetap kosong, pakai laporan Realtime.
 - **Meta dan TikTok:** pixel berjalan di bingkai terisolasi, sehingga alamat semua event tertulis `/privasi/tag`; itu benar. Alat uji browser milik platform mungkin tidak mengenali bingkai itu, dan hal ini belum pernah dicoba dengan akun asli. Bila kosong, periksa tab Network: permintaan ke `facebook.com/tr` dan `analytics.tiktok.com` ada, lalu lihat Overview di Events Manager beberapa saat kemudian.
@@ -50,8 +50,8 @@ Setujui semua, lalu belanja sekali: cari produk, buka kategori, buka produk, tam
 
 - [ ] Sebelum pembayaran diterima: **tidak ada** `purchase` di ketiga platform.
 - [ ] Terima pembayaran di admin. Tunggu ±1 menit, lalu tekan "Muat ulang" di Status pengiriman: satu "Diterima" per tujuan.
-- [ ] Meta dan TikTok: satu `Purchase` dari server di Test Events, dengan nilai barang tanpa ongkir dan nomor pesanan yang benar.
-- [ ] GA4: satu `purchase` di laporan Realtime dengan `transaction_id` = nomor pesanan. Event server tidak muncul di DebugView, karena Solva tidak mengirim `debug_mode`. Laporan standar dapat baru terisi sesudah 24–48 jam; periksa lagi di sana. **Ini satu-satunya bukti bahwa API secret GA4 benar**, karena Google menjawab berhasil walau secret-nya salah.
+- [ ] Meta dan TikTok: satu `Purchase` dari server di Test Events, dengan nilai barang tanpa ongkir. ID-nya id order, bukan nomor pesanan.
+- [ ] GA4: satu `purchase` di laporan Realtime dengan `transaction_id` = id order (bukan nomor pesanan). Event server tidak muncul di DebugView, karena Solva tidak mengirim `debug_mode`. Laporan standar dapat baru terisi sesudah 24–48 jam; periksa lagi di sana. **Ini satu-satunya bukti bahwa API secret GA4 benar**, karena Google menjawab berhasil walau secret-nya salah.
 - [ ] Batalkan pesanan yang sudah dibayar dan bayar refund-nya: satu `refund` di GA4 dengan nilai barang; tidak ada apa pun di Meta dan TikTok.
 - [ ] Pesanan dari customer yang menolak: tidak terkirim, dan tercatat "tidak disetujui customer".
 - [ ] **Hanya Meta dan TikTok:** isi token yang salah, bayar satu pesanan uji, lalu lihat layar Analytics: tujuannya bertanda "Token bermasalah". Kode galat TikTok yang tampil dicocokkan dengan dokumentasi resminya, karena daftar kode di kontrak §5.1 berasal dari pihak ketiga. Isi token yang benar, tekan "Ulangi", dan kirimannya diterima.
