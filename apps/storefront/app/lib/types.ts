@@ -150,6 +150,8 @@ export interface CheckoutResult {
   readonly orderId: string;
   readonly orderNumber: string;
   readonly orderToken: string;
+  /** `false` = "Simpan alamat ini" gagal karena sudah 10 alamat. */
+  readonly addressSaved?: boolean;
 }
 
 export interface GuestOrder {
@@ -247,4 +249,12 @@ export interface SavedAddress {
   readonly province: string;
   readonly postalCode: string;
   readonly note: string | null;
+}
+
+export interface AccountOrderSummary {
+  readonly orderNumber: string;
+  readonly status: string;
+  readonly methodType: string;
+  readonly placedAt: string | null;
+  readonly total: string;
 }

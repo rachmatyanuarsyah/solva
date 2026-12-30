@@ -1,5 +1,5 @@
 /**
- * Checkout tamu (`/checkout`) — kontrak R1a `09` §3.1, §4, §5 (S4b).
+ * Checkout (`/checkout`) — kontrak R1a `09` §3.1, §4, §5 (S4b).
  *
  * Alur:
  * 1. Loader membaca `checkout.options` (cart + metode kirim) dan membuat `idempotencyKey`
@@ -8,7 +8,10 @@
  *    `PRICE_CHANGED`.
  * 2. Action memanggil `order.checkout`. `PRICE_CHANGED` → form tampil lagi dengan ringkasan
  *    terbaru dari server dan `expected` baru, key yang sama; pembeli mengonfirmasi ulang.
- * 3. Sukses → token order ke cookie `httpOnly` (Path=/), cookie cart dihapus,
+ * Customer yang masuk (`18` §6.1): email akun, nilai awal dari akun, tanpa captcha, dan
+ * sukses mengarah ke `/akun/pesanan/<nomor>` tanpa cookie order.
+ *
+ * 3. Sukses (tamu) → token order ke cookie `httpOnly` (Path=/), cookie cart dihapus,
  *    redirect 303 ke `/pesanan`. Token tidak pernah masuk URL.
  *
  * `deviceId` dari cookie `solva_device` (dibuat di action bila belum ada). Captcha: widget
@@ -45,7 +48,8 @@ import { beginCheckout, item } from '../lib/events';
 import { formatPrice, sumDecimals } from '../lib/format';
 import { trackOnce } from '../lib/tracker';
 import { TurnstileWidget } from '../lib/turnstile';
-import type { CheckoutOptions, CheckoutResult } from '../lib/types';
+import { BUYER_CHANGED_MESSAGE } from '../lib/messages';
+import type { CheckoutOptions, CheckoutResult, CustomerProfile, SavedAddress } from '../lib/types';
 import type { Route } from './+types/checkout';
 
 interface Expected {
@@ -65,36 +69,70 @@ interface ServerQuote {
   readonly expected: Expected;
 }
 
+/** Untuk siapa form ini dibuat: tamu, atau hash akun (kontrak R1a `18` §6.1) [K]. */
+const buyerMark = (profile: CustomerProfile | null): string =>
+  profile === null
+    ? 'guest'
+    : createHash('sha256').update(profile.email).digest('hex').slice(0, 16);
+
 export async function loader({ context, request }: Route.LoaderArgs) {
-  // Checkout sebagai customer menyusul (S2b PR 3): cart akun tidak boleh menjadi order tamu.
   const session = sessionToken(context, request);
+  let account: { profile: CustomerProfile; addresses: SavedAddress[] } | null = null;
+  const auth = session === null ? {} : callOptions(context, request, session);
   if (session !== null) {
-    const me = await context.api.call(
-      context.host,
-      'account.me',
-      {},
-      callOptions(context, request, session),
-    );
+    const me = await context.api.call<CustomerProfile>(context.host, 'account.me', {}, auth);
     checkSession(context, me, '/checkout');
     if (!me.ok) unavailable(me.code);
-    return { signedIn: true as const };
+    const list = await context.api.call<SavedAddress[]>(
+      context.host,
+      'account.address.list',
+      {},
+      auth,
+    );
+    checkSession(context, list, '/checkout');
+    if (!list.ok) unavailable(list.code);
+    account = { profile: me.data, addresses: list.data };
   }
-  const cartToken = readToken(request, CART_COOKIE);
-  if (cartToken === null) throw redirect('/keranjang', 303);
-  const res = await context.api.call<CheckoutOptions>(context.host, 'checkout.options', {
-    cartToken,
-  });
+  // Penjelasan "keadaan masuk berubah" ikut bila form tidak dapat dibuka dan beralih ke keranjang.
+  const changed = new URL(request.url).searchParams.get('berubah') === '1';
+  const toCart = () => redirect(changed ? '/keranjang?berubah=1' : '/keranjang', 303);
+  const cartToken = session === null ? readToken(request, CART_COOKIE) : null;
+  if (session === null && cartToken === null) throw toCart();
+  const res = await context.api.call<CheckoutOptions>(
+    context.host,
+    'checkout.options',
+    cartToken === null ? {} : { cartToken },
+    auth,
+  );
+  checkSession(context, res, '/checkout');
   if (!res.ok) {
     if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
     throw data(null, { status: 502 });
   }
   const options = res.data;
   if (options.cart.lines.length === 0 || options.cart.hasUnsellable) {
-    throw redirect('/keranjang', 303);
+    throw toCart();
   }
   // Pengenal keranjang untuk `begin_checkout` sekali per tab; bukan token dan tidak dapat dibalik.
-  const cartKey = createHash('sha256').update(cartToken).digest('hex').slice(0, 16);
-  return { signedIn: false as const, options, idempotencyKey: randomUUID(), cartKey };
+  const cartKey = createHash('sha256')
+    .update(cartToken ?? `${session ?? ''}:${options.cart.expiresAt ?? ''}`)
+    .digest('hex')
+    .slice(0, 16);
+  const wanted = new URL(request.url).searchParams.get('alamat');
+  const saved =
+    account === null || wanted === 'baru'
+      ? null
+      : (account.addresses.find((a) => a.id === wanted) ??
+        account.addresses.find((a) => a.isDefault) ??
+        null);
+  return {
+    changed,
+    options,
+    idempotencyKey: randomUUID(),
+    cartKey,
+    buyer: buyerMark(account?.profile ?? null),
+    account: account === null ? null : { ...account, addressId: saved?.id ?? null, prefill: saved },
+  };
 }
 
 const ADDRESS_FIELDS = [
@@ -122,10 +160,27 @@ function parseExpected(raw: string): Expected | null {
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
-  if (sessionToken(context, request) !== null) throw redirect('/checkout', 303);
   const form = await request.formData();
-  const cartToken = readToken(request, CART_COOKIE);
-  if (cartToken === null) throw redirect('/keranjang', 303);
+  const session = sessionToken(context, request);
+  const auth =
+    session === null
+      ? context.forwardedFor === undefined
+        ? {}
+        : { forwardedFor: context.forwardedFor }
+      : callOptions(context, request, session);
+  let profile: CustomerProfile | null = null;
+  if (session !== null) {
+    const me = await context.api.call<CustomerProfile>(context.host, 'account.me', {}, auth);
+    checkSession(context, me, '/checkout');
+    if (!me.ok) unavailable(me.code);
+    profile = me.data;
+  }
+  // Masuk, keluar, atau ganti akun sejak form dibuat → tidak ada order, form dimuat ulang [K].
+  if ((strField(form, 'buyer') || 'guest') !== buyerMark(profile)) {
+    return redirect('/checkout?berubah=1', 303);
+  }
+  const cartToken = session === null ? readToken(request, CART_COOKIE) : null;
+  if (session === null && cartToken === null) throw redirect('/keranjang', 303);
   const expected = parseExpected(strField(form, 'expected'));
   const idempotencyKey = strField(form, 'idempotencyKey');
   const shippingMethodId = strField(form, 'shippingMethodId');
@@ -180,7 +235,13 @@ export async function action({ context, request }: Route.ActionArgs) {
     context.host,
     'order.checkout',
     {
-      cartToken,
+      ...(cartToken === null ? {} : { cartToken }),
+      ...(session === null || strField(form, 'saveAddress') !== 'yes'
+        ? {}
+        : { saveAddress: { label: strField(form, 'saveAddressLabel') } }),
+      ...(session === null || strField(form, 'savedAddressId') === ''
+        ? {}
+        : { savedAddressId: strField(form, 'savedAddressId') }),
       idempotencyKey,
       customer: {
         email: strField(form, 'customer.email'),
@@ -194,8 +255,25 @@ export async function action({ context, request }: Route.ActionArgs) {
       captchaToken: strField(form, 'captchaToken') === '' ? null : strField(form, 'captchaToken'),
       tracking: orderTracking(request),
     },
-    context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
+    auth,
   );
+  checkSession(context, res, '/checkout');
+  if (res.ok && session !== null) {
+    // Customer: tanpa cookie order; pesanan dibuka dari akunnya (`18` §6.1).
+    if (tracksEvents(request)) {
+      headers.append('set-cookie', eventCookie(`o.${res.data.orderNumber}`, context.secureCookies));
+    }
+    if (res.data.addressSaved === false) {
+      headers.append(
+        'set-cookie',
+        setCookie('solva_addr_full', '1', { maxAgeSeconds: 60, secure: context.secureCookies }),
+      );
+    }
+    return redirect(`/akun/pesanan/${encodeURIComponent(res.data.orderNumber)}`, {
+      status: 303,
+      headers,
+    });
+  }
   if (res.ok) {
     headers.append(
       'set-cookie',
@@ -281,6 +359,7 @@ const INPUT_FIELDS = new Set([
   'customer.phone',
   'shippingMethodId',
   'captchaToken',
+  'saveAddress.label',
   ...ADDRESS_FIELDS.map((f) => `address.${f}`),
 ]);
 
@@ -301,30 +380,19 @@ function FieldError({ errors, name }: { errors: ActionError | undefined; name: s
 }
 
 export default function CheckoutPage({ loaderData, actionData }: Route.ComponentProps) {
-  if (loaderData.signedIn) {
-    return (
-      <section className="checkout">
-        <h1>Checkout</h1>
-        <p role="alert" className="alert">
-          Checkout dengan akun belum tersedia.
-        </p>
-        <p>
-          <Link to="/keranjang">Kembali ke keranjang</Link> · <Link to="/akun">Akun</Link>
-        </p>
-      </section>
-    );
-  }
-  return <GuestCheckout loaderData={loaderData} actionData={actionData} />;
+  // Form baru bila pembeli berganti. Memilih alamat tersimpan hanya mengganti isian alamat,
+  // supaya nama, telepon, dan metode kirim yang sudah diubah tidak hilang.
+  return <CheckoutForm key={loaderData.buyer} loaderData={loaderData} actionData={actionData} />;
 }
 
-function GuestCheckout({
+function CheckoutForm({
   loaderData,
   actionData,
 }: {
-  loaderData: Extract<Route.ComponentProps['loaderData'], { signedIn: false }>;
+  loaderData: Route.ComponentProps['loaderData'];
   actionData: Route.ComponentProps['actionData'];
 }) {
-  const { options, cartKey } = loaderData;
+  const { options, cartKey, account, buyer } = loaderData;
   useEffect(() => {
     trackOnce(`solva_checkout_${cartKey}`, () =>
       beginCheckout(
@@ -359,16 +427,35 @@ function GuestCheckout({
           };
   }
   const expected = JSON.stringify({ ...byMethod[selected], byMethod });
-  const v = (name: string) => values[name] ?? '';
+  // Nilai awal dari akun: nama, telepon, dan alamat tersimpan yang dipilih.
+  const prefill: Record<string, string> = {};
+  if (account !== null) {
+    prefill['customer.fullName'] = account.profile.fullName;
+    prefill['customer.phone'] = account.profile.phone ?? '';
+    for (const f of ADDRESS_FIELDS) prefill[`address.${f}`] = account.prefill?.[f] ?? '';
+  }
+  const v = (name: string) => values[name] ?? prefill[name] ?? '';
 
   return (
     <section className="checkout">
       <h1>Checkout</h1>
+      {loaderData.changed && actionData === undefined && (
+        <p role="alert" className="alert">
+          {BUYER_CHANGED_MESSAGE}
+        </p>
+      )}
       {!ready && (
         <p role="alert" className="alert">
           {options.guestCheckoutEnabled
             ? 'Toko belum siap menerima pesanan. Silakan coba lagi nanti.'
             : 'Checkout tamu tidak tersedia di toko ini.'}
+          {!options.guestCheckoutEnabled && (
+            <>
+              {' '}
+              <Link to="/akun/masuk?lanjut=%2Fcheckout">Masuk</Link> atau{' '}
+              <Link to="/akun/daftar">daftar</Link> untuk melanjutkan.
+            </>
+          )}
         </p>
       )}
       {error !== undefined && (
@@ -386,20 +473,30 @@ function GuestCheckout({
       <Form method="post" className="checkout-form" noValidate={false}>
         <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
         <input type="hidden" name="expected" value={expected} />
+        <input type="hidden" name="buyer" value={buyer} />
         <fieldset>
           <legend>Data pembeli</legend>
-          <label>
-            Email
-            <input
-              name="customer.email"
-              type="email"
-              autoComplete="email"
-              maxLength={254}
-              required
-              defaultValue={v('customer.email')}
-            />
-            <FieldError errors={error} name="customer.email" />
-          </label>
+          {account === null ? (
+            <label>
+              Email
+              <input
+                name="customer.email"
+                type="email"
+                autoComplete="email"
+                maxLength={254}
+                required
+                defaultValue={v('customer.email')}
+              />
+              <FieldError errors={error} name="customer.email" />
+            </label>
+          ) : (
+            <>
+              <p>
+                Email: <strong>{account.profile.email}</strong>
+              </p>
+              <input type="hidden" name="customer.email" value={account.profile.email} />
+            </>
+          )}
           <label>
             Nama lengkap
             <input
@@ -445,8 +542,24 @@ function GuestCheckout({
           ))}
           <FieldError errors={error} name="shippingMethodId" />
           {methods.some((m) => m.requiresAddress) && (
-            <div className="address">
+            <div className="address" key={account?.addressId ?? ''}>
               <p className="muted">Alamat wajib diisi untuk pengiriman ke alamat.</p>
+              {account !== null && account.addresses.length > 0 && (
+                <p>
+                  Alamat tersimpan:{' '}
+                  {account.addresses.map((a) => (
+                    <span key={a.id}>
+                      {a.id === account.addressId ? (
+                        <strong>{a.label}</strong>
+                      ) : (
+                        <Link to={`/checkout?alamat=${a.id}`}>{a.label}</Link>
+                      )}
+                      {' · '}
+                    </span>
+                  ))}
+                  <Link to="/checkout?alamat=baru">alamat lain</Link>
+                </p>
+              )}
               {(
                 [
                   ['recipientName', 'Nama penerima', 'name', 120],
@@ -471,6 +584,30 @@ function GuestCheckout({
                   <FieldError errors={error} name={`address.${f}`} />
                 </label>
               ))}
+              {account !== null && (
+                <>
+                  <input type="hidden" name="savedAddressId" value={account.addressId ?? ''} />
+                  <label className="radio">
+                    <input
+                      type="checkbox"
+                      name="saveAddress"
+                      value="yes"
+                      defaultChecked={values['saveAddress'] === 'yes'}
+                    />
+                    Simpan alamat ini
+                  </label>
+                  <label>
+                    Nama alamat (bila disimpan)
+                    <input
+                      name="saveAddressLabel"
+                      maxLength={40}
+                      placeholder="Rumah"
+                      defaultValue={v('saveAddressLabel')}
+                    />
+                    <FieldError errors={error} name="saveAddress.label" />
+                  </label>
+                </>
+              )}
             </div>
           )}
         </fieldset>

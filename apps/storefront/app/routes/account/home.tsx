@@ -1,4 +1,5 @@
 /** `/akun` — ringkasan akun dan keluar (kontrak R1a `18` §4, SCR-009). */
+import { useEffect } from 'react';
 import { Form, Link, data, redirect } from 'react-router';
 import {
   callOptions,
@@ -9,23 +10,29 @@ import {
 } from '../../lib/account.server';
 import {
   CART_NOTICE_COOKIE,
+  EVENT_COOKIE,
   ORDER_COOKIE,
   clearCookie,
   customerCookie,
   readCookie,
+  readSignUpEvent,
 } from '../../lib/cookies';
+import { signUp } from '../../lib/events';
+import { track } from '../../lib/tracker';
 import type { CustomerProfile } from '../../lib/types';
 import type { Route } from './+types/home';
 
 export async function loader({ context, request }: Route.LoaderArgs) {
   const profile = await customerQuery<CustomerProfile>(context, request, 'account.me', '/akun');
   const dropped = readCartNotice(request);
-  return data(
-    { profile, dropped },
-    readCookie(request, CART_NOTICE_COOKIE) === null
-      ? {}
-      : { headers: { 'set-cookie': clearCookie(CART_NOTICE_COOKIE, context.secureCookies) } },
-  );
+  // Ditulis sekali sesudah aktivasi (`18` §8); dibaca dan dihapus di sini.
+  const signedUp = readSignUpEvent(request);
+  const headers = new Headers();
+  if (readCookie(request, CART_NOTICE_COOKIE) !== null) {
+    headers.append('set-cookie', clearCookie(CART_NOTICE_COOKIE, context.secureCookies));
+  }
+  if (signedUp) headers.append('set-cookie', clearCookie(EVENT_COOKIE, context.secureCookies));
+  return data({ profile, dropped, signedUp }, { headers });
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -61,7 +68,10 @@ export function meta() {
 }
 
 export default function AccountHome({ loaderData }: Route.ComponentProps) {
-  const { profile, dropped } = loaderData;
+  const { profile, dropped, signedUp } = loaderData;
+  useEffect(() => {
+    if (signedUp) track(() => signUp());
+  }, [signedUp]);
   return (
     <section className="account">
       <h1>Akun</h1>
@@ -76,6 +86,9 @@ export default function AccountHome({ loaderData }: Route.ComponentProps) {
         <span className="muted">{profile.email}</span>
       </p>
       <ul>
+        <li>
+          <Link to="/akun/pesanan">Pesanan</Link>
+        </li>
         <li>
           <Link to="/akun/profil">Profil dan password</Link>
         </li>

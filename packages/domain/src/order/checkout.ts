@@ -26,8 +26,18 @@ import { assertPolicyApproved } from '../accounting/policy.js';
 import { FieldErrors } from '../catalog/mutation.js';
 import { listTransferAccounts } from '../accounting/admin.js';
 import type { TransferAccount } from '../accounting/admin.js';
-import { getOrCreateGuestCustomer, normalizeEmail } from '../customer/accounts.js';
-import { convertCart, findActiveCart, isCartTokenShape } from '../customer/carts.js';
+import {
+  getCustomerEmail,
+  getOrCreateGuestCustomer,
+  normalizeEmail,
+} from '../customer/accounts.js';
+import { addAddressIfRoom, touchAddress } from '../customer/addresses.js';
+import {
+  convertCart,
+  findActiveCart,
+  isCartTokenShape,
+  lockAccountCart,
+} from '../customer/carts.js';
 import { getCheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
 import type { CheckoutShippingMethod } from '../fulfillment/shipping-methods.js';
 import { claimIdempotencyKey, recordIdempotentResult } from '../idempotency/records.js';
@@ -38,7 +48,7 @@ import { appendEvent } from '../outbox/outbox.js';
 import { ceilRupiah, createPendingManualTransfer } from '../payment/payments.js';
 import { allocateOrderNumber } from './numbers.js';
 import { insertOrderLines, priceOrderItems } from './pricing-lines.js';
-import { readCheckoutParameters } from '../registry/parameters.js';
+import { readCheckoutParameters, readCustomerCheckoutParameters } from '../registry/parameters.js';
 import type { CheckoutParameters } from '../registry/parameters.js';
 import type { CaptchaVerdict, CaptchaVerifier } from '../storefront/captcha.js';
 import { ADAPTIVE_BUCKET_SHARE, effectiveCaptchaMode } from '../storefront/captcha.js';
@@ -61,6 +71,8 @@ export interface CheckoutCall extends StorefrontCall {
   readonly requestHost?: string;
   /** Bagian bucket `storefront.checkout.ip` yang sudah terpakai (0–1), untuk `ADAPTIVE`. */
   readonly checkoutBucketUsage?: number;
+  /** Akun sesi customer (kontrak R1a `18` §6.1); tanpa nilai = tamu. */
+  readonly accountId?: string;
 }
 
 export interface CheckoutAddress {
@@ -86,6 +98,10 @@ export interface CheckoutInput {
   captchaToken?: unknown;
   /** Sumber kunjungan (`17` §4.3); di luar hash idempotency, nilai rusak dibuang. */
   tracking?: unknown;
+  /** "Simpan alamat ini" (customer saja): `{ label }`. */
+  saveAddress?: unknown;
+  /** Alamat tersimpan yang dipakai (customer saja); hanya mencatat pemakaian. */
+  savedAddressId?: unknown;
 }
 
 export interface CheckoutTotals {
@@ -113,13 +129,18 @@ export interface CheckoutResult {
   readonly totals: CheckoutTotals;
   readonly paymentDeadlineAt: string;
   readonly instructions: PaymentInstructions;
+  /** Hanya bila customer meminta alamat disimpan; `false` = sudah 10 alamat. */
+  readonly addressSaved?: boolean;
 }
 
 /** Bentuk tersimpan di `idempotency_records` (tanpa token order, 09 §2.0). */
 type StoredResult = Omit<CheckoutResult, 'orderToken'>;
 
 interface ParsedInput {
-  readonly cartToken: string;
+  /** `null` untuk customer: cart akun dibuka lewat sesi, bukan token. */
+  readonly cartToken: string | null;
+  readonly accountId: string | null;
+  readonly saveAddressLabel: string | null;
   readonly idempotencyKey: string;
   readonly customer: { email: string; fullName: string; phone: string };
   readonly shippingMethodId: string;
@@ -237,13 +258,30 @@ export function parseContact(
   return { customer: { email, fullName, phone: phone ?? '' }, address };
 }
 
-function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
+function parseInput(
+  call: CheckoutCall,
+  input: CheckoutInput,
+  accountEmail: string | null,
+): ParsedInput {
   const errors = new FieldErrors();
-  if (!isCartTokenShape(input.cartToken)) errors.add('cartToken', 'Keranjang tidak ditemukan');
+  const accountId = call.accountId ?? null;
+  if (accountId === null && !isCartTokenShape(input.cartToken)) {
+    errors.add('cartToken', 'Keranjang tidak ditemukan');
+  }
   if (typeof input.idempotencyKey !== 'string' || !isUuid(input.idempotencyKey)) {
     errors.add('idempotencyKey', 'UUID');
   }
-  const { customer, address } = parseContact(errors, input.customer, input.address);
+  // Email akun tidak dapat diganti di checkout (`18` §6.1) [K].
+  const rawCustomer =
+    accountEmail === null
+      ? input.customer
+      : { ...(input.customer as Record<string, unknown> | null), email: accountEmail };
+  const { customer, address } = parseContact(errors, rawCustomer, input.address);
+  let saveAddressLabel: string | null = null;
+  if (accountId !== null && input.saveAddress !== undefined && input.saveAddress !== null) {
+    const raw = (input.saveAddress as { label?: unknown }).label;
+    saveAddressLabel = text(errors, 'saveAddress.label', raw, 40, true) ?? 'Alamat';
+  }
   if (typeof input.shippingMethodId !== 'string' || !isUuid(input.shippingMethodId)) {
     errors.add('shippingMethodId', 'UUID');
   }
@@ -282,7 +320,9 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
   }
   errors.throwIfAny(call.correlationId);
   return {
-    cartToken: input.cartToken as string,
+    cartToken: accountId === null ? (input.cartToken as string) : null,
+    accountId,
+    saveAddressLabel,
     idempotencyKey: (input.idempotencyKey as string).toLowerCase(),
     customer,
     shippingMethodId: (input.shippingMethodId as string).toLowerCase(),
@@ -299,11 +339,13 @@ function parseInput(call: CheckoutCall, input: CheckoutInput): ParsedInput {
 
 /** Hash kanonis: tanpa `captchaToken` (sekali pakai), baris `expected` diurut per SKU. */
 function checkoutRequestHash(storefrontId: string, parsed: ParsedInput): string {
-  const { captchaToken: _captcha, ...rest } = parsed;
+  const { captchaToken: _captcha, accountId, saveAddressLabel, cartToken, ...rest } = parsed;
   return requestHash({
     storefrontId,
     payload: {
       ...rest,
+      // Id akun menggantikan token cart (`18` §6.1); hash tamu tidak berubah.
+      ...(accountId === null ? { cartToken } : { accountId, saveAddressLabel }),
       expected: {
         lines: [...rest.expected.lines.entries()]
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -346,10 +388,14 @@ async function replayResult(
   return {
     ...stored,
     instructions: { ...stored.instructions, accounts: await listTransferAccounts(tx) },
-    orderToken: orderAccessToken(call.secrets, {
-      tenantId: call.site.tenantId,
-      orderId: stored.orderId,
-    }),
+    // Customer membuka pesanannya lewat sesi; token tidak dikirim.
+    orderToken:
+      call.accountId === undefined
+        ? orderAccessToken(call.secrets, {
+            tenantId: call.site.tenantId,
+            orderId: stored.orderId,
+          })
+        : '',
   };
 }
 
@@ -421,6 +467,7 @@ export const CAPTCHA_ACTION = 'checkout';
 async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<void> {
   const verifier = call.captcha;
   if (verifier === undefined) return; // mode efektif OFF
+  if (parsed.accountId !== null) return; // email customer sudah terbukti (`18` §6.1)
   // Satu transaksi baca untuk parameter + pemicu ADAPTIVE.
   const required = await withStorefrontContext(
     call.pool,
@@ -475,6 +522,48 @@ async function verifyCaptcha(call: CheckoutCall, parsed: ParsedInput): Promise<v
 // Bagian transaksi
 // ---------------------------------------------------------------------------
 
+/**
+ * Batas order belum lunas customer (`18` §6.1): per akun per storefront, hanya order yang
+ * sudah masuk ke akun, supaya order tamu orang lain tidak menghabiskannya [K].
+ */
+async function enforceAccountUnpaidLimit(
+  tx: PoolClient,
+  call: CheckoutCall,
+  accountId: string,
+  limit: number,
+): Promise<void> {
+  if (limit === 0) return;
+  const sf = call.site.storefrontId;
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+    `${sf}:ACCOUNT:${accountId}`,
+  ]);
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM orders
+      WHERE storefront_id = $1 AND status = 'PLACED' AND customer_account_id = $2
+        AND account_linked_at IS NOT NULL`,
+    [sf, accountId],
+  );
+  if ((rows[0]?.n ?? 0) >= limit) {
+    throw new AppError(
+      'UNPAID_ORDER_LIMIT_REACHED',
+      'Masih ada pesanan yang belum dibayar. Selesaikan pembayaran terlebih dahulu.',
+      call.correlationId,
+    );
+  }
+}
+
+/** Akun sudah punya pesanan yang dibayar (pernah `CONFIRMED`): jumlah per SKU tidak dibatasi. */
+export async function hasPaidOrder(tx: PoolClient, accountId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ paid: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM orders o JOIN order_status_history h ON h.order_id = o.id
+        WHERE o.customer_account_id = $1 AND o.account_linked_at IS NOT NULL
+          AND h.to_status = 'CONFIRMED') AS paid`,
+    [accountId],
+  );
+  return rows[0]?.paid === true;
+}
+
 async function enforceUnpaidLimits(
   tx: PoolClient,
   call: CheckoutCall,
@@ -521,6 +610,7 @@ async function placeInTx(
   call: CheckoutCall,
   parsed: ParsedInput,
   tracking: unknown,
+  savedAddressId: unknown,
 ): Promise<CheckoutResult> {
   const cid = call.correlationId;
   const { tenantId, companyId, storefrontId, channelId } = call.site;
@@ -543,9 +633,24 @@ async function placeInTx(
   // Tunggu lock singkat: banyak pembeli dapat berbagi satu IP (CGNAT) dan satu kunci advisory.
   await tx.query(`SET LOCAL lock_timeout = '3s'`);
 
-  // 2. Checkout guest aktif.
-  const params = await readCheckoutParameters(tx, storefrontId);
-  if (!params.guestEnabled) throw fail('FORBIDDEN', 'Checkout tamu tidak tersedia di toko ini');
+  // 2. Checkout guest aktif. Customer yang masuk tidak terpengaruh (`18` §6.1).
+  const guestParams = await readCheckoutParameters(tx, storefrontId);
+  const accountId = parsed.accountId;
+  if (accountId === null && !guestParams.guestEnabled) {
+    throw fail('FORBIDDEN', 'Checkout tamu tidak tersedia di toko ini');
+  }
+  let params = guestParams;
+  if (accountId !== null) {
+    const own = await readCustomerCheckoutParameters(tx, storefrontId);
+    params = {
+      ...guestParams,
+      maxUnpaidOrders: own.maxUnpaidOrders,
+      paymentDeadlineHours: own.paymentDeadlineHours,
+      maxQtyPerSku: (await hasPaidOrder(tx, accountId)) ? 0 : guestParams.maxQtyPerSku,
+    };
+    // Urutan kunci sama dengan masuk (`18` §5): akun, lalu cart akun.
+    await tx.query(`SELECT 1 FROM customer_accounts WHERE id = $1 FOR NO KEY UPDATE`, [accountId]);
+  }
 
   // 3. Gerbang kebijakan posting (3.1.15.11, DEC-R1A-07).
   let policyVersionId: string;
@@ -563,7 +668,10 @@ async function placeInTx(
   }
 
   // 4. Cart.
-  const cart = await findActiveCart(tx, { storefrontId, token: parsed.cartToken, lock: true });
+  const cart =
+    accountId === null
+      ? await findActiveCart(tx, { storefrontId, token: parsed.cartToken as string, lock: true })
+      : await lockAccountCart(tx, { storefrontId, accountId });
   if (cart === null || cart.lines.length === 0) {
     throw fail('VALIDATION_FAILED', 'Keranjang kosong atau tidak ditemukan', {
       fieldErrors: { cartToken: ['Keranjang kosong atau tidak ditemukan'] },
@@ -642,7 +750,8 @@ async function placeInTx(
     DEVICE: hash('DEVICE', parsed.deviceId),
     IP: hash('IP', call.clientIp),
   };
-  await enforceUnpaidLimits(tx, call, params, hashes);
+  if (accountId === null) await enforceUnpaidLimits(tx, call, params, hashes);
+  else await enforceAccountUnpaidLimit(tx, call, accountId, params.maxUnpaidOrders);
 
   // 9. Rekening transfer (09 §4.3).
   const accounts = await listTransferAccounts(tx);
@@ -650,8 +759,8 @@ async function placeInTx(
     throw fail('INTEGRATION_NOT_CONFIGURED', 'Toko belum siap menerima pembayaran transfer');
   }
 
-  // 10. Customer guest (tidak menimpa record yang ada, 09 §2.1).
-  const customerId = await getOrCreateGuestCustomer(tx, parsed.customer);
+  // 10. Customer: akun sesi, atau guest (tidak menimpa record yang ada, 09 §2.1).
+  const customerId = accountId ?? (await getOrCreateGuestCustomer(tx, parsed.customer));
 
   // 11. Alokasi gudang berprioritas + reservasi (hanya line ber-stok, `11` §3).
   const placedAt = now;
@@ -739,9 +848,10 @@ async function placeInTx(
         customer_account_id, shipping_method_id, status, placed_at, payment_deadline_at, currency,
         subtotal_amount, discount_amount, tax_amount, prices_include_tax, shipping_amount,
         unique_code_amount, total_amount, checkout_email_hash, checkout_device_hash,
-        checkout_ip_hash, access_token_hash, snapshot, created_actor_type, created_by)
+        checkout_ip_hash, access_token_hash, snapshot, account_linked_at, created_actor_type,
+        created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PLACED', $9, $10, 'IDR', $11, 0, $12, $13, $14, 0,
-        $15, $16, $17, $18, $19, $20, 'CUSTOMER', NULL)`,
+        $15, $16, $17, $18, $19, $20, $21, 'CUSTOMER', NULL)`,
     [
       orderId,
       tenantId,
@@ -763,6 +873,7 @@ async function placeInTx(
       hashes.IP,
       hashOrderToken(orderToken),
       JSON.stringify(snapshot),
+      accountId === null ? null : placedAt,
     ],
   );
   await insertOrderLines(tx, {
@@ -786,6 +897,17 @@ async function placeInTx(
     deadlineAt: deadline,
   });
   await convertCart(tx, cart.id);
+  if (accountId !== null) await touchAddress(tx, accountId, savedAddressId);
+
+  // "Simpan alamat ini": alamat penuh tidak menggagalkan pesanan.
+  let addressSaved: boolean | undefined;
+  if (accountId !== null && parsed.saveAddressLabel !== null && parsed.address !== null) {
+    addressSaved = await addAddressIfRoom(tx, {
+      accountId,
+      label: parsed.saveAddressLabel,
+      address: parsed.address,
+    });
+  }
 
   // 14. Event + hasil idempotency (tanpa token).
   await appendEvent(tx, {
@@ -819,11 +941,12 @@ async function placeInTx(
       deadlineAt: deadline.toISOString(),
       accounts,
     },
+    ...(addressSaved === undefined ? {} : { addressSaved }),
   };
   await recordIdempotentResult(tx, claim, 200, stored);
   // Paling akhir: kunci subjeknya dipegang sesingkat mungkin.
   await recordOrderAttribution(tx, call.site, { orderId, tracking, correlationId: cid });
-  return { ...stored, orderToken };
+  return { ...stored, orderToken: accountId === null ? orderToken : '' };
 }
 
 export function snapshotMethod(m: CheckoutShippingMethod): Record<string, unknown> {
@@ -837,12 +960,22 @@ export function snapshotMethod(m: CheckoutShippingMethod): Record<string, unknow
   };
 }
 
-/** `storefront.order.checkout` — kontrak R1a `09` §4. */
+/** `storefront.order.checkout` — kontrak R1a `09` §4, `18` §6.1. */
 export async function placeGuestOrder(
   call: CheckoutCall,
   input: CheckoutInput,
 ): Promise<CheckoutResult> {
-  const parsed = parseInput(call, input);
+  let accountEmail: string | null = null;
+  if (call.accountId !== undefined) {
+    const accountId = call.accountId;
+    accountEmail = await withStorefrontContext(call.pool, call.site, call.correlationId, (tx) =>
+      getCustomerEmail(tx, accountId),
+    );
+    if (accountEmail === null) {
+      throw new AppError('UNAUTHORIZED', 'Silakan masuk kembali', call.correlationId);
+    }
+  }
+  const parsed = parseInput(call, input, accountEmail);
   const replay = await findCompletedReplay(
     call,
     parsed,
@@ -852,7 +985,7 @@ export async function placeGuestOrder(
   await verifyCaptcha(call, parsed);
   try {
     return await withStorefrontWriteContext(call.pool, call.site, call.correlationId, (tx) =>
-      placeInTx(tx, call, parsed, input.tracking),
+      placeInTx(tx, call, parsed, input.tracking, input.savedAddressId),
     );
   } catch (error) {
     const code = (error as { code?: unknown }).code;

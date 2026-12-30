@@ -12,7 +12,7 @@ export default [
   route('pesanan', 'routes/order.tsx'),
   // Kontrak R1a 10 §7.2: tautan email → cookie + 303 ke /pesanan.
   route('pesanan/akses/:token', 'routes/order-access.tsx'),
-  // Kontrak R1a 18 §8 (SCR-009). /akun/pesanan menyusul (S2b PR 3).
+  // Kontrak R1a 18 §8 (SCR-009).
   route('akun', 'routes/account/home.tsx'),
   route('akun/masuk', 'routes/account/login.tsx'),
   route('akun/daftar', 'routes/account/request.tsx', { id: 'account-register' }),
@@ -21,6 +21,8 @@ export default [
   route('akun/password', 'routes/account/password.tsx'),
   route('akun/profil', 'routes/account/profile.tsx'),
   route('akun/alamat', 'routes/account/addresses.tsx'),
+  route('akun/pesanan', 'routes/account/orders.tsx'),
+  route('akun/pesanan/:number', 'routes/account/order.tsx'),
   route('robots.txt', 'routes/robots.ts'),
   route('sitemap.xml', 'routes/sitemap.ts', { id: 'sitemap-index' }),
   route('sitemaps/:file', 'routes/sitemap.ts', { id: 'sitemap-page' }),

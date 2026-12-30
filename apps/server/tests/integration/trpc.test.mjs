@@ -71,6 +71,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { Buffer } from 'node:buffer';
 import { Pool } from 'pg';
 import {
@@ -2176,11 +2177,66 @@ describe('Router tRPC', () => {
     );
     assert.equal(staff.status, 403, JSON.stringify(staff.error));
 
-    // Sesi memakai cart akun; checkout akun belum ada (PR 3), jadi tidak turun menjadi tamu.
+    // Sesi memakai cart dan checkout akun; tidak pernah turun menjadi tamu.
     const cart = await hostCall(host, 'storefront.cart.get', {}, bearer);
     assert.equal(cart.status, 200, JSON.stringify(cart.error));
-    const checkout = await hostCall(host, 'storefront.order.checkout', {}, bearer);
-    assert.equal(checkout.status, 403, JSON.stringify(checkout.error));
+    const options = await hostCall(host, 'storefront.checkout.options', {}, bearer);
+    assert.equal(options.status, 200, JSON.stringify(options.error));
+    assert.equal(options.data.captchaMode, 'OFF');
+
+    // Pesanan akun (18 §6.2–6.3): perlu sesi; nomor tidak dikenal → 404 yang sama.
+    const orders = await hostCall(host, 'storefront.account.order.list', {}, bearer);
+    assert.equal(orders.status, 200, JSON.stringify(orders.error));
+    assert.deepEqual(orders.data, { orders: [], page: 1, hasNext: false });
+    assert.deepEqual(
+      (await hostCall(host, 'storefront.account.order.claimable', {}, bearer)).data,
+      [],
+    );
+    const claim = await hostCall(
+      host,
+      'storefront.account.order.claim',
+      { orderNumbers: ['SO-2000-000001'] },
+      bearer,
+    );
+    assert.deepEqual(claim.data, { claimed: 0 }, JSON.stringify(claim.error));
+    for (const procedure of ['view', 'cancel', 'withdrawConsent']) {
+      const input = { orderNumber: 'SO-2000-000001' };
+      const path = `storefront.account.order.${procedure}`;
+      assert.equal((await hostCall(host, path, input, bearer)).status, 404, procedure);
+      assert.equal((await hostCall(host, path, input)).status, 401, procedure);
+    }
+    // Unggah bukti lewat akun: satu bukti akses saja (18 §8).
+    const uploadAs = (headers) =>
+      new Promise((resolve, reject) => {
+        const target = new URL(`${base}/uploads/payment-proof`);
+        const body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+        const req = httpRequest(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method: 'POST',
+            headers: {
+              host,
+              'content-type': 'image/jpeg',
+              'content-length': body.length,
+              'idempotency-key': randomUUID(),
+              ...from(5),
+              ...headers,
+            },
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const byNumber = { 'x-order-number': 'SO-2000-000001', ...bearer };
+    assert.equal(await uploadAs(byNumber), 404);
+    assert.equal(await uploadAs({ 'x-order-number': 'SO-2000-000001' }), 401);
+    assert.equal(await uploadAs({ ...byNumber, 'x-order-token': 'x'.repeat(43) }), 400);
     const saved = await hostCall(
       host,
       'storefront.account.address.save',

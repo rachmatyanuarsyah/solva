@@ -14,7 +14,14 @@ import {
   unavailable,
 } from '../../lib/account.server';
 import { strField } from '../../lib/checkout.server';
-import { ACCESS_COOKIE, CART_COOKIE, clearCookie, readToken } from '../../lib/cookies';
+import {
+  ACCESS_COOKIE,
+  CART_COOKIE,
+  clearCookie,
+  eventCookie,
+  readToken,
+  tracksEvents,
+} from '../../lib/cookies';
 import type { AccessInfo } from '../../lib/types';
 import type { Route } from './+types/password';
 
@@ -50,7 +57,11 @@ export async function action({ context, request }: Route.ActionArgs) {
   const cartToken = readToken(request, CART_COOKIE);
   const fullName = strField(form, 'fullName');
   const phone = strField(form, 'phone');
-  const res = await context.api.call<{ sessionToken: string; cartDropped: number }>(
+  const res = await context.api.call<{
+    sessionToken: string;
+    cartDropped: number;
+    activated: boolean;
+  }>(
     context.host,
     'account.setPassword',
     {
@@ -66,6 +77,10 @@ export async function action({ context, request }: Route.ActionArgs) {
   if (res.ok) {
     const headers = signedInHeaders(context, request, res.data);
     headers.append('set-cookie', clearCookie(ACCESS_COOKIE, context.secureCookies, '/akun'));
+    // `sign_up` hanya sesudah aktivasi, dan hanya bila disetujui (`18` §8).
+    if (res.data.activated && tracksEvents(request)) {
+      headers.append('set-cookie', eventCookie('u', context.secureCookies));
+    }
     return redirect('/akun', { status: 303, headers });
   }
   if (res.code === 'NOT_FOUND') throw gone(context.secureCookies);

@@ -55,6 +55,8 @@ main {
   gap: 0.5rem;
   flex: 1 1 18rem;
   max-width: 28rem;
+  /* Tanpa ini lebar intrinsik input melebarkan halaman di layar 360 px. */
+  min-width: 0;
 }
 .search input {
   flex: 1;

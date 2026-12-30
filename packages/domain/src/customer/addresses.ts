@@ -85,6 +85,57 @@ function addressId(call: StorefrontCall, raw: unknown): string {
   return raw.toLowerCase();
 }
 
+/**
+ * "Simpan alamat ini" saat checkout (`18` §6.1), di transaksi order. Pemanggil sudah mengunci
+ * akun. `false` bila sudah 10 alamat: pesanan tetap dibuat.
+ */
+export async function addAddressIfRoom(
+  tx: PoolClient,
+  input: { accountId: string; label: string; address: CheckoutAddress },
+): Promise<boolean> {
+  const { rows } = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM customer_addresses WHERE customer_account_id = $1`,
+    [input.accountId],
+  );
+  const count = rows[0]?.n ?? 0;
+  if (count >= ADDRESS_MAX) return false;
+  const a = input.address;
+  await tx.query(
+    `INSERT INTO customer_addresses (id, tenant_id, company_id, customer_account_id,
+        is_default, label, recipient_name, phone, line1, line2, district, city, province,
+        postal_code, note, last_used_at)
+     VALUES ($1, nullif(current_setting('app.tenant_id', true), '')::uuid,
+             nullif(current_setting('app.company_id', true), '')::uuid,
+             $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())`,
+    [
+      uuidv7(),
+      input.accountId,
+      count === 0,
+      input.label,
+      a.recipientName,
+      a.phone,
+      a.line1,
+      a.line2,
+      a.district,
+      a.city,
+      a.province,
+      a.postalCode,
+      a.note,
+    ],
+  );
+  return true;
+}
+
+/** Alamat tersimpan yang dipakai di checkout; dipakai memilih default baru (§6.1). */
+export async function touchAddress(tx: PoolClient, accountId: string, raw: unknown): Promise<void> {
+  if (typeof raw !== 'string' || !isUuid(raw)) return;
+  await tx.query(
+    `UPDATE customer_addresses SET last_used_at = now()
+      WHERE id = $1 AND customer_account_id = $2`,
+    [raw, accountId],
+  );
+}
+
 export function listCustomerAddresses(
   call: StorefrontCall,
   session: CustomerSession,

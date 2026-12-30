@@ -110,7 +110,8 @@ export type AuditAction =
   | 'tenant.provisioned'
   | 'customer.account.activated'
   | 'customer.password.reset'
-  | 'customer.password.changed';
+  | 'customer.password.changed'
+  | 'customer.order.claimed';
 
 /** Hanya kunci yang dikenal registry (`16` §3.2 [K]); kunci baru wajib didaftarkan dulu. */
 export type AuditSnapshot = { readonly [K in AuditFieldKey]?: unknown };

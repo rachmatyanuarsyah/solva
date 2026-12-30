@@ -31,7 +31,9 @@ export interface CallOptions {
 }
 
 export interface ProofUploadInput {
-  readonly orderToken: string;
+  /** Token order tamu, atau `orderNumber` + `authorization` untuk akun (`18` §8). */
+  readonly orderToken?: string;
+  readonly orderNumber?: string;
   readonly idempotencyKey: string;
   readonly bytes: Buffer;
   readonly contentType: string;
@@ -80,7 +82,11 @@ export function storefrontApi(baseUrl: string, timeoutMs = 5000): StorefrontApi 
               host,
               'content-type': input.contentType || 'application/octet-stream',
               'content-length': input.bytes.length,
-              'x-order-token': input.orderToken,
+              ...(input.orderToken === undefined ? {} : { 'x-order-token': input.orderToken }),
+              ...(input.orderNumber === undefined ? {} : { 'x-order-number': input.orderNumber }),
+              ...(options.authorization === undefined
+                ? {}
+                : { authorization: options.authorization }),
               'idempotency-key': input.idempotencyKey,
               ...(options.forwardedFor === undefined
                 ? {}

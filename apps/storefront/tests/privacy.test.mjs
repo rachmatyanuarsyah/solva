@@ -602,4 +602,19 @@ describe('S11 sumber kunjungan dan kamus event', () => {
     assert.equal(events.orderPlaced('SO-1', 1, [i]).id, 'order_placed:SO-1');
     assert.notEqual(events.viewItem(i).id, events.viewItem(i).id);
   });
+
+  it('PRV-08 (AT-ACC-10) [K]: nomor pesanan akun tidak dilaporkan; sign_up tanpa data', () => {
+    assert.equal(events.reportedPath('/akun/pesanan/SO-2026-000001'), '/akun/pesanan/[nomor]');
+    assert.equal(events.reportedPath('/akun/pesanan'), '/akun/pesanan');
+    assert.equal(events.reportedPath('/produk/kopi'), '/produk/kopi');
+    const e = events.signUp();
+    assert.deepEqual(e.params, { method: 'email' });
+    for (const d of ['META', 'TIKTOK']) {
+      assert.deepEqual(events.pixelEvent(d, e), {
+        name: 'CompleteRegistration',
+        id: e.id,
+        params: {},
+      });
+    }
+  });
 });

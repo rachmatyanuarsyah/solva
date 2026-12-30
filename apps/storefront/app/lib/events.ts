@@ -21,7 +21,8 @@ export interface TrackEvent {
     | 'search'
     | 'add_to_cart'
     | 'begin_checkout'
-    | 'order_placed';
+    | 'order_placed'
+    | 'sign_up';
   readonly id: string;
   readonly params: {
     readonly currency?: 'IDR';
@@ -31,6 +32,7 @@ export interface TrackEvent {
     readonly search_term?: string;
     readonly order_id?: string;
     readonly payment_type?: string;
+    readonly method?: 'email';
   };
 }
 
@@ -97,12 +99,24 @@ export const orderPlaced = (
   params: { order_id: orderNumber, currency: 'IDR', value, items, payment_type: 'bank_transfer' },
 });
 
+/** Nomor pesanan tidak pernah dilaporkan ke platform (kontrak R1a `18` §8) [K]. */
+export const reportedPath = (path: string): string =>
+  path.replace(/^\/akun\/pesanan\/[^/]+/i, '/akun/pesanan/[nomor]');
+
+/** Akun baru diverifikasi (kontrak R1a `18` §8): sekali, tanpa data pribadi. */
+export const signUp = (): TrackEvent => ({
+  name: 'sign_up',
+  id: random(),
+  params: { method: 'email' },
+});
+
 const PIXEL_NAMES: Readonly<Partial<Record<TrackEvent['name'], string>>> = {
   view_item: 'ViewContent',
   search: 'Search',
   add_to_cart: 'AddToCart',
   begin_checkout: 'InitiateCheckout',
   order_placed: 'AddPaymentInfo',
+  sign_up: 'CompleteRegistration',
 };
 
 export interface PixelEvent {
@@ -116,6 +130,7 @@ export function pixelEvent(destination: 'META' | 'TIKTOK', e: TrackEvent): Pixel
   const name = PIXEL_NAMES[e.name];
   if (name === undefined) return null;
   const { items = [], value, currency, search_term: term } = e.params;
+  if (e.name === 'sign_up') return { name, id: e.id, params: {} };
   const money = value === undefined ? {} : { value, currency };
   if (e.name === 'search') {
     return {

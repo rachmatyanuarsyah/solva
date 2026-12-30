@@ -7,7 +7,13 @@
 import { randomUUID } from 'node:crypto';
 import {
   auditClientHash,
+  cancelAccountOrder,
   changeCustomerPassword,
+  claimOrders,
+  listAccountOrders,
+  listClaimableOrders,
+  viewAccountOrder,
+  withdrawAccountOrderConsent,
   createAccessRequest,
   customerEmailOf,
   deleteCustomerAddress,
@@ -101,6 +107,19 @@ async function verifyCaptcha(ctx: Ctx, token: unknown): Promise<void> {
   if (verdict.action !== ACCOUNT_CAPTCHA_ACTION) fail();
 }
 
+/** Klaim dan batal: bucket yang sama dengan batal tamu (`18` §4.1). */
+function throttleOrderAction(ctx: Ctx): void {
+  enforceRateLimit(
+    ctx.deps.authDeps.rateLimiter,
+    'storefront.order_action.ip',
+    clientAddress(ctx.req, ctx.deps.trustedProxies),
+    ctx.correlationId,
+  );
+}
+
+const pageInput = objectInput<{ page?: number }>();
+const orderInput = objectInput<{ orderNumber: string }>();
+const claimInput = objectInput<{ orderNumbers: string[] }>();
 const requestInput = objectInput<{ email: string; captchaToken?: string }>();
 const tokenInput = objectInput<{ token: string }>();
 const setPasswordInput = objectInput<SetPasswordInput>();
@@ -174,6 +193,34 @@ export const storefrontAccountRouter = router({
       .mutation(({ ctx, input }) =>
         deleteCustomerAddress(call(ctx), ctx.customer as CustomerSession, input),
       ),
+  }),
+  order: router({
+    list: customerProcedure
+      .input(pageInput)
+      .query(({ ctx, input }) =>
+        listAccountOrders(call(ctx), ctx.customer as CustomerSession, input),
+      ),
+    view: customerProcedure
+      .input(orderInput)
+      .query(({ ctx, input }) =>
+        viewAccountOrder(call(ctx), ctx.customer as CustomerSession, input),
+      ),
+    cancel: customerProcedure.input(orderInput).mutation(({ ctx, input }) => {
+      throttleOrderAction(ctx);
+      return cancelAccountOrder(call(ctx), ctx.customer as CustomerSession, input);
+    }),
+    withdrawConsent: customerProcedure
+      .input(orderInput)
+      .mutation(({ ctx, input }) =>
+        withdrawAccountOrderConsent(call(ctx), ctx.customer as CustomerSession, input),
+      ),
+    claimable: customerProcedure.query(({ ctx }) =>
+      listClaimableOrders(call(ctx), ctx.customer as CustomerSession),
+    ),
+    claim: customerProcedure.input(claimInput).mutation(({ ctx, input }) => {
+      throttleOrderAction(ctx);
+      return claimOrders(call(ctx), ctx.customer as CustomerSession, input);
+    }),
   }),
   changePassword: customerProcedure
     .input(changeInput)
