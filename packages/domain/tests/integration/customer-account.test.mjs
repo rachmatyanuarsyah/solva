@@ -34,8 +34,10 @@ import {
   handleNotificationEvent,
   hashAccessToken,
   loginCustomer,
+  lockAccountCart,
   logoutCustomer,
   passwordProblem,
+  pruneCarts,
   resolveCustomerSession,
   runAccessRequestPruneJob,
   runNotificationSendJob,
@@ -875,6 +877,79 @@ describe('Akun customer (S2b)', () => {
     const cart = contents(await getCart(sfCall(site), {}, account));
     assert.equal(Object.keys(cart).length, 50);
     assert.equal(cart[skus[0]], 2, 'SKU yang sudah ada tetap naik');
+  });
+
+  it('AT-ACC-05: pembersihan tidak menghapus cart akun yang sedang diperbarui', async () => {
+    const fx = await company();
+    const account = randomUUID();
+    const site = await store(fx);
+    const email = newEmail();
+    await q(
+      `INSERT INTO customer_accounts (id, tenant_id, company_id, email_normalized, email, full_name)
+       VALUES ($1, $2, $3, $4, $4, 'Ani')`,
+      [account, fx.tenantId, fx.co, email],
+    );
+    const ref = { storefrontId: site.storefrontId, accountId: account };
+    const held = new Set();
+    const open = async () => {
+      const c = await pool.connect();
+      held.add(c);
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.tenant_id', $1, true), set_config('app.company_id', $2, true)`,
+        [fx.tenantId, fx.co],
+      );
+      return c;
+    };
+    const commit = async (c) => {
+      await c.query('COMMIT');
+      held.delete(c);
+      c.release();
+    };
+    try {
+      const expire = () =>
+        raw(
+          `UPDATE carts SET expires_at = now() - interval '1 day' WHERE customer_account_id = $1`,
+          [account],
+        );
+      const first = await open();
+      const { id } = await lockAccountCart(first, ref);
+      await commit(first);
+
+      // Pembaruan belum commit: pembersihan melewati cart itu, tidak menunggu lalu menghapusnya.
+      await expire();
+      const renew = await open();
+      await lockAccountCart(renew, ref);
+      const prune = await open();
+      await prune.query(`SET LOCAL lock_timeout = '2s'`);
+      await pruneCarts(prune);
+      await commit(prune);
+      await commit(renew);
+      const kept = await q(`SELECT id FROM carts WHERE customer_account_id = $1`, [account]);
+      assert.deepEqual(kept.rows, [{ id }]);
+
+      // Terhapus tepat di antara sisip dan kunci: cart baru dibuat, bukan galat.
+      await expire();
+      const writer = await open();
+      let pruned = false;
+      const spy = {
+        query: async (sql, params) => {
+          const result = await writer.query(sql, params);
+          if (!pruned && sql.includes('INSERT INTO carts')) {
+            pruned = true;
+            const other = await open();
+            await pruneCarts(other);
+            await commit(other);
+          }
+          return result;
+        },
+      };
+      const fresh = await lockAccountCart(spy, ref);
+      await commit(writer);
+      assert.notEqual(fresh.id, id);
+    } finally {
+      for (const c of held) c.release(true);
+    }
   });
 
   it('AT-ACC-08: alamat paling banyak 10, selalu satu default, milik sendiri saja', async () => {

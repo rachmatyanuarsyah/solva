@@ -488,7 +488,7 @@ jobs:
 
       # R1a S2b: akun customer, sesi, permintaan tautan, batas laju (kontrak r1a 18 §3–§4,
       # AT-ACC-01…03, 05, 08).
-      - name: Integrasi akun customer (S2b) — WAJIB 15/15
+      - name: Integrasi akun customer (S2b) — WAJIB 16/16
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it

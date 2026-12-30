@@ -1558,6 +1558,10 @@ describe('storefront SSR', () => {
     assert.equal(out.status, 303);
     assert.ok(cookiesOf(out).some((c) => c.startsWith('__Host-solva_cust=; ')));
     assert.ok(cookiesOf(out).some((c) => c.startsWith('solva_order=; ')));
+    const stale = await post(h, 'https://a.test/akun', {}, { cookie: 'solva_order=x' });
+    assert.equal(stale.status, 303);
+    assert.ok(cookiesOf(stale).some((c) => c.startsWith('solva_order=; ')));
+    assert.equal(callsTo(api, 'account.logout').length, 1);
     logout = { ok: false, status: 500, code: 'INTERNAL_ERROR' };
     const failed = await post(h, 'https://a.test/akun', {}, { cookie: CUST });
     assert.equal(failed.status, 502);

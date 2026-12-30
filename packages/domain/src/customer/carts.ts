@@ -151,14 +151,10 @@ export async function findAccountCart(
   return { id: cart.id, expiresAt: cart.expires_at, lines: await cartLines(tx, cart.id) };
 }
 
-/**
- * Cart akun untuk ditulis, terkunci. Yang kedaluwarsa dikosongkan dan dipakai lagi (§5):
- * hanya boleh ada satu cart ACTIVE per akun per storefront.
- */
-export async function lockAccountCart(
+async function insertAndLockAccountCart(
   tx: PoolClient,
   input: { storefrontId: string; accountId: string },
-): Promise<CartRecord> {
+): Promise<{ id: string; expires_at: Date; expired: boolean } | undefined> {
   await tx.query(
     `INSERT INTO carts (id, tenant_id, company_id, storefront_id, customer_account_id, expires_at)
      VALUES ($1, nullif(current_setting('app.tenant_id', true), '')::uuid,
@@ -173,7 +169,21 @@ export async function lockAccountCart(
       FOR UPDATE`,
     [input.accountId, input.storefrontId],
   );
-  const cart = rows[0] as { id: string; expires_at: Date; expired: boolean };
+  return rows[0];
+}
+
+/**
+ * Cart akun untuk ditulis, terkunci. Yang kedaluwarsa dikosongkan dan dipakai lagi (§5):
+ * hanya boleh ada satu cart ACTIVE per akun per storefront.
+ */
+export async function lockAccountCart(
+  tx: PoolClient,
+  input: { storefrontId: string; accountId: string },
+): Promise<CartRecord> {
+  // Dua kali: pembersihan dapat menghapus cart kedaluwarsa di antara sisip dan kunci.
+  const cart =
+    (await insertAndLockAccountCart(tx, input)) ?? (await insertAndLockAccountCart(tx, input));
+  if (cart === undefined) throw new Error('cart akun tidak dapat dikunci');
   if (!cart.expired) {
     return { id: cart.id, expiresAt: cart.expires_at, lines: await cartLines(tx, cart.id) };
   }
@@ -225,8 +235,9 @@ export async function mergeGuestCart(
 /**
  * Pembersihan (09 §2.2, DEF-R1A-63): hapus cart ACTIVE kedaluwarsa dan cart CONVERTED lebih
  * dari 30 hari di company konteks, maksimal `limit` per panggilan. Baris ikut terhapus
- * (cascade). Dipanggil oportunistik saat cart baru dibuat: worker tidak dapat
- * mengenumerasi tenant tanpa fungsi SECURITY DEFINER baru.
+ * (cascade). Cart yang sedang dikunci dilewati: cart akun kedaluwarsa yang diperbarui
+ * transaksi lain tidak boleh ikut terhapus. Dipanggil oportunistik saat cart baru dibuat:
+ * worker tidak dapat mengenumerasi tenant tanpa fungsi SECURITY DEFINER baru.
  */
 export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
   const { rowCount } = await tx.query(
@@ -235,7 +246,8 @@ export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
         WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
           AND ((status = 'ACTIVE' AND expires_at <= now())
            OR (status = 'CONVERTED' AND converted_at <= now() - make_interval(days => $1)))
-        LIMIT $2)`,
+        LIMIT $2
+          FOR UPDATE SKIP LOCKED)`,
     [CART_CONVERTED_RETENTION_DAYS, limit],
   );
   return rowCount ?? 0;

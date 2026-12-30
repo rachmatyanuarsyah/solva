@@ -4,7 +4,7 @@ import {
   callOptions,
   customerQuery,
   readCartNotice,
-  requireSession,
+  sessionToken,
   unavailable,
 } from '../../lib/account.server';
 import {
@@ -29,16 +29,19 @@ export async function loader({ context, request }: Route.LoaderArgs) {
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
-  const session = requireSession(context, request);
-  const res = await context.api.call(
-    context.host,
-    'account.logout',
-    {},
-    callOptions(context, request, session),
-  );
-  // Sesi yang sudah tidak sah dianggap sudah keluar; gangguan lain tidak boleh menghapus
-  // cookie sementara sesinya masih hidup.
-  if (!res.ok && res.code !== 'UNAUTHORIZED') unavailable(res.code);
+  // Tanpa cookie sesi (tab lama di perangkat bersama) keluar tetap membersihkan cookie (§4).
+  const session = sessionToken(context, request);
+  if (session !== null) {
+    const res = await context.api.call(
+      context.host,
+      'account.logout',
+      {},
+      callOptions(context, request, session),
+    );
+    // Sesi yang sudah tidak sah dianggap sudah keluar; gangguan lain tidak boleh menghapus
+    // cookie sementara sesinya masih hidup.
+    if (!res.ok && res.code !== 'UNAUTHORIZED') unavailable(res.code);
+  }
   const headers = new Headers({ 'cache-control': 'no-store' });
   headers.append(
     'set-cookie',
