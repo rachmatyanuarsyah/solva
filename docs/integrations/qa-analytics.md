@@ -40,7 +40,7 @@ Setujui semua, lalu belanja sekali: cari produk, buka kategori, buka produk, tam
 | Produk tampil | `view_item` | `ViewContent` | `ViewContent` | Item, nilai, `IDR` |
 | Tambah ke keranjang | `add_to_cart` | `AddToCart` | `AddToCart` | Item, nilai, `IDR` |
 | Checkout dibuka | `begin_checkout` | `InitiateCheckout` | `InitiateCheckout` | Item, nilai, `IDR` |
-| Pesanan dibuat | `order_placed` | `AddPaymentInfo` | `AddPaymentInfo` | Item, nilai, `IDR`, id order (bukan nomor pesanan) |
+| Pesanan dibuat | `order_placed` | `AddPaymentInfo` | `AddPaymentInfo` | Item, nilai, `IDR`; ID event memuat id order, bukan nomor pesanan |
 
 - **GA4:** Admin → DebugView. Aktifkan mode debug untuk browser Anda dengan Tag Assistant (tagassistant.google.com). Bila DebugView tetap kosong, pakai laporan Realtime.
 - **Meta dan TikTok:** pixel berjalan di bingkai terisolasi, sehingga alamat semua event tertulis `/privasi/tag`; itu benar. Alat uji browser milik platform mungkin tidak mengenali bingkai itu, dan hal ini belum pernah dicoba dengan akun asli. Bila kosong, periksa tab Network: permintaan ke `facebook.com/tr` dan `analytics.tiktok.com` ada, lalu lihat Overview di Events Manager beberapa saat kemudian.
