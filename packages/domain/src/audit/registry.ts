@@ -17,6 +17,7 @@ export const AUDIT_CATEGORIES = {
   ACCOUNTING: { label: 'Akuntansi', permission: 'accounting.read' },
   PRICING: { label: 'Harga', permission: 'pricing.read' },
   STORE: { label: 'Pengaturan toko', permission: 'storefront.read' },
+  CUSTOMER: { label: 'Akun customer', permission: 'customer.read' },
   /** Tanpa izin tambahan: `audit.read` saja. */
   DATA: { label: 'Data & ekspor', permission: null },
 } as const;
@@ -650,6 +651,10 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'companyId',
   ),
   'tenant.provisioned': A('DATA', 'menyiapkan tenant', 'planCode'),
+
+  'customer.account.activated': A('CUSTOMER', 'mengaktifkan akun', 'status'),
+  'customer.password.reset': A('CUSTOMER', 'mengatur ulang password', 'status'),
+  'customer.password.changed': A('CUSTOMER', 'mengganti password', 'status'),
 };
 
 export const AUDIT_FLAGS: Readonly<Record<string, string>> = {
@@ -675,6 +680,7 @@ export const STATUS_LABELS: Readonly<Record<string, string>> = {
   COUNTING: 'Sedang dihitung',
   ACTIVE: 'Aktif',
   INACTIVE: 'Nonaktif',
+  REGISTERED: 'Terdaftar',
   DISABLED: 'Nonaktif',
   GA4: 'Google Analytics',
   META: 'Meta',

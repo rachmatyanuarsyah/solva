@@ -175,3 +175,7 @@ export {
   type ReconciliationJobOptions,
 } from './reconciliation/worker.js';
 export type { ProjectionState, RebuildProblem } from './inventory/projection.js';
+export * from './auth/customer-session.js';
+export * from './customer/access.js';
+export * from './customer/auth.js';
+export * from './customer/password.js';

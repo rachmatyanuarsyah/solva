@@ -200,6 +200,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 |---|---|
 | Platform | `tenant.provisioned`, `tenant.status_changed`, `company.provisioned`, `module.state_changed`, `config.parameter_changed`, `storefront_domain.status_changed`, `storefront.expired_ratio_spiked` (R1a S5b, 3.1.3.4) |
 | Katalog/Pricing | `product.created`, `product.updated`, `product.slug_changed`, `price_list.activated`, `price.change_requested` [R2], `price.change_approved` [R2], `price_list.published` [R3] |
+| Customer | `customer.access_requested`, `customer.password_changed` (R1a S2b) |
 | Order | `order.placed`, `order.confirmed`, `order.lines_cancelled`, `order.cancelled`, `order.expired`, `order.late_payment_restored`, `order.fulfilled`, `order.completed` |
 | Pembayaran | `payment.proof_uploaded`, `payment.receipt_recorded`, `payment.proof_rejected`, `payment.paid`, `payment.expired`, `payment.review_sla_breached`, `bank_statement.imported` [R1b] |
 | Pajak | `tax.vat_activated`, `tax.vat_deactivated`, `tax.point_recorded` |
@@ -224,6 +225,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Rekonsiliasi inventory dan control account | `inventory.reconciliation.schedule` | 3.1.12.10 |
 | Hapus berkas ekspor kedaluwarsa | Setiap jam | 3.1.1.9 |
 | Pengosongan identitas pelacakan 180 hari | Harian | Kontrak R1a `17` §5.5 |
+| Hapus permintaan tautan akun customer (7 hari) | Harian | Kontrak R1a `18` §2 |
 | Alert transfer menua [R1b] | Harian | 3.1.12.9 |
 | Verifikasi ulang custom domain | Harian | 3.1.3.1 |
 | Alert rasio order kedaluwarsa | Setiap jam | 3.1.3.4 |

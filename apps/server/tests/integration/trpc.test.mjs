@@ -56,6 +56,9 @@
  *           unggah staf; role diberikan di tengah sesi langsung menahan.
  *   RTR-39  auth.mfa.confirm menerbitkan sesi baru; cookie lama dan sesi lain tanpa MFA → 401.
  *   RTR-40  Ekspor data (kontrak R1a 16 §6): pilihan, permission, dan tanpa bucket.
+ *   RTR-42  storefront.account.* (kontrak R1a 18 §8): sesi lewat `Authorization`; sesi tidak sah
+ *           → 401 juga di procedure publik; jawaban permintaan tautan sama untuk setiap email;
+ *           captcha mulai permintaan ke-5 dan 429 sesudah 10 per alamat.
  *   RTR-26  Object storage: production tanpa env gagal start; env parsial ditolak.
  *   RTR-28  Order manual lewat router (kontrak R1a 10 §7.3): storefront internal hasil
  *           provisioning, metode kirim tidak dikenal → 422, draft tidak dikenal → 404.
@@ -73,6 +76,7 @@ import { Pool } from 'pg';
 import {
   TOTP_PERIOD_SECONDS,
   TotpSecret,
+  customerAccessToken,
   hashPassword,
   hashToken,
   provisionTenant,
@@ -2100,6 +2104,133 @@ describe('Router tRPC', () => {
     const list = await cd.call('catalog.uom.list', {});
     assert.equal(list.status, 403);
     assert.equal(list.error.code, 'FORBIDDEN');
+  });
+
+  it('RTR-42: storefront.account.* — sesi Authorization, captcha, batas laju', async () => {
+    const siteOf = async (tenantId) =>
+      (
+        await admin.query(
+          `SELECT domain FROM storefront_domains WHERE tenant_id = $1 AND is_primary`,
+          [tenantId],
+        )
+      ).rows[0].domain;
+    const host = await siteOf(a.tenantId);
+    const otherHost = await siteOf(b.tenantId);
+    const email = `rtr-cust-${randomUUID().slice(0, 8)}@example.com`;
+    const from = (n) => ({ 'x-forwarded-for': `10.77.0.${String(n)}` });
+    const request = (address, to = email, extra = {}) =>
+      hostCall(host, 'storefront.account.requestAccess', { email: to, ...extra }, from(address));
+
+    const first = await request(1);
+    assert.equal(first.status, 200, JSON.stringify(first.error));
+    assert.deepEqual(first.data, { sent: true });
+    assert.equal((await request(1, 'bukan-email')).status, 422);
+
+    const { rows } = await admin.query(
+      `SELECT id, tenant_id FROM customer_access_requests WHERE email_normalized = $1`,
+      [email],
+    );
+    const token = customerAccessToken(deps.checkoutSecrets, {
+      tenantId: rows[0].tenant_id,
+      requestId: rows[0].id,
+    });
+    const info = await hostCall(host, 'storefront.account.accessInfo', { token }, from(2));
+    assert.equal(info.status, 200, JSON.stringify(info.error));
+    const set = await hostCall(
+      host,
+      'storefront.account.setPassword',
+      {
+        token,
+        requestId: rows[0].id,
+        password: 'kuda-laut-biru-42',
+        fullName: 'Ani',
+        phone: '081234567890',
+      },
+      from(2),
+    );
+    assert.equal(set.status, 200, JSON.stringify(set.error));
+    const bearer = { authorization: `Bearer ${set.data.sessionToken}` };
+    const me = await hostCall(host, 'storefront.account.me', {}, bearer);
+    assert.equal(me.data.email, email);
+
+    // Tanpa sesi → 401; sesi tidak sah tidak pernah turun menjadi tamu, juga di publik.
+    assert.equal((await hostCall(host, 'storefront.account.me')).status, 401);
+    for (const authorization of ['Bearer salah', 'Bearer ', 'bearer x']) {
+      const res = await hostCall(host, 'storefront.context.get', {}, { authorization });
+      assert.equal(res.status, 401, authorization);
+    }
+    // Basic (gerbang di depan staging) bukan sesi customer.
+    const basic = await hostCall(
+      host,
+      'storefront.context.get',
+      {},
+      { authorization: 'Basic eDp5' },
+    );
+    assert.equal(basic.status, 200);
+    assert.equal((await hostCall(otherHost, 'storefront.account.me', {}, bearer)).status, 401);
+    // Sesi customer bukan sesi staf.
+    const staff = await client().call(
+      'context.me',
+      {},
+      { cookie: `solva_session=${set.data.sessionToken}` },
+    );
+    assert.equal(staff.status, 403, JSON.stringify(staff.error));
+
+    const login = await hostCall(
+      host,
+      'storefront.account.login',
+      { email, password: 'kuda-laut-biru-42' },
+      { ...from(3), 'user-agent': 'uji' },
+    );
+    assert.equal(login.status, 200, JSON.stringify(login.error));
+    assert.equal((await hostCall(host, 'storefront.account.logout', {}, bearer)).status, 200);
+    assert.equal((await hostCall(host, 'storefront.account.me', {}, bearer)).status, 401);
+
+    // 60 / 10 menit per alamat untuk masuk dan simpan password.
+    const statuses = [];
+    for (let i = 0; i < 61; i += 1) {
+      const res = await hostCall(
+        host,
+        'storefront.account.setPassword',
+        { token: 'x', requestId: 'x', password: 'x' },
+        from(4),
+      );
+      statuses.push(res.status);
+    }
+    assert.deepEqual([...new Set(statuses.slice(0, 60))], [404]);
+    assert.equal(statuses[60], 429);
+    assert.equal(
+      (await hostCall(host, 'storefront.account.login', { email, password: 'x' }, from(4))).status,
+      429,
+    );
+
+    // Captcha mulai permintaan ke-5; 429 sesudah 10 per alamat.
+    const seen = [];
+    const fake = {
+      siteKey: 'uji',
+      testMode: false,
+      async verify(value) {
+        seen.push(value);
+        return { ok: true, hostname: host, action: value };
+      },
+    };
+    const guarded = createApiServer({ host: '127.0.0.1', port: 0 }, { ...deps, captcha: fake });
+    await new Promise((resolve) => guarded.once('listening', resolve));
+    const main = base;
+    base = `http://127.0.0.1:${guarded.address().port}`;
+    try {
+      const other = () => `rtr-x-${randomUUID().slice(0, 8)}@example.com`;
+      for (let i = 0; i < 4; i += 1) assert.equal((await request(9, other())).status, 200);
+      assert.equal(seen.length, 0);
+      assert.equal((await request(9, other())).status, 422);
+      assert.equal((await request(9, other(), { captchaToken: 'checkout' })).status, 422);
+      assert.equal((await request(9, other(), { captchaToken: 'account' })).status, 200);
+      for (let i = 0; i < 3; i += 1) await request(9, other(), { captchaToken: 'account' });
+      assert.equal((await request(9, other(), { captchaToken: 'account' })).status, 429);
+    } finally {
+      base = main;
+      await new Promise((resolve) => guarded.close(resolve));
+    }
   });
 
   it('RTR-13: database tak terjangkau → 500 INTERNAL_ERROR tanpa detail teknis', async () => {

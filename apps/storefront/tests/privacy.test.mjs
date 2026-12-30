@@ -533,6 +533,8 @@ describe('S11 sumber kunjungan dan kamus event', () => {
       '/Pesanan/akses/abc',
       '/%70esanan/x',
       '/%2570esanan/x',
+      '/akun/akses/abc',
+      '/AKUN/%61kses/abc',
       'x',
       '/%',
     ])

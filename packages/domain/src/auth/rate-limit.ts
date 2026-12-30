@@ -47,7 +47,13 @@ export type RateLimitedOperation =
   /** "Uji kirim" analytics per pengguna (kontrak R1a `17` §6). */
   | 'analytics.test_send.user'
   /** Webhook status email Resend per alamat klien (kontrak R1a `10` §7.1, §11). */
-  | 'webhook.resend.ip';
+  | 'webhook.resend.ip'
+  /** Akun customer (kontrak R1a `18` §4.1). Batas email permintaan tautan ada di database. */
+  | 'storefront.account.auth.ip'
+  | 'storefront.account.request.ip'
+  | 'storefront.account.login.email_ip'
+  | 'storefront.account.login.email'
+  | 'storefront.account.password.account';
 
 export interface RateLimitPolicy {
   readonly maxAttempts: number;
@@ -87,6 +93,12 @@ export const DEFAULT_RATE_LIMITS: Readonly<Record<RateLimitedOperation, RateLimi
   'analytics.test_send.user': { maxAttempts: 10, windowSeconds: 600 },
   // Kontrak R1a 10 §11: IP Svix dipakai bersama, jadi praktis global; 429 diulang Svix.
   'webhook.resend.ip': { maxAttempts: 600, windowSeconds: 60 },
+  // Kontrak R1a 18 §4.1.
+  'storefront.account.auth.ip': { maxAttempts: 60, windowSeconds: 600 },
+  'storefront.account.request.ip': { maxAttempts: 10, windowSeconds: 600 },
+  'storefront.account.login.email_ip': { maxAttempts: 10, windowSeconds: 300 },
+  'storefront.account.login.email': { maxAttempts: 50, windowSeconds: 3600 },
+  'storefront.account.password.account': { maxAttempts: 10, windowSeconds: 900 },
 };
 
 /** Sapu bucket kedaluwarsa setiap N panggilan supaya peta tidak tumbuh tanpa batas. */
@@ -100,6 +112,8 @@ export interface RateLimitDecision {
 export interface RateLimiter {
   check(operation: RateLimitedOperation, identity: string, nowMs?: number): RateLimitDecision;
   reset(operation: RateLimitedOperation, identity: string): void;
+  /** Kembalikan satu hitungan: untuk batas yang hanya menghitung percobaan gagal. */
+  refund(operation: RateLimitedOperation, identity: string): void;
   /** Bagian bucket yang sudah terpakai (0–1) tanpa menghitung panggilan baru. */
   usage(operation: RateLimitedOperation, identity: string, nowMs?: number): number;
 }
@@ -143,6 +157,11 @@ export function createInMemoryRateLimiter(
 
       existing.count += 1;
       return { allowed: true, retryAfterSeconds: 0 };
+    },
+
+    refund(operation, identity): void {
+      const b = buckets.get(`${operation}:${rateLimitKey(identity)}`);
+      if (b !== undefined && b.count > 0) b.count -= 1;
     },
 
     reset(operation, identity): void {

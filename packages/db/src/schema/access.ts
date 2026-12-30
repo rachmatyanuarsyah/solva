@@ -202,9 +202,9 @@ export const sessions = pgTable(
   'sessions',
   {
     id: uuid('id').primaryKey(),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+    // NULL untuk sesi CUSTOMER (migration 0035, sessions_principal_ck).
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    customerAccountId: uuid('customer_account_id'),
     audience: text('audience').notNull(),
     tenantId: uuid('tenant_id'),
     companyId: uuid('company_id'),

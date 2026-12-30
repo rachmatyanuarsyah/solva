@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.3](../../requirements/03-storefront-customer.md), [3.1.17](../../requirements/17-notifikasi.md), [security 12](../../security.md), [data-model 9.3](../../data-model.md), ADR-028, ADR-045–047, kontrak [`08`](08-erd-storefront.md), [`09`](09-kontrak-checkout.md), [`10`](10-kontrak-pembayaran.md), dan [`17`](17-kontrak-analytics.md). FR: FR-025, FR-026 (klaim), FR-028, FR-030, dan `sign_up` dari FR-136.
 >
-> Status: **draf, menunggu persetujuan pemilik** atas §10.
+> Status: **disetujui pemilik produk 2026-12-29** (§10 = DEC-R1A-142–155, menurut urutannya).
 
 ## 0. Lingkup
 
@@ -203,7 +203,9 @@ Unggah bukti memakai rute `POST /uploads/payment-proof` yang ada, dengan `Author
 - Tenant ditangguhkan: 503 seperti halaman lain; sesi tidak dicabut.
 - Rotasi `ORDER_ACCESS_TOKEN_KEY` juga mematikan tautan aktivasi dan atur ulang yang belum dipakai.
 
-## 10. Keputusan yang diminta dari pemilik
+## 10. Keputusan pemilik
+
+Disetujui 2026-12-29: usulan #1–#14 = DEC-R1A-142–155.
 
 | # | Aturan | Usulan | Alasan |
 |---|---|---|---|

@@ -324,6 +324,10 @@ const CREATED_BY_EXEMPT = new Set([
   'fulfillment_billing_waivers',
   // R1a S10a: pembuat di kolom imported_by.
   'opening_balance_lines',
+  // R1a S2b (kontrak r1a 18 §2): dibuat customer sendiri, tanpa user staf.
+  'customer_credentials',
+  'customer_addresses',
+  'customer_access_requests',
 ]);
 
 /** A-1 — tabel yang WAJIB punya trigger append-only (ERD §6). */
