@@ -1692,9 +1692,16 @@ describe('storefront SSR', () => {
     ];
     for (const [fields, headers] of cases) {
       const res = await post(h, 'https://a.test/checkout', fields, headers);
-      assert.equal(res.status, 409);
-      assert.match(await res.text(), /Keadaan masuk Anda berubah/);
+      assert.equal(res.status, 303);
+      assert.equal(res.headers.get('location'), '/checkout?berubah=1');
     }
+    // Penjelasan tampil di form, dan tetap ada bila pembeli beralih ke keranjang.
+    const form = await get(h, 'https://a.test/checkout?berubah=1', { headers: { cookie: CUST } });
+    assert.match(await form.text(), /Keadaan masuk Anda berubah/);
+    const gone = await get(h, 'https://a.test/checkout?berubah=1');
+    assert.equal(gone.headers.get('location'), '/keranjang?berubah=1');
+    const cart = await get(h, 'https://a.test/keranjang?berubah=1');
+    assert.match(await cart.text(), /Keadaan masuk Anda berubah/);
     assert.equal(callsTo(api, 'order.checkout').length, 0);
   });
 

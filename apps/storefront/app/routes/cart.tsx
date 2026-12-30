@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { useEffect } from 'react';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
+import { BUYER_CHANGED_MESSAGE } from '../lib/messages';
 import { callOptions, checkSession, readCartNotice, sessionToken } from '../lib/account.server';
 import { actionError, intField, strField } from '../lib/checkout.server';
 import {
@@ -61,7 +62,8 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   if (readCookie(request, CART_NOTICE_COOKIE) !== null) {
     headers.append('set-cookie', clearCookie(CART_NOTICE_COOKIE, context.secureCookies));
   }
-  return data({ cart, cdnBaseUrl: context.cdnBaseUrl, added, dropped }, { headers });
+  const changed = new URL(request.url).searchParams.get('berubah') === '1';
+  return data({ cart, cdnBaseUrl: context.cdnBaseUrl, added, dropped, changed }, { headers });
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -159,7 +161,7 @@ export function meta() {
 }
 
 export default function CartPage({ loaderData, actionData }: Route.ComponentProps) {
-  const { cart, cdnBaseUrl, added, dropped } = loaderData;
+  const { cart, cdnBaseUrl, added, dropped, changed } = loaderData;
   useEffect(() => {
     track(() => {
       const line = cart.lines.find((l) => l.skuId === added?.skuId);
@@ -176,6 +178,11 @@ export default function CartPage({ loaderData, actionData }: Route.ComponentProp
   return (
     <section className="cart">
       <h1>Keranjang</h1>
+      {changed && (
+        <p role="alert" className="alert">
+          {BUYER_CHANGED_MESSAGE}
+        </p>
+      )}
       {dropped > 0 && (
         <p role="status" className="alert">
           Keranjang sudah penuh: {dropped} produk tidak dipindahkan.

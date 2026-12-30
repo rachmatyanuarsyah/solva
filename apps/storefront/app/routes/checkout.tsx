@@ -48,6 +48,7 @@ import { beginCheckout, item } from '../lib/events';
 import { formatPrice, sumDecimals } from '../lib/format';
 import { trackOnce } from '../lib/tracker';
 import { TurnstileWidget } from '../lib/turnstile';
+import { BUYER_CHANGED_MESSAGE } from '../lib/messages';
 import type { CheckoutOptions, CheckoutResult, CustomerProfile, SavedAddress } from '../lib/types';
 import type { Route } from './+types/checkout';
 
@@ -92,8 +93,11 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     if (!list.ok) unavailable(list.code);
     account = { profile: me.data, addresses: list.data };
   }
+  // Penjelasan "keadaan masuk berubah" ikut bila form tidak dapat dibuka dan beralih ke keranjang.
+  const changed = new URL(request.url).searchParams.get('berubah') === '1';
+  const toCart = () => redirect(changed ? '/keranjang?berubah=1' : '/keranjang', 303);
   const cartToken = session === null ? readToken(request, CART_COOKIE) : null;
-  if (session === null && cartToken === null) throw redirect('/keranjang', 303);
+  if (session === null && cartToken === null) throw toCart();
   const res = await context.api.call<CheckoutOptions>(
     context.host,
     'checkout.options',
@@ -107,7 +111,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   }
   const options = res.data;
   if (options.cart.lines.length === 0 || options.cart.hasUnsellable) {
-    throw redirect('/keranjang', 303);
+    throw toCart();
   }
   // Pengenal keranjang untuk `begin_checkout` sekali per tab; bukan token dan tidak dapat dibalik.
   const cartKey = createHash('sha256')
@@ -122,6 +126,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
         account.addresses.find((a) => a.isDefault) ??
         null);
   return {
+    changed,
     options,
     idempotencyKey: randomUUID(),
     cartKey,
@@ -172,19 +177,7 @@ export async function action({ context, request }: Route.ActionArgs) {
   }
   // Masuk, keluar, atau ganti akun sejak form dibuat → tidak ada order, form dimuat ulang [K].
   if ((strField(form, 'buyer') || 'guest') !== buyerMark(profile)) {
-    return data(
-      {
-        values: {} as Record<string, string>,
-        quote: null,
-        attempt: randomUUID(),
-        error: {
-          code: 'BUYER_CHANGED',
-          message: 'Keadaan masuk Anda berubah sejak halaman ini dibuka. Periksa lalu kirim ulang.',
-          fieldErrors: {},
-        } satisfies ActionError,
-      },
-      { status: 409 },
-    );
+    return redirect('/checkout?berubah=1', 303);
   }
   const cartToken = session === null ? readToken(request, CART_COOKIE) : null;
   if (session === null && cartToken === null) throw redirect('/keranjang', 303);
@@ -349,12 +342,7 @@ export function shouldRevalidate({
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
   const code = (actionResult as { error?: { code?: string } } | undefined)?.error?.code;
-  if (
-    code === 'PRICE_CHANGED' ||
-    code === 'INSUFFICIENT_STOCK' ||
-    code === 'QTY_LIMIT_EXCEEDED' ||
-    code === 'BUYER_CHANGED'
-  ) {
+  if (code === 'PRICE_CHANGED' || code === 'INSUFFICIENT_STOCK' || code === 'QTY_LIMIT_EXCEEDED') {
     return true;
   }
   return defaultShouldRevalidate;
@@ -392,9 +380,9 @@ function FieldError({ errors, name }: { errors: ActionError | undefined; name: s
 }
 
 export default function CheckoutPage({ loaderData, actionData }: Route.ComponentProps) {
-  // Form baru (nilai awal baru) bila pembeli atau alamat pilihannya berganti.
-  const key = `${loaderData.buyer}:${loaderData.account?.addressId ?? ''}`;
-  return <CheckoutForm key={key} loaderData={loaderData} actionData={actionData} />;
+  // Form baru bila pembeli berganti. Memilih alamat tersimpan hanya mengganti isian alamat,
+  // supaya nama, telepon, dan metode kirim yang sudah diubah tidak hilang.
+  return <CheckoutForm key={loaderData.buyer} loaderData={loaderData} actionData={actionData} />;
 }
 
 function CheckoutForm({
@@ -451,6 +439,11 @@ function CheckoutForm({
   return (
     <section className="checkout">
       <h1>Checkout</h1>
+      {loaderData.changed && actionData === undefined && (
+        <p role="alert" className="alert">
+          {BUYER_CHANGED_MESSAGE}
+        </p>
+      )}
       {!ready && (
         <p role="alert" className="alert">
           {options.guestCheckoutEnabled
@@ -549,7 +542,7 @@ function CheckoutForm({
           ))}
           <FieldError errors={error} name="shippingMethodId" />
           {methods.some((m) => m.requiresAddress) && (
-            <div className="address">
+            <div className="address" key={account?.addressId ?? ''}>
               <p className="muted">Alamat wajib diisi untuk pengiriman ke alamat.</p>
               {account !== null && account.addresses.length > 0 && (
                 <p>
