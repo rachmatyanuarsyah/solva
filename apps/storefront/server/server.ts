@@ -64,7 +64,7 @@ const LIVE_OFFER_PATH = '/api/trpc/storefront.catalog.liveOffer';
  */
 export const CLIENT_ADDR_HEADER = 'x-solva-client-addr';
 /** Halaman per pengunjung (cookie token): tanpa cache HTML (kontrak R1a 09 §5.2). */
-const PRIVATE_PATHS = ['/keranjang', '/checkout', '/pesanan'];
+const PRIVATE_PATHS = ['/keranjang', '/checkout', '/pesanan', '/akun'];
 const MIME: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -124,16 +124,18 @@ function decodedPath(rawPathname: string): string {
 }
 
 /**
- * Tautan email `/pesanan/akses/<token>` (kontrak R1a 10 §7.2). Hanya bentuk kanonik (tanpa
- * percent-encoding, metode GET/HEAD) yang diteruskan ke React Router; bentuk lain dijawab
- * 404 seragam tanpa memanggil API, sehingga token tidak muncul di log galat rute atau di
- * path yang tidak tersaring filter log Caddy.
+ * Tautan email berisi token: `/pesanan/akses/<token>` (kontrak R1a 10 §7.2) dan
+ * `/akun/akses/<token>` (18 §3.2). Hanya bentuk kanonik (tanpa percent-encoding, metode
+ * GET/HEAD) yang diteruskan ke React Router; bentuk lain dijawab 404 seragam tanpa memanggil
+ * API, sehingga token tidak muncul di log galat rute atau di path yang tidak tersaring filter
+ * log Caddy.
  */
-const ORDER_ACCESS_PREFIX = '/pesanan/akses/';
-const ORDER_ACCESS_RE = /^\/pesanan\/akses\/[A-Za-z0-9_-]{43}(?:\.data)?\/?$/i;
+const TOKEN_LINK_PREFIXES = ['/pesanan/akses/', '/akun/akses/'];
+const TOKEN_LINK_RE = /^\/(?:pesanan|akun)\/akses\/[A-Za-z0-9_-]{43}(?:\.data)?\/?$/i;
 
-function isOrderAccessPath(rawPathname: string): boolean {
-  return decodedPath(rawPathname).startsWith(ORDER_ACCESS_PREFIX);
+function isTokenLinkPath(rawPathname: string): boolean {
+  const path = decodedPath(rawPathname);
+  return TOKEN_LINK_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
 
 function isPrivatePath(rawPathname: string): boolean {
@@ -400,7 +402,7 @@ export function createStorefrontHandler(
           // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas. Halaman
           // pribadi (mis. tautan /pesanan/akses/<token>, 10 §7.2) tidak di-cache sama sekali.
           'cache-control': isPrivatePath(url.pathname) ? 'no-store' : 'public, max-age=3600',
-          ...(isOrderAccessPath(url.pathname) ? { 'referrer-policy': 'no-referrer' } : {}),
+          ...(isTokenLinkPath(url.pathname) ? { 'referrer-policy': 'no-referrer' } : {}),
         },
       });
     }
@@ -429,10 +431,9 @@ export function createStorefrontHandler(
         forwardedFor: forwardedFor(request),
       });
     }
-    if (isOrderAccessPath(url.pathname)) {
+    if (isTokenLinkPath(url.pathname)) {
       const canonical =
-        (request.method === 'GET' || request.method === 'HEAD') &&
-        ORDER_ACCESS_RE.test(url.pathname);
+        (request.method === 'GET' || request.method === 'HEAD') && TOKEN_LINK_RE.test(url.pathname);
       if (!canonical) {
         return text(404, 'Not found', {
           'cache-control': 'no-store',
@@ -445,9 +446,9 @@ export function createStorefrontHandler(
       const out = new Response(res.body, res);
       out.headers.set('cache-control', 'no-store');
       out.headers.set('x-cache', 'BYPASS');
-      // Tautan email /pesanan/akses/<token> (10 §7.2): token tidak bocor lewat Referer,
-      // juga pada 404/429 yang dilempar loader.
-      if (isOrderAccessPath(url.pathname)) {
+      // Halaman tautan bertoken: token tidak bocor lewat Referer, juga pada 404/429 yang
+      // dilempar loader.
+      if (isTokenLinkPath(url.pathname)) {
         out.headers.set('referrer-policy', 'no-referrer');
       }
       return out;

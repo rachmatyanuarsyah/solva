@@ -9,6 +9,21 @@ export const CART_COOKIE = 'solva_cart';
 export const DEVICE_COOKIE = 'solva_device';
 export const ORDER_COOKIE = 'solva_order';
 
+/** Token tautan akun, 60 menit, hanya untuk `/akun` (kontrak R1a `18` §3.2). */
+export const ACCESS_COOKIE = 'solva_akses';
+export const ACCESS_MAX_AGE = 3600;
+/** Jumlah baris cart yang tidak digabung saat masuk (`18` §5), untuk diberi tahu sekali. */
+export const CART_NOTICE_COOKIE = 'solva_cart_notice';
+
+/**
+ * Sesi customer (`18` §4). `__Host-`: tanpa `Domain`, sehingga toko lain di domain induk yang
+ * sama tidak dapat membaca atau menimpanya; tanpa HTTPS (development) namanya tanpa awalan.
+ */
+export function customerCookie(secure: boolean): string {
+  return secure ? '__Host-solva_cust' : 'solva_cust';
+}
+export const CUSTOMER_MAX_AGE = 30 * 24 * 3600;
+
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 

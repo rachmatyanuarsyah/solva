@@ -59,15 +59,15 @@ export async function findActiveCart(
   );
   const cart = rows[0];
   if (cart === undefined) return null;
-  const { rows: lines } = await tx.query<{ sku_id: string; qty: string }>(
+  return { id: cart.id, expiresAt: cart.expires_at, lines: await cartLines(tx, cart.id) };
+}
+
+async function cartLines(tx: PoolClient, cartId: string): Promise<CartLine[]> {
+  const { rows } = await tx.query<{ sku_id: string; qty: string }>(
     `SELECT sku_id, qty FROM cart_lines WHERE cart_id = $1 ORDER BY created_at, id`,
-    [cart.id],
+    [cartId],
   );
-  return {
-    id: cart.id,
-    expiresAt: cart.expires_at,
-    lines: lines.map((l) => ({ skuId: l.sku_id, qty: Number(l.qty) })),
-  };
+  return rows.map((l) => ({ skuId: l.sku_id, qty: Number(l.qty) }));
 }
 
 /** Cart baru untuk storefront konteks; mengembalikan token mentah (hanya sekali). */
@@ -131,11 +131,113 @@ export async function setCartLineQty(
   return 'OK';
 }
 
+// ---------------------------------------------------------------------------
+// Cart akun (kontrak R1a `18` §5). Dibuka lewat sesi, tidak pernah lewat token.
+// ---------------------------------------------------------------------------
+
+/** Cart akun ACTIVE yang belum kedaluwarsa; `null` bila tidak ada. */
+export async function findAccountCart(
+  tx: PoolClient,
+  input: { storefrontId: string; accountId: string },
+): Promise<CartRecord | null> {
+  const { rows } = await tx.query<{ id: string; expires_at: Date }>(
+    `SELECT id, expires_at FROM carts
+      WHERE customer_account_id = $1 AND storefront_id = $2 AND status = 'ACTIVE'
+        AND expires_at > now()`,
+    [input.accountId, input.storefrontId],
+  );
+  const cart = rows[0];
+  if (cart === undefined) return null;
+  return { id: cart.id, expiresAt: cart.expires_at, lines: await cartLines(tx, cart.id) };
+}
+
+async function insertAndLockAccountCart(
+  tx: PoolClient,
+  input: { storefrontId: string; accountId: string },
+): Promise<{ id: string; expires_at: Date; expired: boolean } | undefined> {
+  await tx.query(
+    `INSERT INTO carts (id, tenant_id, company_id, storefront_id, customer_account_id, expires_at)
+     VALUES ($1, nullif(current_setting('app.tenant_id', true), '')::uuid,
+             nullif(current_setting('app.company_id', true), '')::uuid, $2, $3,
+             now() + make_interval(days => $4))
+     ON CONFLICT DO NOTHING`,
+    [uuidv7(), input.storefrontId, input.accountId, CART_TTL_DAYS],
+  );
+  const { rows } = await tx.query<{ id: string; expires_at: Date; expired: boolean }>(
+    `SELECT id, expires_at, expires_at <= now() AS expired FROM carts
+      WHERE customer_account_id = $1 AND storefront_id = $2 AND status = 'ACTIVE'
+      FOR UPDATE`,
+    [input.accountId, input.storefrontId],
+  );
+  return rows[0];
+}
+
+/**
+ * Cart akun untuk ditulis, terkunci. Yang kedaluwarsa dikosongkan dan dipakai lagi (§5):
+ * hanya boleh ada satu cart ACTIVE per akun per storefront.
+ */
+export async function lockAccountCart(
+  tx: PoolClient,
+  input: { storefrontId: string; accountId: string },
+): Promise<CartRecord> {
+  // Dua kali: pembersihan dapat menghapus cart kedaluwarsa di antara sisip dan kunci.
+  const cart =
+    (await insertAndLockAccountCart(tx, input)) ?? (await insertAndLockAccountCart(tx, input));
+  if (cart === undefined) throw new Error('cart akun tidak dapat dikunci');
+  if (!cart.expired) {
+    return { id: cart.id, expiresAt: cart.expires_at, lines: await cartLines(tx, cart.id) };
+  }
+  await tx.query(`DELETE FROM cart_lines WHERE cart_id = $1`, [cart.id]);
+  const renewed = await tx.query<{ expires_at: Date }>(
+    `UPDATE carts SET updated_at = now(), expires_at = now() + make_interval(days => $2)
+      WHERE id = $1 RETURNING expires_at`,
+    [cart.id, CART_TTL_DAYS],
+  );
+  return {
+    id: cart.id,
+    expiresAt: (renewed.rows[0] as { expires_at: Date }).expires_at,
+    lines: [],
+  };
+}
+
+/**
+ * Pindahkan cart tamu ke cart akun saat sesi dibuat (§5): SKU yang ada di keduanya memakai
+ * jumlah terbesar; baris tamu yang melewati 50 dibuang (jumlahnya dikembalikan); cart tamu
+ * dihapus. Pemanggil sudah mengunci akun; urutan kunci: akun, cart akun, cart tamu.
+ */
+export async function mergeGuestCart(
+  tx: PoolClient,
+  input: { storefrontId: string; accountId: string; token: unknown },
+): Promise<number> {
+  if (!isCartTokenShape(input.token)) return 0;
+  const guestRef = { storefrontId: input.storefrontId, token: input.token };
+  const peek = await findActiveCart(tx, guestRef);
+  if (peek === null) return 0;
+  const account = await lockAccountCart(tx, input);
+  const guest = await findActiveCart(tx, { ...guestRef, lock: true });
+  if (guest === null) return 0;
+  const owned = new Map(account.lines.map((l) => [l.skuId, l.qty]));
+  let dropped = 0;
+  for (const line of guest.lines) {
+    const current = owned.get(line.skuId);
+    if (current !== undefined && current >= line.qty) continue;
+    const outcome = await setCartLineQty(tx, {
+      cartId: account.id,
+      skuId: line.skuId,
+      qty: line.qty,
+    });
+    if (outcome === 'MAX_LINES') dropped += 1;
+  }
+  await tx.query(`DELETE FROM carts WHERE id = $1`, [guest.id]);
+  return dropped;
+}
+
 /**
  * Pembersihan (09 §2.2, DEF-R1A-63): hapus cart ACTIVE kedaluwarsa dan cart CONVERTED lebih
  * dari 30 hari di company konteks, maksimal `limit` per panggilan. Baris ikut terhapus
- * (cascade). Dipanggil oportunistik saat cart baru dibuat: worker tidak dapat
- * mengenumerasi tenant tanpa fungsi SECURITY DEFINER baru.
+ * (cascade). Cart yang sedang dikunci dilewati: cart akun kedaluwarsa yang diperbarui
+ * transaksi lain tidak boleh ikut terhapus. Dipanggil oportunistik saat cart baru dibuat:
+ * worker tidak dapat mengenumerasi tenant tanpa fungsi SECURITY DEFINER baru.
  */
 export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
   const { rowCount } = await tx.query(
@@ -144,7 +246,8 @@ export async function pruneCarts(tx: PoolClient, limit = 20): Promise<number> {
         WHERE company_id = nullif(current_setting('app.company_id', true), '')::uuid
           AND ((status = 'ACTIVE' AND expires_at <= now())
            OR (status = 'CONVERTED' AND converted_at <= now() - make_interval(days => $1)))
-        LIMIT $2)`,
+        LIMIT $2
+          FOR UPDATE SKIP LOCKED)`,
     [CART_CONVERTED_RETENTION_DAYS, limit],
   );
   return rowCount ?? 0;

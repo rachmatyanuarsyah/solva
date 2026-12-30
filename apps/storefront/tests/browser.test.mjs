@@ -223,6 +223,8 @@ function fakeApi() {
           s.log.push(next);
           return out(subject, next);
         }
+        case 'account.accessInfo':
+          return ok({ requestId: 'r1', email: 'ani@contoh.test', purpose: 'ACTIVATE' });
         case 'catalog.product':
           return ok(s.gone ? { kind: 'NOT_FOUND' } : { kind: 'FOUND', product });
         case 'catalog.home':
@@ -740,6 +742,26 @@ describe('S11 persetujuan di browser', () => {
     assert.equal(await page.locator('iframe').count(), 0);
     assert.deepEqual([sent.length, scripts.length], n);
     assert.equal(await page.evaluate(() => window['ga-disable-G-AAAA1111']), true);
+  });
+
+  it('BRW-15 [K]: halaman password akun tanpa tag, dan keluar memuat dokumen baru', async () => {
+    const page = await open('/');
+    await accept(page);
+    await settle();
+    const n = [sent.length, scripts.length];
+    const form = await open(`/akun/akses/${'a'.repeat(43)}`);
+    await form.getByRole('heading', { name: 'Aktifkan akun' }).waitFor();
+    await settle();
+    assert.equal(new URL(form.url()).pathname, '/akun/password');
+    assert.equal(await form.getByText('Pengaturan privasi').count(), 0);
+    assert.equal(await form.locator('iframe').count(), 0);
+    assert.deepEqual([sent.length, scripts.length], n);
+    // Pencarian di header biasanya navigasi klien; dari halaman ini harus dokumen baru.
+    await form.evaluate(() => (window.halamanPassword = true));
+    await form.getByRole('searchbox').fill('kopi');
+    await form.getByRole('button', { name: 'Cari' }).click();
+    await form.waitForURL(/\/cari\?q=kopi/);
+    assert.equal(await form.evaluate(() => window.halamanPassword), undefined);
   });
 
   it('BRW-14 [K]: menarik dari /pesanan menghentikan semua tab browser yang sama', async () => {

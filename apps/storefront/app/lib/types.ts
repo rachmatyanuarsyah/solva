@@ -220,3 +220,31 @@ export interface GuestOrder {
   /** Persetujuan pelacakan order ini (`17` §3.4); `null` bila tidak pernah ada. */
   readonly trackingConsent?: 'GRANTED' | 'WITHDRAWN' | null;
 }
+
+/** `storefront.account.*` (kontrak R1a `18` §8). */
+export interface CustomerProfile {
+  readonly email: string;
+  readonly fullName: string;
+  readonly phone: string | null;
+}
+
+export interface AccessInfo {
+  readonly requestId: string;
+  readonly email: string;
+  readonly purpose: 'ACTIVATE' | 'RESET';
+}
+
+export interface SavedAddress {
+  readonly id: string;
+  readonly label: string;
+  readonly isDefault: boolean;
+  readonly recipientName: string;
+  readonly phone: string;
+  readonly line1: string;
+  readonly line2: string | null;
+  readonly district: string;
+  readonly city: string;
+  readonly province: string;
+  readonly postalCode: string;
+  readonly note: string | null;
+}

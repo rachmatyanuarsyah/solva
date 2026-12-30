@@ -28,6 +28,9 @@
  *   SSR-17  Tautan email /pesanan/akses/:token (kontrak R1a 10 §7.2): sah → cookie order
  *           (Path=/) + 303 ke /pesanan; tidak sah/format salah → 404 yang sama; no-store +
  *           no-referrer; token + XFF ke order.redeemLink; RATE_LIMITED → 429.
+ *   SSR-18  Akun (kontrak R1a 18): tautan email → cookie + 303; masuk, aktivasi, keluar; cookie
+ *           `__Host-`; `?lanjut=` ke luar ditolak; sesi tidak sah menghapus cookie; cart akun;
+ *           `/akun` no-store dan noindex; HTML ter-cache sama untuk semua pengunjung.
  *   SSR-14  Unggah bukti (kontrak R1a 10 §4.1): form multipart ke route API dengan token dari
  *           cookie + X-Forwarded-For; ukuran > 5 MiB (dengan/tanpa Content-Length) ditolak
  *           tanpa memanggil API; alasan error + RATE_LIMITED dipetakan; tanpa cookie → 404;
@@ -215,7 +218,7 @@ describe('storefront SSR', () => {
     const r404 = await get(h, 'http://a.test/produk/tidak-ada');
     assert.equal(r404.status, 404);
     assert.equal(r404.headers.get('x-cache'), 'BYPASS');
-    assert.equal((await get(h, 'http://a.test/akun')).status, 404);
+    assert.equal((await get(h, 'http://a.test/blog')).status, 404);
     const keys = [...cache.map.keys()];
     assert.ok(keys.some((k) => k.endsWith('/produk/pindah?')));
     assert.ok(keys.some((k) => k.endsWith('/produk/hilang?')));
@@ -1349,5 +1352,235 @@ describe('storefront SSR', () => {
     // Tanpa cookie token → 404.
     const noCookie = await send(jpeg, { cookie: '' });
     assert.equal(noCookie.status, 404);
+  });
+
+  const SESSION = 's'.repeat(43);
+  const ACCESS = 'a'.repeat(43);
+  const CUST = `__Host-solva_cust=${SESSION}`;
+  const signedIn = { ok: true, data: { sessionToken: SESSION, cartDropped: 0 } };
+  const accountApi = (overrides = {}) =>
+    fakeApi({
+      'account.login': () => signedIn,
+      'account.setPassword': () => signedIn,
+      'account.logout': () => ({ ok: true, data: { loggedOut: true } }),
+      'account.requestAccess': () => ({ ok: true, data: { sent: true } }),
+      'account.accessInfo': () => ({
+        ok: true,
+        data: { requestId: 'r1', email: 'ani@contoh.test', purpose: 'ACTIVATE' },
+      }),
+      'account.me': () => ({
+        ok: true,
+        data: { email: 'ani@contoh.test', fullName: 'Ani Lestari', phone: '+6281234567890' },
+      }),
+      'account.updateProfile': () => ({ ok: true, data: {} }),
+      'account.address.list': () => ({ ok: true, data: [] }),
+      'account.address.save': () => ({ ok: true, data: [] }),
+      'cart.get': () => ({ ok: true, data: cartView() }),
+      'cart.setLine': () => ({ ok: true, data: { cartToken: null, cart: cartView() } }),
+      ...overrides,
+    });
+  const cookiesOf = (res) => res.headers.getSetCookie();
+  const callsTo = (api, procedure) => api.calls.filter((c) => c.procedure === procedure);
+
+  it('SSR-18a: halaman akun privat; HTML publik sama dengan atau tanpa sesi', async () => {
+    const { h, api } = handlerWith({ api: accountApi() });
+    const anonymous = await get(h, 'https://a.test/akun');
+    assert.equal(anonymous.status, 303);
+    assert.equal(anonymous.headers.get('location'), '/akun/masuk');
+    const mine = await get(h, 'https://a.test/akun', { headers: { cookie: CUST } });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.headers.get('cache-control'), 'no-store');
+    const html = await mine.text();
+    assert.match(html, /Ani Lestari/);
+    assert.match(html, /name="robots" content="noindex"/);
+    assert.equal(callsTo(api, 'account.me')[0].options.authorization, `Bearer ${SESSION}`);
+
+    const home = await get(h, 'https://a.test/', { headers: { cookie: CUST } });
+    const body = await home.text();
+    assert.match(body, /<a href="\/akun">Akun<\/a>/);
+    assert.doesNotMatch(body, /Ani Lestari/);
+    assert.equal(callsTo(api, 'catalog.home')[0].options.authorization, undefined);
+  });
+
+  it('SSR-18b: tautan /akun/akses → cookie terbatas + 303; salah → 404 yang sama', async () => {
+    let reply = { ok: true, data: { requestId: 'r1', email: 'a@b.co', purpose: 'ACTIVATE' } };
+    const { h, api } = handlerWith({ api: accountApi({ 'account.accessInfo': () => reply }) });
+    const ok = await get(h, `https://a.test/akun/akses/${ACCESS}`);
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/akun/password');
+    assert.equal(ok.headers.get('cache-control'), 'no-store');
+    assert.equal(ok.headers.get('referrer-policy'), 'no-referrer');
+    const [cookie] = cookiesOf(ok);
+    assert.match(cookie, new RegExp(`^solva_akses=${ACCESS}; Path=/akun; Max-Age=3600`));
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /Secure/);
+
+    reply = { ok: false, status: 404, code: 'NOT_FOUND' };
+    const gone = await get(h, `https://a.test/akun/akses/${ACCESS}`);
+    assert.equal(gone.status, 404);
+    assert.equal(gone.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(cookiesOf(gone).length, 0);
+    assert.match(await gone.text(), /href="\/akun\/lupa-password"/);
+
+    const before = callsTo(api, 'account.accessInfo').length;
+    for (const path of [
+      '/akun/akses/pendek',
+      `/akun/%61kses/${ACCESS}`,
+      `/akun/akses/${ACCESS.slice(0, 10)}%41${ACCESS.slice(13)}`,
+    ]) {
+      const bad = await get(h, `https://a.test${path}`);
+      assert.equal(bad.status, 404, path);
+      assert.equal(bad.headers.get('referrer-policy'), 'no-referrer', path);
+    }
+    assert.equal(callsTo(api, 'account.accessInfo').length, before);
+    const alias = await get(h, `https://alias.test/akun/akses/${ACCESS}`);
+    assert.equal(alias.status, 301);
+    assert.equal(alias.headers.get('cache-control'), 'no-store');
+    assert.equal(alias.headers.get('referrer-policy'), 'no-referrer');
+  });
+
+  it('SSR-18c: aktivasi dari cookie akses memasang sesi dan membuang token', async () => {
+    const { h, api } = handlerWith({ api: accountApi() });
+    const cookie = `solva_akses=${ACCESS}; solva_cart=${CART_TOKEN}`;
+    const page = await get(h, 'https://a.test/akun/password', { headers: { cookie } });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.equal(page.headers.get('referrer-policy'), 'same-origin');
+    const html = await page.text();
+    assert.match(html, /name="fullName"/);
+    assert.match(html, /name="phone"/);
+    assert.match(html, /name="requestId" value="r1"/);
+    assert.ok(!html.includes(ACCESS), 'token tidak di HTML');
+
+    const done = await post(
+      h,
+      'https://a.test/akun/password',
+      { requestId: 'r1', fullName: 'Ani', phone: '0812345678', password: 'kuda-laut-biru-42' },
+      { cookie },
+    );
+    assert.equal(done.status, 303);
+    assert.equal(done.headers.get('location'), '/akun');
+    const set = cookiesOf(done);
+    assert.ok(set.some((c) => c.startsWith(`${CUST}; Path=/; Max-Age=2592000`)));
+    assert.ok(set.every((c) => !/Domain=/i.test(c)));
+    assert.ok(set.some((c) => c.startsWith('solva_cart=; ')));
+    assert.ok(set.some((c) => c.startsWith('solva_akses=; Path=/akun; Max-Age=0')));
+    const [call] = callsTo(api, 'account.setPassword');
+    assert.equal(call.input.token, ACCESS);
+    assert.equal(call.input.cartToken, CART_TOKEN);
+    assert.equal(call.options.authorization, undefined);
+    assert.equal((await get(h, 'https://a.test/akun/password')).status, 404);
+  });
+
+  it('SSR-18d: masuk — lanjut hanya dari daftar tetap, galat tanpa cookie, captcha', async () => {
+    let reply = signedIn;
+    const { h, api } = handlerWith({ api: accountApi({ 'account.login': () => reply }) });
+    const fields = { email: 'ani@contoh.test', password: 'kuda-laut-biru-42' };
+    for (const [next, expected] of [
+      ['/keranjang', '/keranjang'],
+      ['https://jahat.test', '/akun'],
+      ['//jahat.test', '/akun'],
+      ['/produk/x', '/akun'],
+    ]) {
+      const res = await post(
+        h,
+        `https://a.test/akun/masuk?lanjut=${encodeURIComponent(next)}`,
+        fields,
+      );
+      assert.equal(res.status, 303, next);
+      assert.equal(res.headers.get('location'), expected, next);
+    }
+    assert.equal(callsTo(api, 'account.login')[0].options.authorization, undefined);
+    const other = await post(h, 'https://a.test/akun/masuk', fields, {
+      origin: 'https://jahat.test',
+    });
+    assert.equal(other.status, 403);
+
+    reply = { ok: false, status: 401, code: 'UNAUTHORIZED' };
+    const wrong = await post(h, 'https://a.test/akun/masuk', fields);
+    assert.equal(wrong.status, 401);
+    assert.equal(cookiesOf(wrong).length, 0);
+    const html = await wrong.text();
+    assert.match(html, /Email atau kata sandi salah\./);
+    assert.ok(!html.includes(fields.password), 'password tidak dipantulkan');
+
+    reply = {
+      ok: false,
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      details: { fieldErrors: { captchaToken: ['x'] }, captchaSiteKey: 'kunci-uji' },
+    };
+    const captcha = await (await post(h, 'https://a.test/akun/masuk', fields)).text();
+    assert.match(captcha, /name="captchaSiteKey" value="kunci-uji"/);
+    assert.match(captcha, /<noscript>[^]*Aktifkan JavaScript untuk mengirim formulir ini\./);
+
+    const sent = await post(h, 'https://a.test/akun/daftar', { email: 'x@contoh.test' });
+    assert.equal(sent.status, 200);
+    assert.match(await sent.text(), /Kami mengirim tautan ke email itu/);
+  });
+
+  it('SSR-18e: cart akun memakai sesi; sesi tidak sah menghapus cookie', async () => {
+    let cart = { ok: true, data: cartView() };
+    const { h, api } = handlerWith({ api: accountApi({ 'cart.get': () => cart }) });
+    const cookie = `${CUST}; solva_cart=${CART_TOKEN}`;
+    const page = await get(h, 'https://a.test/keranjang', { headers: { cookie } });
+    assert.equal(page.status, 200);
+    const added = await post(
+      h,
+      'https://a.test/keranjang',
+      { intent: 'add', skuId: SKU, qty: '1' },
+      { cookie },
+    );
+    assert.equal(added.status, 303);
+    assert.ok(cookiesOf(added).every((c) => !c.startsWith('solva_cart=')));
+    for (const call of [...callsTo(api, 'cart.get'), ...callsTo(api, 'cart.setLine')]) {
+      assert.equal(call.options.authorization, `Bearer ${SESSION}`);
+      assert.equal(call.input.cartToken, undefined);
+    }
+
+    const checkout = await get(h, 'https://a.test/checkout', { headers: { cookie } });
+    assert.match(await checkout.text(), /Checkout dengan akun belum tersedia/);
+    const order = await post(h, 'https://a.test/checkout', { expected: '{}' }, { cookie });
+    assert.equal(order.status, 303);
+    assert.equal(callsTo(api, 'order.checkout').length, 0);
+
+    cart = { ok: false, status: 401, code: 'UNAUTHORIZED' };
+    const stale = await get(h, 'https://a.test/keranjang', { headers: { cookie } });
+    assert.equal(stale.status, 303);
+    assert.equal(stale.headers.get('location'), '/akun/masuk?lanjut=%2Fkeranjang');
+    assert.ok(cookiesOf(stale).some((c) => c.startsWith('__Host-solva_cust=; ')));
+  });
+
+  it('SSR-18f: keluar menutup pesanan di perangkat; profil dan alamat memakai sesi', async () => {
+    let logout = { ok: true, data: { loggedOut: true } };
+    const { h, api } = handlerWith({ api: accountApi({ 'account.logout': () => logout }) });
+    const out = await post(h, 'https://a.test/akun', {}, { cookie: CUST });
+    assert.equal(out.status, 303);
+    assert.ok(cookiesOf(out).some((c) => c.startsWith('__Host-solva_cust=; ')));
+    assert.ok(cookiesOf(out).some((c) => c.startsWith('solva_order=; ')));
+    const stale = await post(h, 'https://a.test/akun', {}, { cookie: 'solva_order=x' });
+    assert.equal(stale.status, 303);
+    assert.ok(cookiesOf(stale).some((c) => c.startsWith('solva_order=; ')));
+    assert.equal(callsTo(api, 'account.logout').length, 1);
+    logout = { ok: false, status: 500, code: 'INTERNAL_ERROR' };
+    const failed = await post(h, 'https://a.test/akun', {}, { cookie: CUST });
+    assert.equal(failed.status, 502);
+    assert.equal(cookiesOf(failed).length, 0);
+
+    for (const path of ['/akun/profil', '/akun/alamat']) {
+      const res = await get(h, `https://a.test${path}`, { headers: { cookie: CUST } });
+      assert.equal(res.status, 200, path);
+    }
+    const saved = await post(
+      h,
+      'https://a.test/akun/alamat',
+      { label: 'Rumah', 'address.city': 'Bandung' },
+      { cookie: CUST },
+    );
+    assert.equal(saved.status, 303);
+    const [call] = callsTo(api, 'account.address.save');
+    assert.equal(call.input.address.city, 'Bandung');
+    assert.equal(call.input.isDefault, false);
+    assert.equal(call.options.authorization, `Bearer ${SESSION}`);
   });
 });

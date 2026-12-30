@@ -6,6 +6,7 @@ import {
   Scripts,
   ScrollRestoration,
   isRouteErrorResponse,
+  useLocation,
   useRouteError,
   useRouteLoaderData,
 } from 'react-router';
@@ -30,6 +31,10 @@ export function Layout({ children }: { children: ReactNode }) {
   // 503 (tenant ditangguhkan): halaman generik tanpa nama toko (3.1.3.1).
   const error = useRouteError();
   const suspended = isRouteErrorResponse(error) && error.status === 503;
+  // Halaman password dan tautan bertoken: tanpa pelacak, dan keluar dari sana selalu memuat
+  // dokumen baru (kontrak R1a 18 §8) [K].
+  const path = useLocation().pathname.toLowerCase();
+  const untracked = path.startsWith('/akun/password') || path.startsWith('/akun/akses');
   const brand = suspended ? 'Toko' : (root?.name ?? 'Toko');
   return (
     <html lang="id">
@@ -47,7 +52,13 @@ export function Layout({ children }: { children: ReactNode }) {
           <a className="brand" href="/">
             {brand}
           </a>
-          <Form method="get" action="/cari" role="search" className="search">
+          <Form
+            method="get"
+            action="/cari"
+            role="search"
+            className="search"
+            reloadDocument={untracked}
+          >
             <label htmlFor="q" className="sr-only">
               Cari produk
             </label>
@@ -61,10 +72,12 @@ export function Layout({ children }: { children: ReactNode }) {
             />
             <button type="submit">Cari</button>
           </Form>
+          {/* Satu tautan untuk semua: HTML publik tidak memuat keadaan masuk (18 §4.2) [K]. */}
+          <a href="/akun">Akun</a>
         </header>
         <main>{children}</main>
         {/* Halaman galat tanpa tag: alamatnya dapat memuat token pesanan (17 §4.1) [K]. */}
-        {error === undefined || error === null ? <Privacy /> : null}
+        {(error === undefined || error === null) && !untracked ? <Privacy /> : null}
         <ScrollRestoration />
         <Scripts />
       </body>

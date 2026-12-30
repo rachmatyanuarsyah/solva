@@ -2176,6 +2176,31 @@ describe('Router tRPC', () => {
     );
     assert.equal(staff.status, 403, JSON.stringify(staff.error));
 
+    // Sesi memakai cart akun; checkout akun belum ada (PR 3), jadi tidak turun menjadi tamu.
+    const cart = await hostCall(host, 'storefront.cart.get', {}, bearer);
+    assert.equal(cart.status, 200, JSON.stringify(cart.error));
+    const checkout = await hostCall(host, 'storefront.order.checkout', {}, bearer);
+    assert.equal(checkout.status, 403, JSON.stringify(checkout.error));
+    const saved = await hostCall(
+      host,
+      'storefront.account.address.save',
+      {
+        label: 'Rumah',
+        address: {
+          recipientName: 'Ani',
+          phone: '081234567890',
+          line1: 'Jl. Melati 1',
+          district: 'Coblong',
+          city: 'Bandung',
+          province: 'Jawa Barat',
+          postalCode: '40132',
+        },
+      },
+      bearer,
+    );
+    assert.equal(saved.status, 200, JSON.stringify(saved.error));
+    assert.equal((await hostCall(host, 'storefront.account.address.list')).status, 401);
+
     const login = await hostCall(
       host,
       'storefront.account.login',

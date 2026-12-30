@@ -8,14 +8,17 @@
 import { randomUUID } from 'node:crypto';
 import { useEffect } from 'react';
 import { Form, Link, data, redirect, useNavigation } from 'react-router';
+import { callOptions, checkSession, readCartNotice, sessionToken } from '../lib/account.server';
 import { actionError, intField, strField } from '../lib/checkout.server';
 import {
   CART_COOKIE,
   CART_MAX_AGE,
+  CART_NOTICE_COOKIE,
   EVENT_COOKIE,
   clearCookie,
   eventCookie,
   readCartEvent,
+  readCookie,
   readToken,
   setCookie,
   tracksEvents,
@@ -30,21 +33,35 @@ const EMPTY: Cart = { lines: [], subtotal: '0.0000', hasUnsellable: false, expir
 
 export async function loader({ context, request }: Route.LoaderArgs) {
   const token = readToken(request, CART_COOKIE);
+  // Sudah masuk: cart dibaca dari sesi, bukan dari cookie (kontrak R1a 18 §5).
+  const session = sessionToken(context, request);
   let cart = EMPTY;
-  if (token !== null) {
-    const res = await context.api.call<Cart>(context.host, 'cart.get', { cartToken: token });
+  if (token !== null || session !== null) {
+    const res =
+      session === null
+        ? await context.api.call<Cart>(context.host, 'cart.get', { cartToken: token })
+        : await context.api.call<Cart>(
+            context.host,
+            'cart.get',
+            {},
+            callOptions(context, request, session),
+          );
+    checkSession(context, res, '/keranjang');
     if (res.ok) cart = res.data;
     else if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
     else throw data(null, { status: 502 });
   }
   const event = readCartEvent(request);
   const added = event === null ? null : { ...event, id: randomUUID() };
-  return data(
-    { cart, cdnBaseUrl: context.cdnBaseUrl, added },
-    added === null
-      ? {}
-      : { headers: { 'set-cookie': clearCookie(EVENT_COOKIE, context.secureCookies) } },
-  );
+  const dropped = readCartNotice(request);
+  const headers = new Headers();
+  if (added !== null) {
+    headers.append('set-cookie', clearCookie(EVENT_COOKIE, context.secureCookies));
+  }
+  if (readCookie(request, CART_NOTICE_COOKIE) !== null) {
+    headers.append('set-cookie', clearCookie(CART_NOTICE_COOKIE, context.secureCookies));
+  }
+  return data({ cart, cdnBaseUrl: context.cdnBaseUrl, added, dropped }, { headers });
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
@@ -52,6 +69,9 @@ export async function action({ context, request }: Route.ActionArgs) {
   const intent = strField(form, 'intent');
   const skuId = strField(form, 'skuId');
   const token = readToken(request, CART_COOKIE);
+  const session = sessionToken(context, request);
+  const owner: { cartToken?: string } =
+    session !== null || token === null ? {} : { cartToken: token };
   let qty: number | null;
   let before = 0;
   if (intent === 'remove') {
@@ -66,8 +86,17 @@ export async function action({ context, request }: Route.ActionArgs) {
     } else {
       // setLine menyetel jumlah, bukan menambah: baca jumlah sekarang lebih dulu.
       let current = 0;
-      if (token !== null) {
-        const res = await context.api.call<Cart>(context.host, 'cart.get', { cartToken: token });
+      if (token !== null || session !== null) {
+        const res =
+          session === null
+            ? await context.api.call<Cart>(context.host, 'cart.get', owner)
+            : await context.api.call<Cart>(
+                context.host,
+                'cart.get',
+                owner,
+                callOptions(context, request, session),
+              );
+        checkSession(context, res, '/keranjang');
         // Tanpa jumlah sekarang, setLine bisa menurunkan jumlah: hentikan.
         if (!res.ok) {
           if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
@@ -93,9 +122,10 @@ export async function action({ context, request }: Route.ActionArgs) {
   const res = await context.api.call<{ cartToken: string | null; cart: Cart }>(
     context.host,
     'cart.setLine',
-    { ...(token === null ? {} : { cartToken: token }), skuId, qty },
-    context.forwardedFor === undefined ? {} : { forwardedFor: context.forwardedFor },
+    { ...owner, skuId, qty },
+    callOptions(context, request, session),
   );
+  checkSession(context, res, '/keranjang');
   if (!res.ok) {
     if (res.code === 'TENANT_SUSPENDED') throw data(null, { status: 503 });
     return data({ error: actionError(res) }, { status: res.status >= 400 ? res.status : 422 });
@@ -129,7 +159,7 @@ export function meta() {
 }
 
 export default function CartPage({ loaderData, actionData }: Route.ComponentProps) {
-  const { cart, cdnBaseUrl, added } = loaderData;
+  const { cart, cdnBaseUrl, added, dropped } = loaderData;
   useEffect(() => {
     track(() => {
       const line = cart.lines.find((l) => l.skuId === added?.skuId);
@@ -146,6 +176,11 @@ export default function CartPage({ loaderData, actionData }: Route.ComponentProp
   return (
     <section className="cart">
       <h1>Keranjang</h1>
+      {dropped > 0 && (
+        <p role="status" className="alert">
+          Keranjang sudah penuh: {dropped} produk tidak dipindahkan.
+        </p>
+      )}
       {error !== undefined && (
         <p role="alert" className="alert">
           {error.message}

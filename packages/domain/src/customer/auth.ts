@@ -31,6 +31,7 @@ import {
   findAccessRequest,
   lockCustomerEmail,
 } from './access.js';
+import { mergeGuestCart } from './carts.js';
 import { hashCustomerPassword, passwordProblem, verifyCustomerPassword } from './password.js';
 
 export interface CustomerAuthCall extends StorefrontCall {
@@ -54,6 +55,20 @@ function invalid(call: StorefrontCall, field: string, message: string): AppError
 
 function linkGone(call: StorefrontCall): AppError {
   return new AppError('NOT_FOUND', 'Tautan tidak berlaku', call.correlationId);
+}
+
+function profileName(call: StorefrontCall, raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (name.length < 1 || name.length > 120 || name.includes('\0')) {
+    throw invalid(call, 'fullName', 'Teks 1–120 karakter');
+  }
+  return name;
+}
+
+function profilePhone(call: StorefrontCall, raw: unknown): string {
+  const phone = typeof raw === 'string' ? normalizePhone(raw) : null;
+  if (phone === null) throw invalid(call, 'phone', 'Nomor telepon Indonesia, mis. 0812…');
+  return phone;
 }
 
 /** Hitung satu percobaan; `false` = batas sudah penuh (tidak menambah hitungan). */
@@ -159,12 +174,16 @@ export interface SetPasswordInput {
   readonly password?: unknown;
   readonly fullName?: unknown;
   readonly phone?: unknown;
+  /** Cart tamu yang digabung ke cart akun saat sesi dibuat (§5). */
+  readonly cartToken?: unknown;
 }
 
 export interface SetPasswordResult {
   readonly sessionToken: string;
   /** `true` = aktivasi (untuk `sign_up`, PR 3); `false` = atur ulang. */
   readonly activated: boolean;
+  /** Baris cart tamu yang tidak dipindahkan karena melewati batas 50 (§5). */
+  readonly cartDropped: number;
 }
 
 export async function setCustomerPassword(
@@ -200,12 +219,8 @@ export async function setCustomerPassword(
   let fullName = '';
   let phone: string | null = null;
   if (before.account?.kind !== 'REGISTERED') {
-    fullName = typeof input.fullName === 'string' ? input.fullName.trim() : '';
-    if (fullName.length < 1 || fullName.length > 120) {
-      throw invalid(call, 'fullName', 'Teks 1–120 karakter');
-    }
-    phone = typeof input.phone === 'string' ? normalizePhone(input.phone) : null;
-    if (phone === null) throw invalid(call, 'phone', 'Nomor telepon Indonesia, mis. 0812…');
+    fullName = profileName(call, input.fullName);
+    phone = profilePhone(call, input.phone);
   }
   const passwordHash = await hashCustomerPassword(call.correlationId, input.password as string);
 
@@ -259,6 +274,12 @@ export async function setCustomerPassword(
     }
     const accountId = (account as AccountRow).id;
     await consumeAccessRequests(tx, email);
+    // Akun sudah terkunci (`findAccountByEmail`) atau baru dibuat di transaksi ini.
+    const cartDropped = await mergeGuestCart(tx, {
+      storefrontId: call.site.storefrontId,
+      accountId,
+      token: input.cartToken,
+    });
     const session = await createCustomerSession(tx, {
       customerAccountId: accountId,
       storefrontId: call.site.storefrontId,
@@ -270,13 +291,14 @@ export async function setCustomerPassword(
       activated ? 'customer.account.activated' : 'customer.password.reset',
     );
     if (!activated) await passwordChangedEvent(tx, call, accountId);
-    return { sessionToken: session.token, activated };
+    return { sessionToken: session.token, activated, cartDropped };
   });
 }
 
 export interface LoginCustomerInput {
   readonly email?: unknown;
   readonly password?: unknown;
+  readonly cartToken?: unknown;
 }
 
 export interface LoginCustomerOptions {
@@ -291,7 +313,7 @@ export async function loginCustomer(
   call: CustomerAuthCall,
   input: LoginCustomerInput,
   options: LoginCustomerOptions = {},
-): Promise<{ sessionToken: string }> {
+): Promise<{ sessionToken: string; cartDropped: number }> {
   const email = customerEmailOf(input.email);
   const password = typeof input.password === 'string' ? input.password : '';
   if (email === null || password === '' || password.length > 1024) {
@@ -342,12 +364,19 @@ export async function loginCustomer(
   if (emailCounted) call.limiter.refund('storefront.account.login.email', emailKey);
 
   return withStorefrontWriteContext(call.pool, call.site, call.correlationId, async (tx) => {
+    // Akun dikunci sebelum kredensial, urutan yang sama dengan atur ulang (tanpa deadlock).
+    await tx.query(`SELECT 1 FROM customer_accounts WHERE id = $1 FOR NO KEY UPDATE`, [found.id]);
     await assertHashUnchanged(tx, call, found.id, found.password_hash);
+    const cartDropped = await mergeGuestCart(tx, {
+      storefrontId: call.site.storefrontId,
+      accountId: found.id,
+      token: input.cartToken,
+    });
     const session = await createCustomerSession(tx, {
       customerAccountId: found.id,
       storefrontId: call.site.storefrontId,
     });
-    return { sessionToken: session.token };
+    return { sessionToken: session.token, cartDropped };
   });
 }
 
@@ -393,6 +422,26 @@ export function getCustomerProfile(
     const { rows } = await tx.query<AccountRow>(
       `SELECT id, email, full_name, phone, kind FROM customer_accounts WHERE id = $1`,
       [session.customerAccountId],
+    );
+    const row = rows[0];
+    if (row === undefined) throw sessionEnded(call.correlationId);
+    return { email: row.email, fullName: row.full_name, phone: row.phone };
+  });
+}
+
+/** Nama dan telepon; keduanya wajib, sama dengan aktivasi (DEC-R1A-156). */
+export function updateCustomerProfile(
+  call: StorefrontCall,
+  session: CustomerSession,
+  input: { fullName?: unknown; phone?: unknown },
+): Promise<CustomerProfile> {
+  const fullName = profileName(call, input.fullName);
+  const phone = profilePhone(call, input.phone);
+  return withStorefrontWriteContext(call.pool, call.site, call.correlationId, async (tx) => {
+    const { rows } = await tx.query<AccountRow>(
+      `UPDATE customer_accounts SET full_name = $2, phone = $3, updated_at = now()
+        WHERE id = $1 RETURNING id, email, full_name, phone, kind`,
+      [session.customerAccountId, fullName, phone],
     );
     const row = rows[0];
     if (row === undefined) throw sessionEnded(call.correlationId);

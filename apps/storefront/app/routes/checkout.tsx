@@ -25,6 +25,7 @@ import {
   useNavigation,
   type ShouldRevalidateFunctionArgs,
 } from 'react-router';
+import { callOptions, checkSession, sessionToken, unavailable } from '../lib/account.server';
 import { actionError, strField, type ActionError } from '../lib/checkout.server';
 import {
   CART_COOKIE,
@@ -65,6 +66,19 @@ interface ServerQuote {
 }
 
 export async function loader({ context, request }: Route.LoaderArgs) {
+  // Checkout sebagai customer menyusul (S2b PR 3): cart akun tidak boleh menjadi order tamu.
+  const session = sessionToken(context, request);
+  if (session !== null) {
+    const me = await context.api.call(
+      context.host,
+      'account.me',
+      {},
+      callOptions(context, request, session),
+    );
+    checkSession(context, me, '/checkout');
+    if (!me.ok) unavailable(me.code);
+    return { signedIn: true as const };
+  }
   const cartToken = readToken(request, CART_COOKIE);
   if (cartToken === null) throw redirect('/keranjang', 303);
   const res = await context.api.call<CheckoutOptions>(context.host, 'checkout.options', {
@@ -80,7 +94,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   }
   // Pengenal keranjang untuk `begin_checkout` sekali per tab; bukan token dan tidak dapat dibalik.
   const cartKey = createHash('sha256').update(cartToken).digest('hex').slice(0, 16);
-  return { options, idempotencyKey: randomUUID(), cartKey };
+  return { signedIn: false as const, options, idempotencyKey: randomUUID(), cartKey };
 }
 
 const ADDRESS_FIELDS = [
@@ -108,6 +122,7 @@ function parseExpected(raw: string): Expected | null {
 }
 
 export async function action({ context, request }: Route.ActionArgs) {
+  if (sessionToken(context, request) !== null) throw redirect('/checkout', 303);
   const form = await request.formData();
   const cartToken = readToken(request, CART_COOKIE);
   if (cartToken === null) throw redirect('/keranjang', 303);
@@ -286,6 +301,29 @@ function FieldError({ errors, name }: { errors: ActionError | undefined; name: s
 }
 
 export default function CheckoutPage({ loaderData, actionData }: Route.ComponentProps) {
+  if (loaderData.signedIn) {
+    return (
+      <section className="checkout">
+        <h1>Checkout</h1>
+        <p role="alert" className="alert">
+          Checkout dengan akun belum tersedia.
+        </p>
+        <p>
+          <Link to="/keranjang">Kembali ke keranjang</Link> · <Link to="/akun">Akun</Link>
+        </p>
+      </section>
+    );
+  }
+  return <GuestCheckout loaderData={loaderData} actionData={actionData} />;
+}
+
+function GuestCheckout({
+  loaderData,
+  actionData,
+}: {
+  loaderData: Extract<Route.ComponentProps['loaderData'], { signedIn: false }>;
+  actionData: Route.ComponentProps['actionData'];
+}) {
   const { options, cartKey } = loaderData;
   useEffect(() => {
     trackOnce(`solva_checkout_${cartKey}`, () =>
