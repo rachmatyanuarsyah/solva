@@ -16,6 +16,7 @@
 /* global setTimeout, URL */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import {
@@ -829,6 +830,40 @@ describe('S11 kegagalan pengiriman', () => {
 
 describe('S11 refund ke GA4', () => {
   const only = async (orderId) => (await states(orderId, 'refund')).GA4;
+
+  it('DEC-R1A-158: migration 0036 menulis ulang event_id lama, dua kali, trigger tetap aktif', async () => {
+    const t = await store([GA4]);
+    const sent = await purchase(t);
+    await run();
+    const pending = await purchase(t);
+    // Bentuk baris sebelum 0036.
+    await admin.query(
+      `ALTER TABLE analytics_deliveries DROP CONSTRAINT analytics_deliveries_event_ck`,
+    );
+    await force(
+      `UPDATE analytics_deliveries d SET event_id = 'purchase:' || o.order_number
+         FROM orders o WHERE o.id = d.order_id AND d.order_id = ANY($1::uuid[])`,
+      [[sent.orderId, pending.orderId]],
+    );
+    const migration = readFileSync(
+      new URL('../../../db/migrations/0036_analytics_event_id_order.sql', import.meta.url),
+      'utf8',
+    ).replace(/^\\set .*$/gm, '');
+    await admin.query(migration);
+    await admin.query(migration);
+    for (const o of [sent, pending]) {
+      assert.deepEqual(
+        (await rowsOf(o.orderId)).map((r) => r.event_id),
+        [`purchase:${o.orderId}`],
+      );
+    }
+    await assert.rejects(
+      admin.query(`UPDATE analytics_deliveries SET event_id = 'x' WHERE order_id = $1`, [
+        sent.orderId,
+      ]),
+      /analytics_deliveries/,
+    );
+  });
 
   it('AT-ANL-10: hanya GA4, hanya pembatalan, dengan nilai barang tanpa ongkir', async () => {
     const t = await store();

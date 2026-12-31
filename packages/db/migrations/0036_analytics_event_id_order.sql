@@ -7,8 +7,8 @@
 --   2. analytics_deliveries.event_id untuk purchase: 'purchase:<id order>', bukan nomor pesanan,
 --      termasuk baris lama supaya kiriman yang menunggu atau diulang tidak memuat nomor.
 --
--- Forward-only, idempotent. Worker versi lama yang masih berjalan ditolak constraint ini saat
--- menulis nomor pesanan; event outbox-nya diulang oleh worker versi baru.
+-- Forward-only, idempotent. Hentikan semua worker lama SEBELUM migration ini: selain ditolak saat
+-- menulis, worker lama masih mengirim nomor pesanan dan melewatkan refund (docs/deployment.md 13.4).
 
 \set ON_ERROR_STOP on
 
