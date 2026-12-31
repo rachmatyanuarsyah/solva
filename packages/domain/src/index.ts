@@ -23,6 +23,7 @@ export * from './seo/redirects.js';
 export * from './storefront/sites.js';
 export * from './storefront/storefront.js';
 export * from './storefront/cache.js';
+export * from './storefront/domains.js';
 export * from './storefront/cart.js';
 export * from './customer/carts.js';
 export * from './fulfillment/shipping-methods.js';

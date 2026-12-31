@@ -23,6 +23,7 @@
  *
  * Modul ini TIDAK menebak isi tabel yang belum ada.
  */
+import { PLATFORM_DOMAIN } from '../storefront/domains.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, conflict, idempotencyConflict, requestHash } from '@solva/shared';
@@ -333,7 +334,7 @@ export async function provisionTenant(
       [uuidv5(`storefront:${input.slug}:manual`), tenantId, companyId, input.owner.userId],
     );
 
-    const domain = `${input.storefront.subdomain}.solva.id`;
+    const domain = `${input.storefront.subdomain}.${PLATFORM_DOMAIN}`;
     // `storefront_domains_active_ck` menuntut `activated_at` terisi bila status
     // ACTIVE. Subdomain platform dianggap sudah terverifikasi saat provisioning.
     await client.query(
@@ -341,7 +342,7 @@ export async function provisionTenant(
          (id, tenant_id, company_id, storefront_id, domain, domain_type, status,
           is_primary, verified_at, activated_at, created_by)
        VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUBDOMAIN', 'ACTIVE', true, now(), now(), $6)
-       ON CONFLICT (domain) DO UPDATE SET updated_at = now()`,
+       ON CONFLICT (storefront_id, domain) DO UPDATE SET updated_at = now()`,
       [domainId, tenantId, companyId, storefrontId, domain, input.owner.userId],
     );
 

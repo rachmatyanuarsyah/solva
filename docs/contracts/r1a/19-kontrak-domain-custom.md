@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.3.1](../../requirements/03-storefront-customer.md), [architecture 7.8](../../architecture.md), [security 12](../../security.md), [data-model 9.4](../../data-model.md), ADR-012, ADR-015, ADR-034, ADR-045, kontrak [`08`](08-erd-storefront.md) dan [`17`](17-kontrak-analytics.md). FR: FR-021 (sisa), FR-022. Layar: SCR-005.
 >
-> Status: **draf** — usulan §9 dan [ADR-0050](../../adr/0050-izin-sertifikat-tls-on-demand.md) menunggu persetujuan pemilik produk.
+> Status: **disetujui pemilik produk 2026-12-31** (§9 = DEC-R1A-159–167, menurut urutannya), termasuk [ADR-0050](../../adr/0050-izin-sertifikat-tls-on-demand.md).
 
 ## 0. Lingkup
 
@@ -123,7 +123,9 @@ Layar admin SCR-005 "Storefront dan domain": daftar domain dengan status, pandua
 | `CUSTOM_DOMAIN_CNAME_TARGET`, `CUSTOM_DOMAIN_IPV4` | Tujuan DNS yang ditampilkan dan diperiksa | Tambah domain ditolak `INTEGRATION_NOT_CONFIGURED`; fitur lain berjalan |
 | `TURNSTILE_HOSTNAMES` | Domain custom yang sudah didaftarkan di widget | Domain custom tidak dapat menjadi utama selama captcha aktif |
 
-## 9. Usulan yang menunggu keputusan
+## 9. Keputusan pemilik
+
+Disetujui 2026-12-31: usulan #1–#9 = DEC-R1A-159–167.
 
 | # | Keputusan | Usulan | Alasan dan pilihan lain |
 |---|---|---|---|

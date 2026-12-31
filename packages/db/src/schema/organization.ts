@@ -138,7 +138,7 @@ export const storefronts = pgTable(
 
 /**
  * Registry domain — platform-scoped, tetapi FK-nya komposit ke `storefronts`.
- * `domain` unik GLOBAL: dua tenant tidak boleh mengklaim host yang sama (RK-06).
+ * `domain` unik GLOBAL sejak VERIFIED: dua tenant tidak boleh memegang host yang sama (RK-06).
  */
 export const storefrontDomains = pgTable(
   'storefront_domains',
@@ -154,6 +154,12 @@ export const storefrontDomains = pgTable(
     verifiedAt: timestamp('verified_at', { withTimezone: true }),
     activatedAt: timestamp('activated_at', { withTimezone: true }),
     lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+    verificationToken: text('verification_token'),
+    verificationStartedAt: timestamp('verification_started_at', { withTimezone: true }),
+    lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+    lastFailureCountedOn: date('last_failure_counted_on'),
+    lastTlsAttemptAt: timestamp('last_tls_attempt_at', { withTimezone: true }),
+    failureReason: text('failure_reason'),
     consecutiveVerificationFailures: smallint('consecutive_verification_failures')
       .notNull()
       .default(0),
@@ -166,7 +172,14 @@ export const storefrontDomains = pgTable(
       columns: [t.tenantId, t.companyId, t.storefrontId],
       foreignColumns: [storefronts.tenantId, storefronts.companyId, storefronts.id],
     }).onDelete('cascade'),
-    unique('storefront_domains_domain_uq').on(t.domain),
+    // 0037: unik hanya untuk klaim yang sudah terbukti (kontrak R1a 19 §1).
+    uniqueIndex('storefront_domains_claimed_uq')
+      .on(t.domain)
+      .where(sql`${t.status} IN ('VERIFIED','ACTIVE')`),
+    uniqueIndex('storefront_domains_storefront_domain_uq').on(t.storefrontId, t.domain),
+    uniqueIndex('storefront_domains_custom_uq')
+      .on(t.storefrontId)
+      .where(sql`${t.domainType} = 'CUSTOM'`),
     uniqueIndex('storefront_domains_primary_uq')
       .on(t.storefrontId)
       .where(sql`${t.isPrimary} = true`),

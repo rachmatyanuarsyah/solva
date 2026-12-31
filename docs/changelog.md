@@ -347,3 +347,13 @@ Keputusan pemilik produk:
 | DEC-R1A-158 (pemilik produk, 2026-12-30): nomor pesanan tidak pernah dikirim ke GA4, Meta, atau TikTok. `order_id`, `transaction_id`, dan `event_id` memakai id order. Berlaku untuk `order_placed`, `purchase`, dan `refund`. Kode menyusul di PR terpisah | 16.3–16.4, `17` §4.2, §5.1, `18` AT-ACC-09, `qa-analytics` |
 | Implementasi DEC-R1A-158: event analytics memakai id order; migration `0036` menulis ulang `event_id` `purchase` lama | `17` §4.2, §5.1 |
 | Kontrak S2c (`19`) dan ADR-0050 (draf): domain custom, verifikasi DNS, TLS on-demand, domain utama, verifikasi ulang; DEF-R1A-156–158; AT-DOM-01–07. Usulan `19` §9 (termasuk #9) menunggu pemilik | `19`, `00`, `03`; 3.1.3.1; data-model 9.4; api.md 10.5–10.6 |
+| DEC-R1A-159 (pemilik produk, 2026-12-31): Izin sertifikat lewat fungsi `SECURITY DEFINER` sempit milik `solva_resolver` (ADR-0050, mengubah syarat #1 ADR-034) | `19` §9 #1 |
+| DEC-R1A-160 (pemilik produk, 2026-12-31): Satu widget Turnstile platform; pemilik mendaftarkan hostname tiap toko | `19` §9 #2 |
+| DEC-R1A-161 (pemilik produk, 2026-12-31): Satu domain custom per storefront; admin memilih `www` atau apex | `19` §9 #3 |
+| DEC-R1A-162 (pemilik produk, 2026-12-31): Domain unik hanya sesudah terbukti (`VERIFIED`/`ACTIVE`) | `19` §9 #4 |
+| DEC-R1A-163 (pemilik produk, 2026-12-31): Worker mengaktifkan `VERIFIED → ACTIVE` dengan probe TLS | `19` §9 #5 |
+| DEC-R1A-164 (pemilik produk, 2026-12-31): Domain utama dipilih admin | `19` §9 #6 |
+| DEC-R1A-165 (pemilik produk, 2026-12-31): Bukti kepemilikan TXT ditambah CNAME/A | `19` §9 #7 |
+| DEC-R1A-166 (pemilik produk, 2026-12-31): Pemberitahuan ke pemegang `storefront.domain.manage` | `19` §9 #8 |
+| DEC-R1A-167 (pemilik produk, 2026-12-31): Domain yang dipegang company atau tenant nonaktif dilepas manual oleh operator platform | `19` §9 #9 |
+| Implementasi S2c PR 1: migration `0037`, layanan domain, verifikasi DNS, `storeDomain.*`, audit, redirect antar-domain `no-store` | `19` §1–§3, §5, §7–§8 |

@@ -410,9 +410,10 @@ describe('storefront SSR', () => {
     assert.equal(r503.status, 503);
     assert.doesNotMatch(await r503.text(), /Toko A/);
 
-    // 301 domain non-primer tidak di-cache browser tanpa batas.
+    // 301 antar-domain tidak disimpan browser (kontrak r1a 19 §5, AT-DOM-06): domain utama
+    // bisa diganti atau dicabut kapan saja.
     const alias = await get(h, 'http://alias.test/');
-    assert.equal(alias.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(alias.headers.get('cache-control'), 'no-store');
 
     // Badan liveOffer > 8 KiB ditolak, juga tanpa content-length yang jujur.
     const big = JSON.stringify({ json: { skuIds: ['x'.repeat(9000)] } });

@@ -4,7 +4,7 @@
 
 ## Status
 
-**Diusulkan (2026-12-31).** Menunggu persetujuan pemilik produk (area isolasi tenant, AGENTS.md §6).
+**Diterima (2026-12-31)** oleh pemilik produk (DEC-R1A-159; area isolasi tenant, AGENTS.md §6).
 
 ## Konteks
 
