@@ -347,3 +347,4 @@ Keputusan pemilik produk:
 | DEC-R1A-158 (pemilik produk, 2026-12-30): nomor pesanan tidak pernah dikirim ke GA4, Meta, atau TikTok. `order_id`, `transaction_id`, dan `event_id` memakai id order. Berlaku untuk `order_placed`, `purchase`, dan `refund`. Kode menyusul di PR terpisah | 16.3–16.4, `17` §4.2, §5.1, `18` AT-ACC-09, `qa-analytics` |
 | Implementasi DEC-R1A-158: event analytics memakai id order; migration `0036` menulis ulang `event_id` `purchase` lama | `17` §4.2, §5.1 |
 | Kontrak S2c (`19`) dan ADR-0050 (draf): domain custom, verifikasi DNS, TLS on-demand, domain utama, verifikasi ulang; DEF-R1A-156–158; AT-DOM-01–07. Usulan `19` §9 (termasuk #9) menunggu pemilik | `19`, `00`, `03`; 3.1.3.1; data-model 9.4; api.md 10.5–10.6 |
+| Koreksi kontrak S2c: prosedur admin domain bernama `storeDomain.*`, bukan `storefront.*`, agar tidak masuk awalan yang diteruskan host toko (DEF-R1A-159) | `19` §8, api.md, `03` |
