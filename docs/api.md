@@ -45,7 +45,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `export.request` / `.list` / `.downloadUrl` (permission `export.create`; kontrak R1a `16` §6) | Owner; role lain menurut matriks, terbatas pada jenis data yang boleh dibaca (DEC-R1A-83) | FR-008 |
 | `audit.list` / `.actors` / `.exportCsv` (kontrak R1a `16` §3, §6) | Owner, Tenant Administrator, Auditor; Finance untuk company aktif (ADR-0041) | FR-009 |
 | `auth.mfa.enroll` / `.useRecoveryCode` | Staf | FR-013, FR-014 |
-| `storefront.domain.add` / `.verify` | Tenant Administrator | FR-022 |
+| `storefront.list`, `storefront.domain.list` / `.add` / `.verify` / `.setPrimary` / `.remove` | Tenant Administrator (`storefront.read`, `storefront.domain.manage`) | FR-022, kontrak R1a `19` |
 | `catalog.search`, `catalog.bySlug` | Publik | FR-023, FR-024 |
 | `cart.*`, `order.checkout` | Publik/customer | FR-026–FR-029 |
 | `storefront.account.*` (kontrak R1a `18` §8) | Publik untuk daftar, masuk, dan lupa password; selebihnya customer | FR-025, FR-026, FR-030 |
@@ -104,7 +104,7 @@ Seluruh mutation di atas wajib membawa `idempotencyKey` (UUID dari klien) kecual
 
 | Route | Fungsi | Validasi |
 |---|---|---|
-| `GET /internal/tls/ask?domain=` | Izin penerbitan sertifikat Caddy | Hanya domain `VERIFIED`/`ACTIVE`; hanya dari jaringan internal |
+| `GET /internal/tls/ask?domain=` | Izin penerbitan sertifikat Caddy | Hanya domain `VERIFIED`/`ACTIVE`; hanya dari jaringan internal; permintaan lewat proxy ditolak (kontrak R1a `19` §4) |
 | `POST /uploads/refund-proof` | Bukti transfer refund (R1a S9, kontrak R1a `12` §3) | Session staf, permission `refund.markPaid`, Origin, isi dan ukuran file |
 | `POST /uploads/opening-balance` | Impor CSV saldo awal per jenis baris (R1a S10a, kontrak R1a `14` §8) | Session staf, permission `accounting.openingBalance.import`, Origin, ≤ 1 MB, UTF-8 |
 | `POST /webhooks/<provider>` [R3] | Webhook gateway, marketplace, kurir | Signature, replay protection, idempotent per ID event provider |

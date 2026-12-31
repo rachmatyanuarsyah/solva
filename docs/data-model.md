@@ -97,13 +97,16 @@ storefronts(
 
 storefront_domains(
   id PK, tenant_id, company_id, storefront_id,
-  domain TEXT NOT NULL UNIQUE,                       -- unik global, lower-case
+  domain TEXT NOT NULL,                              -- lower-case; unik global untuk VERIFIED/ACTIVE (R1a `19` §1)
   domain_type CHECK (domain_type IN ('PLATFORM_SUBDOMAIN','CUSTOM')),
   status CHECK (status IN ('PENDING_VERIFICATION','VERIFIED','ACTIVE','FAILED','DISABLED')),
   is_primary BOOLEAN NOT NULL DEFAULT false, verified_at NULL, activated_at NULL,
   FOREIGN KEY (tenant_id, company_id, storefront_id)
     REFERENCES storefronts(tenant_id, company_id, id),
-  UNIQUE (storefront_id) WHERE is_primary                   -- partial unique index
+  UNIQUE (storefront_id) WHERE is_primary,                  -- partial unique index
+  UNIQUE (domain) WHERE status IN ('VERIFIED','ACTIVE'),
+  UNIQUE (storefront_id, domain),
+  UNIQUE (storefront_id) WHERE domain_type = 'CUSTOM'
 )
 
 module_settings(

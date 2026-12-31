@@ -22,7 +22,7 @@
 ##### 3.1.3.1 Storefront dan domain
 
 - `storefronts` milik tepat satu company dan satu channel `WEBSITE`. Jumlahnya dibatasi `max_storefronts`. Pengecualian: storefront internal "Order manual" per company di channel `MANUAL`, tanpa domain dan tidak dihitung `max_storefronts`, khusus order manual (FR-063, DEC-R1A-34, kontrak R1a `10` §7.3).
-- `storefront_domains` adalah registry domain unik global, bertipe `PLATFORM_SUBDOMAIN` atau `CUSTOM`, dengan FK komposit `(tenant_id, company_id, storefront_id)` ke `storefronts(tenant_id, company_id, id)` (Bagian 9.4).
+- `storefront_domains` adalah registry domain yang unik global sejak `VERIFIED` (klaim yang belum terbukti tidak mengunci domain, kontrak R1a `19` §1), bertipe `PLATFORM_SUBDOMAIN` atau `CUSTOM`, dengan FK komposit `(tenant_id, company_id, storefront_id)` ke `storefronts(tenant_id, company_id, id)` (Bagian 9.4).
 - Lifecycle domain: `PENDING_VERIFICATION → VERIFIED → ACTIVE`, atau `FAILED`/`DISABLED`.
   - `VERIFIED`: kepemilikan DNS terbukti; boleh dipakai **hanya** untuk penerbitan sertifikat (ACME challenge).
   - `ACTIVE`: sertifikat terbit; **resolver hanya melayani domain `ACTIVE`**.
@@ -30,7 +30,7 @@
 - Satu domain `is_primary` per storefront; domain lain di-redirect 301 ke domain primer.
 - Host tak dikenal → 404 generik. Tenant `SUSPENDED`/`OFFBOARDING` → 503. Storefront `DISABLED` → 404.
 - Peta domain boleh di-cache (TTL ≤ 60 detik, invalidasi saat berubah) hanya untuk routing.
-- Verifikasi ulang domain custom harian; gagal 7 hari berturut-turut → `DISABLED` dan Owner diberi notifikasi.
+- Verifikasi ulang domain custom harian; gagal 7 hari berturut-turut → `DISABLED` dan pemegang `storefront.domain.manage` diberi notifikasi (kontrak R1a `19` §6–§7).
 - R1a: maksimal satu custom domain per storefront.
 
 ##### 3.1.3.2 Halaman dan pencarian
