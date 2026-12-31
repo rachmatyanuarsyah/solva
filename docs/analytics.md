@@ -38,7 +38,7 @@ Nama event platform iklan berubah dari waktu ke waktu dan **wajib dicek ke dokum
 
 | Event internal | Pemicu | Parameter | GA4 | Meta | TikTok | Sumber | FR |
 |---|---|---|---|---|---|---|---|
-| `purchase` | `payment.paid` | `transaction_id`=`order_id`, `items[]`, `value`, `tax`, `shipping`, `currency`, `coupon` | `purchase` | `Purchase` | Event pembelian selesai (cek nama resmi) | **Server** | FR-137 |
+| `purchase` | `payment.paid` | `transaction_id`=`order_id` (id order, bukan nomor pesanan), `items[]`, `value`, `tax`, `shipping`, `currency`, `coupon` | `purchase` | `Purchase` | Event pembelian selesai (cek nama resmi) | **Server** | FR-137 |
 | `refund` | Refund `PAID` | `transaction_id`, `value` | `refund` | — | — | Server | FR-137 |
 
 #### Akun
@@ -59,14 +59,14 @@ Contoh payload data layer:
 ```
 
 ```json
-{ "event_name": "purchase", "event_id": "purchase:ORD-2026-000123", "transaction_id": "ORD-2026-000123",
+{ "event_name": "purchase", "event_id": "purchase:01936f2a-7c1e-7b3a-9d44-5f0c2a9e1b77", "transaction_id": "01936f2a-7c1e-7b3a-9d44-5f0c2a9e1b77",
   "currency": "IDR", "value": 233400, "tax": 0, "shipping": 20000,
   "items": [{ "item_id": "KOPI-250-ROB", "item_name": "Kopi 250 g Robusta", "price": 116700, "quantity": 2 }] }
 ```
 
 ### 16.4 Deduplikasi dan atribusi
 
-- `order_placed`, `purchase`, dan `refund` memiliki `event_id` deterministik (`purchase:<order_number>`, `refund:<refund_id>`); event yang hanya dari browser memakai id acak (kontrak R1a `17` §4.2); event yang mungkin terkirim dari browser dan server memakai `event_id` yang sama.
+- `order_placed`, `purchase`, dan `refund` memiliki `event_id` deterministik (`order_placed:<order_id>`, `purchase:<order_id>`, `refund:<refund_id>`; `order_id` = id order, bukan nomor pesanan); event yang hanya dari browser memakai id acak (kontrak R1a `17` §4.2); event yang mungkin terkirim dari browser dan server memakai `event_id` yang sama.
 - Saat checkout, order menyimpan atribusi di `order_attributions`: UTM, `gclid`, `fbclid`, `ttclid`, cookie `_fbp`, `_fbc`, `_ttp`, landing path, host perujuk, consent state, dan user agent, sebatas yang disetujui customer. Alamat IP tidak disimpan untuk analytics dan tidak dikirim (DEC-R1A-132). Event server-side memakai data ini untuk pencocokan.
 - Order marketplace [R3] tidak terlacak pixel web dan dilaporkan terpisah per channel.
 

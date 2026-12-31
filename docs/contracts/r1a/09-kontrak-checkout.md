@@ -184,7 +184,7 @@ Scope `order.read` mengikuti matriks R0 `05`: `T`/`C` melihat semua order compan
 - Berlaku sampai order mencapai status akhir (`COMPLETED`, `EXPIRED`, `CANCELLED`) + 30 hari; setelah itu `order.view` → `NOT_FOUND`.
 - Dicabut dengan mengosongkan `access_token_hash` (tindakan admin di S5; klaim akun tidak mencabutnya, kontrak `18` §6.3, DEF-R1A-152). Token tidak dapat dipakai ulang karena hash dicari dengan kecocokan persis.
 - S4b menyimpan token di cookie `httpOnly`. S5 (tautan email, unggah bukti dari perangkat lain) memakai token yang sama di URL `/order/{token}` lewat `apps/storefront`; tidak ada token kedua.
-- `order.view` mengembalikan: nomor order, status order dan payment, tanggal, line (nama, qty, harga), subtotal/ongkir/pajak/total, metode kirim, instruksi bayar (§4.3), batas waktu. Email dan telepon disamarkan (`ra***@gmail.com`, `+62***1234`); alamat hanya kota/provinsi. Tidak ada `companyId`, estimasi cost, atau hash identitas.
+- `order.view` mengembalikan: id order (untuk `order_placed`, DEC-R1A-158), nomor order, status order dan payment, tanggal, line (nama, qty, harga), subtotal/ongkir/pajak/total, metode kirim, instruksi bayar (§4.3), batas waktu. Email dan telepon disamarkan (`ra***@gmail.com`, `+62***1234`); alamat hanya kota/provinsi. Tidak ada `companyId`, estimasi cost, atau hash identitas.
 
 ## 4. `order.checkout`
 

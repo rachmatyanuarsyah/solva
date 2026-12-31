@@ -110,8 +110,9 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 | `search` | Pencarian halaman pertama. Istilah yang memuat `@` atau 7 digit atau lebih, juga bila dipisah spasi atau tanda baca, diganti `[disembunyikan]` | acak |
 | `add_to_cart` | Sesudah server menyimpan penambahan; hanya selisih jumlah yang bertambah | acak |
 | `begin_checkout` | `/checkout` dibuka, sekali per keranjang per sesi tab | acak |
-| `order_placed` | Sekali, tepat sesudah checkout berhasil; membuka ulang `/pesanan` tidak mengirim lagi | `order_placed:<nomor>` |
+| `order_placed` | Sekali, tepat sesudah checkout berhasil; membuka ulang `/pesanan` tidak mengirim lagi | `order_placed:<id order>` |
 
+- **Nomor pesanan tidak pernah dikirim ke platform** (DEC-R1A-158) [K]. `order_id`, `transaction_id`, dan `event_id` memakai **id order** (`orders.id`, UUIDv7: tanpa nomor urut, tetapi memuat waktu pembuatan order), bukan nomor `SO-…`.
 - `add_to_cart` dan `order_placed` terjadi sebelum redirect 303. Server menitipkan penanda sekali pakai di cookie berumur 60 detik, yang dihapus halaman berikutnya sebelum event dikirim. Penanda itu hanya ditulis bila pengunjung sudah menyetujui sesuatu.
 - `event_id` acak hanya untuk event yang semata-mata dari browser; tidak ada pasangan server yang perlu dideduplikasi (DEF-R1A-145).
 - `purchase` tidak pernah dikirim dari browser [K].
@@ -132,7 +133,7 @@ Event dan parameter mengikuti 16.3, dengan kepastian berikut:
 ### 5.1 Antrean
 
 - Consumer `payment.paid` dan `refund.paid` menulis `analytics_deliveries`, satu baris per tujuan server yang aktif bila modulnya `ACTIVE`, unik `(event_id, destination)` per company. Payload **tidak disimpan**; disusun saat mengirim.
-- `event_id` = `purchase:<nomor order>` dan `refund:<id refund>`.
+- `event_id` = `purchase:<id order>` dan `refund:<id refund>`. Baris antrean yang masih memakai nomor pesanan ditulis ulang oleh migration menjadi `purchase:<id order>`, sehingga tidak ada kiriman ulang yang memuat nomor. Yang sudah terkirim ke platform tidak dapat diperbaiki.
 - Status: `PENDING` → `SENT`, `SKIPPED` (dengan alasan), atau `FAILED`. Alasan: `NO_CONSENT`, `WITHDRAWN`, `NO_IDENTIFIER`, `EXPIRED`, `NOT_APPLICABLE`, `DISABLED`, `WRONG_ENVIRONMENT`.
 - Dikirim di **loop dan pool koneksi sendiri** (paling banyak 1 koneksi, tidak dipegang selama menunggu platform; `max_connections` development hanya 20), terpisah dari loop utama dan rekonsiliasi, supaya platform yang diam tidak menunda kedaluwarsa pesanan atau email [K]. Sewa per baris seperti notifikasi (`10` §7.1), panggilan di luar transaksi, batas 10 detik per panggilan, satu event per permintaan. Tujuan yang gagal 3 kali beruntun dijeda 5 menit. Setiap platform punya antrean sendiri di putaran itu (4 tujuan bersamaan), tujuan yang sedang gagal dikerjakan terakhir, dan satu putaran dibatasi 30 detik sebelum antrean dipindai lagi, sehingga platform yang diam tidak menahan platform lain [K]. Toko lain di platform yang sama dapat tertunda beberapa putaran selama gangguannya berlangsung.
 - Ulang 5 kali: 1, 5, dan 30 menit, 2 jam, lalu 12 jam; semuanya di dalam 24 jam. Sesudah itu `FAILED`. Setiap pengiriman, yang pertama maupun ulang, menjadi `EXPIRED` bila melewati batas platform sejak waktu eventnya (`paid_at` untuk `purchase`, waktu refund dibayar untuk `refund`): GA4 72 jam, Meta dan TikTok 7 hari.
