@@ -444,6 +444,10 @@ export async function provisionTenant(
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
+    // Subdomain dipakai toko lain (`19` §1): jangan teruskan galat constraint mentah.
+    if ((error as { constraint?: string }).constraint === 'storefront_domains_claimed_uq') {
+      throw conflict(input.correlationId, 'Subdomain sudah dipakai toko lain');
+    }
     throw error;
   } finally {
     client.release();

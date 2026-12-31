@@ -36,7 +36,9 @@ ALTER TABLE notification_deliveries ADD COLUMN IF NOT EXISTS subject_domain text
 CREATE OR REPLACE FUNCTION storefront_domains_delete_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF current_user = 'app_rw' AND OLD.domain_type <> 'CUSTOM' THEN
+  -- Termasuk role login anggota app_rw; superuser (anggota semua role) dikecualikan.
+  IF OLD.domain_type <> 'CUSTOM' AND pg_has_role(current_user, 'app_rw', 'MEMBER')
+     AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
     RAISE EXCEPTION 'subdomain platform tidak dapat dihapus' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN OLD;

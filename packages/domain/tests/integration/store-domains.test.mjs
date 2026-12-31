@@ -17,12 +17,15 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import {
   PLATFORM_DOMAIN,
   addDomain,
   listDomains,
   parseCustomDomain,
+  provisionTenant,
+  readCustomDomainConfig,
   removeDomain,
   resolveStorefrontHost,
   seedRegistry,
@@ -329,6 +332,129 @@ describe('R1a S2c — domain custom', () => {
     );
   });
 
+  it('AT-DOM-01: company lain satu tenant → NOT_FOUND; tanpa izin kelola → FORBIDDEN', async () => {
+    const mine = await add(A, host('iso'));
+    const read = ['storefront.read@COMPANY'];
+    const key = () => ({ domainId: mine.id, idempotencyKey: randomUUID() });
+    await rejectsCode(verifyDomain(call(A2), config, { domainId: mine.id }), 'NOT_FOUND');
+    await rejectsCode(setPrimaryDomain(call(A2), config, key()), 'NOT_FOUND');
+    await rejectsCode(removeDomain(call(A2), key()), 'NOT_FOUND');
+    await rejectsCode(verifyDomain(call(A, read), config, { domainId: mine.id }), 'FORBIDDEN');
+    await rejectsCode(setPrimaryDomain(call(A, read), config, key()), 'FORBIDDEN');
+    await rejectsCode(removeDomain(call(A, read), key()), 'FORBIDDEN');
+
+    // Replay key yang sama: hasil sama, tanpa baris atau audit kedua.
+    const removal = key();
+    await removeDomain(call(A), removal);
+    await removeDomain(call(A), removal);
+    const input = {
+      storefrontId: A.storefrontId,
+      domain: host('ulang'),
+      idempotencyKey: randomUUID(),
+    };
+    const first = await addDomain(call(A), config, input);
+    assert.equal((await addDomain(call(A), config, input)).id, first.id);
+    await removeDomain(call(A), { domainId: first.id, idempotencyKey: randomUUID() });
+  });
+
+  it('AT-DOM-02: dua tenant memeriksa bersamaan → satu VERIFIED, satu IN_USE', async () => {
+    await removeDomain(call(B), {
+      domainId: (await listDomains(call(B), config, {})).find((d) => d.domainType === 'CUSTOM').id,
+      idempotencyKey: randomUUID(),
+    });
+    const a = await add(A, host('balap'));
+    const b = await add(B, host('balap'));
+    zone.txt.set(verificationRecordName(a.domain), [a.dnsRecords[0].value, b.dnsRecords[0].value]);
+    zone.a.set(a.domain, [IPV4]);
+    const results = await Promise.all([verify(A, a.id), verify(B, b.id)]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['PENDING_VERIFICATION', 'VERIFIED']);
+    assert.deepEqual(results.map((r) => r.failureReason).sort(), ['IN_USE', null].sort());
+
+    // Klik ganda pada domain yang sama: batas satu menit dipegang kunci baris.
+    const pending = results[0].status === 'VERIFIED' ? { co: B, id: b.id } : { co: A, id: a.id };
+    await q(`UPDATE storefront_domains SET last_checked_at = NULL WHERE id = $1`, [pending.id]);
+    // Baris ditahan dulu supaya kedua permintaan pasti berjalan bersamaan.
+    const holder = await admin.connect();
+    let running;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM storefront_domains WHERE id = $1 FOR UPDATE`, [pending.id]);
+      running = Promise.allSettled(
+        [0, 1].map(() => verifyDomain(call(pending.co), config, { domainId: pending.id })),
+      );
+      await delay(500);
+    } finally {
+      await holder.query('COMMIT');
+      holder.release();
+    }
+    const twice = await running;
+    assert.deepEqual(twice.map((r) => r.reason?.code ?? 'OK').sort(), ['OK', 'RATE_LIMITED']);
+  });
+
+  it('AT-DOM-02: subdomain platform yang sudah dipakai → CONFLICT provisioning', async () => {
+    const userId = randomUUID();
+    await q(
+      `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'O', 'ACTIVE')`,
+      [userId, `dom-${userId}@example.test`],
+    );
+    const { rows } = await q(
+      `SELECT p.code FROM plans p JOIN tenants t ON t.plan_id = p.id WHERE t.id = $1`,
+      [tenantA],
+    );
+    // Gerbang tenant kedua (3.1.15.11): data uji, bukan review akuntan sungguhan. Status asal
+    // dikembalikan agar suite lain di DB yang sama tidak terpengaruh.
+    const before = await q(
+      `SELECT review_status, accountant_name, accountant_reviewed_at, accountant_report_ref
+         FROM posting_policy_versions WHERE version_no = 1`,
+    );
+    const review = (row) =>
+      q(
+        `UPDATE posting_policy_versions
+            SET review_status = $1, accountant_name = $2, accountant_reviewed_at = $3,
+                accountant_report_ref = $4
+          WHERE version_no = 1`,
+        [
+          row.review_status,
+          row.accountant_name,
+          row.accountant_reviewed_at,
+          row.accountant_report_ref,
+        ],
+      );
+    await review({
+      review_status: 'ACCOUNTANT_REVIEWED',
+      accountant_name: 'Akuntan Sintetis (uji)',
+      accountant_reviewed_at: new Date(),
+      accountant_report_ref: 'test-fixture',
+    });
+    try {
+      const slug = `ambil-${RUN}`;
+      await rejectsCode(
+        provisionTenant(admin, {
+          idempotencyKey: randomUUID(),
+          slug,
+          tenantName: 'DOM Ambil',
+          planCode: rows[0].code,
+          company: { legalName: 'PT Ambil', displayName: 'Ambil' },
+          owner: { userId },
+          storefront: { name: 'Toko', subdomain: B.platformHost.split('.')[0] },
+          correlationId: randomUUID(),
+        }),
+        'CONFLICT',
+      );
+    } finally {
+      await review(before.rows[0]);
+    }
+  });
+
+  it('konfigurasi: hostname dinormalkan; nilai tidak sah menggagalkan start', () => {
+    const read = (env) => readCustomDomainConfig(env, true);
+    assert.deepEqual(read({ TURNSTILE_HOSTNAMES: ' Toko-Ë.com. ,' }).turnstileHostnames, [
+      parseCustomDomain('toko-ë.com'),
+    ]);
+    assert.throws(() => read({ CUSTOM_DOMAIN_CNAME_TARGET: 'https://x.test/y' }));
+    assert.throws(() => read({ TURNSTILE_HOSTNAMES: 'a b' }));
+  });
+
   it('grant: app_rw tidak dapat mengubah domain/token atau menghapus subdomain platform', async () => {
     const asApp = async (sql, params) => {
       const c = await pool.connect();
@@ -352,5 +478,22 @@ describe('R1a S2c — domain custom', () => {
       asApp(`DELETE FROM storefront_domains WHERE id = $1`, [A.platformId]),
       '23001',
     );
+
+    // Role anggota app_rw terkena penjaga yang sama. Dibuat di transaksi yang dibatalkan.
+    const c = await admin.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`CREATE ROLE dom_member_${RUN} IN ROLE app_rw`);
+      await c.query(`SET LOCAL ROLE dom_member_${RUN}`);
+      await c.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantA]);
+      await c.query(`SELECT set_config('app.company_id', $1, true)`, [A.companyId]);
+      await rejectsCode(
+        c.query(`DELETE FROM storefront_domains WHERE id = $1`, [A.platformId]),
+        '23001',
+      );
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+    }
   });
 });

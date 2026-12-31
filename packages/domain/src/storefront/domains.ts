@@ -2,7 +2,8 @@
  * Domain custom storefront — modul Storefront, kontrak R1a `19` (FR-021, FR-022).
  *
  * Admin: tambah, periksa DNS, jadikan utama, hapus. Kueri DNS berjalan di luar transaksi;
- * hasilnya diterapkan lewat `applyDomainCheck`, yang memeriksa ulang status dan token.
+ * hasilnya diterapkan lewat `applyDomainCheck`, yang memeriksa ulang status (token tidak dapat
+ * diubah `app_rw`).
  * Sertifikat, aktivasi, dan verifikasi ulang dikerjakan worker.
  */
 import { randomBytes } from 'node:crypto';
@@ -92,13 +93,19 @@ export function readCustomDomainConfig(
   if (ipv4 !== '' && isIP(ipv4) !== 4) {
     throw new Error('CUSTOM_DOMAIN_IPV4 harus alamat IPv4');
   }
+  const hostname = (name: string, value: string): string => {
+    const host = normalizeHost(value);
+    if (host === null) throw new Error(`${name} berisi nama host tidak sah: ${value}`);
+    return host;
+  };
   return {
     ipv4: ipv4 === '' ? null : ipv4,
-    cnameTarget: cname === '' ? null : cname,
+    cnameTarget: cname === '' ? null : hostname('CUSTOM_DOMAIN_CNAME_TARGET', cname),
     turnstileHostnames: (env['TURNSTILE_HOSTNAMES'] ?? '')
       .split(',')
-      .map((h) => h.trim().toLowerCase())
-      .filter((h) => h !== ''),
+      .map((h) => h.trim())
+      .filter((h) => h !== '')
+      .map((h) => hostname('TURNSTILE_HOSTNAMES', h)),
     captchaActive,
     resolver: createDnsResolver(),
   };
@@ -111,8 +118,8 @@ export function verificationRecordName(domain: string): string {
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const DOMAIN_RE = new RegExp(`^(?=.{1,239}$)(?:${LABEL}\\.)+${LABEL}$`);
 
-/** Nama host domain custom dalam bentuk simpan (punycode), atau `null` bila ditolak. */
-export function parseCustomDomain(value: unknown): string | null {
+/** Nama host dalam bentuk simpan (punycode), atau `null` bila bukan nama host. */
+function normalizeHost(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const raw = value.trim().toLowerCase().replace(/\.$/, '');
   // Karakter yang menandai URL, port, path, atau wildcard ditolak sebelum konversi IDN.
@@ -120,6 +127,13 @@ export function parseCustomDomain(value: unknown): string | null {
   const domain = domainToASCII(raw);
   if (!DOMAIN_RE.test(domain) || isIP(domain) !== 0) return null;
   if (/^\d+$/.test(domain.slice(domain.lastIndexOf('.') + 1))) return null;
+  return domain;
+}
+
+/** Domain custom yang boleh ditambahkan: nama host di luar domain platform. */
+export function parseCustomDomain(value: unknown): string | null {
+  const domain = normalizeHost(value);
+  if (domain === null) return null;
   if (domain === PLATFORM_DOMAIN || domain.endsWith(`.${PLATFORM_DOMAIN}`)) return null;
   return domain;
 }

@@ -331,7 +331,7 @@ jobs:
         run: pnpm --filter @solva/domain test:storefront
 
       # R1a S2c: domain custom (kontrak r1a 19 §1–§5) lewat app_rw, DNS pengganti.
-      - name: Integrasi domain custom (S2c) — WAJIB 8/8
+      - name: Integrasi domain custom (S2c) — WAJIB 12/12
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
