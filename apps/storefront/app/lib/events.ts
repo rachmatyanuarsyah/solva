@@ -90,13 +90,13 @@ export const beginCheckout = (items: readonly Item[]): TrackEvent => ({
   params: priced(items),
 });
 export const orderPlaced = (
-  orderNumber: string,
+  orderId: string,
   value: number,
   items: readonly Item[],
 ): TrackEvent => ({
   name: 'order_placed',
-  id: `order_placed:${orderNumber}`,
-  params: { order_id: orderNumber, currency: 'IDR', value, items, payment_type: 'bank_transfer' },
+  id: `order_placed:${orderId}`,
+  params: { order_id: orderId, currency: 'IDR', value, items, payment_type: 'bank_transfer' },
 });
 
 /** Nomor pesanan tidak pernah dilaporkan ke platform (kontrak R1a `18` §8) [K]. */

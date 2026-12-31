@@ -277,8 +277,8 @@ describe('S11 pengiriman purchase', () => {
       {
         name: 'purchase',
         params: {
-          transaction_id: no,
-          event_id: `purchase:${no}`,
+          transaction_id: o.orderId,
+          event_id: `purchase:${o.orderId}`,
           value: 25000,
           tax: 0,
           shipping: 12000,
@@ -297,7 +297,7 @@ describe('S11 pengiriman purchase', () => {
     assert.equal(event_time, Math.floor(paid));
     assert.deepEqual(event, {
       event_name: 'Purchase',
-      event_id: `purchase:${no}`,
+      event_id: `purchase:${o.orderId}`,
       action_source: 'website',
       event_source_url: `https://${host}/`,
       user_data: {
@@ -310,12 +310,14 @@ describe('S11 pengiriman purchase', () => {
       custom_data: {
         currency: 'IDR',
         value: 25000,
-        order_id: no,
+        order_id: o.orderId,
         content_type: 'product',
         contents: [{ id: sku, quantity: 1, item_price: 25000 }],
       },
     });
 
+    // Nomor pesanan tidak ada di kiriman mana pun (DEC-R1A-158) [K].
+    assert.ok(!JSON.stringify(['GA4', 'META', 'TIKTOK'].map((d) => sentTo(t, d))).includes(no));
     const [tiktok] = sentTo(t, 'TIKTOK');
     assert.equal(tiktok.test_event_code, 'TEST9');
     assert.equal(tiktok.event_source, 'web');
@@ -851,13 +853,12 @@ describe('S11 refund ke GA4', () => {
         [shipOnly]: ['GA4', 'SKIPPED', 'NOT_APPLICABLE'],
       },
     );
-    const { rows: n } = await q(`SELECT order_number AS no FROM orders WHERE id = $1`, [o.orderId]);
     const sent = sentTo(t, 'GA4').filter((b) => b.events[0].name === 'refund');
     assert.deepEqual(
       sent.map((b) => b.events[0].params),
       [
         {
-          transaction_id: n[0].no,
+          transaction_id: o.orderId,
           event_id: `refund:${id}`,
           value: 25000,
           currency: 'IDR',

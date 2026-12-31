@@ -30,6 +30,8 @@ const FINAL_STATUSES = new Set(['COMPLETED', 'EXPIRED', 'CANCELLED']);
 const TOKEN_GRACE_DAYS = 30;
 
 export interface GuestOrderView {
+  /** Untuk event `order_placed`; nomor pesanan tidak dikirim ke platform (DEC-R1A-158). */
+  readonly orderId: string;
   readonly orderNumber: string;
   readonly status: string;
   readonly placedAt: string | null;
@@ -280,6 +282,7 @@ async function buildView(
   const snap = o.snapshot;
   const shipments = await listCustomerShipments(tx, call.site, o.id);
   return {
+    orderId: o.id,
     orderNumber: o.order_number,
     status: o.status,
     placedAt: o.placed_at?.toISOString() ?? null,

@@ -265,6 +265,7 @@ function fakeApi() {
           return ok({ orderId: 'o1', orderNumber: 'SO-2026-000001', orderToken: 'o'.repeat(43) });
         case 'order.view':
           return ok({
+            orderId: 'o1',
             orderNumber: 'SO-2026-000001',
             status: 'PLACED',
             placedAt: null,
@@ -505,7 +506,9 @@ describe('S11 persetujuan di browser', () => {
       [100000, 2, 'KG-250'],
     );
     const placed = sent.find((e) => e.name === 'order_placed').params;
-    assert.deepEqual([placed.value, placed.event_id], [61000, 'order_placed:SO-2026-000001']);
+    assert.deepEqual([placed.value, placed.event_id], [61000, 'order_placed:o1']);
+    assert.equal(placed.order_id, 'o1');
+    assert.doesNotMatch(JSON.stringify(sent), /SO-2026/, 'nomor pesanan tidak dikirim');
 
     const all = decodeURIComponent(JSON.stringify(sent));
     for (const secret of ['RAHASIA', '0812', 'budi@', 'Budi', 'urchase', TOKEN, 'Hasil pencarian'])
