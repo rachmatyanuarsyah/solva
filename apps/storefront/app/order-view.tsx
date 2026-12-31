@@ -76,12 +76,12 @@ export function OrderView({
     track(() => {
       const { subtotal, tax, pricesIncludeTax } = order.totals;
       return orderPlaced(
-        order.orderNumber,
+        order.orderId,
         amount(pricesIncludeTax ? subtotal : sumDecimals([subtotal, tax])),
         order.lines.map((l) => item(l.skuCode, l.productName, l.unitPrice, l.qty)),
       );
     });
-  }, [placed, order.orderNumber]);
+  }, [placed, order.orderId]);
   const pay = order.payment;
   const busy = useNavigation().state !== 'idle';
   const intent = actionData?.intent;

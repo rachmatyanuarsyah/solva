@@ -42,7 +42,8 @@ export interface PurchaseItem {
 
 export interface PurchaseEvent {
   readonly eventId: string;
-  readonly orderNumber: string;
+  /** Id order, bukan nomor pesanan (`17` §4.2, DEC-R1A-158) [K]. */
+  readonly orderId: string;
   readonly at: Date;
   /** Nilai barang sesudah diskon termasuk PPN, tanpa ongkir dan kode unik. */
   readonly value: number;
@@ -53,7 +54,8 @@ export interface PurchaseEvent {
 
 export interface RefundEvent {
   readonly eventId: string;
-  readonly orderNumber: string;
+  /** Id order, bukan nomor pesanan (`17` §4.2, DEC-R1A-158) [K]. */
+  readonly orderId: string;
   readonly at: Date;
   readonly value: number;
 }
@@ -145,7 +147,7 @@ export function ga4Purchase(
       name: 'purchase',
       at: e.at,
       params: {
-        transaction_id: e.orderNumber,
+        transaction_id: e.orderId,
         event_id: e.eventId,
         value: e.value,
         tax: e.tax,
@@ -175,7 +177,7 @@ export const ga4Refund = (
     {
       name: 'refund',
       at: e.at,
-      params: { transaction_id: e.orderNumber, event_id: e.eventId, value: e.value },
+      params: { transaction_id: e.orderId, event_id: e.eventId, value: e.value },
     },
     false,
   );
@@ -210,7 +212,7 @@ export function metaPurchase(
           custom_data: {
             currency: CURRENCY,
             value: e.value,
-            order_id: e.orderNumber,
+            order_id: e.orderId,
             content_type: 'product',
             contents: e.items.map((i) => ({
               id: i.id,
@@ -255,7 +257,7 @@ export function tiktokPurchase(
           properties: {
             currency: CURRENCY,
             value: e.value,
-            order_id: e.orderNumber,
+            order_id: e.orderId,
             content_type: 'product',
             contents: e.items.map((i) => ({
               content_id: i.id,

@@ -92,7 +92,8 @@ async function seed(c) {
   );
   const { rows: per } = await c.query(
     `SELECT id FROM accounting_periods WHERE tenant_id = $1 AND company_id = $2
-       AND start_date <= current_date ORDER BY start_date DESC LIMIT 1`,
+       AND start_date <= (now() AT TIME ZONE 'Pacific/Kiritimati')::date
+     ORDER BY start_date DESC LIMIT 1`,
     [tenant, co],
   );
   const { rows: pol } = await c.query(

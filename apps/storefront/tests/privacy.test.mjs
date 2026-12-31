@@ -599,7 +599,7 @@ describe('S11 sumber kunjungan dan kamus event', () => {
     assert.equal(events.pixelEvent('TIKTOK', events.search('kopi')).params.query, 'kopi');
     assert.equal(events.pixelEvent('META', events.viewItemList('x', [i])), null);
     assert.equal(events.viewItemList('x', Array(60).fill(i)).params.items.length, 50);
-    assert.equal(events.orderPlaced('SO-1', 1, [i]).id, 'order_placed:SO-1');
+    assert.equal(events.orderPlaced('o1', 1, [i]).id, 'order_placed:o1');
     assert.notEqual(events.viewItem(i).id, events.viewItem(i).id);
   });
 

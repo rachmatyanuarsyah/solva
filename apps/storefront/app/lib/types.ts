@@ -155,6 +155,7 @@ export interface CheckoutResult {
 }
 
 export interface GuestOrder {
+  readonly orderId: string;
   readonly orderNumber: string;
   readonly status: string;
   readonly placedAt: string | null;

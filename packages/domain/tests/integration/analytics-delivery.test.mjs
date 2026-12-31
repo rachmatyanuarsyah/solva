@@ -16,6 +16,7 @@
 /* global setTimeout, URL */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import {
@@ -277,8 +278,8 @@ describe('S11 pengiriman purchase', () => {
       {
         name: 'purchase',
         params: {
-          transaction_id: no,
-          event_id: `purchase:${no}`,
+          transaction_id: o.orderId,
+          event_id: `purchase:${o.orderId}`,
           value: 25000,
           tax: 0,
           shipping: 12000,
@@ -297,7 +298,7 @@ describe('S11 pengiriman purchase', () => {
     assert.equal(event_time, Math.floor(paid));
     assert.deepEqual(event, {
       event_name: 'Purchase',
-      event_id: `purchase:${no}`,
+      event_id: `purchase:${o.orderId}`,
       action_source: 'website',
       event_source_url: `https://${host}/`,
       user_data: {
@@ -310,12 +311,14 @@ describe('S11 pengiriman purchase', () => {
       custom_data: {
         currency: 'IDR',
         value: 25000,
-        order_id: no,
+        order_id: o.orderId,
         content_type: 'product',
         contents: [{ id: sku, quantity: 1, item_price: 25000 }],
       },
     });
 
+    // Nomor pesanan tidak ada di kiriman mana pun (DEC-R1A-158) [K].
+    assert.ok(!JSON.stringify(['GA4', 'META', 'TIKTOK'].map((d) => sentTo(t, d))).includes(no));
     const [tiktok] = sentTo(t, 'TIKTOK');
     assert.equal(tiktok.test_event_code, 'TEST9');
     assert.equal(tiktok.event_source, 'web');
@@ -828,6 +831,40 @@ describe('S11 kegagalan pengiriman', () => {
 describe('S11 refund ke GA4', () => {
   const only = async (orderId) => (await states(orderId, 'refund')).GA4;
 
+  it('DEC-R1A-158: migration 0036 menulis ulang event_id lama, dua kali, trigger tetap aktif', async () => {
+    const t = await store([GA4]);
+    const sent = await purchase(t);
+    await run();
+    const pending = await purchase(t);
+    // Bentuk baris sebelum 0036.
+    await admin.query(
+      `ALTER TABLE analytics_deliveries DROP CONSTRAINT analytics_deliveries_event_ck`,
+    );
+    await force(
+      `UPDATE analytics_deliveries d SET event_id = 'purchase:' || o.order_number
+         FROM orders o WHERE o.id = d.order_id AND d.order_id = ANY($1::uuid[])`,
+      [[sent.orderId, pending.orderId]],
+    );
+    const migration = readFileSync(
+      new URL('../../../db/migrations/0036_analytics_event_id_order.sql', import.meta.url),
+      'utf8',
+    ).replace(/^\\set .*$/gm, '');
+    await admin.query(migration);
+    await admin.query(migration);
+    for (const o of [sent, pending]) {
+      assert.deepEqual(
+        (await rowsOf(o.orderId)).map((r) => r.event_id),
+        [`purchase:${o.orderId}`],
+      );
+    }
+    await assert.rejects(
+      admin.query(`UPDATE analytics_deliveries SET event_id = 'x' WHERE order_id = $1`, [
+        sent.orderId,
+      ]),
+      /analytics_deliveries/,
+    );
+  });
+
   it('AT-ANL-10: hanya GA4, hanya pembatalan, dengan nilai barang tanpa ongkir', async () => {
     const t = await store();
     const o = await purchase(t);
@@ -851,13 +888,12 @@ describe('S11 refund ke GA4', () => {
         [shipOnly]: ['GA4', 'SKIPPED', 'NOT_APPLICABLE'],
       },
     );
-    const { rows: n } = await q(`SELECT order_number AS no FROM orders WHERE id = $1`, [o.orderId]);
     const sent = sentTo(t, 'GA4').filter((b) => b.events[0].name === 'refund');
     assert.deepEqual(
       sent.map((b) => b.events[0].params),
       [
         {
-          transaction_id: n[0].no,
+          transaction_id: o.orderId,
           event_id: `refund:${id}`,
           value: 25000,
           currency: 'IDR',

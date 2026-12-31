@@ -121,7 +121,9 @@ export async function handleAnalyticsEvent(
           orderId,
           refundId,
           name,
-          refundId === null ? `purchase:${order.orderNumber}` : `refund:${refundId.toLowerCase()}`,
+          refundId === null
+            ? `purchase:${orderId.toLowerCase()}`
+            : `refund:${refundId.toLowerCase()}`,
           destination,
         ],
       );
@@ -251,9 +253,10 @@ async function decide(
     // FOR SHARE: ulang manual yang bersamaan terbaca di sini, atau membuka lagi refund ini sesudahnya.
     const { rows } = await tx.query<{ status: string; next_attempt_at: Date }>(
       `SELECT status, next_attempt_at FROM analytics_deliveries
-        WHERE tenant_id = $1 AND company_id = $2 AND event_id = $3 AND destination = $4
+        WHERE tenant_id = $1 AND company_id = $2 AND order_id = $3 AND destination = $4
+          AND event_name = 'purchase'
           FOR SHARE`,
-      [c.tenantId, c.companyId, `purchase:${order.orderNumber}`, destination],
+      [c.tenantId, c.companyId, d.order_id, destination],
     );
     const purchase = rows[0];
     if (purchase?.status === 'PENDING') return { kind: 'WAIT', until: purchase.next_attempt_at };
@@ -281,7 +284,7 @@ async function decide(
   const endpoints = deps.endpoints ?? PLATFORM_ENDPOINTS;
   const purchase: PurchaseEvent = {
     eventId: d.event_id,
-    orderNumber: order.orderNumber,
+    orderId: d.order_id,
     at,
     value: Number(order.value),
     tax: Number(order.tax),
@@ -307,7 +310,7 @@ async function decide(
           ? ga4Purchase(endpoints, account, visitor, purchase)
           : ga4Refund(endpoints, account, visitor, {
               eventId: d.event_id,
-              orderNumber: order.orderNumber,
+              orderId: d.order_id,
               at,
               value: Number(refund.goodsAmount),
             }),
@@ -828,7 +831,7 @@ export async function testSendAnalytics(
   const now = new Date();
   const event: PurchaseEvent = {
     eventId: `test:${randomUUID()}`,
-    orderNumber: 'UJI-SOLVA',
+    orderId: 'UJI-SOLVA',
     at: now,
     value: 10_000,
     tax: 0,
