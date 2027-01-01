@@ -356,4 +356,5 @@ Keputusan pemilik produk:
 | DEC-R1A-165 (pemilik produk, 2026-12-31): Bukti kepemilikan TXT ditambah CNAME/A | `19` §9 #7 |
 | DEC-R1A-166 (pemilik produk, 2026-12-31): Pemberitahuan ke pemegang `storefront.domain.manage` | `19` §9 #8 |
 | DEC-R1A-167 (pemilik produk, 2026-12-31): Domain yang dipegang company atau tenant nonaktif dilepas manual oleh operator platform | `19` §9 #9 |
+| Koreksi kontrak S2c: prosedur admin domain bernama `storeDomain.*`, bukan `storefront.*`, agar tidak masuk awalan yang diteruskan host toko (DEF-R1A-159) | `19` §8, api.md, `03` |
 | Implementasi S2c PR 1: migration `0037`, layanan domain, verifikasi DNS, `storeDomain.*`, audit, redirect antar-domain `no-store` | `19` §1–§3, §5, §7–§8 |

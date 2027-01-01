@@ -112,9 +112,11 @@ Admin memasang dua record di penyedia domainnya; layar menampilkan nilainya.
 
 | Procedure | Isi |
 |---|---|
-| `storefront.list` | Storefront publik company |
-| `storefront.domain.list` | Domain, status, alasan, record DNS yang harus dipasang |
-| `storefront.domain.add` / `.verify` / `.setPrimary` / `.remove` | §2–§6 |
+| `storeDomain.storefronts` | Storefront publik company |
+| `storeDomain.list` | Domain, status, alasan, record DNS yang harus dipasang |
+| `storeDomain.add` / `.verify` / `.setPrimary` / `.remove` | §2–§6 |
+
+Nama router `storeDomain`, bukan `storefront`: host toko meneruskan `/api/trpc/storefront.*` dari publik (kontrak `08` §3.2), sehingga prosedur admin tidak boleh memakai awalan itu (DEF-R1A-159) [K].
 
 Layar admin SCR-005 "Storefront dan domain": daftar domain dengan status, panduan DNS dengan tombol salin, dan konfirmasi untuk domain utama serta hapus. Dapat dipakai di ponsel.
 
