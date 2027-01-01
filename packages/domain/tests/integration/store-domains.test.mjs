@@ -568,7 +568,12 @@ describe('R1a S2c — job domain custom (worker)', () => {
     await q(`UPDATE storefronts SET status = 'ACTIVE' WHERE id = $1`, [A.storefrontId]);
     await q(`UPDATE tenants SET status = 'SUSPENDED' WHERE id = $1`, [tenant]);
     assert.equal(await allowed(), true, 'tenant SUSPENDED tetap dilayani');
+    await q(`UPDATE tenants SET status = 'OFFBOARDING' WHERE id = $1`, [tenant]);
+    assert.equal(await allowed(), true, 'tenant OFFBOARDING tetap dilayani');
     await q(`UPDATE tenants SET status = 'ACTIVE' WHERE id = $1`, [tenant]);
+    await q(`UPDATE companies SET status = 'SUSPENDED' WHERE id = $1`, [A.companyId]);
+    assert.equal(await allowed(), false, 'company tidak aktif');
+    await q(`UPDATE companies SET status = 'ACTIVE' WHERE id = $1`, [A.companyId]);
     assert.equal(await isTlsIssuanceAllowed(pool, host('tidak-ada')), false);
   });
 
@@ -696,7 +701,9 @@ describe('R1a S2c — job domain custom (worker)', () => {
     assert.equal(await failures(), 1, 'resolver diam tidak dihitung');
 
     zone.a.set(domain.domain, [IPV4]);
+    await q(`UPDATE storefront_domains SET last_verified_at = NULL WHERE id = $1`, [domain.id]);
     await reverify();
+    assert.ok((await row(domain.id)).last_verified_at, 'waktu verifikasi sukses diperbarui');
     assert.equal(await failures(), 0, 'sukses mengembalikan ke 0');
     assert.equal((await row(domain.id)).failure_reason, null);
 

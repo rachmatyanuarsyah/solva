@@ -127,19 +127,29 @@ export function runDomainVerifyJob(
   return forEachCompany(
     pool,
     async (c) => {
-      // Klaim lewat `last_checked_at`: yang baru diperiksa (tombol atau worker lain) dilewati.
-      const { rows } = await inCompany(pool, c, (tx) =>
-        tx.query<JobDomain>(
-          `UPDATE storefront_domains SET last_checked_at = now(), updated_at = now()
-            WHERE company_id = $1 AND domain_type = 'CUSTOM' AND status = 'PENDING_VERIFICATION'
-              AND (last_checked_at IS NULL OR last_checked_at <= now() - interval '1 minute')
-            RETURNING ${JOB_COLUMNS}`,
-          [c.companyId],
-        ),
-      );
       let processed = 0;
-      for (const d of rows) {
+      // Satu per satu supaya yang belum diperiksa tidak terkena batas satu menit tombol.
+      // `after` mencegah domain yang sama terambil lagi bila satu putaran lebih dari semenit.
+      let after = '00000000-0000-0000-0000-000000000000';
+      for (;;) {
         if (options.signal?.aborted) break;
+        // Klaim lewat `last_checked_at`: yang baru diperiksa (tombol atau worker lain) dilewati.
+        const { rows } = await inCompany(pool, c, (tx) =>
+          tx.query<JobDomain>(
+            `UPDATE storefront_domains SET last_checked_at = now(), updated_at = now()
+              WHERE id = (SELECT id FROM storefront_domains
+                           WHERE company_id = $1 AND domain_type = 'CUSTOM'
+                             AND status = 'PENDING_VERIFICATION' AND id > $2
+                             AND (last_checked_at IS NULL
+                                  OR last_checked_at <= now() - interval '1 minute')
+                           ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+              RETURNING ${JOB_COLUMNS}`,
+            [c.companyId, after],
+          ),
+        );
+        const d = rows[0];
+        if (d === undefined) break;
+        after = d.id;
         const check = await checkDomainDns(config.resolver, {
           domain: d.domain,
           token: d.verification_token ?? '',
@@ -265,6 +275,7 @@ export function runDomainReverifyJob(
             await tx.query(
               `UPDATE storefront_domains
                   SET consecutive_verification_failures = 0, last_checked_at = now(),
+                      last_verified_at = now(),
                       failure_reason = CASE WHEN failure_reason = 'TLS_FAILED'
                                             THEN failure_reason END,
                       updated_at = now()
