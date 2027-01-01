@@ -12,6 +12,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { SOLVA_RELEASE, SOLVA_VERSION } from '@solva/shared';
+import { TLS_ASK_PATH, handleTlsAsk } from './tls-ask.js';
 import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
 import { correlationIdFrom } from './trpc/trpc.js';
@@ -84,6 +85,10 @@ function createRequestHandler(
     const handle = UPLOADS.get(path);
     if (deps !== null && handle !== undefined) {
       void handle(request, response, deps, correlationIdFrom(request.headers['x-correlation-id']));
+      return;
+    }
+    if (deps !== null && path === TLS_ASK_PATH) {
+      void handleTlsAsk(request, response, deps);
       return;
     }
     if (deps !== null && path === RESEND_WEBHOOK_PATH) {

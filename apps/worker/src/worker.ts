@@ -8,6 +8,9 @@ import type { Pool } from 'pg';
 import {
   handleNotificationEvent,
   runAccessRequestPruneJob,
+  runDomainActivationJob,
+  runDomainReverifyJob,
+  runDomainVerifyJob,
   runNotificationSendJob,
   runPaymentReminderJob,
   runExpiredRatioJob,
@@ -28,6 +31,8 @@ import {
   runRelayForPendingTenants,
   type AnalyticsConfig,
   type AnalyticsDeliveryDeps,
+  type CustomDomainConfig,
+  type TlsProbe,
   type HtmlCacheInvalidator,
   type NotificationSendDeps,
   type ObjectStore,
@@ -52,6 +57,12 @@ export interface WorkerDeps {
   readonly analyticsDelivery?: {
     readonly pool: Pool;
     readonly deps: Omit<AnalyticsDeliveryDeps, 'signal' | 'onError'>;
+  };
+  /** Domain custom (19 §3–§6): loop dan pool sendiri; tanpa ini tidak dijalankan. */
+  readonly domains?: {
+    readonly pool: Pool;
+    readonly config: CustomDomainConfig & { ipv4: string };
+    readonly probe: TlsProbe;
   };
 }
 
@@ -199,6 +210,52 @@ export function notificationJobs(deps: Omit<NotificationSendDeps, 'onError'>): S
         runPaymentReminderJob(pool, {
           identityKey: deps.secrets.identityKey,
           onError: companyErrorLogger('notification.payment_reminder', log),
+        }),
+    },
+  ];
+}
+
+/** Job domain custom (kontrak R1a `19` §3, §4, §6). */
+export function domainJobs(
+  domains: NonNullable<WorkerDeps['domains']>,
+  signal?: AbortSignal,
+): ScheduledJob[] {
+  const options = (job: string, log: (entry: Record<string, unknown>) => void) => ({
+    onError: companyErrorLogger(job, log),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  return [
+    {
+      name: 'storefront.domain.verify',
+      everyMs: 15 * 60_000,
+      run: (pool, log) =>
+        runDomainVerifyJob(pool, domains.config, options('storefront.domain.verify', log)),
+    },
+    {
+      name: 'storefront.domain.activate',
+      everyMs: 60_000,
+      run: (pool, log) =>
+        runDomainActivationJob(
+          pool,
+          domains.config,
+          domains.probe,
+          options('storefront.domain.activate', log),
+        ),
+    },
+    {
+      name: 'storefront.domain.reverify',
+      everyMs: 24 * 60 * 60_000,
+      run: (pool, log) =>
+        runDomainReverifyJob(pool, domains.config, {
+          ...options('storefront.domain.reverify', log),
+          onUnregisteredPrimary: (c, domain) =>
+            log({
+              level: 'error',
+              msg: 'job.storefront.domain.reverify.turnstile_missing',
+              tenantId: c.tenantId,
+              companyId: c.companyId,
+              domain,
+            }),
         }),
     },
   ];
@@ -379,6 +436,26 @@ export async function runAnalyticsLoop(
   }
 }
 
+const DOMAIN_IDLE_MS = 15_000;
+
+/**
+ * Loop domain custom, terpisah dari loop utama supaya DNS atau sertifikat yang lambat tidak
+ * menunda kedaluwarsa pesanan atau email.
+ */
+export async function runDomainLoop(
+  deps: WorkerDeps,
+  domains: NonNullable<WorkerDeps['domains']>,
+  signal: AbortSignal,
+  idleMs = DOMAIN_IDLE_MS,
+): Promise<void> {
+  const jobs = domainJobs(domains, signal);
+  const nextRun = new Map<string, number>();
+  while (!signal.aborted) {
+    await runDueJobs({ ...deps, pool: domains.pool, jobs }, nextRun);
+    await pause(idleMs, signal);
+  }
+}
+
 /**
  * Jalankan putaran berulang sampai `signal` dibatalkan. Putaran yang kosong menunggu
  * `idleMs`; putaran yang memproses sesuatu langsung lanjut. Galat dicatat lalu dicoba
@@ -402,7 +479,9 @@ export async function runWorkerLoop(
     deps.analyticsDelivery === undefined
       ? Promise.resolve()
       : runAnalyticsLoop(deps.analyticsDelivery, deps.log ?? defaultLog, signal);
-  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation, analytics]);
+  const domains =
+    deps.domains === undefined ? Promise.resolve() : runDomainLoop(deps, deps.domains, signal);
+  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation, analytics, domains]);
 }
 
 async function runMainLoop(deps: WorkerDeps, signal: AbortSignal, idleMs: number): Promise<void> {

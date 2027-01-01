@@ -7,14 +7,18 @@
  *   OBJECT_STORAGE_*  bucket privat yang sama dengan api; kosong = ekspor data gagal, job lain jalan
  *   STOREFRONT_PUBLIC_SCHEME  skema tautan storefront (default https)
  *   DEPLOYMENT_ENV, INTEGRATION_SECRET_KEY  pengiriman analytics (17 §2.2, §8); sama dengan api
+ *   CUSTOM_DOMAIN_IPV4, CUSTOM_DOMAIN_CNAME_TARGET, TURNSTILE_HOSTNAMES  domain custom (19 §8);
+ *                     tanpa CUSTOM_DOMAIN_IPV4 job domain tidak dijalankan
  */
 import process from 'node:process';
 import pg from 'pg';
 import { Redis } from 'ioredis';
 import {
   RECONCILIATION_STATEMENT_MS,
+  createTlsProbe,
   readAnalyticsConfig,
   readCheckoutSecrets,
+  readCustomDomainConfig,
   readPolicyGateConfig,
   removeStaleExportFiles,
 } from '@solva/domain';
@@ -88,6 +92,13 @@ await removeStaleExportFiles().catch((error: unknown) =>
   }),
 );
 
+// Salah isi = gagal start, sama dengan api. Captcha aktif bila secret Turnstile terisi.
+const customDomain = readCustomDomainConfig(
+  process.env,
+  (process.env['TURNSTILE_SECRET_KEY'] ?? '').trim() !== '',
+);
+const customDomainIpv4 = customDomain.ipv4;
+
 const pool = new pg.Pool({
   connectionString: required('APP_DATABASE_URL'),
   max: 4,
@@ -111,9 +122,17 @@ const analyticsPool = new pg.Pool({
   statement_timeout: 10_000,
   query_timeout: 15_000,
 });
+// Loop domain custom: kueri pendek, DNS dan TLS di luar koneksi (19 §4).
+const domainPool = new pg.Pool({
+  connectionString: required('APP_DATABASE_URL'),
+  max: 2,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: 10_000,
+  query_timeout: 15_000,
+});
 // Client idle yang putus (restart/failover DB) memancarkan 'error'; tanpa listener
 // proses worker mati.
-for (const p of [pool, reconciliationPool, analyticsPool])
+for (const p of [pool, reconciliationPool, analyticsPool, domainPool])
   p.on('error', (error) => log({ level: 'error', msg: 'pg.pool.error', error: error.message }));
 const redis = new Redis(required('REDIS_URL'), { lazyConnect: false, maxRetriesPerRequest: 3 });
 const controller = new AbortController();
@@ -137,6 +156,15 @@ try {
               deps: { config: { ...analytics, secretKey: analyticsKey }, publicScheme },
             },
           }),
+      ...(customDomainIpv4 === null
+        ? {}
+        : {
+            domains: {
+              pool: domainPool,
+              config: { ...customDomain, ipv4: customDomainIpv4 },
+              probe: createTlsProbe(),
+            },
+          }),
       cache: redisHtmlInvalidator(redis),
       notifications: { identityKey: secrets.identityKey },
       jobs: [
@@ -149,6 +177,6 @@ try {
     controller.signal,
   );
 } finally {
-  await Promise.all([pool.end(), reconciliationPool.end(), analyticsPool.end()]);
+  await Promise.all([pool.end(), reconciliationPool.end(), analyticsPool.end(), domainPool.end()]);
   redis.disconnect();
 }

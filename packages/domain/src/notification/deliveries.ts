@@ -72,6 +72,13 @@ export const NOTIFICATION_EVENTS: Readonly<Record<string, readonly Target[]>> = 
       permission: 'inventory.reconciliation.run',
     },
   ],
+  // S2c (`19` §7): kegagalan harian pertama, dan saat domain dinonaktifkan.
+  'storefront_domain.check_failed': [
+    { template: 'domain_check_failed', to: 'ADMIN', permission: 'storefront.domain.manage' },
+  ],
+  'storefront_domain.status_changed': [
+    { template: 'domain_disabled', to: 'ADMIN', permission: 'storefront.domain.manage' },
+  ],
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,6 +98,8 @@ export interface NewDelivery {
   readonly refundId?: string;
   /** Wajib untuk template akun (`18` §2): toko tempat diminta atau diubah. */
   readonly storefrontId?: string;
+  /** Nama domain untuk email domain custom (`19` §7). */
+  readonly subjectDomain?: string;
 }
 
 /** Sisipkan delivery `PENDING`; idempotent per kunci unik (`10` §7.1). `true` bila baru. */
@@ -103,8 +112,8 @@ export async function insertDelivery(
   const res = await tx.query(
     `INSERT INTO notification_deliveries (id, tenant_id, company_id, event_id, template_key,
         recipient_type, recipient_id, recipient_hash, recipient_ref, order_id, shipment_id,
-        refund_id, storefront_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        refund_id, storefront_id, subject_domain)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      ON CONFLICT ON CONSTRAINT notification_deliveries_key_uq DO NOTHING`,
     [
       uuidv7(),
@@ -120,6 +129,7 @@ export async function insertDelivery(
       d.shipmentId ?? null,
       d.refundId ?? null,
       d.storefrontId ?? null,
+      d.subjectDomain ?? null,
     ],
   );
   return (res.rowCount ?? 0) > 0;
@@ -170,6 +180,18 @@ export async function handleNotificationEvent(
   }
   if (envelope.event_name === 'inventory.reconciliation.failed' && payload['notify'] !== true) {
     return 'SKIPPED';
+  }
+  // Dari semua perubahan status domain hanya `DISABLED` yang diberitahukan (`19` §7).
+  if (
+    envelope.event_name === 'storefront_domain.status_changed' &&
+    payload['status'] !== 'DISABLED'
+  ) {
+    return 'SKIPPED';
+  }
+  const rawDomain = payload['domain'];
+  const subjectDomain = typeof rawDomain === 'string' ? rawDomain : undefined;
+  if (envelope.event_name.startsWith('storefront_domain.') && subjectDomain === undefined) {
+    throw new PoisonEventError(`${envelope.event_name} tanpa domain`);
   }
   const rawShipmentId = payload['shipmentId'];
   const shipmentId =
@@ -235,6 +257,7 @@ export async function handleNotificationEvent(
                 recipientId: u.userId,
                 email: u.email,
                 orderId,
+                ...(subjectDomain === undefined ? {} : { subjectDomain }),
               })
             ) {
               n += 1;

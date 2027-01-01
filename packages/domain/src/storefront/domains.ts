@@ -242,7 +242,7 @@ async function load(
 }
 
 /** Kunci semua domain satu storefront, supaya pergantian domain utama tidak berselang-seling. */
-async function lockStorefrontDomains(tx: PoolClient, storefrontId: string): Promise<void> {
+export async function lockStorefrontDomains(tx: PoolClient, storefrontId: string): Promise<void> {
   await tx.query(
     `SELECT 1 FROM storefront_domains WHERE storefront_id = $1 ORDER BY id FOR UPDATE`,
     [storefrontId],
@@ -492,7 +492,7 @@ export async function verifyDomain(
 }
 
 /** Subdomain platform menjadi utama lagi (domain custom utama dicabut). */
-async function promotePlatformDomain(tx: PoolClient, storefrontId: string): Promise<void> {
+export async function promotePlatformDomain(tx: PoolClient, storefrontId: string): Promise<void> {
   await tx.query(
     `UPDATE storefront_domains SET is_primary = true, updated_at = now()
       WHERE id = (SELECT id FROM storefront_domains

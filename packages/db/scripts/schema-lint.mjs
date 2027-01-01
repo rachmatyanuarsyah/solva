@@ -429,6 +429,8 @@ const SECDEF_ALLOWLIST = new Map([
   ['outbox_pending_tenants(integer)', { appRw: true }],
   // 0017 — DEC-R1A-29 (kontrak r1a 10 §2.7): pemilik role sempit tanpa BYPASSRLS.
   ['scheduled_job_companies(uuid,uuid,integer)', { appRw: true, owner: 'solva_scheduler' }],
+  // 0038 — DEC-R1A-159 (ADR-0050): izin sertifikat TLS on-demand, hanya boolean.
+  ['storefront_domain_tls_allowed(text)', { appRw: true }],
 ]);
 const SECDEF_SEARCH_PATH = 'search_path=pg_catalog, public, pg_temp';
 

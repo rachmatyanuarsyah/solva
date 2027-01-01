@@ -612,6 +612,7 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
   'storefront.domain.verify': A('STORE', 'memeriksa DNS domain toko', 'domain', 'status'),
   'storefront.domain.set_primary': A('STORE', 'mengganti domain utama', 'domain', 'status'),
   'storefront.domain.remove': A('STORE', 'menghapus domain toko', 'domain', 'status'),
+  'storefront.domain.status_changed': A('STORE', 'mengubah status domain toko', 'domain', 'status'),
 
   'shipping.method.created': A('STORE', 'membuat metode kirim', 'code', 'status', 'flatFee'),
   'shipping.method.updated': A(

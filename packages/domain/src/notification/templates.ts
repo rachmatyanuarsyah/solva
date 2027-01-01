@@ -25,6 +25,8 @@ export const NOTIFICATION_TEMPLATES = [
   'customer_activate',
   'customer_reset_password',
   'customer_password_changed',
+  'domain_check_failed',
+  'domain_disabled',
 ] as const;
 
 export type NotificationTemplate = (typeof NOTIFICATION_TEMPLATES)[number];
@@ -75,6 +77,8 @@ export interface TemplateData {
   readonly manualCanReply?: boolean;
   /** Tautan `/akun/akses/<token>` (kontrak R1a `18` §3.2). */
   readonly accountLink?: string;
+  /** Domain custom yang diberitakan (kontrak R1a `19` §7). */
+  readonly domain?: string;
 }
 
 export interface RenderedEmail {
@@ -435,6 +439,32 @@ export function renderNotification(
             p: 'Pemeriksaan otomatis menemukan selisih, atau tidak dapat diselesaikan. Buka Stok & gudang, lalu tab Rekonsiliasi di admin, untuk melihat barang atau akun yang perlu diperiksa.',
           },
           { p: 'Tidak ada data yang diubah otomatis.' },
+        ],
+        adminFooter,
+      );
+    case 'domain_check_failed':
+      return build(
+        `Pemeriksaan domain ${data.domain ?? ''} gagal`,
+        [
+          {
+            p: `Record DNS domain ${data.domain ?? ''} tidak lagi cocok. Periksa record TXT dan CNAME atau A di penyedia domain; nilainya ada di admin, menu Storefront dan domain.`,
+          },
+          {
+            p: 'Bila pemeriksaan gagal tujuh hari berturut-turut, domain dinonaktifkan dan toko kembali ke alamat bawaan.',
+          },
+        ],
+        adminFooter,
+      );
+    case 'domain_disabled':
+      return build(
+        `Domain ${data.domain ?? ''} dinonaktifkan`,
+        [
+          {
+            p: `Domain ${data.domain ?? ''} dinonaktifkan karena pemeriksaan DNS gagal tujuh hari berturut-turut. Toko tetap dapat dibuka lewat alamat bawaan.`,
+          },
+          {
+            p: 'Perbaiki record DNS, lalu buka menu Storefront dan domain di admin dan pilih "Periksa sekarang". Tautan email lama yang memakai domain ini tidak berfungsi selama domain nonaktif.',
+          },
         ],
         adminFooter,
       );
