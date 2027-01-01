@@ -528,7 +528,12 @@ describe('S6a mesin jurnal', () => {
     const co = await companyFixture();
     // Mei tahun depan: provisioning hanya membuat periode s.d. akhir tahun berjalan, jadi
     // periode ini belum ada dan keenam pemanggil benar-benar berlomba membuatnya.
-    const year = new Date().getUTCFullYear() + 1;
+    const year =
+      Number(
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric' }).format(
+          new Date(),
+        ),
+      ) + 1;
     const at = new Date(`${year}-05-20T05:00:00Z`);
     const { rows: existing } = await admin.query(
       `SELECT 1 FROM accounting_periods WHERE company_id = $1 AND start_date = $2`,

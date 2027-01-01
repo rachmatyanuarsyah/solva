@@ -217,13 +217,12 @@ async function immediate() {
 /**
  * Periode yang diharapkan untuk tahun buku April: dari Desember 2026 s.d. akhir tahun buku yang
  * memuat hari ini di zona default company. Provisioning dan rebuild mengikuti tanggal berjalan,
- * jadi harapannya tidak boleh ditulis tetap.
+ * jadi harapannya tidak boleh ditulis tetap. "Hari ini" dibaca dari database: `now()` tetap
+ * sepanjang transaksi, sama dengan yang dipakai fungsi yang diuji.
  */
-function aprilPeriodsFromDec2026() {
-  const [year, month] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' })
-    .format(new Date())
-    .split('-')
-    .map(Number);
+async function aprilPeriodsFromDec2026() {
+  const { rows } = await q(`SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date::text AS today`);
+  const [year, month] = rows[0].today.split('-').map(Number);
   const lastStart = Date.UTC(month >= 4 ? year + 1 : year, 2, 1);
   const periods = [];
   for (let i = 0; Date.UTC(2026, 11 + i, 1) <= lastStart; i += 1) {
@@ -310,7 +309,9 @@ test('AT-ACC-01: provisioning akun, kas/bank, mapping wajib, periode; idempotent
     );
     assert.deepEqual(
       p.rows.map((r) => `${r.fiscal_year}/${r.period_no}:${r.start_date}..${r.end_date}`),
-      aprilPeriodsFromDec2026().map((x) => `${x.fiscalYear}/${x.periodNo}:${x.start}..${x.end}`),
+      (await aprilPeriodsFromDec2026()).map(
+        (x) => `${x.fiscalYear}/${x.periodNo}:${x.start}..${x.end}`,
+      ),
     );
     // Idempotent; parameter tanggal kedua diabaikan karena first_period_start sudah ada.
     await q(`SELECT accounting_provision_company($1, $2, $3, DATE '2025-01-01')`, [
@@ -1023,8 +1024,10 @@ test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum t
          VALUES ($1, $2, $3, $4, $5, $6::date, ($6::date + interval '1 month' - interval '1 day')::date, $7)`,
         [nextId(), TENANT_A, co, fy, no, start, ACTOR],
       );
+    // Jauh di depan periode yang dibuat provisioning (s.d. akhir tahun buku berjalan).
+    const far = new Date().getUTCFullYear() + 5;
     await rejectsSp(
-      () => ins('2030-01-01', 1999, 7),
+      () => ins(`${far}-01-01`, 1999, 7),
       '23514',
       'fy/period_no salah',
       'accounting_periods_consistent',
@@ -1035,7 +1038,7 @@ test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum t
       'sebelum periode pertama',
       'accounting_periods_consistent',
     );
-    await ins('2030-01-01', 2030, 1);
+    await ins(`${far}-01-01`, far, 1);
 
     // Dari konteks company lain: ditolak (periode tak terlihat RLS → rebuild terlewat).
     await q(`SELECT set_config('app.company_id', $1, true)`, [CO_A1]);
@@ -1053,7 +1056,7 @@ test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum t
     );
     assert.deepEqual(
       p.rows.map((r) => `${r.fiscal_year}/${r.period_no}:${r.start_date}`),
-      aprilPeriodsFromDec2026().map((x) => `${x.fiscalYear}/${x.periodNo}:${x.start}`),
+      (await aprilPeriodsFromDec2026()).map((x) => `${x.fiscalYear}/${x.periodNo}:${x.start}`),
     );
     await q(`SELECT accounting_provision_company($1, $2, $3)`, [TENANT_A, co, ACTOR]);
     await q('ROLLBACK TO SAVEPOINT app');
