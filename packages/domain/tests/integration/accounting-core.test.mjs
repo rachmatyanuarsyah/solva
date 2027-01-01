@@ -526,15 +526,23 @@ describe('S6a mesin jurnal', () => {
 
   it('AT-ACC-08: periode sekali walau paralel; sebelum periode pertama; kunci tahun buku', async () => {
     const co = await companyFixture();
-    const at = new Date('2027-05-20T05:00:00Z');
+    // Mei tahun depan: provisioning hanya membuat periode s.d. akhir tahun berjalan, jadi
+    // periode ini belum ada dan keenam pemanggil benar-benar berlomba membuatnya.
+    const year = new Date().getUTCFullYear() + 1;
+    const at = new Date(`${year}-05-20T05:00:00Z`);
+    const { rows: existing } = await admin.query(
+      `SELECT 1 FROM accounting_periods WHERE company_id = $1 AND start_date = $2`,
+      [co.companyId, `${year}-05-01`],
+    );
+    assert.equal(existing.length, 0);
     const results = await Promise.all(
       Array.from({ length: 6 }, () =>
         unit(co, (tx, scope) => resolvePeriod(tx, scope, { mode: 'CURRENT', postedAt: at })),
       ),
     );
     assert.equal(new Set(results.map((r) => r.periodId)).size, 1);
-    assert.equal(results[0].startDate, '2027-05-01');
-    assert.equal(results[0].fiscalYear, 2027);
+    assert.equal(results[0].startDate, `${year}-05-01`);
+    assert.equal(results[0].fiscalYear, year);
     assert.equal(results[0].periodNo, 5);
     await rejectsCode(
       unit(co, (tx, scope) =>

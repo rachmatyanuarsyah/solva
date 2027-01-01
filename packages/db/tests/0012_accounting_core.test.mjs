@@ -214,6 +214,32 @@ async function immediate() {
   }
 }
 
+/**
+ * Periode yang diharapkan untuk tahun buku April: dari Desember 2026 s.d. akhir tahun buku yang
+ * memuat hari ini di zona default company. Provisioning dan rebuild mengikuti tanggal berjalan,
+ * jadi harapannya tidak boleh ditulis tetap.
+ */
+function aprilPeriodsFromDec2026() {
+  const [year, month] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' })
+    .format(new Date())
+    .split('-')
+    .map(Number);
+  const lastStart = Date.UTC(month >= 4 ? year + 1 : year, 2, 1);
+  const periods = [];
+  for (let i = 0; Date.UTC(2026, 11 + i, 1) <= lastStart; i += 1) {
+    const start = new Date(Date.UTC(2026, 11 + i, 1));
+    const end = new Date(Date.UTC(2026, 12 + i, 0));
+    const m = start.getUTCMonth() + 1;
+    periods.push({
+      fiscalYear: m >= 4 ? start.getUTCFullYear() : start.getUTCFullYear() - 1,
+      periodNo: ((m + 8) % 12) + 1,
+      start: start.toISOString().slice(0, 10),
+      end: end.toISOString().slice(0, 10),
+    });
+  }
+  return periods;
+}
+
 // ---------------------------------------------------------------------------
 test('AT-ACC-01: provisioning akun, kas/bank, mapping wajib, periode; idempotent', async () => {
   const a = await q(
@@ -284,12 +310,7 @@ test('AT-ACC-01: provisioning akun, kas/bank, mapping wajib, periode; idempotent
     );
     assert.deepEqual(
       p.rows.map((r) => `${r.fiscal_year}/${r.period_no}:${r.start_date}..${r.end_date}`),
-      [
-        '2026/9:2026-12-01..2026-12-31',
-        '2026/10:2027-01-01..2027-01-31',
-        '2026/11:2027-02-01..2027-02-28',
-        '2026/12:2027-03-01..2027-03-31',
-      ],
+      aprilPeriodsFromDec2026().map((x) => `${x.fiscalYear}/${x.periodNo}:${x.start}..${x.end}`),
     );
     // Idempotent; parameter tanggal kedua diabaikan karena first_period_start sudah ada.
     await q(`SELECT accounting_provision_company($1, $2, $3, DATE '2025-01-01')`, [
@@ -1032,7 +1053,7 @@ test('AT-ACC-08b: periode konsisten dengan tahun buku; perubahan bulan sebelum t
     );
     assert.deepEqual(
       p.rows.map((r) => `${r.fiscal_year}/${r.period_no}:${r.start_date}`),
-      ['2026/9:2026-12-01', '2026/10:2027-01-01', '2026/11:2027-02-01', '2026/12:2027-03-01'],
+      aprilPeriodsFromDec2026().map((x) => `${x.fiscalYear}/${x.periodNo}:${x.start}`),
     );
     await q(`SELECT accounting_provision_company($1, $2, $3)`, [TENANT_A, co, ACTOR]);
     await q('ROLLBACK TO SAVEPOINT app');
