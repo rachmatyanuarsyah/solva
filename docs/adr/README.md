@@ -53,4 +53,4 @@ Setiap ADR berisi Status, Konteks, Keputusan, Alternatif yang ditolak, Konsekuen
 | ADR-047 | [Batas laju unggah bukti transfer dan batal pesanan](0047-batas-laju-unggah-bukti-dan-batal-pesanan.md) | Diterima (2026-12-23) |
 | ADR-048 | [Batas laju unggah bukti transfer oleh staf](0048-batas-laju-unggah-bukti-oleh-staf.md) | Diterima (2026-12-24) |
 | ADR-049 | [Penegakan MFA wajib di konteks permintaan](0049-penegakan-mfa-wajib-di-konteks-permintaan.md) | Diterima (2026-12-28) |
-| ADR-050 | [Izin sertifikat TLS on-demand lewat fungsi `SECURITY DEFINER` sempit](0050-izin-sertifikat-tls-on-demand.md) | Diusulkan |
+| ADR-050 | [Izin sertifikat TLS on-demand lewat fungsi `SECURITY DEFINER` sempit](0050-izin-sertifikat-tls-on-demand.md) | Diterima |

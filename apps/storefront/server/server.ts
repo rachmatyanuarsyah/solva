@@ -399,9 +399,9 @@ export function createStorefrontHandler(
         status: 301,
         headers: {
           location: `${scheme}://${info.primaryDomain}${url.pathname}${url.search}`,
-          // Domain primer dapat berubah (S2c): jangan di-cache browser tanpa batas. Halaman
-          // pribadi (mis. tautan /pesanan/akses/<token>, 10 §7.2) tidak di-cache sama sekali.
-          'cache-control': isPrivatePath(url.pathname) ? 'no-store' : 'public, max-age=3600',
+          // Domain primer dapat berganti atau dicabut: pengalihan yang tersimpan di browser
+          // membawa pengunjung ke domain lama, atau berputar antara dua host (19 §5).
+          'cache-control': 'no-store',
           ...(isTokenLinkPath(url.pathname) ? { 'referrer-policy': 'no-referrer' } : {}),
         },
       });

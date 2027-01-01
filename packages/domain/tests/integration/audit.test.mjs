@@ -275,6 +275,7 @@ const TEXT_SHAPES = {
   from: DAY,
   to: DAY,
   planCode: /^[A-Z0-9][A-Za-z0-9_-]{0,31}$/,
+  domain: /^([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$/,
 };
 
 /** Bentuk nilai yang diizinkan per kunci registry. */

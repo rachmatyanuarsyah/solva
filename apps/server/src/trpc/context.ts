@@ -15,6 +15,7 @@ import {
   auditClientHash,
   createSqlContextRepository,
   type CaptchaVerifier,
+  type CustomDomainConfig,
   type CheckoutSecrets,
   type ObjectStore,
   resolveContext,
@@ -40,6 +41,8 @@ export interface ServerDeps {
   readonly checkoutSecrets: CheckoutSecrets;
   /** Turnstile (DEC-R1A-28, `10` §10); tanpa ini mode efektif OFF. */
   readonly captcha?: CaptchaVerifier;
+  /** Tujuan DNS domain custom dan hostname Turnstile (kontrak R1a `19` §8). */
+  readonly customDomain?: CustomDomainConfig;
   /** Object storage privat bukti transfer (kontrak R1a 10 §3). */
   readonly objectStore: ObjectStore;
   /** Lingkungan dan kunci secret tujuan analytics (kontrak R1a `17` §2). */

@@ -24,6 +24,7 @@ import {
   parseMfaSecretKey,
   parseWebhookSecret,
   readPolicyGateConfig,
+  readCustomDomainConfig,
 } from '@solva/domain';
 import type { ServerContext, ServerDeps } from './context.js';
 import type { CaptchaVerifier } from '@solva/domain';
@@ -35,6 +36,7 @@ import { accountingRouter } from './routers/accounting.js';
 import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js';
 import { storefrontRouter } from './routers/storefront.js';
 import { shippingRouter } from './routers/shipping.js';
+import { storeDomainRouter } from './routers/store-domain.js';
 import { fulfillmentRouter } from './routers/fulfillment.js';
 import { purchasingRouter } from './routers/purchasing.js';
 import { refundRouter } from './routers/refund.js';
@@ -57,6 +59,7 @@ export const appRouter = router({
   inventoryCosting: inventoryCostingRouter,
   storefront: storefrontRouter,
   shipping: shippingRouter,
+  storeDomain: storeDomainRouter,
   fulfillment: fulfillmentRouter,
   purchasing: purchasingRouter,
   refund: refundRouter,
@@ -100,6 +103,7 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
   // DEC-R1A-07: gerbang kebijakan posting; kombinasi DEPLOYMENT_ENV/flag terlarang = gagal start.
   const gate = readPolicyGateConfig(env);
   configurePolicyGate(gate);
+  const captcha = loadCaptchaVerifier(env);
   return {
     appPool,
     authDeps: {
@@ -113,7 +117,8 @@ export function loadServerDeps(env: NodeJS.ProcessEnv = process.env): ServerDeps
     trustedProxies,
     objectStore: loadObjectStore(env),
     analytics: readAnalyticsConfig(env, gate.deploymentEnv),
-    ...captchaDep(loadCaptchaVerifier(env)),
+    ...captchaDep(captcha),
+    customDomain: readCustomDomainConfig(env, captcha !== undefined),
     ...webhookDep(loadResendWebhookKey(env)),
     checkoutSecrets: readCheckoutSecrets(env, (name) => {
       process.stderr.write(`${name} kosong: kunci acak per proses dipakai (bukan production)\n`);

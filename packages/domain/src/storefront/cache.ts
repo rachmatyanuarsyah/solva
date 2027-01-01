@@ -25,6 +25,8 @@ export const HTML_CACHE_EVENTS: ReadonlySet<string> = new Set([
   'price_list.activated',
   // Prioritas gudang storefront mengubah ketersediaan (kontrak R1a `11` §2.7, §3).
   'config.parameter_changed',
+  // Domain utama menentukan canonical, sitemap, dan robots (kontrak R1a `19` §5).
+  'storefront_domain.status_changed',
 ]);
 
 /** Prefiks kunci cache HTML satu storefront: `html:{storefrontId}:`. */

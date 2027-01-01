@@ -55,6 +55,7 @@ const INTERNAL = F('', 'internal');
 
 export const AUDIT_FIELDS = {
   status: F('Status', 'status'),
+  domain: F('Domain'),
   orderStatus: F('Status pesanan', 'status'),
   paymentStatus: F('Status pembayaran', 'status'),
   billStatus: F('Status tagihan', 'status'),
@@ -607,6 +608,11 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'resumed',
   ),
 
+  'storefront.domain.add': A('STORE', 'menambah domain toko', 'domain', 'status'),
+  'storefront.domain.verify': A('STORE', 'memeriksa DNS domain toko', 'domain', 'status'),
+  'storefront.domain.set_primary': A('STORE', 'mengganti domain utama', 'domain', 'status'),
+  'storefront.domain.remove': A('STORE', 'menghapus domain toko', 'domain', 'status'),
+
   'shipping.method.created': A('STORE', 'membuat metode kirim', 'code', 'status', 'flatFee'),
   'shipping.method.updated': A(
     'STORE',
@@ -683,6 +689,8 @@ export const STATUS_LABELS: Readonly<Record<string, string>> = {
   INACTIVE: 'Nonaktif',
   REGISTERED: 'Terdaftar',
   DISABLED: 'Nonaktif',
+  PENDING_VERIFICATION: 'Menunggu verifikasi',
+  VERIFIED: 'Terverifikasi',
   GA4: 'Google Analytics',
   META: 'Meta',
   TIKTOK: 'TikTok',
