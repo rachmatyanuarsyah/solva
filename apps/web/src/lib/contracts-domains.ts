@@ -52,13 +52,36 @@ export const DOMAIN_STATUS: Record<
 };
 
 export const DOMAIN_FAILURE: Record<DomainFailureReason, string> = {
-  TXT_MISSING: 'Record TXT belum ditemukan. Perubahan DNS bisa perlu beberapa jam.',
+  TXT_MISSING: 'Record TXT belum ditemukan.',
   TXT_MISMATCH: 'Record TXT ditemukan, tetapi nilainya berbeda.',
   NOT_POINTED:
     'Domain belum mengarah ke platform. Periksa record CNAME atau A, dan hapus record A atau AAAA lain.',
   IN_USE: 'Domain ini belum dapat dipakai. Hubungi pengelola platform.',
   TLS_FAILED: 'Sertifikat belum dapat dibuat. Dicoba lagi otomatis paling cepat 1 jam.',
 };
+
+/** Apa yang terjadi berikutnya bila pemeriksaan gagal (`19` §3, §6); `null` = tidak perlu. */
+export function failureHint(d: StorefrontDomain): string | null {
+  if (d.failureReason === null || d.failureReason === 'TLS_FAILED') return null;
+  if (d.status === 'PENDING_VERIFICATION') return 'Perubahan DNS bisa perlu beberapa jam.';
+  if (d.status === 'FAILED' || d.status === 'DISABLED') {
+    return 'Pemeriksaan otomatis berhenti. Perbaiki DNS lalu tekan "Periksa sekarang".';
+  }
+  return 'Jika terus gagal 7 hari berturut-turut, domain dinonaktifkan.';
+}
+
+/** Dampak hapus domain; domain utama membawa dampak ganti host yang sama (`19` §5, §6). */
+export function removeImpact(d: StorefrontDomain): readonly string[] {
+  const lines = [
+    d.status === 'ACTIVE' || d.status === 'DISABLED'
+      ? 'Toko tidak lagi dapat dibuka di domain ini, dan tautan email lama dengan domain ini tidak berfungsi.'
+      : 'Domain dan record verifikasinya dihapus. Menambahkannya lagi membuat nilai TXT baru.',
+  ];
+  if (d.isPrimary) {
+    lines.push('Subdomain platform menjadi domain utama lagi.', ...PRIMARY_IMPACT.slice(1));
+  }
+  return lines;
+}
 
 /** "Periksa sekarang": domain custom yang belum terbukti (`19` §3.1). */
 export function canVerify(d: StorefrontDomain): boolean {

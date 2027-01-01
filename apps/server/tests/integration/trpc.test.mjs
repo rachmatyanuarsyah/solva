@@ -2522,6 +2522,14 @@ describe('Router tRPC', () => {
       const r = await c.call(path, { domainId, idempotencyKey: randomUUID() });
       assert.deepEqual([r.status, r.error?.code], [404, 'NOT_FOUND'], path);
     }
+    // Tenant lain tidak melihat storefront atau domain tenant ini.
+    const other = await makeOwner('domain-lain');
+    const o = client();
+    await loginOk(o, other.email);
+    const theirs = await o.call('storeDomain.list', { storefrontId: storefronts.data[0].id });
+    assert.deepEqual([theirs.status, theirs.data], [200, []]);
+    const otherStores = await o.call('storeDomain.storefronts');
+    assert.ok(otherStores.data.every((x) => x.id !== storefronts.data[0].id));
     const anonymous = await client().call('storeDomain.list');
     assert.equal(anonymous.status, 401);
   });

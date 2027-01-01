@@ -7,6 +7,8 @@ import {
   DOMAIN_STATUS,
   canSetPrimary,
   canVerify,
+  failureHint,
+  removeImpact,
   type StorefrontDomain,
 } from '../src/lib/contracts-domains.js';
 
@@ -45,4 +47,25 @@ it('aksi mengikuti status (19 §3.1, §5)', () => {
   assert.equal(canVerify(d({ domainType: 'PLATFORM_SUBDOMAIN', status: 'DISABLED' })), false);
   assert.equal(canSetPrimary(d({})), true);
   assert.equal(canSetPrimary(d({ isPrimary: true })), false);
+});
+
+it('petunjuk gagal dan dampak hapus (19 §5, §6)', () => {
+  const d = (over: Partial<StorefrontDomain>): StorefrontDomain => ({
+    id: 'x',
+    storefrontId: 's',
+    domain: 'toko.example.com',
+    domainType: 'CUSTOM',
+    status: 'ACTIVE',
+    isPrimary: false,
+    failureReason: 'TXT_MISSING',
+    lastCheckedAt: null,
+    dnsRecords: [],
+    ...over,
+  });
+  assert.match(failureHint(d({})) ?? '', /7 hari/);
+  assert.match(failureHint(d({ status: 'FAILED' })) ?? '', /Periksa sekarang/);
+  assert.match(failureHint(d({ status: 'PENDING_VERIFICATION' })) ?? '', /beberapa jam/);
+  assert.equal(failureHint(d({ failureReason: 'TLS_FAILED', status: 'VERIFIED' })), null);
+  assert.equal(removeImpact(d({})).length, 1);
+  assert.ok(removeImpact(d({ isPrimary: true })).includes('Pembeli harus masuk lagi.'));
 });

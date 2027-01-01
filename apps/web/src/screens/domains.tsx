@@ -13,6 +13,8 @@ import {
   PRIMARY_IMPACT,
   canSetPrimary,
   canVerify,
+  failureHint,
+  removeImpact,
 } from '../lib/contracts-domains.js';
 import type { DnsRecord, DomainStorefront, StorefrontDomain } from '../lib/contracts-domains.js';
 import { useCompanyTimeZone } from '../lib/company.js';
@@ -102,6 +104,13 @@ function StorefrontCard({
     DOMAIN_PROCEDURES.remove,
     { idempotent: true },
   );
+  const [silent, setSilent] = useState<string | null>(null);
+  const saving = setPrimary.pending || remove.pending;
+  // Domain yang dikonfirmasi sudah tidak ada: errornya tetap harus terlihat.
+  const orphanError =
+    action !== null && !domains.some((d) => d.id === action.target.id)
+      ? (setPrimary.error ?? remove.error)
+      : null;
   const hasCustom = domains.some((d) => d.domainType === 'CUSTOM');
 
   const openAction = (next: Pending | null): void => {
@@ -115,8 +124,13 @@ function StorefrontCard({
 
   const check = async (domainId: string): Promise<void> => {
     setChecking(domainId);
+    setSilent(null);
     verify.clearError();
-    await verify.run({ domainId });
+    const result = await verify.run({ domainId });
+    // Resolver tidak menjawab: status berubah tanpa alasan gagal (`19` §3).
+    if (result?.status === 'PENDING_VERIFICATION' && result.failureReason === null) {
+      setSilent(domainId);
+    }
     // Juga saat gagal: status di server bisa sudah berubah (mis. oleh worker).
     onChanged();
   };
@@ -125,10 +139,9 @@ function StorefrontCard({
     if (action === null) return;
     const input = { domainId: action.target.id };
     const done = action.kind === 'primary' ? await setPrimary.run(input) : await remove.run(input);
-    if (done !== null) {
-      setAction(null);
-      onChanged();
-    }
+    if (done !== null) setAction(null);
+    // Juga saat gagal: daftar di layar bisa sudah basi.
+    onChanged();
   };
 
   return (
@@ -138,6 +151,11 @@ function StorefrontCard({
         {storefront.status !== 'ACTIVE' && <Badge tone="neutral">Nonaktif</Badge>}
       </div>
       <div className="card-body stack">
+        {orphanError !== null && (
+          <Banner tone="danger" title="Perubahan tidak tersimpan">
+            <p>{describeError(orphanError)}</p>
+          </Banner>
+        )}
         {domains.map((d) => (
           <div key={d.id} className="stack-sm">
             <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -151,7 +169,9 @@ function StorefrontCard({
               )}
             </div>
             {d.failureReason !== null && (
-              <Banner tone="warning" title={DOMAIN_FAILURE[d.failureReason]} />
+              <Banner tone="warning" title={DOMAIN_FAILURE[d.failureReason]}>
+                {failureHint(d) !== null && <p>{failureHint(d)}</p>}
+              </Banner>
             )}
             {d.domainType === 'CUSTOM' && d.lastCheckedAt !== null && (
               <p className="small muted">
@@ -164,7 +184,10 @@ function StorefrontCard({
               </p>
             )}
             {d.dnsRecords.length > 0 && (
-              <DnsGuide records={d.dnsRecords} open={d.status !== 'ACTIVE'} />
+              <DnsGuide
+                records={d.dnsRecords}
+                open={d.status !== 'ACTIVE' || d.failureReason !== null}
+              />
             )}
             {canManage && (
               <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -182,8 +205,9 @@ function StorefrontCard({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={saving}
                     onClick={() => openAction({ kind: 'primary', target: d })}
-                    aria-label={`Jadikan ${d.domain} domain utama`}
+                    aria-label={`Jadikan domain utama: ${d.domain}`}
                   >
                     Jadikan domain utama
                   </button>
@@ -192,6 +216,7 @@ function StorefrontCard({
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
+                    disabled={saving}
                     onClick={() => openAction({ kind: 'remove', target: d })}
                     aria-label={`Hapus domain ${d.domain}`}
                   >
@@ -205,6 +230,11 @@ function StorefrontCard({
                 <p>{describeError(verify.error)}</p>
               </Banner>
             )}
+            {silent === d.id && d.status === 'PENDING_VERIFICATION' && d.failureReason === null && (
+              <p className="small muted" role="status">
+                Belum ada jawaban DNS. Dicoba lagi otomatis.
+              </p>
+            )}
             {action !== null && action.target.id === d.id && (
               <ConfirmBar
                 key={action.kind}
@@ -213,14 +243,7 @@ function StorefrontCard({
                     ? `Jadikan ${d.domain} domain utama?`
                     : `Hapus domain ${d.domain}?`
                 }
-                impact={
-                  action.kind === 'primary'
-                    ? PRIMARY_IMPACT
-                    : [
-                        'Toko tidak lagi dapat dibuka di domain ini, dan tautan email lama dengan domain ini tidak berfungsi.',
-                        ...(d.isPrimary ? ['Subdomain platform menjadi domain utama lagi.'] : []),
-                      ]
-                }
+                impact={action.kind === 'primary' ? PRIMARY_IMPACT : removeImpact(d)}
                 confirmLabel={action.kind === 'primary' ? 'Jadikan domain utama' : 'Hapus domain'}
                 pendingLabel="Menyimpan…"
                 pending={setPrimary.pending || remove.pending}
@@ -249,13 +272,16 @@ function DnsGuide({
   readonly open: boolean;
 }): JSX.Element {
   const [copied, setCopied] = useState<string | null>(null);
+  const [status, setStatus] = useState('');
   const copy = async (key: string, value: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(key);
+      setStatus(`Tersalin: ${key}`);
     } catch {
       // Tanpa izin clipboard nilai tetap dapat diblok dan disalin manual.
       setCopied(null);
+      setStatus('Gagal menyalin; blok lalu salin manual.');
     }
   };
   return (
@@ -284,18 +310,18 @@ function DnsGuide({
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => void copy(`${r.type}-${label}`, value)}
-                    aria-label={`Salin ${label.toLowerCase()} record ${r.type}`}
+                    onClick={() => void copy(`${label} ${r.type}`, value)}
+                    aria-label={`${copied === `${label} ${r.type}` ? 'Tersalin' : 'Salin'} ${label.toLowerCase()} record ${r.type}`}
                   >
-                    {copied === `${r.type}-${label}` ? 'Tersalin' : 'Salin'}
+                    {copied === `${label} ${r.type}` ? 'Tersalin' : 'Salin'}
                   </button>
                 </div>
               ))}
             </li>
           ))}
         </ul>
-        <p className="sr-only" role="status">
-          {copied === null ? '' : 'Tersalin'}
+        <p className="small muted" role="status">
+          {status}
         </p>
       </div>
     </details>
