@@ -65,6 +65,8 @@
  *   RTR-29  Unggah bukti oleh staf (kontrak R1a 10 §7.3): header ganda → 400, Origin lain →
  *           403, tanpa session → 401, order tidak dikenal → 404, 30 / 10 menit per pengguna
  *           lalu 429 (ADR-0048).
+ *   RTR-43  storeDomain.* (kontrak R1a 19 §8): setiap procedure terpasang; tanpa konfigurasi tambah
+ *           ditolak; domain tidak dikenal → 404; storefront tenant lain tidak terlihat.
  */
 /* global process, fetch, setTimeout, URL */
 import assert from 'node:assert/strict';
@@ -2493,5 +2495,42 @@ describe('Router tRPC', () => {
     for (const [list, r, expected, label] of cases) {
       assert.equal(clientAddress(r, list), expected, label);
     }
+  });
+
+  it('RTR-43: storeDomain.* terpasang; tanpa konfigurasi tambah ditolak', async () => {
+    const owner = await makeOwner('domain');
+    const c = client();
+    await loginOk(c, owner.email);
+    const storefronts = await c.call('storeDomain.storefronts');
+    assert.equal(storefronts.status, 200, JSON.stringify(storefronts.error));
+    assert.equal(storefronts.data.length, 1);
+    const list = await c.call('storeDomain.list');
+    assert.deepEqual(
+      list.data.map((d) => [d.domainType, d.status, d.isPrimary, d.dnsRecords.length]),
+      [['PLATFORM_SUBDOMAIN', 'ACTIVE', true, 0]],
+    );
+    const add = await c.call('storeDomain.add', {
+      storefrontId: storefronts.data[0].id,
+      domain: 'toko.example.com',
+      idempotencyKey: randomUUID(),
+    });
+    assert.deepEqual([add.status, add.error?.code], [409, 'INTEGRATION_NOT_CONFIGURED']);
+    const domainId = randomUUID();
+    const verify = await c.call('storeDomain.verify', { domainId });
+    assert.deepEqual([verify.status, verify.error?.code], [409, 'INTEGRATION_NOT_CONFIGURED']);
+    for (const path of ['storeDomain.setPrimary', 'storeDomain.remove']) {
+      const r = await c.call(path, { domainId, idempotencyKey: randomUUID() });
+      assert.deepEqual([r.status, r.error?.code], [404, 'NOT_FOUND'], path);
+    }
+    // Tenant lain tidak melihat storefront atau domain tenant ini.
+    const other = await makeOwner('domain-lain');
+    const o = client();
+    await loginOk(o, other.email);
+    const theirs = await o.call('storeDomain.list', { storefrontId: storefronts.data[0].id });
+    assert.deepEqual([theirs.status, theirs.data], [200, []]);
+    const otherStores = await o.call('storeDomain.storefronts');
+    assert.ok(otherStores.data.every((x) => x.id !== storefronts.data[0].id));
+    const anonymous = await client().call('storeDomain.list');
+    assert.equal(anonymous.status, 401);
   });
 });

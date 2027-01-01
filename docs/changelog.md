@@ -359,3 +359,4 @@ Keputusan pemilik produk:
 | Koreksi kontrak S2c: prosedur admin domain bernama `storeDomain.*`, bukan `storefront.*`, agar tidak masuk awalan yang diteruskan host toko (DEF-R1A-159) | `19` §8, api.md, `03` |
 | Implementasi S2c PR 1: migration `0037`, layanan domain, verifikasi DNS, `storeDomain.*`, audit, redirect antar-domain `no-store` | `19` §1–§3, §5, §7–§8 |
 | Implementasi S2c PR 2: migration `0038` (fungsi izin sertifikat), `GET /internal/tls/ask`, job verifikasi, aktivasi, dan verifikasi ulang di worker, email domain, blok `/api/internal/*` di Caddy development | `19` §3–§4, §6–§7; ADR-0050; AT-DOM-03–05 |
+| Implementasi S2c PR 3: layar admin SCR-005 "Storefront dan domain" (status, panduan DNS, periksa, domain utama, hapus) | `19` §8; 3.1.3.1 |

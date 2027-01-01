@@ -409,14 +409,18 @@ describe('S6b laporan dan ekspor', () => {
     const co = await companyFixture();
     const other = await companyFixture();
     const bank = await cashBankId(co, '1-1100');
-    await systemJournal(co, '2026-01-15', [
+    // Tanggal relatif terhadap hari ini: ekspor dibatasi 366 hari, jadi tanggal tetap akan
+    // membuat uji ini gagal begitu kalender melewatinya.
+    const t = await today(co);
+    const daysBefore = (n) => new Date(Date.parse(t) - n * 86_400_000).toISOString().slice(0, 10);
+    const from = daysBefore(365);
+    await systemJournal(co, daysBefore(30), [
       ['1-1100', '1000000', '0', bank],
       ['3-2000', '0', '1000000'],
     ]);
     await postManual(co, '15000');
     await postManual(other, '777');
-    const t = await today(co);
-    const j = await exportAccounting(call(co), { kind: 'JOURNAL', from: '2026-01-01', to: t });
+    const j = await exportAccounting(call(co), { kind: 'JOURNAL', from, to: t });
     assert.equal(j.contentType, 'text/csv');
     assert.equal(j.rowCount, 4);
     const lines = j.content
@@ -435,7 +439,7 @@ describe('S6b laporan dan ekspor', () => {
 
     const g = await exportAccounting(call(co), {
       kind: 'GENERAL_LEDGER',
-      from: '2026-02-01',
+      from: daysBefore(10),
       to: t,
       accountId: await acc(co, '1-1100'),
     });
@@ -452,7 +456,7 @@ describe('S6b laporan dan ekspor', () => {
     // Hanya accounting.export.create (tanpa accounting.read) cukup.
     await exportAccounting(call(co, co.u1, ['accounting.export.create@COMPANY']), {
       kind: 'JOURNAL',
-      from: '2026-01-01',
+      from,
       to: t,
     });
     // Kutip RFC 4180 dan angka negatif tidak di-escape.
@@ -463,12 +467,12 @@ describe('S6b laporan dan ekspor', () => {
     });
     const sd = await step(submitManualJournal, co, co.u1, d);
     await step(approveManualJournal, co, co.u2, sd);
-    const q = await exportAccounting(call(co), { kind: 'JOURNAL', from: '2026-01-01', to: t });
+    const q = await exportAccounting(call(co), { kind: 'JOURNAL', from, to: t });
     assert.ok(q.content.includes('"Biaya ""bank"", Desember\nbaris 2"'));
     // Bank company lain tanpa saldo awal: saldo negatif −777, tidak di-escape.
     const neg = await exportAccounting(call(other), {
       kind: 'GENERAL_LEDGER',
-      from: '2026-01-01',
+      from,
       to: t,
       accountId: await acc(other, '1-1100'),
     });
@@ -477,7 +481,7 @@ describe('S6b laporan dan ekspor', () => {
     // Akun tanpa riwayat: tetap baris saldo awal/akhir 0.
     const empty = await exportAccounting(call(co), {
       kind: 'GENERAL_LEDGER',
-      from: '2026-01-01',
+      from,
       to: t,
       accountId: await acc(co, '6-1200'),
     });
@@ -485,7 +489,7 @@ describe('S6b laporan dan ekspor', () => {
     await rejectsCode(
       exportAccounting(call(co, co.u1, ['accounting.read@COMPANY']), {
         kind: 'JOURNAL',
-        from: '2026-01-01',
+        from,
         to: t,
       }),
       'FORBIDDEN',
