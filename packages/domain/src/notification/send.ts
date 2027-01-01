@@ -68,6 +68,7 @@ interface Claimed {
   order_id: string | null;
   shipment_id: string | null;
   refund_id: string | null;
+  subject_domain: string | null;
 }
 
 type Prepared =
@@ -77,7 +78,7 @@ type Prepared =
 async function claim(tx: PoolClient, companyId: string): Promise<Claimed[]> {
   const { rows } = await tx.query<Claimed>(
     `SELECT id, attempts, template_key, recipient_type, recipient_id, recipient_hash, order_id,
-            shipment_id, refund_id, storefront_id
+            shipment_id, refund_id, storefront_id, subject_domain
        FROM notification_deliveries
       WHERE company_id = $1 AND status = 'PENDING' AND next_attempt_at <= now()
       ORDER BY next_attempt_at
@@ -133,6 +134,7 @@ async function prepare(
   }
 
   let data: TemplateData = { storefrontName: 'Solva' };
+  if (d.subject_domain !== null) data = { ...data, domain: d.subject_domain };
   let replyTo: string | undefined;
   if (d.storefront_id !== null) {
     const site = await getStorefrontMailInfo(tx, d.storefront_id);

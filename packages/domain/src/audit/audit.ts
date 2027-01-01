@@ -103,6 +103,7 @@ export type AuditAction =
   | 'storefront.domain.verify'
   | 'storefront.domain.set_primary'
   | 'storefront.domain.remove'
+  | 'storefront.domain.status_changed'
   | 'analytics.settings.updated'
   | 'analytics.destination.updated'
   | 'analytics.server_module.changed'

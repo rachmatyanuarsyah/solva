@@ -59,6 +59,7 @@ export const EVENT_CATALOG = [
   'price_list.activated',
   // R1a S2c — kontrak R1a 19 §5.
   'storefront_domain.status_changed',
+  'storefront_domain.check_failed',
   // R1a S3a — docs/contracts/r1a/05-kontrak-trpc-inventory.md §3.
   'inventory.reserved',
   'inventory.reservation_released',

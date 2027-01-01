@@ -32,6 +32,12 @@
 		reverse_proxy {$API_UPSTREAM}
 	}
 
+	# Endpoint internal server (mis. /internal/tls/ask) tidak pernah dari luar (kontrak R1a
+	# 19 §4, DEF-R1A-157). Berlaku juga di production.
+	handle /api/internal/* {
+		respond "Not found" 404
+	}
+
 	# /api/* -> server, prefiks dilepas.
 	handle_path /api/* {
 		reverse_proxy {$API_UPSTREAM}

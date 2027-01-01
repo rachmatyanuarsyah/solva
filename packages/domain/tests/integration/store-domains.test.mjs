@@ -8,6 +8,9 @@
  *              7 hari → FAILED dan ulang, hanya satu pemegang domain.
  *   AT-DOM-06  domain utama dan hapus (bagian database): gerbang Turnstile, event, subdomain
  *              platform kembali utama.
+ *   AT-DOM-03  fungsi izin sertifikat: hanya VERIFIED/ACTIVE pada toko yang aktif.
+ *   AT-DOM-04  aktivasi: probe pengganti dan probe TLS asli ke server lokal; jeda setelah gagal.
+ *   AT-DOM-05  verifikasi ulang: hitungan per tanggal, resolver diam, 7 hari → DISABLED, email.
  *   grant      `app_rw` tidak dapat mengubah domain/token atau menghapus subdomain platform.
  *
  * PostgreSQL nyata, data sintetis.
@@ -16,12 +19,24 @@
 /* global process */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as createTlsServer } from 'node:tls';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import {
   PLATFORM_DOMAIN,
   addDomain,
+  createTlsProbe,
+  handleNotificationEvent,
+  isTlsIssuanceAllowed,
+  runDomainActivationJob,
+  runDomainReverifyJob,
+  runDomainVerifyJob,
+  runNotificationSendJob,
   listDomains,
   parseCustomDomain,
   provisionTenant,
@@ -494,6 +509,241 @@ describe('R1a S2c — domain custom', () => {
     } finally {
       await c.query('ROLLBACK');
       c.release();
+    }
+  });
+});
+
+describe('R1a S2c — job domain custom (worker)', () => {
+  const identityKey = randomBytes(32);
+  const secrets = { identityKey, orderTokenKey: randomBytes(32) };
+  const errors = [];
+  const options = { onError: (_c, e) => errors.push(e) };
+  let tenant;
+  let A;
+  let domain;
+
+  const row = async (id) =>
+    (await q(`SELECT * FROM storefront_domains WHERE id = $1`, [id])).rows[0];
+  const events = async (id) =>
+    (
+      await q(`SELECT payload FROM outbox_events WHERE aggregate_id = $1 ORDER BY recorded_at`, [
+        id,
+      ])
+    ).rows.map((r) => r.payload);
+  const audits = async (id) =>
+    (
+      await q(
+        `SELECT after_snapshot->>'status' AS status FROM audit_logs
+          WHERE resource_id = $1 AND action = 'storefront.domain.status_changed' ORDER BY created_at, id`,
+        [id],
+      )
+    ).rows.map((r) => r.status);
+
+  before(async () => {
+    tenant = await makeTenant('job');
+    A = await makeCompany(tenant, 'toko-job');
+    domain = await add(A, host('job'));
+    zone.txt.set(verificationRecordName(domain.domain), [domain.dnsRecords[0].value]);
+    zone.a.set(domain.domain, [IPV4]);
+  });
+
+  it('AT-DOM-02: job verifikasi meloloskan domain yang menunggu', async () => {
+    await runDomainVerifyJob(pool, config, options);
+    assert.deepEqual(errors, []);
+    assert.equal((await row(domain.id)).status, 'VERIFIED');
+    assert.deepEqual(await audits(domain.id), ['VERIFIED']);
+  });
+
+  it('AT-DOM-03 [K]: izin sertifikat hanya untuk VERIFIED/ACTIVE pada toko aktif', async () => {
+    const allowed = () => isTlsIssuanceAllowed(pool, domain.domain.toUpperCase());
+    assert.equal(await allowed(), true, 'VERIFIED');
+    assert.equal((await resolveStorefrontHost(pool, domain.domain)).kind, 'NOT_FOUND');
+    for (const status of ['PENDING_VERIFICATION', 'FAILED', 'DISABLED']) {
+      await q(`UPDATE storefront_domains SET status = $2 WHERE id = $1`, [domain.id, status]);
+      assert.equal(await allowed(), false, status);
+    }
+    await q(`UPDATE storefront_domains SET status = 'VERIFIED' WHERE id = $1`, [domain.id]);
+    await q(`UPDATE storefronts SET status = 'DISABLED' WHERE id = $1`, [A.storefrontId]);
+    assert.equal(await allowed(), false, 'toko nonaktif');
+    await q(`UPDATE storefronts SET status = 'ACTIVE' WHERE id = $1`, [A.storefrontId]);
+    await q(`UPDATE tenants SET status = 'SUSPENDED' WHERE id = $1`, [tenant]);
+    assert.equal(await allowed(), true, 'tenant SUSPENDED tetap dilayani');
+    await q(`UPDATE tenants SET status = 'ACTIVE' WHERE id = $1`, [tenant]);
+    assert.equal(await isTlsIssuanceAllowed(pool, host('tidak-ada')), false);
+  });
+
+  it('AT-DOM-04 [K]: gagal → TLS_FAILED dan jeda 1 jam; koneksi hanya ke IP platform', async () => {
+    const targets = [];
+    let ok = false;
+    const probe = async (target) => {
+      targets.push(target);
+      return target.servername === domain.domain && ok;
+    };
+    const mine = () => targets.filter((t) => t.servername === domain.domain);
+    await runDomainActivationJob(pool, config, probe, options);
+    assert.equal((await row(domain.id)).status, 'VERIFIED');
+    assert.equal((await row(domain.id)).failure_reason, 'TLS_FAILED');
+    ok = true;
+    await runDomainActivationJob(pool, config, probe, options);
+    assert.equal(mine().length, 1, 'belum satu jam');
+    await q(
+      `UPDATE storefront_domains SET last_tls_attempt_at = now() - interval '61 minutes'
+        WHERE id = $1`,
+      [domain.id],
+    );
+    await runDomainActivationJob(pool, config, probe, options);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(mine().at(-1), { ip: IPV4, servername: domain.domain });
+    assert.ok(targets.every((t) => t.ip === IPV4));
+    const active = await row(domain.id);
+    assert.equal(active.status, 'ACTIVE');
+    assert.equal(active.failure_reason, null);
+    assert.ok(active.activated_at);
+    assert.deepEqual(await audits(domain.id), ['VERIFIED', 'ACTIVE']);
+    assert.equal((await events(domain.id)).at(-1).payload.status, 'ACTIVE');
+  });
+
+  it('AT-DOM-04: probe TLS asli — hanya sertifikat sah untuk nama itu', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'solva-tls-'));
+    let server;
+    try {
+      const name = 'probe.example.com';
+      execFileSync('openssl', [
+        ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1'],
+        ...['-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')],
+        ...['-subj', `/CN=${name}`, '-addext', `subjectAltName=DNS:${name}`],
+      ]);
+      const cert = readFileSync(join(dir, 'cert.pem'), 'utf8');
+      server = createTlsServer({ cert, key: readFileSync(join(dir, 'key.pem')) }, (s) => s.end());
+      server.on('tlsClientError', () => {});
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const at = { ip: '127.0.0.1', servername: name };
+      assert.equal(await createTlsProbe({ port, ca: cert })(at), true);
+      assert.equal(await createTlsProbe({ port })(at), false, 'rantai tidak tepercaya');
+      assert.equal(
+        await createTlsProbe({ port, ca: cert })({ ...at, servername: 'lain.example.com' }),
+        false,
+        'nama tidak cocok',
+      );
+    } finally {
+      server?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('AT-DOM-05 [K]: hitungan per tanggal, resolver diam, 7 hari → DISABLED dan email', async () => {
+    const staff = randomUUID();
+    const roleId = randomUUID();
+    const email = `dom-${RUN}@contoh.test`;
+    await q(
+      `INSERT INTO users (id, email_normalized, display_name, status) VALUES ($1, $2, 'Dom', 'ACTIVE')`,
+      [staff, email],
+    );
+    await q(
+      `INSERT INTO tenant_memberships (id, tenant_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, 'ACTIVE', $3)`,
+      [randomUUID(), tenant, staff],
+    );
+    await q(
+      `INSERT INTO company_memberships (id, tenant_id, company_id, user_id, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ACTIVE', $4)`,
+      [randomUUID(), tenant, A.companyId, staff],
+    );
+    await q(
+      `INSERT INTO roles (id, tenant_id, key, name, created_by) VALUES ($1, $2, $3, $3, $4)`,
+      [roleId, tenant, `DOM_${RUN}`, staff],
+    );
+    await q(
+      `INSERT INTO role_permissions (id, tenant_id, role_id, permission_key, scope, created_by)
+       VALUES ($1, $2, $3, 'storefront.domain.manage', 'COMPANY', $4)`,
+      [randomUUID(), tenant, roleId, staff],
+    );
+    await q(
+      `INSERT INTO role_assignments (id, tenant_id, company_id, user_id, role_id, scope_type, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'COMPANY', $4)`,
+      [randomUUID(), tenant, A.companyId, staff, roleId],
+    );
+    await setPrimaryDomain(call(A), config, { domainId: domain.id, idempotencyKey: randomUUID() });
+
+    const unregistered = [];
+    const reverify = (cfg = config) =>
+      runDomainReverifyJob(pool, cfg, {
+        ...options,
+        onUnregisteredPrimary: (_c, name) => unregistered.push(name),
+      });
+    const nextDay = () =>
+      q(
+        `UPDATE storefront_domains SET last_failure_counted_on = last_failure_counted_on - 1
+          WHERE id = $1`,
+        [domain.id],
+      );
+    const failures = async () => (await row(domain.id)).consecutive_verification_failures;
+
+    await reverify({ ...config, captchaActive: true });
+    assert.ok(unregistered.includes(domain.domain));
+    assert.equal(await failures(), 0);
+
+    zone.a.set(domain.domain, ['198.51.100.7']);
+    await reverify();
+    await reverify();
+    assert.equal(await failures(), 1, 'sekali per tanggal');
+    assert.equal((await row(domain.id)).failure_reason, 'NOT_POINTED');
+    await nextDay();
+    zone.down = true;
+    await reverify();
+    zone.down = false;
+    assert.equal(await failures(), 1, 'resolver diam tidak dihitung');
+
+    zone.a.set(domain.domain, [IPV4]);
+    await reverify();
+    assert.equal(await failures(), 0, 'sukses mengembalikan ke 0');
+    assert.equal((await row(domain.id)).failure_reason, null);
+
+    zone.a.set(domain.domain, ['198.51.100.7']);
+    for (let day = 1; day <= 6; day += 1) {
+      await nextDay();
+      await reverify();
+      assert.equal(await failures(), day);
+      assert.equal((await row(domain.id)).status, 'ACTIVE');
+    }
+    await nextDay();
+    await reverify();
+    assert.deepEqual(errors, []);
+    const disabled = await row(domain.id);
+    assert.equal(disabled.status, 'DISABLED');
+    assert.equal(disabled.is_primary, false);
+    assert.equal((await row(A.platformId)).is_primary, true, 'subdomain platform kembali utama');
+    assert.equal((await audits(domain.id)).at(-1), 'DISABLED');
+    assert.equal(await isTlsIssuanceAllowed(pool, domain.domain), false);
+
+    const all = await events(domain.id);
+    const notify = all.filter(
+      (e) => e.event_name === 'storefront_domain.check_failed' || e.payload.status === 'DISABLED',
+    );
+    // Satu per rangkaian kegagalan (dua rangkaian) ditambah satu DISABLED.
+    assert.deepEqual(
+      notify.map((e) => e.event_name.split('.')[1]),
+      ['check_failed', 'check_failed', 'status_changed'],
+    );
+    const activated = all.find((e) => e.payload.status === 'ACTIVE');
+    assert.equal(await handleNotificationEvent(pool, identityKey, activated), 'SKIPPED');
+    for (const e of notify.slice(1)) {
+      assert.deepEqual(await handleNotificationEvent(pool, identityKey, e), { created: 1 });
+    }
+    const sent = [];
+    const sender = {
+      send(message) {
+        sent.push(message);
+        return Promise.resolve({ kind: 'SENT', messageId: `m-${randomUUID()}` });
+      },
+    };
+    await runNotificationSendJob(pool, { sender, secrets });
+    const mine = sent.filter((m) => m.to === email);
+    assert.equal(mine.length, 2);
+    for (const message of mine) {
+      assert.ok(message.text.includes(domain.domain), 'nama domain di email');
+      assert.ok(!message.text.includes(domain.dnsRecords[0].value), 'tanpa token');
     }
   });
 });
