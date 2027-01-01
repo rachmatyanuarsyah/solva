@@ -45,7 +45,7 @@ Pesan error tidak membocorkan secret, payload provider mentah, atau keberadaan d
 | `export.request` / `.list` / `.downloadUrl` (permission `export.create`; kontrak R1a `16` §6) | Owner; role lain menurut matriks, terbatas pada jenis data yang boleh dibaca (DEC-R1A-83) | FR-008 |
 | `audit.list` / `.actors` / `.exportCsv` (kontrak R1a `16` §3, §6) | Owner, Tenant Administrator, Auditor; Finance untuk company aktif (ADR-0041) | FR-009 |
 | `auth.mfa.enroll` / `.useRecoveryCode` | Staf | FR-013, FR-014 |
-| `storefront.list`, `storefront.domain.list` / `.add` / `.verify` / `.setPrimary` / `.remove` | Tenant Administrator (`storefront.read`, `storefront.domain.manage`) | FR-022, kontrak R1a `19` |
+| `storeDomain.storefronts` / `.list` / `.add` / `.verify` / `.setPrimary` / `.remove` | Tenant Administrator (`storefront.read`, `storefront.domain.manage`) | FR-022, kontrak R1a `19` |
 | `catalog.search`, `catalog.bySlug` | Publik | FR-023, FR-024 |
 | `cart.*`, `order.checkout` | Publik/customer | FR-026–FR-029 |
 | `storefront.account.*` (kontrak R1a `18` §8) | Publik untuk daftar, masuk, dan lupa password; selebihnya customer | FR-025, FR-026, FR-030 |
