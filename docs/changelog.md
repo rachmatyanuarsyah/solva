@@ -360,3 +360,4 @@ Keputusan pemilik produk:
 | Implementasi S2c PR 1: migration `0037`, layanan domain, verifikasi DNS, `storeDomain.*`, audit, redirect antar-domain `no-store` | `19` §1–§3, §5, §7–§8 |
 | Implementasi S2c PR 2: migration `0038` (fungsi izin sertifikat), `GET /internal/tls/ask`, job verifikasi, aktivasi, dan verifikasi ulang di worker, email domain, blok `/api/internal/*` di Caddy development | `19` §3–§4, §6–§7; ADR-0050; AT-DOM-03–05 |
 | Implementasi S2c PR 3: layar admin SCR-005 "Storefront dan domain" (status, panduan DNS, periksa, domain utama, hapus) | `19` §8; 3.1.3.1 |
+| Kontrak S2d (`20`) dan ADR-0051 (draf): gambar dan rendition, halaman dan blog, SEO per storefront; DEF-R1A-160–161; AT-MED-01–03, AT-CMS-01–03, AT-SEO-02. Usulan `20` §10 menunggu pemilik | `20`, `00`, `03` |
