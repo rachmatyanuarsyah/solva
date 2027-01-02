@@ -99,7 +99,7 @@ Cart tidak menyimpan harga: harga selalu dihitung ulang saat dibaca dan saat che
 | `storefront_id`                                                  | FK komposit                                              |
 | `code`, `name`                                                   | `code` `^[A-Z0-9][A-Z0-9_-]{0,31}$`, unik per storefront |
 | `method_type`                                                    | `PICKUP`, `FLAT_RATE` (3.1.10.4)                         |
-| `flat_fee`                                                       | `FLAT_RATE`: ≥ 0, wajib; `PICKUP`: NULL                  |
+| `flat_fee`                                                       | `FLAT_RATE`: ≥ 0, wajib kecuali `weight_tiers` terisi (§2.3.1); `PICKUP`: NULL|
 | `pickup_note` NULL                                               | alamat/instruksi ambil sendiri (wajib untuk `PICKUP`)    |
 | `status`, `sort_order`, `created_by`, `created_at`, `updated_at` | `ACTIVE`/`INACTIVE`                                      |
 
@@ -107,16 +107,19 @@ Cart tidak menyimpan harga: harga selalu dihitung ulang saat dibaca dan saat che
 
 Tier berat adalah bentuk tarif `FLAT_RATE`, bukan jenis metode baru (3.1.10.4). Karena itu alamat, shipment, ongkir titipan, dan penyelesaian order tidak berubah.
 
-- **Data (migration `0041`):** kolom `shipping_methods.weight_tiers` jsonb NULL. `FLAT_RATE` mengisi tepat satu dari `flat_fee` atau `weight_tiers`; `PICKUP` keduanya NULL (CHECK).
+- **Data (migration `0041`):** kolom `shipping_methods.weight_tiers` jsonb NULL. `FLAT_RATE` mengisi tepat satu dari `flat_fee` atau `weight_tiers`; `PICKUP` keduanya NULL (CHECK `shipping_methods_fee_ck` diganti).
 - **Bentuk:** 1–20 baris `{ maxGrams, fee }`. `maxGrams` bilangan bulat 1–10.000.000, naik ketat; `fee` rupiah bulat ≥ 0 (string desimal). Tarif tidak wajib naik.
-- **Berat order:** jumlah `skus.weight_grams × qty` semua line, termasuk line tanpa stok, dihitung desimal tanpa pembulatan (ADR-011). Tarif = tier pertama dengan `maxGrams` ≥ berat order (batas atas inklusif).
+- **Berat order:** jumlah `skus.weight_grams × qty` semua line, termasuk line SKU non-stok (`track_inventory = false`), dihitung desimal tanpa pembulatan (ADR-011). Tarif = tier pertama dengan `maxGrams` ≥ berat order (batas atas inklusif).
 - **SKU tanpa berat** adalah `weight_grams` NULL. Nilai 0 dianggap berat nol yang disengaja.
 - **Tidak tersedia:** berat order melebihi tier tertinggi, atau ada line SKU tanpa berat. Metode tidak muncul di `checkout.options`, dan `order.checkout` yang memilihnya → `VALIDATION_FAILED` (`shippingMethodId`). Bila tidak ada metode tersedia, checkout menjelaskan bahwa belum ada metode kirim untuk isi keranjang ini.
 - **Perubahan di tengah checkout:** tarif dihitung ulang server (§4.2 butir 7); berbeda dari `expected.shippingAmount` → `PRICE_CHANGED`.
-- **Order manual staf** memakai aturan yang sama.
-- **Snapshot order** menambah berat order (gram) dan `maxGrams` tier terpakai. Perubahan tier atau berat SKU tidak mengubah order lama.
-- **Admin:** `shipping.method.create` / `.update` menerima `flatFee` atau `weightTiers`, tidak keduanya; mengirim salah satu di `.update` mengganti bentuk tarif. Layar metode kirim memperingatkan jumlah SKU aktif tanpa berat bila ada metode bertier.
-- **Halaman produk** menampilkan daftar tier di HTML awal (seo.md 15.4); perubahan membersihkan cache lewat `shipping_method.changed`.
+- **Order manual staf** memakai aturan yang sama. Pengecualian: pesanan lama saldo awal (`opening`) tidak diperiksa berat maupun tier; ongkirnya diketik (`14` §4) dan semua metode `ACTIVE` dapat dipilih.
+- **Bentuk keluaran:** `checkout.options` menghitung `fee` dari isi cart dan hanya memuat metode yang tersedia. `order.manualContext` memuat semua metode `ACTIVE`; metode bertier `fee = null` dengan `weightTiers`, dan layar menampilkan "menurut berat". Server menghitung tarifnya saat order manual disimpan dan ditempatkan; tidak tersedia → `VALIDATION_FAILED` (`shippingMethodId`). Data halaman produk memuat `fee: null` dan `weightTiers`.
+- **Isian berat:** form SKU (buat dan ubah) di `apps/web` mendapat kolom berat (gram per satuan dasar, opsional). Tanpa ini berat hanya dapat diisi lewat API.
+- **Snapshot order** menambah `shippingMethod.weightGrams` (string desimal) dan `.tierMaxGrams`; tidak ada pada tarif tetap, `PICKUP`, dan pesanan lama. Keduanya tidak ikut ekspor, sama dengan bagian `shippingMethod` lainnya. Perubahan tier atau berat SKU tidak mengubah order lama.
+- **Admin:** `shipping.method.create` / `.update` menerima `flatFee` atau `weightTiers`, tidak keduanya; mengirim salah satu di `.update` mengganti bentuk tarif. `shipping.method.list` menambah `skusWithoutWeight`: jumlah SKU company ber-`status = 'ACTIVE'`, `deleted_at` NULL, `weight_grams` NULL. Layar memperingatkan bila angkanya > 0 dan ada metode bertier `ACTIVE`.
+- **Audit dan ekspor:** audit `shipping.method.*` mencatat tier sebagai teks ringkas (`≤1000 g: 10000; …`) dan membandingkan menurut isi. Ekspor `shipping_methods` menambah kolom `weight_tiers`.
+- **Halaman produk** menampilkan daftar tier di HTML awal (seo.md 15.4), sama di semua produk termasuk yang tanpa berat; perubahan membersihkan cache lewat `shipping_method.changed`.
 
 ### 2.4 `orders`
 
