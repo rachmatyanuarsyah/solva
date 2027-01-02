@@ -12,7 +12,7 @@
 | Cart server (`cart.*`) dan checkout guest (`order.checkout`)                                                     | ✔   |     |                                                                 |
 | Repricing server + `PRICE_CHANGED`, batas guest, advisory lock, reservasi, estimasi cost, snapshot               | ✔   |     |                                                                 |
 | Payment `PENDING`, batas waktu bayar, instruksi transfer (mode kode unik `NONE`)                                 | ✔   |     | Bukti, review, expiry, `ADD_1_999`: S5                          |
-| Metode kirim `PICKUP` + `FLAT_RATE` per order per storefront (admin)                                             | ✔   |     | Tier berat: DEF-R1A-59; shipment/titipan: S7                    |
+| Metode kirim `PICKUP` + `FLAT_RATE` per order per storefront (admin)                                             | ✔   |     | Tier berat: §2.3.1 (DEF-R1A-59); shipment/titipan: S7                    |
 | Admin: daftar + detail order, metode kirim, tanda rekening transfer                                              | ✔   |     | Pembatalan: S5                                                  |
 | Port captcha (`CaptchaVerifier`)                                                                                 | ✔   |     | Penyedia: DEF-R1A-57                                            |
 | Alamat klien lewat `apps/storefront` + batas laju cart/checkout (ADR-0046)                                       | ✔   | ✔   | S4b: storefront menambahkan `X-Forwarded-For`                   |
@@ -102,6 +102,21 @@ Cart tidak menyimpan harga: harga selalu dihitung ulang saat dibaca dan saat che
 | `flat_fee`                                                       | `FLAT_RATE`: ≥ 0, wajib; `PICKUP`: NULL                  |
 | `pickup_note` NULL                                               | alamat/instruksi ambil sendiri (wajib untuk `PICKUP`)    |
 | `status`, `sort_order`, `created_by`, `created_at`, `updated_at` | `ACTIVE`/`INACTIVE`                                      |
+
+#### 2.3.1 Tarif per tier berat (DEF-R1A-59, DEC-R1A-177–179)
+
+Tier berat adalah bentuk tarif `FLAT_RATE`, bukan jenis metode baru (3.1.10.4). Karena itu alamat, shipment, ongkir titipan, dan penyelesaian order tidak berubah.
+
+- **Data (migration `0041`):** kolom `shipping_methods.weight_tiers` jsonb NULL. `FLAT_RATE` mengisi tepat satu dari `flat_fee` atau `weight_tiers`; `PICKUP` keduanya NULL (CHECK).
+- **Bentuk:** 1–20 baris `{ maxGrams, fee }`. `maxGrams` bilangan bulat 1–10.000.000, naik ketat; `fee` rupiah bulat ≥ 0 (string desimal). Tarif tidak wajib naik.
+- **Berat order:** jumlah `skus.weight_grams × qty` semua line, termasuk line tanpa stok, dihitung desimal tanpa pembulatan (ADR-011). Tarif = tier pertama dengan `maxGrams` ≥ berat order (batas atas inklusif).
+- **SKU tanpa berat** adalah `weight_grams` NULL. Nilai 0 dianggap berat nol yang disengaja.
+- **Tidak tersedia:** berat order melebihi tier tertinggi, atau ada line SKU tanpa berat. Metode tidak muncul di `checkout.options`, dan `order.checkout` yang memilihnya → `VALIDATION_FAILED` (`shippingMethodId`). Bila tidak ada metode tersedia, checkout menjelaskan bahwa belum ada metode kirim untuk isi keranjang ini.
+- **Perubahan di tengah checkout:** tarif dihitung ulang server (§4.2 butir 7); berbeda dari `expected.shippingAmount` → `PRICE_CHANGED`.
+- **Order manual staf** memakai aturan yang sama.
+- **Snapshot order** menambah berat order (gram) dan `maxGrams` tier terpakai. Perubahan tier atau berat SKU tidak mengubah order lama.
+- **Admin:** `shipping.method.create` / `.update` menerima `flatFee` atau `weightTiers`, tidak keduanya; mengirim salah satu di `.update` mengganti bentuk tarif. Layar metode kirim memperingatkan jumlah SKU aktif tanpa berat bila ada metode bertier.
+- **Halaman produk** menampilkan daftar tier di HTML awal (seo.md 15.4); perubahan membersihkan cache lewat `shipping_method.changed`.
 
 ### 2.4 `orders`
 
@@ -290,6 +305,8 @@ Parameter `checkout.guest.*` dibaca dari `config_parameters` (R0, scope `STOREFR
 | AT-CHK-16     | `storefront.checkout.options` (metode kirim, captcha efektif, `transferReady`); captcha wajib dengan verifier → `VALIDATION_FAILED`; penyedia error → `PROVIDER_UNAVAILABLE`; retry dengan token captcha bekas → hasil asal                                                                                                                                                                                | S4a   |
 | AT-CHK-17     | Pajak modul aktif: harga belum termasuk pajak → pajak ditambahkan; termasuk pajak → total tetap (tanpa pajak ganda); ongkir di luar DPP                                                                                                                                                                                                                                                                    | S4a   |
 | AT-CHK-18     | Probe batas: `expected` salah dengan email di batas → `PRICE_CHANGED`; urutan baris `expected` tidak mengubah hash idempotency                                                                                                                                                                                                                                                                             | S4a   |
+| AT-CHK-19 [K] | Tier berat: tarif dihitung server dari berat SKU × qty; tepat di batas memakai tier itu, di atasnya tier berikut; melebihi tier tertinggi atau ada SKU tanpa berat → metode tidak ditawarkan dan checkout menolaknya; tarif berubah → `PRICE_CHANGED` | DEF-R1A-59 |
+| AT-CHK-20 | Tier berat: input tidak sah ditolak per field (`flatFee` dan `weightTiers` sekaligus, batas tidak naik, lebih dari 20 tier); ubah tier tidak mengubah order lama; order manual memakai aturan sama; halaman produk memuat daftar tier | DEF-R1A-59 |
 | AT-CHK-11     | Storefront: keranjang, checkout, halaman order (instruksi bayar), cookie `httpOnly`, `PRICE_CHANGED` ditampilkan sebelum order ditempatkan                                                                                                                                                                                                                                                                 | S4b   |
 
 ## 8. Keputusan kontrak
