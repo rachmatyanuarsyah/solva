@@ -18,6 +18,7 @@ export const AUDIT_CATEGORIES = {
   CATALOG: { label: 'Katalog', permission: 'catalog.read' },
   PRICING: { label: 'Harga', permission: 'pricing.read' },
   STORE: { label: 'Pengaturan toko', permission: 'storefront.read' },
+  CONTENT: { label: 'Konten toko', permission: 'cms.read' },
   CUSTOMER: { label: 'Akun customer', permission: 'customer.read' },
   /** Tanpa izin tambahan: `audit.read` saja. */
   DATA: { label: 'Data & ekspor', permission: null },
@@ -61,6 +62,7 @@ export const AUDIT_FIELDS = {
   mediaAssetId: INTERNAL,
   mediaPurpose: F('Dipakai untuk', 'mediaPurpose'),
   domain: F('Domain'),
+  slug: F('Alamat halaman'),
   orderStatus: F('Status pesanan', 'status'),
   paymentStatus: F('Status pembayaran', 'status'),
   billStatus: F('Status tagihan', 'status'),
@@ -193,6 +195,9 @@ export const CHANGED_LABELS: Readonly<Record<string, string>> = {
   testEventCode: 'kode uji',
   browserEnabled: 'tag di browser',
   serverEnabled: 'kirim dari server',
+  homeTitle: 'judul beranda',
+  homeDescription: 'deskripsi beranda',
+  blockAiCrawlers: 'larangan crawler AI',
 };
 
 export interface AuditActionSpec {
@@ -634,6 +639,11 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'resumed',
   ),
 
+  'cms.content.save': A('CONTENT', 'menyimpan draf konten', 'kind', 'status', 'slug'),
+  'cms.content.publish': A('CONTENT', 'menerbitkan konten', 'kind', 'status', 'slug'),
+  'cms.content.archive': A('CONTENT', 'mengarsipkan konten', 'kind', 'status', 'slug'),
+  'cms.seo.save': A('STORE', 'mengubah pengaturan SEO toko', 'changed'),
+
   'storefront.domain.add': A('STORE', 'menambah domain toko', 'domain', 'status'),
   'storefront.domain.verify': A('STORE', 'memeriksa DNS domain toko', 'domain', 'status'),
   'storefront.domain.set_primary': A('STORE', 'mengganti domain utama', 'domain', 'status'),
@@ -700,6 +710,9 @@ export const AUDIT_FLAGS: Readonly<Record<string, string>> = {
 export const STATUS_LABELS: Readonly<Record<string, string>> = {
   ...AUDIT_FLAGS,
   DRAFT: 'Draf',
+  PAGE: 'Halaman',
+  ARTICLE: 'Artikel',
+  PUBLISHED: 'Terbit',
   PENDING: 'Menunggu',
   PENDING_APPROVAL: 'Menunggu persetujuan',
   SUBMITTED: 'Diajukan',

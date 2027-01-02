@@ -27,6 +27,11 @@ export const EXPORT_DATASETS = {
     description: 'Price list dan harganya.',
     permissions: ['pricing.read'],
   },
+  content: {
+    label: 'Konten toko',
+    description: 'Halaman, artikel, versi yang terbit, dan pengaturan SEO.',
+    permissions: ['cms.read'],
+  },
   customer: {
     label: 'Customer',
     description: 'Akun customer, penerima dan alamat per order, dan nama pengirim transfer.',
@@ -170,6 +175,30 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   price_list_items: one(
     'pricing',
     'id price_list_id sku_id price min_qty effective_from effective_until created_by created_at updated_at',
+  ),
+
+  // --- Konten (kontrak R1a `20` §6) ----------------------------------------
+  content_items: one(
+    'content',
+    'id storefront_id kind status slug page_role published_revision_id first_published_at created_by created_at updated_at',
+    { draft_revision_id: 'INTERNAL' },
+  ),
+  content_revisions: {
+    files: [
+      {
+        dataset: 'content',
+        columns:
+          'id content_item_id slug page_role title summary body category_label author_name seo_title seo_description created_by created_at',
+        // Draf dan revisi lama tidak ikut; hanya yang sedang ditunjuk sebagai terbit.
+        where:
+          'EXISTS (SELECT 1 FROM content_items i WHERE i.published_revision_id = content_revisions.id)',
+      },
+    ],
+    skip: { cover_asset_id: 'INTERNAL' },
+  },
+  storefront_seo_settings: one(
+    'content',
+    'id storefront_id home_title home_description block_ai_crawlers created_by created_at updated_at',
   ),
 
   // --- Customer dan order --------------------------------------------------

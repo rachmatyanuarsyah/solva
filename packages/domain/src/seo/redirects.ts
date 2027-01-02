@@ -5,7 +5,8 @@
  * langsung; ia memanggil port ini di transaksinya sendiri, sehingga redirect lahir
  * atomik dengan perubahan slug. Semua fungsi berjalan di `tx` yang konteks
  * tenant/company-nya sudah terpasang (RLS aktif) dan berlaku untuk SETIAP storefront
- * company itu.
+ * company itu, kecuali pemanggil menyebut `storefrontId` (konten milik satu
+ * storefront).
  */
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
@@ -15,7 +16,7 @@ export type RedirectSource = 'AUTO_SLUG' | 'AUTO_DELETE' | 'MANUAL';
 
 export type RedirectHit = { readonly status: 301; readonly to: string } | { readonly status: 410 };
 
-const PATH_RE = /^\/(produk|kategori)\/[a-z0-9]+(-[a-z0-9]+)*$/;
+const PATH_RE = /^\/(produk|kategori|blog|halaman)\/[a-z0-9]+(-[a-z0-9]+)*$/;
 
 function assertPath(path: string): void {
   if (!PATH_RE.test(path)) throw new Error(`redirect: path tidak sah: ${path}`);
@@ -36,8 +37,10 @@ async function upsert(
   fromPath: string,
   toPath: string | null,
   source: RedirectSource,
+  storefrontId?: string,
 ): Promise<void> {
-  const storefronts = await listCompanyStorefrontIds(tx);
+  const storefronts =
+    storefrontId === undefined ? await listCompanyStorefrontIds(tx) : [storefrontId];
   if (storefronts.length === 0) return;
   const { tenantId, companyId } = await companyIds(tx);
   await tx.query(
@@ -65,9 +68,16 @@ async function upsert(
  * Path kini dilayani objek nyata: redirect yang berasal dari path itu dihapus supaya
  * tidak menutupi halaman (slug dipakai ulang, produk diaktifkan).
  */
-export async function clearRedirectFrom(tx: PoolClient, path: string): Promise<void> {
+export async function clearRedirectFrom(
+  tx: PoolClient,
+  path: string,
+  storefrontId?: string,
+): Promise<void> {
   assertPath(path);
-  await tx.query(`DELETE FROM redirects WHERE from_path = $1`, [path]);
+  await tx.query(
+    `DELETE FROM redirects WHERE from_path = $1 AND ($2::uuid IS NULL OR storefront_id = $2)`,
+    [path, storefrontId ?? null],
+  );
 }
 
 /**
@@ -77,17 +87,23 @@ export async function clearRedirectFrom(tx: PoolClient, path: string): Promise<v
  */
 export async function recordSlugRedirect(
   tx: PoolClient,
-  input: { readonly oldPath: string; readonly newPath: string; readonly source: RedirectSource },
+  input: {
+    readonly oldPath: string;
+    readonly newPath: string;
+    readonly source: RedirectSource;
+    readonly storefrontId?: string;
+  },
 ): Promise<void> {
   assertPath(input.oldPath);
   assertPath(input.newPath);
   if (input.oldPath === input.newPath) return;
-  await clearRedirectFrom(tx, input.newPath);
+  await clearRedirectFrom(tx, input.newPath, input.storefrontId);
   await tx.query(
-    `UPDATE redirects SET to_path = $2, status_code = 301, updated_at = now() WHERE to_path = $1`,
-    [input.oldPath, input.newPath],
+    `UPDATE redirects SET to_path = $2, status_code = 301, updated_at = now()
+      WHERE to_path = $1 AND ($3::uuid IS NULL OR storefront_id = $3)`,
+    [input.oldPath, input.newPath, input.storefrontId ?? null],
   );
-  await upsert(tx, input.oldPath, input.newPath, input.source);
+  await upsert(tx, input.oldPath, input.newPath, input.source, input.storefrontId);
 }
 
 /**
@@ -100,6 +116,7 @@ export async function recordGoneRedirect(
     readonly path: string;
     readonly fallbackPath: string | null;
     readonly source: RedirectSource;
+    readonly storefrontId?: string;
   },
 ): Promise<void> {
   if (input.fallbackPath !== null) {
@@ -107,15 +124,17 @@ export async function recordGoneRedirect(
       oldPath: input.path,
       newPath: input.fallbackPath,
       source: input.source,
+      ...(input.storefrontId === undefined ? {} : { storefrontId: input.storefrontId }),
     });
     return;
   }
   assertPath(input.path);
   await tx.query(
-    `UPDATE redirects SET to_path = NULL, status_code = 410, updated_at = now() WHERE to_path = $1`,
-    [input.path],
+    `UPDATE redirects SET to_path = NULL, status_code = 410, updated_at = now()
+      WHERE to_path = $1 AND ($2::uuid IS NULL OR storefront_id = $2)`,
+    [input.path, input.storefrontId ?? null],
   );
-  await upsert(tx, input.path, null, input.source);
+  await upsert(tx, input.path, null, input.source, input.storefrontId);
 }
 
 /** Redirect untuk path di satu storefront, atau `null`. */

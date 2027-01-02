@@ -14,7 +14,7 @@
 | Halaman kebijakan (privasi, retur, pengiriman) | ✔ | |
 | Judul dan deskripsi beranda, blokir crawler AI per storefront | ✔ | `llms.txt`, editor redirect (R2) |
 
-## 1. Data (migration `0039`)
+## 1. Data (migration `0039` media, `0040` konten)
 
 Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 
@@ -135,7 +135,7 @@ Worker dan api harus memakai object storage bersama. Compose tidak memuat layana
 
 1. Migration `0039`, unggah gambar, pengolahan di worker, gambar produk di SCR-016.
 2. `srcset` di storefront; Lighthouse diulang.
-3. Konten: domain, API, SCR-031.
+3. Migration `0040`, konten: domain, API, SCR-031.
 4. Storefront `/blog` dan `/halaman`, kebijakan, SEO, sitemap, robots.
 
 Gambar didahulukan karena LCP adalah syarat go-live.

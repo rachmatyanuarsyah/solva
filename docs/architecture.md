@@ -210,7 +210,7 @@ Outbox ditulis dalam transaksi yang sama dengan perubahan domain. Delivery at-le
 | Costing | `inventory.cost.updated` |
 | Purchasing | `purchase_order.approved`, `goods_receipt.posted`, `goods_receipt.reversed`, `supplier_bill.posted`, `supplier_bill.voided`, `supplier_payment.recorded`, `supplier_payment.reversed` |
 | Akuntansi | `opening_balance.posted`, `journal.posted`, `journal.reversed`, `period.closing_started`, `period.closed`, `period.reopened`, `accounting.sync_succeeded` [R3], `accounting.sync_failed` [R3] |
-| Lainnya | `content.published`, `media.ready` (R1a S2d), `export.completed`, `notification.sent`, `notification.failed` |
+| Lainnya | `content.published`, `content.archived`, `storefront.seo_updated`, `media.ready` (R1a S2d), `export.completed`, `notification.sent`, `notification.failed` |
 
 #### 7.7.4 Job terjadwal
 
@@ -254,7 +254,7 @@ Consumer wajib idempotent berdasarkan `event_id`.
 
 - `apps/storefront` memakai **React Router v7 framework mode** (berbasis Vite) untuk SSR, routing, data loading, manajemen `<head>`/JSON-LD, dan hydration. Admin tetap SPA Vite di `apps/web`. Versi dan API framework dicek ke dokumentasi resmi saat implementasi.
 - SSG tidak dipakai karena konten tenant berubah kapan saja.
-- **Cache HTML:** di dalam `apps/storefront`, per `Host` + path + query kanonis, TTL 60 detik dengan stale-while-revalidate 10 menit, disimpan di Redis. Invalidasi oleh event `product.updated`, `product.slug_changed`, `price_list.activated`, `content.published`, `media.ready`, dan `storefront_domain.status_changed`.
+- **Cache HTML:** di dalam `apps/storefront`, per `Host` + path + query kanonis, TTL 60 detik dengan stale-while-revalidate 10 menit, disimpan di Redis. Invalidasi oleh event `product.updated`, `product.slug_changed`, `price_list.activated`, `content.published`, `content.archived`, `storefront.seo_updated`, `media.ready`, dan `storefront_domain.status_changed`.
 - **Data volatil** (harga final per customer, stok tersedia, isi cart) diambil di klien dari endpoint tanpa cache setelah halaman dimuat. HTML awal tetap memuat nama, harga list, dan status ketersediaan untuk SEO (Bagian 15).
 - **TLS custom domain:** Caddy dengan on-demand TLS. Sebelum menerbitkan sertifikat, Caddy memanggil endpoint internal `ask` yang hanya mengizinkan domain berstatus `VERIFIED` atau `ACTIVE`.
 - Aset statis ber-hash dan gambar dilayani lewat CDN di depan object storage (13.6).

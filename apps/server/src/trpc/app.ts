@@ -32,6 +32,7 @@ import { correlationIdFrom, router } from './trpc.js';
 import { authRouter, contextRouter } from './routers/auth.js';
 import { parseTrustedProxies } from './client-ip.js';
 import { catalogRouter, pricingRouter } from './routers/catalog.js';
+import { cmsRouter } from './routers/cms.js';
 import { accountingRouter } from './routers/accounting.js';
 import { inventoryCostingRouter, inventoryRouter } from './routers/inventory.js';
 import { storefrontRouter } from './routers/storefront.js';
@@ -53,6 +54,7 @@ export const appRouter = router({
   auth: authRouter,
   context: contextRouter,
   catalog: catalogRouter,
+  cms: cmsRouter,
   pricing: pricingRouter,
   inventory: inventoryRouter,
   accounting: accountingRouter,

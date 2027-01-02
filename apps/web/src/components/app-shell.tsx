@@ -15,6 +15,7 @@ import { MfaGateScreen } from '../screens/mfa-gate.js';
 import { DashboardScreen } from '../screens/dashboard.js';
 import { UsersScreen } from '../screens/users.js';
 import { CatalogScreen } from '../screens/catalog.js';
+import { CmsScreen } from '../screens/cms.js';
 import { PricingScreen } from '../screens/pricing.js';
 import { InventoryScreen } from '../screens/inventory.js';
 import { PurchasingScreen } from '../screens/purchasing.js';
@@ -29,6 +30,7 @@ type ScreenKey =
   | 'users'
   | 'domains'
   | 'catalog'
+  | 'cms'
   | 'pricing'
   | 'inventory'
   | 'orders'
@@ -58,6 +60,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   // Operator gudang hanya memegang `purchasing.receipt.post` scope gudang (kontrak `13` §4).
   { key: 'purchasing', label: 'Pembelian', permission: null },
   { key: 'accounting', label: 'Akuntansi', permission: 'accounting.read' },
+  { key: 'cms', label: 'Konten toko', permission: 'cms.read' },
   { key: 'domains', label: 'Storefront & domain', permission: 'storefront.read' },
   { key: 'analytics', label: 'Analytics', permission: 'analytics.read' },
   { key: 'audit', label: 'Audit & data', permission: ['audit.read', 'export.create'] },
@@ -229,6 +232,8 @@ function ScreenBoundary({ screen }: { readonly screen: ScreenKey }): ReactNode {
       return <UsersScreen />;
     case 'domains':
       return <DomainsScreen />;
+    case 'cms':
+      return <CmsScreen />;
     case 'catalog':
       return <CatalogScreen />;
     case 'pricing':

@@ -58,7 +58,7 @@ erDiagram
 | Akuntansi | `accounts`, `account_mappings`, `accounting_periods`, `journal_entries`, `journal_lines`, `cash_bank_accounts`, `sales_invoices`, `sales_invoice_lines`, `posting_policy_versions` | Company |
 | Saldo awal | `opening_balances`, `opening_balance_lines` (juga `opening_grni_items` milik Purchasing dan `opening_deposits` milik Payment) | Company |
 | Notifikasi | `notification_templates`, `notification_deliveries` | Company |
-| CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `redirects` | Company |
+| CMS & SEO | `content_items`, `content_revisions`, `media_assets`, `media_renditions`, `storefront_seo_settings`, `redirects` | Company |
 | Analytics | `analytics_settings`, `analytics_destinations`, `consent_notices`, `consent_records`, `order_attributions`, `analytics_deliveries` | Company |
 | Integrasi | `integration_connections`, `integration_external_ids`, `accounting_sync_jobs` [R3] | Company |
 | Infrastruktur | `outbox_events`, `inbox_processed_events`, `idempotency_records`, `job_runs`, `audit_logs`, `export_jobs`, `export_objects` | Tenant/Company |
