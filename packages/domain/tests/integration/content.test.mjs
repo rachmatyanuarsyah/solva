@@ -341,14 +341,43 @@ describe('S2d konten', () => {
   it('ekspor data: hanya revisi yang sedang terbit', async () => {
     const live = await publish(A1, await create(A1, { body: 'TERBIT' }));
     await edit(A1, live, { body: 'DRAF-BELUM-TERBIT' });
+    const gone = await publish(A1, await create(A1, { body: 'DIARSIPKAN' }));
+    await archive(A1, gone);
     const file = plannedFiles(['content']).find((f) => f.table === 'content_revisions');
     const rows = await withResolvedContext(pool, call(A1).ctx, async (tx) => {
       const found = await tx.query(
-        `SELECT body FROM content_revisions WHERE content_item_id = $1 AND ${file.where}`,
-        [live.id],
+        `SELECT body FROM content_revisions WHERE content_item_id = ANY($1::uuid[]) AND ${file.where}`,
+        [[live.id, gone.id]],
       );
       return found.rows;
     });
     assert.deepEqual(rows, [{ body: 'TERBIT' }]);
+  });
+
+  it('AT-CMS-03: terbit ulang tidak merebut redirect milik konten lain', async () => {
+    const a = await archive(A1, await publish(A1, await create(A1, { slug: 'musim' })));
+    let b = await publish(A1, await create(A1, { slug: 'musim' }));
+    b = await publish(A1, await edit(A1, b, { slug: 'musim-baru' }));
+    await publish(A1, await edit(A1, a, { slug: 'musim-lama' }));
+    assert.deepEqual(await redirect(A1, '/halaman/musim'), {
+      status: 301,
+      to: '/halaman/musim-baru',
+    });
+    await archive(A1, b);
+    assert.deepEqual(await redirect(A1, '/halaman/musim'), { status: 410 });
+  });
+
+  it('AT-CMS-03: sesudah terbit ulang, semua alamat lama menuju alamat sekarang', async () => {
+    let item = await publish(A1, await create(A1, { slug: 'c1' }));
+    item = await publish(A1, await edit(A1, item, { slug: 'c2' }));
+    await publish(A1, await archive(A1, item));
+    assert.deepEqual(await redirect(A1, '/halaman/c1'), { status: 301, to: '/halaman/c2' });
+    assert.equal(await redirect(A1, '/halaman/c2'), null);
+  });
+
+  it('judul panjang tanpa slug dapat disimpan; isi melebihi batas byte ditolak per field', async () => {
+    const draft = await create(A1, { title: `${'a'.repeat(119)} bcd` });
+    assert.equal(draft.draft.slug, 'a'.repeat(119));
+    await rejects(create(A1, { body: '界'.repeat(20_000) }), 'VALIDATION_FAILED');
   });
 });

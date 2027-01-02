@@ -19,6 +19,7 @@ import type {
 import { describeError } from '../lib/errors.js';
 import { newIdempotencyKey } from '../lib/format.js';
 import { useSession } from '../lib/session.js';
+import { useUnsavedGuard } from '../lib/unsaved.js';
 import { uploadContentImage } from '../lib/uploads.js';
 import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js';
 import { AsyncBoundary, Badge, Banner, Spinner } from '../components/states.js';
@@ -27,6 +28,8 @@ import { MarkdownPreview } from '../components/markdown-preview.js';
 
 const POLL_MS = 5_000;
 const MAX_BYTES = 5 * 1024 * 1024;
+/** Sama dengan batas server (`CONTENT_LIMITS.bodyBytes`). */
+const MAX_BODY_BYTES = 50_000;
 const FIELDS = [
   'title',
   'slug',
@@ -154,6 +157,8 @@ function Editor({
   const publishable = item !== null && (hasDraft || item.status === 'ARCHIVED');
   const oldSlug = item?.status === 'PUBLISHED' ? item.published?.slug : undefined;
   const busy = save.pending || publish.pending || archive.pending;
+  const tooLarge = new TextEncoder().encode(JSON.stringify(form.body)).length > MAX_BODY_BYTES;
+  useUnsavedGuard(dirty);
   const text = (
     key: Exclude<keyof ContentForm, 'pageRole'>,
     label: string,
@@ -246,7 +251,8 @@ function Editor({
         </section>
       ) : (
         <form className="card" onSubmit={(e) => void submit(e)}>
-          <div className="card-body stack-sm">
+          {/* Terkunci selama permintaan berjalan: jawabannya mengganti isian. */}
+          <fieldset className="card-body stack-sm" disabled={busy} style={{ border: 0, margin: 0 }}>
             {text('title', 'Judul', 200)}
             {text(
               'slug',
@@ -296,18 +302,21 @@ function Editor({
             />
             {text('seoTitle', 'Judul SEO', 200)}
             {text('seoDescription', 'Deskripsi SEO', 320, 3)}
+            {tooLarge && (
+              <Banner tone="danger" title="Isi terlalu besar untuk disimpan. Persingkat isinya." />
+            )}
             <FormError error={save.error} fields={FIELDS} />
             {canManage && (
               <div>
                 <SubmitButton
                   pending={save.pending}
-                  disabled={busy || !dirty}
+                  disabled={busy || !dirty || tooLarge}
                   label="Simpan draf"
                   pendingLabel="Menyimpan…"
                 />
               </div>
             )}
-          </div>
+          </fieldset>
         </form>
       )}
 

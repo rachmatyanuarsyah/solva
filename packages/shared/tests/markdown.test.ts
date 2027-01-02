@@ -69,9 +69,17 @@ describe('Markdown terbatas (kontrak R1a 20 §3)', () => {
     assert.ok(!JSON.stringify(block).includes('a.test'));
   });
 
+  it('kurung siku lain di depan tidak menelan tautan atau gambar', () => {
+    const source = `Harga [promo] lihat [di sini](https://x.test) [1] ![foto](media:${ID})`;
+    assert.deepEqual(markdownImageIds(source), [ID]);
+    assert.ok(JSON.stringify(parseMarkdown(source)).includes('[promo] lihat '));
+    assert.deepEqual(markdownImageIds(`[![foto](media:${ID})](https://x.test)`), [ID]);
+  });
+
   it('penanda tanpa pasangan dalam jumlah besar tetap cepat', () => {
     const started = Date.now();
-    for (const bomb of ['*'.repeat(50_000), '['.repeat(50_000), '!['.repeat(25_000)]) {
+    const spaced = `## ${' '.repeat(40_000)}a\u2028b\n- ${' '.repeat(40_000)}a\u2028b`;
+    for (const bomb of ['*'.repeat(50_000), '['.repeat(50_000), '!['.repeat(25_000), spaced]) {
       parseMarkdown(bomb);
     }
     assert.ok(Date.now() - started < 3_000);

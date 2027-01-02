@@ -5,8 +5,7 @@
  * langsung; ia memanggil port ini di transaksinya sendiri, sehingga redirect lahir
  * atomik dengan perubahan slug. Semua fungsi berjalan di `tx` yang konteks
  * tenant/company-nya sudah terpasang (RLS aktif) dan berlaku untuk SETIAP storefront
- * company itu, kecuali pemanggil menyebut `storefrontId` (konten milik satu
- * storefront).
+ * company itu.
  */
 import type { PoolClient } from 'pg';
 import { uuidv7 } from '@solva/shared';
@@ -37,10 +36,8 @@ async function upsert(
   fromPath: string,
   toPath: string | null,
   source: RedirectSource,
-  storefrontId?: string,
 ): Promise<void> {
-  const storefronts =
-    storefrontId === undefined ? await listCompanyStorefrontIds(tx) : [storefrontId];
+  const storefronts = await listCompanyStorefrontIds(tx);
   if (storefronts.length === 0) return;
   const { tenantId, companyId } = await companyIds(tx);
   await tx.query(
@@ -68,16 +65,9 @@ async function upsert(
  * Path kini dilayani objek nyata: redirect yang berasal dari path itu dihapus supaya
  * tidak menutupi halaman (slug dipakai ulang, produk diaktifkan).
  */
-export async function clearRedirectFrom(
-  tx: PoolClient,
-  path: string,
-  storefrontId?: string,
-): Promise<void> {
+export async function clearRedirectFrom(tx: PoolClient, path: string): Promise<void> {
   assertPath(path);
-  await tx.query(
-    `DELETE FROM redirects WHERE from_path = $1 AND ($2::uuid IS NULL OR storefront_id = $2)`,
-    [path, storefrontId ?? null],
-  );
+  await tx.query(`DELETE FROM redirects WHERE from_path = $1`, [path]);
 }
 
 /**
@@ -87,23 +77,17 @@ export async function clearRedirectFrom(
  */
 export async function recordSlugRedirect(
   tx: PoolClient,
-  input: {
-    readonly oldPath: string;
-    readonly newPath: string;
-    readonly source: RedirectSource;
-    readonly storefrontId?: string;
-  },
+  input: { readonly oldPath: string; readonly newPath: string; readonly source: RedirectSource },
 ): Promise<void> {
   assertPath(input.oldPath);
   assertPath(input.newPath);
   if (input.oldPath === input.newPath) return;
-  await clearRedirectFrom(tx, input.newPath, input.storefrontId);
+  await clearRedirectFrom(tx, input.newPath);
   await tx.query(
-    `UPDATE redirects SET to_path = $2, status_code = 301, updated_at = now()
-      WHERE to_path = $1 AND ($3::uuid IS NULL OR storefront_id = $3)`,
-    [input.oldPath, input.newPath, input.storefrontId ?? null],
+    `UPDATE redirects SET to_path = $2, status_code = 301, updated_at = now() WHERE to_path = $1`,
+    [input.oldPath, input.newPath],
   );
-  await upsert(tx, input.oldPath, input.newPath, input.source, input.storefrontId);
+  await upsert(tx, input.oldPath, input.newPath, input.source);
 }
 
 /**
@@ -116,7 +100,6 @@ export async function recordGoneRedirect(
     readonly path: string;
     readonly fallbackPath: string | null;
     readonly source: RedirectSource;
-    readonly storefrontId?: string;
   },
 ): Promise<void> {
   if (input.fallbackPath !== null) {
@@ -124,17 +107,102 @@ export async function recordGoneRedirect(
       oldPath: input.path,
       newPath: input.fallbackPath,
       source: input.source,
-      ...(input.storefrontId === undefined ? {} : { storefrontId: input.storefrontId }),
     });
     return;
   }
   assertPath(input.path);
   await tx.query(
-    `UPDATE redirects SET to_path = NULL, status_code = 410, updated_at = now()
-      WHERE to_path = $1 AND ($2::uuid IS NULL OR storefront_id = $2)`,
-    [input.path, input.storefrontId ?? null],
+    `UPDATE redirects SET to_path = NULL, status_code = 410, updated_at = now() WHERE to_path = $1`,
+    [input.path],
   );
-  await upsert(tx, input.path, null, input.source, input.storefrontId);
+  await upsert(tx, input.path, null, input.source);
+}
+
+/**
+ * Redirect konten (kontrak R1a `20` §3) milik satu storefront. Setiap baris mencatat kontennya,
+ * sehingga penerbitan ulang hanya memindahkan alamat yang masih milik konten itu.
+ */
+interface ContentPath {
+  readonly storefrontId: string;
+  readonly contentItemId: string;
+}
+
+async function upsertContent(
+  tx: PoolClient,
+  owner: ContentPath,
+  fromPath: string,
+  toPath: string | null,
+  source: RedirectSource,
+): Promise<void> {
+  const { tenantId, companyId } = await companyIds(tx);
+  await tx.query(
+    `INSERT INTO redirects (id, tenant_id, company_id, storefront_id, from_path, to_path,
+        status_code, source, content_item_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (tenant_id, company_id, storefront_id, from_path) DO UPDATE
+        SET to_path = EXCLUDED.to_path, status_code = EXCLUDED.status_code,
+            source = EXCLUDED.source, content_item_id = EXCLUDED.content_item_id,
+            updated_at = now()`,
+    [
+      uuidv7(),
+      tenantId,
+      companyId,
+      owner.storefrontId,
+      fromPath,
+      toPath,
+      toPath === null ? 410 : 301,
+      source,
+      owner.contentItemId,
+    ],
+  );
+}
+
+/**
+ * Konten kini tampil di `path`: redirect dari path itu dihapus, semua alamat lamanya diarahkan ke
+ * sana, dan `previousPath` (alamat yang masih tayang sampai saat ini) ikut menjadi 301.
+ */
+export async function recordContentPublished(
+  tx: PoolClient,
+  owner: ContentPath,
+  input: { readonly path: string; readonly previousPath: string | null },
+): Promise<void> {
+  await clearRedirectFromStorefront(tx, owner.storefrontId, input.path);
+  await tx.query(
+    `UPDATE redirects SET to_path = $2, status_code = 301, updated_at = now()
+      WHERE content_item_id = $1`,
+    [owner.contentItemId, input.path],
+  );
+  if (input.previousPath !== null && input.previousPath !== input.path) {
+    assertPath(input.previousPath);
+    await upsertContent(tx, owner, input.previousPath, input.path, 'AUTO_SLUG');
+  }
+}
+
+/** Konten diarsipkan: alamatnya dan semua alamat lamanya menjawab 410. */
+export async function recordContentArchived(
+  tx: PoolClient,
+  owner: ContentPath,
+  path: string,
+): Promise<void> {
+  assertPath(path);
+  await tx.query(
+    `UPDATE redirects SET to_path = NULL, status_code = 410, updated_at = now()
+      WHERE content_item_id = $1`,
+    [owner.contentItemId],
+  );
+  await upsertContent(tx, owner, path, null, 'AUTO_DELETE');
+}
+
+async function clearRedirectFromStorefront(
+  tx: PoolClient,
+  storefrontId: string,
+  path: string,
+): Promise<void> {
+  assertPath(path);
+  await tx.query(`DELETE FROM redirects WHERE storefront_id = $1 AND from_path = $2`, [
+    storefrontId,
+    path,
+  ]);
 }
 
 /** Redirect untuk path di satu storefront, atau `null`. */

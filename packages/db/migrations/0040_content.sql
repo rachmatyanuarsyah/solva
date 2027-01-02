@@ -3,7 +3,7 @@
 -- 1. content_items: halaman dan artikel per storefront; slug dan peran terbit.
 -- 2. content_revisions: isi yang tidak diubah sesudah dibuat.
 -- 3. storefront_seo_settings: satu baris per storefront.
--- 4. redirects: path /blog/{slug} dan /halaman/{slug} ikut sah.
+-- 4. redirects: path /blog/{slug} dan /halaman/{slug} ikut sah; content_item_id.
 --
 -- Tidak melonggarkan RLS atau FK komposit; tidak menambah SECURITY DEFINER.
 -- Idempotent (IF NOT EXISTS / DROP ... IF EXISTS).
@@ -106,6 +106,16 @@ ALTER TABLE redirects ADD CONSTRAINT redirects_from_path_ck
 ALTER TABLE redirects DROP CONSTRAINT IF EXISTS redirects_to_path_ck;
 ALTER TABLE redirects ADD CONSTRAINT redirects_to_path_ck
   CHECK (to_path IS NULL OR to_path ~ '^/(produk|kategori|blog|halaman)/[a-z0-9]+(-[a-z0-9]+)*$');
+
+-- Redirect konten mencatat pemiliknya, supaya penerbitan ulang tidak membelokkan alamat yang
+-- sesudahnya dipakai konten lain.
+ALTER TABLE redirects ADD COLUMN IF NOT EXISTS content_item_id uuid;
+ALTER TABLE redirects DROP CONSTRAINT IF EXISTS redirects_content_fk;
+ALTER TABLE redirects ADD CONSTRAINT redirects_content_fk
+  FOREIGN KEY (tenant_id, company_id, content_item_id)
+  REFERENCES content_items (tenant_id, company_id, id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS redirects_content_idx
+  ON redirects (tenant_id, company_id, content_item_id) WHERE content_item_id IS NOT NULL;
 
 DO $$
 DECLARE

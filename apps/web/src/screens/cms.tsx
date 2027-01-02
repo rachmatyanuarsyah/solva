@@ -195,51 +195,53 @@ function SeoForm({
     if (result !== null) setSaved(true);
   };
   return (
-    <form className="stack-sm" onSubmit={(e) => void submit(e)}>
-      <Field id="seo-seoTitle" label="Judul beranda" error={save.error}>
-        <input
-          id="seo-seoTitle"
-          value={title}
-          maxLength={200}
-          disabled={!canManage}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            changed();
-          }}
-        />
-      </Field>
-      <Field id="seo-seoDescription" label="Deskripsi beranda" error={save.error}>
-        <textarea
-          id="seo-seoDescription"
-          rows={3}
-          value={description}
-          maxLength={320}
-          disabled={!canManage}
-          onChange={(e) => {
-            setDescription(e.target.value);
-            changed();
-          }}
-        />
-      </Field>
-      <label className="row">
-        <input
-          type="checkbox"
-          checked={block}
-          disabled={!canManage}
-          onChange={(e) => {
-            setBlock(e.target.checked);
-            changed();
-          }}
-        />
-        <span>Larang crawler AI membaca toko</span>
-      </label>
-      <FormError error={save.error} fields={['seoTitle', 'seoDescription']} />
-      {saved && <p role="status">Tersimpan.</p>}
-      {canManage && (
-        <div>
-          <SubmitButton pending={save.pending} label="Simpan" pendingLabel="Menyimpan…" />
-        </div>
-      )}
+    <form onSubmit={(e) => void submit(e)}>
+      <fieldset className="stack-sm" disabled={save.pending} style={{ border: 0, padding: 0 }}>
+        <Field id="seo-seoTitle" label="Judul beranda" error={save.error}>
+          <input
+            id="seo-seoTitle"
+            value={title}
+            maxLength={200}
+            disabled={!canManage}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              changed();
+            }}
+          />
+        </Field>
+        <Field id="seo-seoDescription" label="Deskripsi beranda" error={save.error}>
+          <textarea
+            id="seo-seoDescription"
+            rows={3}
+            value={description}
+            maxLength={320}
+            disabled={!canManage}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              changed();
+            }}
+          />
+        </Field>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={block}
+            disabled={!canManage}
+            onChange={(e) => {
+              setBlock(e.target.checked);
+              changed();
+            }}
+          />
+          <span>Larang crawler AI membaca toko</span>
+        </label>
+        <FormError error={save.error} fields={['seoTitle', 'seoDescription']} />
+        {saved && <p role="status">Tersimpan.</p>}
+        {canManage && (
+          <div>
+            <SubmitButton pending={save.pending} label="Simpan" pendingLabel="Menyimpan…" />
+          </div>
+        )}
+      </fieldset>
     </form>
   );
 }

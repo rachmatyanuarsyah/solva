@@ -191,7 +191,7 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
           'id content_item_id slug page_role title summary body category_label author_name seo_title seo_description created_by created_at',
         // Draf dan revisi lama tidak ikut; hanya yang sedang ditunjuk sebagai terbit.
         where:
-          'EXISTS (SELECT 1 FROM content_items i WHERE i.published_revision_id = content_revisions.id)',
+          "EXISTS (SELECT 1 FROM content_items i WHERE i.published_revision_id = content_revisions.id AND i.status = 'PUBLISHED')",
       },
     ],
     skip: { cover_asset_id: 'INTERNAL' },

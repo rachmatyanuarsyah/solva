@@ -38,12 +38,12 @@ function find(source: string, needle: string, from: number): number {
   return at < 0 ? -1 : from + at;
 }
 
-/** `)` penutup; kurung berpasangan di dalam alamat (mis. Wikipedia) ikut terbawa. */
-function closingParen(source: string, from: number): number {
+/** Penutup yang berpasangan: `[a [b]]`, dan kurung di dalam alamat (mis. Wikipedia). */
+function closing(source: string, from: number, opener: string, closer: string): number {
   let open = 0;
   for (let i = from; i < Math.min(source.length, from + SPAN_MAX); i += 1) {
-    if (source[i] === '(') open += 1;
-    else if (source[i] === ')') {
+    if (source[i] === opener) open += 1;
+    else if (source[i] === closer) {
       if (open === 0) return i;
       open -= 1;
     }
@@ -59,9 +59,9 @@ interface Bracket {
 
 /** `[label](target)` mulai di `[`. */
 function bracket(source: string, open: number): Bracket | null {
-  const close = find(source, '](', open + 1);
-  if (close < 0) return null;
-  const end = closingParen(source, close + 2);
+  const close = closing(source, open + 1, '[', ']');
+  if (close < 0 || source[close + 1] !== '(') return null;
+  const end = closing(source, close + 2, '(', ')');
   if (end < 0) return null;
   return {
     label: source.slice(open + 1, close),
@@ -128,10 +128,10 @@ function parseInline(source: string, depth = 0): Inline[] {
   return out;
 }
 
-const HEADING = /^(##|###) +(.*)$/;
-const BULLET = /^[-*] +(.*)$/;
-const NUMBER = /^\d{1,3}\. +(.*)$/;
-const QUOTE = /^> ?(.*)$/;
+const HEADING = /^(##|###) +([^ ][^]*)$/;
+const BULLET = /^[-*] +([^ ][^]*)$/;
+const NUMBER = /^\d{1,3}\. +([^ ][^]*)$/;
+const QUOTE = /^> ?([^]*)$/;
 
 export function parseMarkdown(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');

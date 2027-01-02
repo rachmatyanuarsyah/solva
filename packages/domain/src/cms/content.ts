@@ -14,12 +14,13 @@ import {
   FieldErrors,
   isSlug,
   iso,
+  NEXT_VERSION,
   runMutation,
   runQuery,
   slugify,
 } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall } from '../catalog/mutation.js';
-import { clearRedirectFrom, recordGoneRedirect, recordSlugRedirect } from '../seo/redirects.js';
+import { recordContentArchived, recordContentPublished } from '../seo/redirects.js';
 import { listCompanyStorefronts } from '../storefront/sites.js';
 
 export type ContentKind = 'PAGE' | 'ARTICLE';
@@ -29,12 +30,14 @@ export type PageRole = 'PRIVACY' | 'RETURN' | 'SHIPPING';
 const KINDS: readonly string[] = ['PAGE', 'ARTICLE'];
 const ROLES: readonly string[] = ['PRIVACY', 'RETURN', 'SHIPPING'];
 
-/** Batas panjang; isi dijaga di bawah batas badan request 64 KiB. */
+/** Batas panjang (karakter), kecuali `bodyBytes`. */
 export const CONTENT_LIMITS = {
   slug: 120,
   title: 200,
   summary: 500,
   body: 40_000,
+  /** Isi sebagai JSON; menjaga seluruh permintaan di bawah batas badan 64 KiB. */
+  bodyBytes: 50_000,
   categoryLabel: 60,
   authorName: 100,
   seoTitle: 200,
@@ -237,6 +240,8 @@ function normalize(errors: FieldErrors, kind: ContentKind, input: ContentFields)
   const body = typeof input.body === 'string' ? input.body : '';
   if (typeof input.body !== 'string' || body.length > CONTENT_LIMITS.body) {
     errors.add('body', `Paling banyak ${CONTENT_LIMITS.body} karakter`);
+  } else if (Buffer.byteLength(JSON.stringify(body)) > CONTENT_LIMITS.bodyBytes) {
+    errors.add('body', 'Isi terlalu besar untuk sekali simpan; persingkat atau pecah halaman');
   }
   const slug = optional(errors, 'slug', input.slug) ?? slugify(title);
   if (!isSlug(slug)) errors.add('slug', 'Huruf kecil, angka, dan tanda hubung');
@@ -399,7 +404,7 @@ export async function saveContent(call: DomainCall, input: SaveContentInput): Pr
         ],
       );
       const { rows } = await tx.query<ItemRow>(
-        `UPDATE content_items SET draft_revision_id = $3, updated_at = now()
+        `UPDATE content_items SET draft_revision_id = $3, updated_at = ${NEXT_VERSION}
           WHERE company_id = $1 AND id = $2 RETURNING ${ITEM_COLUMNS}`,
         [scope.companyId, contentId, revisionId],
       );
@@ -433,6 +438,10 @@ function validateTransition(input: ContentTransitionInput) {
   };
 }
 
+async function lockStorefront(tx: PoolClient, storefrontId: string): Promise<void> {
+  await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended('cms:' || $1, 0))`, [storefrontId]);
+}
+
 /** Slug atau peran yang sedang dipakai konten terbit lain di storefront yang sama. */
 async function publishedElsewhere(
   tx: PoolClient,
@@ -464,6 +473,7 @@ export async function publishContent(
     async (tx, scope) => {
       const row = await loadItem(tx, scope, input.contentId, true);
       assertUnchanged(scope, row, input.expectedUpdatedAt);
+      await lockStorefront(tx, row.storefront_id);
       const revisionId =
         row.draft_revision_id ?? (row.status === 'ARCHIVED' ? row.published_revision_id : null);
       const revision = await loadRevision(tx, scope, revisionId);
@@ -488,26 +498,20 @@ export async function publishContent(
       const { rows } = await tx.query<ItemRow>(
         `UPDATE content_items SET status = 'PUBLISHED', slug = $3, page_role = $4,
             published_revision_id = $5, draft_revision_id = NULL,
-            first_published_at = coalesce(first_published_at, now()), updated_at = now()
+            first_published_at = coalesce(first_published_at, now()), updated_at = ${NEXT_VERSION}
           WHERE company_id = $1 AND id = $2 RETURNING ${ITEM_COLUMNS}`,
         [scope.companyId, row.id, revision.slug, revision.pageRole, revision.id],
       );
-      const path = `${PATH[row.kind]}${revision.slug}`;
-      // Alamat lama yang sudah dipakai konten lain tidak boleh dibelokkan.
-      if (
-        row.slug !== null &&
-        row.slug !== revision.slug &&
-        !(await publishedElsewhere(tx, row, 'slug', row.slug))
-      ) {
-        await recordSlugRedirect(tx, {
-          oldPath: `${PATH[row.kind]}${row.slug}`,
-          newPath: path,
-          source: 'AUTO_SLUG',
-          storefrontId: row.storefront_id,
-        });
-      } else {
-        await clearRedirectFrom(tx, path, row.storefront_id);
-      }
+      await recordContentPublished(
+        tx,
+        { storefrontId: row.storefront_id, contentItemId: row.id },
+        {
+          path: `${PATH[row.kind]}${revision.slug}`,
+          // Alamat yang diarsipkan tidak lagi tayang; redirect-nya sudah tercatat milik konten ini.
+          previousPath:
+            row.status === 'PUBLISHED' && row.slug !== null ? `${PATH[row.kind]}${row.slug}` : null,
+        },
+      );
       const item = await toItem(tx, scope, rows[0] as ItemRow);
       await writeAudit(tx, {
         tenantId: scope.tenantId,
@@ -560,17 +564,17 @@ export async function archiveContent(
           'NOT_PUBLISHED',
         );
       }
+      await lockStorefront(tx, row.storefront_id);
       const { rows } = await tx.query<ItemRow>(
-        `UPDATE content_items SET status = 'ARCHIVED', updated_at = now()
+        `UPDATE content_items SET status = 'ARCHIVED', updated_at = ${NEXT_VERSION}
           WHERE company_id = $1 AND id = $2 RETURNING ${ITEM_COLUMNS}`,
         [scope.companyId, row.id],
       );
-      await recordGoneRedirect(tx, {
-        path: `${PATH[row.kind]}${row.slug}`,
-        fallbackPath: null,
-        source: 'AUTO_DELETE',
-        storefrontId: row.storefront_id,
-      });
+      await recordContentArchived(
+        tx,
+        { storefrontId: row.storefront_id, contentItemId: row.id },
+        `${PATH[row.kind]}${row.slug}`,
+      );
       const item = await toItem(tx, scope, rows[0] as ItemRow);
       await writeAudit(tx, {
         tenantId: scope.tenantId,

@@ -16,6 +16,7 @@ import { DashboardScreen } from '../screens/dashboard.js';
 import { UsersScreen } from '../screens/users.js';
 import { CatalogScreen } from '../screens/catalog.js';
 import { CmsScreen } from '../screens/cms.js';
+import { confirmLeave } from '../lib/unsaved.js';
 import { PricingScreen } from '../screens/pricing.js';
 import { InventoryScreen } from '../screens/inventory.js';
 import { PurchasingScreen } from '../screens/purchasing.js';
@@ -154,7 +155,9 @@ export function AppShell(): JSX.Element {
                 type="button"
                 className="app-nav-item"
                 aria-current={screen === item.key ? 'page' : undefined}
-                onClick={() => setScreen(item.key)}
+                onClick={() => {
+                  if (confirmLeave()) setScreen(item.key);
+                }}
                 disabled={!allowed}
                 title={allowed ? undefined : `Butuh permission ${needed.join(' atau ')}`}
               >
@@ -174,7 +177,9 @@ export function AppShell(): JSX.Element {
           <button
             type="button"
             className="btn btn-sm btn-block"
-            onClick={() => void handleLogout()}
+            onClick={() => {
+              if (confirmLeave()) void handleLogout();
+            }}
             disabled={loggingOut}
           >
             {loggingOut ? <Spinner /> : null}
