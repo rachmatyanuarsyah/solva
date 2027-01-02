@@ -124,6 +124,12 @@ button:disabled {
   background: var(--line);
   display: block;
 }
+.thumb {
+  /* `width`/`height` berisi ukuran asli rendition; ukuran tampil diatur di sini. */
+  width: 80px;
+  height: 80px;
+  object-fit: cover;
+}
 .price {
   font-weight: 700;
 }

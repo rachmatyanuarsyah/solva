@@ -25,7 +25,16 @@ export interface PublicCategory extends PublicCategoryRef {
   readonly ancestors: readonly PublicCategoryRef[];
 }
 
+export interface PublicRendition {
+  readonly format: 'webp' | 'avif';
+  readonly width: number;
+  readonly height: number;
+  readonly objectKey: string;
+}
+
 export interface PublicMedia {
+  /** Tidak ada untuk baris lama ber-`object_key`: hanya ada satu berkas. */
+  readonly renditions?: readonly PublicRendition[];
   readonly objectKey: string;
   readonly altText: string;
   readonly skuId: string | null;
@@ -124,9 +133,19 @@ const MEDIA_KEY = `coalesce(m.object_key,
       AND a.status = 'READY'
     ORDER BY r.width DESC LIMIT 1))`;
 
+/** Semua rendition gambar `m` yang sudah `READY`, untuk `srcset` (kontrak R1a `20` §4). */
+const MEDIA_RENDITIONS = `(SELECT json_agg(json_build_object('format', r.format, 'width', r.width,
+            'height', r.height, 'objectKey', r.object_key) ORDER BY r.format, r.width)
+     FROM media_assets a
+     JOIN media_renditions r ON r.tenant_id = a.tenant_id AND r.company_id = a.company_id
+                            AND r.asset_id = a.id
+    WHERE a.tenant_id = m.tenant_id AND a.company_id = m.company_id AND a.id = m.media_asset_id
+      AND a.status = 'READY')`;
+
 const CARD_COLUMNS = (ch: string, at: string): string => `
   p.id, p.name, p.slug,
-  (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text, 'skuId', m.sku_id)
+  (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text, 'skuId', m.sku_id,
+            'renditions', ${MEDIA_RENDITIONS})
      FROM product_media m
     WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id AND m.product_id = p.id
       AND ${MEDIA_KEY} IS NOT NULL
@@ -145,11 +164,19 @@ interface CardRow {
   skus: PublicSkuRef[];
 }
 
+/** Kunci `renditions` hanya ada bila rendition-nya ada (bentuk `08` §3.2 tetap). */
+const toMedia = ({
+  renditions,
+  ...media
+}: Omit<PublicMedia, 'renditions'> & {
+  renditions?: readonly PublicRendition[] | null;
+}): PublicMedia => (renditions ? { ...media, renditions } : media);
+
 const toCard = (r: CardRow): PublicProductCard => ({
   id: r.id,
   name: r.name,
   slug: r.slug,
-  image: r.image,
+  image: r.image === null ? null : toMedia(r.image),
   skus: r.skus,
 });
 
@@ -400,8 +427,10 @@ export async function findPublicProductBySlug(
     object_key: string;
     alt_text: string;
     sku_id: string | null;
+    renditions: PublicRendition[] | null;
   }>(
-    `SELECT ${MEDIA_KEY} AS object_key, m.alt_text, m.sku_id FROM product_media m
+    `SELECT ${MEDIA_KEY} AS object_key, m.alt_text, m.sku_id, ${MEDIA_RENDITIONS} AS renditions
+       FROM product_media m
       WHERE m.product_id = $1 AND ${MEDIA_KEY} IS NOT NULL
       ORDER BY m.sort_order, m.created_at, m.id LIMIT 20`,
     [p.id],
@@ -420,7 +449,14 @@ export async function findPublicProductBySlug(
       attributes: p.attributes,
       brandName: p.brand_name,
       primaryCategory,
-      media: media.map((m) => ({ objectKey: m.object_key, altText: m.alt_text, skuId: m.sku_id })),
+      media: media.map((m) =>
+        toMedia({
+          objectKey: m.object_key,
+          altText: m.alt_text,
+          skuId: m.sku_id,
+          renditions: m.renditions,
+        }),
+      ),
       skus: skus.map((s) => ({
         id: s.id,
         code: s.sku_code,
@@ -536,7 +572,8 @@ export async function describeCartSkus(
     `SELECT s.id, s.sku_code, s.name, p.id AS product_id, p.name AS product_name,
             p.slug AS product_slug, s.track_inventory, s.tax_category,
             (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text,
-                                      'skuId', m.sku_id)
+                                      'skuId', m.sku_id,
+                      'renditions', ${MEDIA_RENDITIONS})
                FROM product_media m
               WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id
                 AND m.product_id = p.id AND (m.sku_id IS NULL OR m.sku_id = s.id)
@@ -557,7 +594,7 @@ export async function describeCartSkus(
     productId: r.product_id,
     productName: r.product_name,
     productSlug: r.product_slug,
-    image: r.image,
+    image: r.image === null ? null : toMedia(r.image),
     trackInventory: r.track_inventory,
     taxCategory: r.tax_category,
     sellable: r.sellable === true,

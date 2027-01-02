@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Breadcrumb } from '../components';
 import { item, viewItem } from '../lib/events';
-import { formatPrice, mediaUrl, schemaPrice, truncate } from '../lib/format';
+import { formatPrice, mediaSrcSet, mediaUrl, schemaPrice, truncate } from '../lib/format';
+import { ProductImage, imageSizes } from '../picture';
 import { page, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
 import { track } from '../lib/tracker';
@@ -53,6 +54,13 @@ export function meta({ data }: Route.MetaArgs) {
     canonicalPath: `/produk/${p.slug}`,
     image: images[0] ?? null,
     preloadImage: images[0] ?? null,
+    preload:
+      p.media[0] === undefined
+        ? null
+        : {
+            srcSet: mediaSrcSet(data.cdnBaseUrl, p.media[0], 'avif') ?? null,
+            sizes: imageSizes('product', p.media[0]),
+          },
     type: 'product',
     jsonLd: [
       {
@@ -164,14 +172,14 @@ function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderDat
           {hero === undefined ? (
             <div className="media" aria-hidden="true" />
           ) : (
-            <img
+            <ProductImage
               className="media"
-              src={mediaUrl(cdnBaseUrl, hero.objectKey)}
-              alt={hero.altText}
-              width={960}
-              height={960}
-              loading="eager"
-              {...{ fetchpriority: 'high' }}
+              media={hero}
+              cdnBaseUrl={cdnBaseUrl}
+              box="product"
+              fallbackSize={960}
+              eager
+              priority
             />
           )}
         </div>

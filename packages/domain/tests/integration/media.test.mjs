@@ -452,6 +452,18 @@ describe('S2d media', () => {
         [`media/${first.mediaAssetId}/640.webp`, product.name],
       ],
     );
+    assert.deepEqual(
+      (await publicMedia(A1, product.slug))[1].renditions.map((r) => [r.format, r.width]),
+      [
+        ['avif', 320],
+        ['avif', 640],
+        ['webp', 320],
+        ['webp', 640],
+      ],
+    );
+    const thumbs = await thumbnails(A1, product.id, sku.id);
+    assert.equal(thumbs.card.renditions.length, 4);
+    assert.equal(thumbs.cart.renditions.length, 4);
     // Gambar pertama dalam urutan belum diolah: kartu dan keranjang memakai yang READY.
     const pending = await attachProductMedia(c(), {
       productId: product.id,

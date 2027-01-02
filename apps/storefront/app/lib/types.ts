@@ -1,7 +1,15 @@
 /** Bentuk keluaran `storefront.*` (kontrak R1a `08` §3.2), dipakai loader/komponen. */
 export type Availability = 'IN_STOCK' | 'OUT_OF_STOCK';
 
+export interface Rendition {
+  readonly format: 'webp' | 'avif';
+  readonly width: number;
+  readonly height: number;
+  readonly objectKey: string;
+}
+
 export interface Media {
+  readonly renditions?: readonly Rendition[] | null;
   readonly objectKey: string;
   readonly altText: string;
   readonly skuId: string | null;

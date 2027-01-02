@@ -407,6 +407,44 @@ describe('SEO-05 gambar', () => {
       [['eager', 'high']],
     );
   });
+
+  it('AT-MED-03: rendition menjadi srcset AVIF dan WebP dengan ukuran asli, juga di preload', async () => {
+    const media = products['kopi-gayo'].media;
+    const before_ = media[0];
+    media[0] = {
+      ...before_,
+      objectKey: 'media/a/640.webp',
+      renditions: ['avif', 'webp'].flatMap((format) =>
+        [320, 640].map((width) => ({
+          format,
+          width,
+          height: width / 2,
+          objectKey: `media/a/${width}.${format}`,
+        })),
+      ),
+    };
+    try {
+      const h = handler(true);
+      const html = await (await h(new Request(`${ORIGIN}/produk/kopi-gayo`))).text();
+      const srcset = (format) =>
+        new RegExp(`\\S+/media/a/320\\.${format} 320w, \\S+/media/a/640\\.${format} 640w`);
+      const source = html.match(/<source type="image\/avif" srcSet="([^"]+)" sizes="[^"]+"/);
+      assert.match(source?.[1] ?? '', srcset('avif'));
+      const img = html.match(/<img class="media"[^>]*>/)?.[0] ?? '';
+      assert.match(img, srcset('webp'));
+      assert.match(img, /width="640" height="320"/);
+      assert.match(img, /alt="Kopi/);
+      const preload = html.match(/<link rel="preload" as="image"[^>]*>/)?.[0] ?? '';
+      assert.match(preload, /type="image\/avif"/);
+      // Gambar 2:1 di kotak persegi `cover`: sumber dua kali lebar kotak, sama di preload.
+      assert.match(preload, /imageSizes="[^"]*calc\(\(34rem\) \* 2\)"/);
+      assert.match(img, /sizes="[^"]*calc\(\(34rem\) \* 2\)"/);
+      assert.match(preload, srcset('avif'));
+      assert.doesNotMatch(preload, / href=/);
+    } finally {
+      media[0] = before_;
+    }
+  });
 });
 
 describe('SEO-04 perintah', () => {
