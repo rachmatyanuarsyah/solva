@@ -15,6 +15,7 @@ export const AUDIT_CATEGORIES = {
   INVENTORY: { label: 'Stok', permission: 'inventory.read' },
   PURCHASING: { label: 'Pembelian', permission: 'purchasing.read' },
   ACCOUNTING: { label: 'Akuntansi', permission: 'accounting.read' },
+  CATALOG: { label: 'Katalog', permission: 'catalog.read' },
   PRICING: { label: 'Harga', permission: 'pricing.read' },
   STORE: { label: 'Pengaturan toko', permission: 'storefront.read' },
   CUSTOMER: { label: 'Akun customer', permission: 'customer.read' },
@@ -44,6 +45,7 @@ export type AuditFieldKind =
   /** Waktu, ditulis di zona waktu company aktif. */
   | 'instant'
   | 'purpose'
+  | 'mediaPurpose'
   | 'report'
   | 'lineType'
   | 'category'
@@ -55,6 +57,9 @@ const INTERNAL = F('', 'internal');
 
 export const AUDIT_FIELDS = {
   status: F('Status', 'status'),
+  /** Disimpan untuk penelusuran (runbook pencabutan), tidak ditampilkan. */
+  mediaAssetId: INTERNAL,
+  mediaPurpose: F('Dipakai untuk', 'mediaPurpose'),
   domain: F('Domain'),
   orderStatus: F('Status pesanan', 'status'),
   paymentStatus: F('Status pembayaran', 'status'),
@@ -168,6 +173,8 @@ export type AuditFieldKey = keyof typeof AUDIT_FIELDS;
 
 /** Nama awam untuk nilai `changed`. */
 export const CHANGED_LABELS: Readonly<Record<string, string>> = {
+  media: 'gambar',
+  altText: 'teks alternatif',
   name: 'nama',
   status: 'status',
   bankName: 'nama bank',
@@ -597,6 +604,25 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
     'rowCount',
   ),
 
+  'catalog.media.upload': A('CATALOG', 'mengunggah gambar', 'mediaPurpose', 'status'),
+  'catalog.media.attach': A(
+    'CATALOG',
+    'menambah gambar produk',
+    'changed',
+    'mediaAssetId',
+    'skuId',
+  ),
+  'catalog.media.reorder': A('CATALOG', 'mengurutkan gambar produk', 'changed'),
+  'catalog.media.update': A(
+    'CATALOG',
+    'mengubah teks gambar produk',
+    'changed',
+    'mediaAssetId',
+    'skuId',
+  ),
+  'catalog.media.remove': A('CATALOG', 'melepas gambar produk', 'changed', 'mediaAssetId', 'skuId'),
+  'catalog.media.takedown': A('CATALOG', 'mencabut gambar dari toko', 'status'),
+
   'pricing.price_list.activated': A('PRICING', 'mengaktifkan daftar harga', 'status'),
   'pricing.price_list.archived': A('PRICING', 'mengarsipkan daftar harga', 'status', 'replacedBy'),
   'pricing.price_list.items_changed': A(
@@ -790,10 +816,16 @@ export const LINE_TYPE_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Kata awam untuk satu nilai kode; `undefined` = kode tanpa label (diuji, AT-AUD-02). */
+const MEDIA_PURPOSE_LABELS: Readonly<Record<string, string>> = {
+  PRODUCT: 'Gambar produk',
+  CONTENT: 'Gambar konten',
+};
+
 export function codeLabel(kind: AuditFieldKind, value: string): string | undefined {
   const map = {
     status: STATUS_LABELS,
     purpose: PURPOSE_LABELS,
+    mediaPurpose: MEDIA_PURPOSE_LABELS,
     report: REPORT_LABELS,
     lineType: LINE_TYPE_LABELS,
   }[kind as string];

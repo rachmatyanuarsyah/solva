@@ -17,9 +17,11 @@ import { createTrpcHandler, loadServerDeps } from './trpc/app.js';
 import type { ServerDeps } from './trpc/context.js';
 import { correlationIdFrom } from './trpc/trpc.js';
 import {
+  MEDIA_UPLOAD_PATH,
   OPENING_BALANCE_UPLOAD_PATH,
   PROOF_UPLOAD_PATH,
   REFUND_PROOF_UPLOAD_PATH,
+  handleMediaUpload,
   handleOpeningBalanceUpload,
   handleProofUpload,
   handleRefundProofUpload,
@@ -74,6 +76,7 @@ const UPLOADS = new Map([
   [PROOF_UPLOAD_PATH, handleProofUpload],
   [REFUND_PROOF_UPLOAD_PATH, handleRefundProofUpload],
   [OPENING_BALANCE_UPLOAD_PATH, handleOpeningBalanceUpload],
+  [MEDIA_UPLOAD_PATH, handleMediaUpload],
 ]);
 
 function createRequestHandler(

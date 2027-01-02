@@ -7,7 +7,7 @@
  * ditentukan sesi; layar tidak pernah mengirim `tenantId`/`companyId`.
  *
  * Belum di layar ini (menyusul, bukan dikarang): varian (`catalog.variant.upsert`),
- * media (`catalog.media.*`, butuh `POST /uploads/sign`), ubah produk/SKU
+ * ubah produk/SKU
  * (`*.update` dengan `expectedUpdatedAt`).
  *
  * State per bagian: loading, kosong, error, tanpa izin, dan aksi nonaktif
@@ -39,6 +39,7 @@ import { useMutationProcedure, useQueryProcedure } from '../lib/use-procedure.js
 import { useSession } from '../lib/session.js';
 import { useCompanyTimeZone } from '../lib/company.js';
 import { isApiError, isPermissionError } from '../lib/errors.js';
+import { ProductMediaCard } from './product-media.js';
 import { AsyncBoundary, Badge, Banner, PermissionState, Spinner } from '../components/states.js';
 import { ConfirmBar, Field, FormError, SubmitButton } from '../components/form.js';
 
@@ -687,6 +688,8 @@ function ProductDetailCard({
                 )}
               </div>
             </section>
+
+            <ProductMediaCard productId={p.id} skus={p.skus} />
           </>
         )}
       </AsyncBoundary>

@@ -44,6 +44,21 @@ export async function uploadRefundProof(
   return { proofId: r['proofId'] };
 }
 
+/** Gambar produk (kontrak R1a `20` §2.1): header `X-Media-Purpose`. */
+export async function uploadProductImage(
+  file: Blob,
+  idempotencyKey: string,
+): Promise<{ readonly mediaAssetId: string }> {
+  const r = await postFile(
+    '/api/uploads/media',
+    { 'x-media-purpose': 'PRODUCT' },
+    file,
+    idempotencyKey,
+  );
+  if (typeof r['mediaAssetId'] !== 'string') throw malformed();
+  return { mediaAssetId: r['mediaAssetId'] };
+}
+
 /** CSV satu jenis baris saldo awal (kontrak R1a `14` §8): mengganti semua baris jenis itu. */
 export async function uploadOpeningLines(
   target: {

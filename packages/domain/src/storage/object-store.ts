@@ -31,6 +31,33 @@ export interface ObjectStore {
   /** URL GET bertanda tangan; `ttlSeconds` ≤ 300 (security.md 12.4). */
   presignGet(key: string, ttlSeconds: number, options: PresignGetOptions): Promise<string>;
   delete(key: string): Promise<void>;
+  /** Baca seluruh isi; gagal bila lebih besar dari `maxBytes`. */
+  get(key: string, maxBytes: number): Promise<Buffer>;
+}
+
+/**
+ * Bucket media publik (kontrak R1a `20` §2.2): rendition gambar, dapat dibaca siapa pun lewat CDN
+ * dan di-cache selamanya. Terpisah dari `ObjectStore` supaya berkas privat tidak pernah ditulis ke
+ * sini. Hanya worker yang memegangnya.
+ */
+export interface PublicMediaStore {
+  put(key: string, bytes: Buffer, contentType: string): Promise<void>;
+  /** Hanya untuk pencabutan oleh operator (kontrak R1a `20` §2.4). */
+  delete(key: string): Promise<void>;
+}
+
+export class MemoryPublicMediaStore implements PublicMediaStore {
+  readonly objects = new Map<string, { bytes: Buffer; contentType: string }>();
+
+  delete(key: string): Promise<void> {
+    this.objects.delete(key);
+    return Promise.resolve();
+  }
+
+  put(key: string, bytes: Buffer, contentType: string): Promise<void> {
+    this.objects.set(key, { bytes: Buffer.from(bytes), contentType });
+    return Promise.resolve();
+  }
 }
 
 /** Penyimpanan di memori proses. Hanya untuk tes dan development tanpa object storage. */
@@ -67,6 +94,13 @@ export class MemoryObjectStore implements ObjectStore {
       disposition: options.contentDisposition,
     });
     return Promise.resolve(`memory://${key}?${params.toString()}`);
+  }
+
+  get(key: string, maxBytes: number): Promise<Buffer> {
+    const found = this.objects.get(key);
+    if (found === undefined) return Promise.reject(new Error('Object tidak ditemukan'));
+    if (found.bytes.length > maxBytes) return Promise.reject(new Error('Object terlalu besar'));
+    return Promise.resolve(Buffer.from(found.bytes));
   }
 
   delete(key: string): Promise<void> {

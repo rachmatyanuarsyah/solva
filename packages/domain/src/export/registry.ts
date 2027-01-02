@@ -158,7 +158,11 @@ export const EXPORT_TABLES: Readonly<Record<string, ExportTableSpec | SkipReason
   product_media: one(
     'catalog',
     'id product_id sku_id object_key alt_text sort_order created_by created_at updated_at',
+    // Berkas gambar dan rendition tidak diekspor (kontrak R1a `20` §6).
+    { media_asset_id: 'INTERNAL' },
   ),
+  media_assets: 'INTERNAL',
+  media_renditions: 'DERIVED',
   price_lists: one(
     'pricing',
     'id channel_id name currency rounding_rule status activated_at created_by created_at updated_at',

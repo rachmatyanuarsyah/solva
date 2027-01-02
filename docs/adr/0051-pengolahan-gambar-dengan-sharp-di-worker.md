@@ -4,7 +4,7 @@
 
 ## Status
 
-**Diusulkan** (menunggu pemilik produk, kontrak R1a `20` §10 #2).
+**Diterima** (pemilik produk, 2027-01-02, DEC-R1A-169).
 
 ## Konteks
 
@@ -13,7 +13,7 @@ FR-133 dan deployment 13.6 meminta gambar WebP dan AVIF dalam beberapa lebar, di
 ## Keputusan
 
 - Dependensi baru `sharp` (libvips, binary siap pakai), dipakai hanya oleh worker.
-- Dekode dibatasi `limitInputPixels` 40 megapiksel; tipe diperiksa dari magic bytes sebelum dekode; hanya JPEG, PNG, WebP.
+- Dekode dibatasi `limitInputPixels` 24 megapiksel; tipe diperiksa dari magic bytes sebelum dekode; hanya JPEG, PNG, WebP.
 - Satu gambar diolah pada satu waktu per worker, di loop terpisah dengan batas waktu, supaya email dan job pesanan tidak tertunda.
 - Keluaran selalu di-encode ulang tanpa metadata.
 

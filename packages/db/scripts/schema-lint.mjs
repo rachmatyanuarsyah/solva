@@ -269,6 +269,7 @@ const CREATED_BY_REQUIRED = new Set([
   // R1a S11 (kontrak r1a 17 §2.1).
   'analytics_settings',
   'analytics_destinations',
+  'media_assets',
 ]);
 
 /**
@@ -294,6 +295,8 @@ const CREATED_BY_EXEMPT = new Set([
   'carts',
   'cart_lines',
   'payments',
+  // R1a S2d (kontrak r1a 20 §1): rendition dibuat worker; pembuat tercatat di media_assets.
+  'media_renditions',
   // R1a S5a (kontrak r1a 10 §2): pembuat dicatat per kolom aktor (uploaded_by,
   // recorded_by_user_id, actor_type, created_actor_type), karena customer dan sistem
   // juga membuat baris.

@@ -21,6 +21,8 @@ import {
   runReviewSlaJob,
   runExportCleanup,
   runAnalyticsDeliveries,
+  runMediaProcessingJob,
+  type MediaProcessingDeps,
   runIdentityErasureJob,
   handleAnalyticsEvent,
   runNextExport,
@@ -57,6 +59,11 @@ export interface WorkerDeps {
   readonly analyticsDelivery?: {
     readonly pool: Pool;
     readonly deps: Omit<AnalyticsDeliveryDeps, 'signal' | 'onError'>;
+  };
+  /** Rendition gambar (20 §2.3): loop dan pool sendiri; tanpa ini asset tetap `PENDING`. */
+  readonly media?: {
+    readonly pool: Pool;
+    readonly deps: Omit<MediaProcessingDeps, 'signal' | 'onError'>;
   };
   /** Domain custom (19 §3–§6): loop dan pool sendiri; tanpa ini tidak dijalankan. */
   readonly domains?: {
@@ -436,6 +443,40 @@ export async function runAnalyticsLoop(
   }
 }
 
+const MEDIA_IDLE_MS = 5_000;
+
+/**
+ * Loop pengolahan gambar, terpisah supaya encode yang lama tidak menunda kedaluwarsa pesanan
+ * atau email. Satu gambar pada satu waktu.
+ */
+export async function runMediaLoop(
+  media: NonNullable<WorkerDeps['media']>,
+  log: (entry: Record<string, unknown>) => void,
+  signal: AbortSignal,
+  idleMs = MEDIA_IDLE_MS,
+): Promise<void> {
+  while (!signal.aborted) {
+    let busy = false;
+    try {
+      const report = await runMediaProcessingJob(media.pool, {
+        ...media.deps,
+        signal,
+        onError: companyErrorLogger('media.process', log),
+      });
+      busy = report.processed > 0;
+      if (busy || report.failures > 0) log({ msg: 'job.media.process', ...report });
+    } catch (error) {
+      log({
+        level: 'error',
+        msg: 'job.media.process.error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // Selama masih ada antrean, langsung lanjut.
+    if (!busy) await pause(idleMs, signal);
+  }
+}
+
 const DOMAIN_IDLE_MS = 15_000;
 
 /**
@@ -481,7 +522,11 @@ export async function runWorkerLoop(
       : runAnalyticsLoop(deps.analyticsDelivery, deps.log ?? defaultLog, signal);
   const domains =
     deps.domains === undefined ? Promise.resolve() : runDomainLoop(deps, deps.domains, signal);
-  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation, analytics, domains]);
+  const media =
+    deps.media === undefined
+      ? Promise.resolve()
+      : runMediaLoop(deps.media, deps.log ?? defaultLog, signal);
+  await Promise.all([runMainLoop(deps, signal, idleMs), reconciliation, analytics, domains, media]);
 }
 
 async function runMainLoop(deps: WorkerDeps, signal: AbortSignal, idleMs: number): Promise<void> {

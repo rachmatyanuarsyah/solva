@@ -47,6 +47,7 @@ export const AUDIT_CATEGORY_OPTIONS = [
   ['INVENTORY', 'Stok'],
   ['PURCHASING', 'Pembelian'],
   ['ACCOUNTING', 'Akuntansi'],
+  ['CATALOG', 'Katalog'],
   ['PRICING', 'Harga'],
   ['STORE', 'Pengaturan toko'],
   ['DATA', 'Data & ekspor'],

@@ -50,8 +50,9 @@ Aksi berikut belum tercatat sampai S10b (DEF-R1A-46, DEF-R1A-64, DEF-R1A-129). B
 | `pricing.price_list.activated`, `.archived`, `.items_changed` | Status; jumlah harga yang ditambah dan ditutup, dan apakah daftarnya sedang aktif |
 | `inventory.warehouse.created`, `.updated`, `.default_changed` | Kode, status, dan "dapat dijual" |
 | `shipping.method.created`, `.updated` | Kode, status, dan tarif |
+| `catalog.media.upload`, `.attach`, `.reorder`, `.update`, `.remove`, `.takedown` (S2d, kontrak `20` §6) | Tujuan, produk, SKU, asset; pencabutan oleh `PLATFORM_OPERATOR` |
 
-Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, kategori, foto), lokasi di dalam gudang, dan pengisian hitungan opname.
+Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, kategori), lokasi di dalam gudang, dan pengisian hitungan opname.
 
 ## 3. Membaca audit log
 
@@ -84,6 +85,7 @@ Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, ka
 | Harga | `pricing.*` | `pricing.read` |
 | Pengaturan toko | `shipping.method.*` | `storefront.read` |
 | Akun customer | `customer.*` | `customer.read` |
+| Katalog | `catalog.media.*` | `catalog.read` |
 | Data & ekspor | `report.exported`, `audit.exported`, `export.*`, `tenant.provisioned` | `audit.read` saja |
 
 - Aturan nilai mencakup audit hitung ulang (`15` §7): Tenant Administrator melihat siapa menghitung ulang barang apa dan perubahan stoknya, tanpa nilainya.

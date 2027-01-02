@@ -112,11 +112,24 @@ const PRODUCT_SELLABLE = (ch: string, at: string): string =>
                 WHERE s.tenant_id = p.tenant_id AND s.company_id = p.company_id
                   AND s.product_id = p.id AND ${SKU_SELLABLE(ch, at)})`;
 
+/**
+ * Kunci publik gambar `m`: baris lama memakai `object_key`, gambar unggahan memakai rendition WebP
+ * terlebar sesudah `READY` (kontrak R1a `20` §2.4). `NULL` = belum boleh tampil.
+ */
+const MEDIA_KEY = `coalesce(m.object_key,
+  (SELECT r.object_key FROM media_assets a
+     JOIN media_renditions r ON r.tenant_id = a.tenant_id AND r.company_id = a.company_id
+                            AND r.asset_id = a.id AND r.format = 'webp'
+    WHERE a.tenant_id = m.tenant_id AND a.company_id = m.company_id AND a.id = m.media_asset_id
+      AND a.status = 'READY'
+    ORDER BY r.width DESC LIMIT 1))`;
+
 const CARD_COLUMNS = (ch: string, at: string): string => `
   p.id, p.name, p.slug,
-  (SELECT json_build_object('objectKey', m.object_key, 'altText', m.alt_text, 'skuId', m.sku_id)
+  (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text, 'skuId', m.sku_id)
      FROM product_media m
     WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id AND m.product_id = p.id
+      AND ${MEDIA_KEY} IS NOT NULL
     ORDER BY m.sort_order, m.created_at, m.id LIMIT 1) AS image,
   coalesce((SELECT json_agg(json_build_object('id', s.id, 'code', s.sku_code, 'trackInventory', s.track_inventory)
                             ORDER BY s.sku_code)
@@ -388,8 +401,9 @@ export async function findPublicProductBySlug(
     alt_text: string;
     sku_id: string | null;
   }>(
-    `SELECT object_key, alt_text, sku_id FROM product_media
-      WHERE product_id = $1 ORDER BY sort_order, created_at, id LIMIT 20`,
+    `SELECT ${MEDIA_KEY} AS object_key, m.alt_text, m.sku_id FROM product_media m
+      WHERE m.product_id = $1 AND ${MEDIA_KEY} IS NOT NULL
+      ORDER BY m.sort_order, m.created_at, m.id LIMIT 20`,
     [p.id],
   );
   const primaryCategory =
@@ -521,11 +535,12 @@ export async function describeCartSkus(
   }>(
     `SELECT s.id, s.sku_code, s.name, p.id AS product_id, p.name AS product_name,
             p.slug AS product_slug, s.track_inventory, s.tax_category,
-            (SELECT json_build_object('objectKey', m.object_key, 'altText', m.alt_text,
+            (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text,
                                       'skuId', m.sku_id)
                FROM product_media m
               WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id
                 AND m.product_id = p.id AND (m.sku_id IS NULL OR m.sku_id = s.id)
+                AND ${MEDIA_KEY} IS NOT NULL
               ORDER BY (m.sku_id IS NULL), m.sort_order, m.created_at, m.id LIMIT 1) AS image,
             (p.status = 'ACTIVE' AND p.deleted_at IS NULL AND ${SKU_SELLABLE('$1', '$2')})
               AS sellable

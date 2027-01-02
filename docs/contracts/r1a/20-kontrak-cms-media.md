@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.18](../../requirements/18-cms-seo-customer-care.md), [seo 15](../../seo.md), [deployment 13.6](../../deployment.md), [security 12](../../security.md), [data-model 9](../../data-model.md), kontrak [`08`](08-erd-storefront.md) dan [`17`](17-kontrak-analytics.md). FR: FR-023 (sisa), FR-129, FR-130 (sisa), FR-133. Layar: SCR-016 (gambar produk), SCR-031 (CMS).
 >
-> Status: **draf, menunggu persetujuan pemilik produk** (usulan §10), termasuk [ADR-0051](../../adr/0051-pengolahan-gambar-dengan-sharp-di-worker.md).
+> Status: **disetujui pemilik produk 2027-01-02** (DEC-R1A-168–176), termasuk [ADR-0051](../../adr/0051-pengolahan-gambar-dengan-sharp-di-worker.md).
 
 ## 0. Lingkup
 
@@ -45,7 +45,7 @@ Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 | Error | `VALIDATION_FAILED` (tipe, ukuran, piksel, animasi), `FORBIDDEN`, `RATE_LIMITED` |
 
 - Hanya JPEG, PNG, dan WebP, dikenali dari magic bytes [K]. SVG, GIF, WebP beranimasi, dan APNG ditolak [K].
-- Maksimal 5 MiB dan 24 megapiksel. Api membaca dimensi dari header berkas dengan pemeriksa sendiri (api tidak memakai `sharp`) dan menolak sebelum ada proses dekode [K].
+- Maksimal 5 MiB dan 24 megapiksel, sisi paling panjang 16.383 piksel (batas WebP). Api membaca dimensi dari header berkas dengan pemeriksa sendiri (api tidak memakai `sharp`) dan menolak sebelum ada proses dekode [K].
 
 ### 2.2 Penyimpanan
 
@@ -65,7 +65,7 @@ Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 - `catalog.media.attach` hanya menerima `mediaAssetId`, dicari di tenant dan company pemanggil, bertujuan `PRODUCT`, status `PENDING` atau `READY` [K]. Kunci object dari klien tidak pernah diterima [K]. Baris baru mengisi `media_asset_id`, bukan `object_key`.
 - Gambar yang belum `READY` tidak tampil di storefront. Baris lama ber-`object_key` tetap tampil seperti sekarang.
 - Melepas gambar dari produk hanya menghapus kaitannya. Berkas tidak dihapus otomatis di R1a (§10 #6).
-- Gambar yang salah unggah (misalnya memuat data pribadi) dicabut operator platform lewat runbook: hapus object di bucket publik, purge CDN, tandai asset `FAILED` dengan alasan `TAKEDOWN`. Runbook dan skripnya dibuat di PR 1.
+- Gambar yang salah unggah (misalnya memuat data pribadi) dicabut operator platform lewat runbook: hapus object di bucket publik, purge CDN, tandai asset `FAILED` dengan alasan `TAKEDOWN`. Runbook dan skripnya dibuat di PR 1. Pencabutan berlaku juga untuk asset lain di company itu yang berkasnya identik, dan unggahan ulang berkas itu ditolak. Asli di bucket privat disimpan.
 
 ## 3. Konten
 
@@ -114,9 +114,9 @@ Layar: SCR-031 "CMS" (daftar, editor dengan pratinjau, terbitkan, arsipkan, peng
 | Env | Isi | Bila kosong |
 |---|---|---|
 | `OBJECT_STORAGE_BUCKET_PUBLIC` (baru, hanya worker) | Bucket media publik di depan `CDN_BASE_URL` | Worker tetap berjalan (aturan `16` §5.2), mencatat `worker.media_storage_missing`; asset tetap `PENDING` tanpa menghabiskan percobaan |
-| `CDN_BASE_URL` | Sudah ada | Tidak berubah |
+| `CDN_BASE_URL` | Sudah ada; sekarang juga dibaca api untuk pratinjau gambar di admin | Layar admin hanya menampilkan status, tanpa pratinjau |
 
-Worker dan api harus memakai object storage bersama. PR 1 menambah layanan MinIO ke compose untuk development. Kunci akses dibatasi ke bucket privat dan publik (mengubah `deployment.md` 13.1, di PR 1).
+Worker dan api harus memakai object storage bersama. Compose tidak memuat layanan object storage lokal (image MinIO tidak dapat ditarik saat PR 1); developer memakai bucket development sendiri, dan tanpa itu gambar tetap `PENDING`. Kunci akses dibatasi ke bucket privat dan publik (mengubah `deployment.md` 13.1, di PR 1).
 
 ## 7. Acceptance
 
@@ -144,7 +144,7 @@ Gambar didahulukan karena LCP adalah syarat go-live.
 
 Bucket publik dan CDN di Spaces, env `OBJECT_STORAGE_BUCKET_PUBLIC` di worker, kunci akses yang dibatasi ke dua bucket, serta memastikan memori droplet cukup saat pengolahan AVIF (diukur di staging).
 
-## 10. Usulan yang menunggu keputusan
+## 10. Usulan (disetujui 2027-01-02, DEC-R1A-168–176)
 
 | # | Pertanyaan | Usulan |
 |---|---|---|
