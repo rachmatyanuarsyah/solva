@@ -310,6 +310,22 @@ function StorefrontCard({
             }}
           />
         </Field>
+        {s.privacyPageUrl && s.privacyPageUrl !== url.trim() && !off && (
+          <p>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setUrl(s.privacyPageUrl ?? '');
+                setSaveState('idle');
+                update.resetKey();
+              }}
+            >
+              Pakai halaman kebijakan privasi toko ini
+            </button>{' '}
+            {s.privacyPageUrl}
+          </p>
+        )}
         {DESTINATION_FORM.map((f) => {
           const d = drafts[f.key];
           const old = saved(f.key);

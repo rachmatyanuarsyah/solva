@@ -11,7 +11,7 @@ export interface SeoInput {
   readonly preloadImage?: string | null;
   /** `srcset` AVIF gambar yang sama; bila ada, preload memilih lebar yang sama dengan `<picture>`. */
   readonly preload?: { readonly srcSet: string | null; readonly sizes: string } | null;
-  readonly type?: 'website' | 'product';
+  readonly type?: 'website' | 'product' | 'article';
   /** `noindex, follow` (pencarian) atau `noindex` (non-produksi). */
   readonly robots?: string | null;
   readonly jsonLd?: readonly unknown[];

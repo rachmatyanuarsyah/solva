@@ -266,3 +266,34 @@ button.link {
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--line);
 }
+
+/* Konten CMS */
+.content {
+  max-width: 46rem;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.content-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.content-meta {
+  color: #555;
+}
+.content-list {
+  list-style: none;
+  padding: 0;
+}
+.content-list li {
+  margin-bottom: 2rem;
+}
+.site-footer {
+  padding: 1.5rem 1rem;
+  border-top: 1px solid #ddd;
+}
+.site-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}

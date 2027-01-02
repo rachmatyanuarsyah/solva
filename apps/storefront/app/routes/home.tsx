@@ -6,10 +6,11 @@ import type { Route } from './+types/home';
 
 export async function loader({ context }: Route.LoaderArgs) {
   const home = unwrap(
-    await context.api.call<{ categories: CategoryRef[]; products: ProductCard[] }>(
-      context.host,
-      'catalog.home',
-    ),
+    await context.api.call<{
+      categories: CategoryRef[];
+      products: ProductCard[];
+      seo?: { title: string | null; description: string | null };
+    }>(context.host, 'catalog.home'),
   );
   return {
     ...home,
@@ -22,7 +23,8 @@ export async function loader({ context }: Route.LoaderArgs) {
 export function meta({ data }: Route.MetaArgs) {
   if (data === undefined) return [];
   return seoMeta({
-    title: data.name,
+    title: data.seo?.title ?? data.name,
+    description: data.seo?.description ?? null,
     origin: data.origin,
     canonicalPath: '/',
     jsonLd: [

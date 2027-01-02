@@ -34,6 +34,15 @@ import { resolvePricesInTx } from '../pricing/pricing.js';
 import { getAvailability, resolveSellableWarehouses } from '../inventory/reservations.js';
 import { readWarehousePriority } from '../registry/parameters.js';
 import { findRedirect } from '../seo/redirects.js';
+import {
+  findPublicContent,
+  listContentSitemapEntries,
+  listPolicyLinks,
+  listPublicArticles,
+  readPublicSeo,
+} from '../cms/public.js';
+import type { PolicyLink, PublicContent, PublicContentCard } from '../cms/public.js';
+import { listCheckoutShippingMethods } from '../fulfillment/shipping-methods.js';
 import { getStorefrontInfo, withStorefrontContext } from './sites.js';
 import type { StorefrontInfo, StorefrontSite } from './sites.js';
 
@@ -89,6 +98,13 @@ export interface ProductView {
   readonly price: string | null;
   readonly availability: Availability;
   readonly updatedAt: string;
+}
+
+export interface ShippingInfo {
+  readonly name: string;
+  readonly methodType: string;
+  /** String desimal. */
+  readonly fee: string;
 }
 
 export type PageResult<T> =
@@ -285,9 +301,11 @@ export function getStorefrontContext(call: StorefrontCall): Promise<StorefrontIn
   return run(call, (tx) => getStorefrontInfo(tx, call.site));
 }
 
-export function getHomePage(
-  call: StorefrontCall,
-): Promise<{ categories: PublicCategoryRef[]; products: ProductCardView[] }> {
+export function getHomePage(call: StorefrontCall): Promise<{
+  categories: PublicCategoryRef[];
+  products: ProductCardView[];
+  seo: { title: string | null; description: string | null };
+}> {
   return run(call, async (tx) => {
     const categories = await listPublicCategories(tx);
     const latest = await listPublicProducts(tx, {
@@ -298,7 +316,12 @@ export function getHomePage(
       limit: STOREFRONT_PAGE_SIZE,
       withTotal: false,
     });
-    return { categories, products: await cardsView(tx, call, latest.items) };
+    const seo = await readPublicSeo(tx, call.site.storefrontId);
+    return {
+      categories,
+      products: await cardsView(tx, call, latest.items),
+      seo: { title: seo.homeTitle, description: seo.homeDescription },
+    };
   });
 }
 
@@ -336,7 +359,7 @@ export async function getCategoryPage(
 export async function getProductPage(
   call: StorefrontCall,
   input: { slug: unknown },
-): Promise<PageResult<{ product: ProductView }>> {
+): Promise<PageResult<{ product: ProductView; shipping: ShippingInfo[] }>> {
   const slug = slugOf(call, input.slug);
   return run(call, async (tx) => {
     const found = await findPublicProductBySlug(tx, {
@@ -345,7 +368,13 @@ export async function getProductPage(
       at: call.at ?? new Date(),
     });
     if (found.kind === 'SELLABLE') {
-      return { kind: 'FOUND', product: await productView(tx, call, found.product) };
+      // Ongkir ada di HTML awal (seo 15.4).
+      const methods = await listCheckoutShippingMethods(tx, call.site.storefrontId);
+      return {
+        kind: 'FOUND',
+        product: await productView(tx, call, found.product),
+        shipping: methods.map((m) => ({ name: m.name, methodType: m.methodType, fee: m.fee })),
+      };
     }
     if (found.kind === 'NOT_SELLABLE') {
       // 15.1: diarsipkan/tanpa harga → 301 ke kategori utama ACTIVE, selain itu 410.
@@ -425,16 +454,65 @@ export async function getSitemap(
     input.page === undefined || input.page === null ? null : pageOf(call, input.page);
   return run(call, async (tx) => {
     const page = requested ?? 1;
+    const window = sitemapWindow(page, pageSize);
     const list = await listPublicSitemapEntries(tx, {
       channelId: call.site.channelId,
       at: call.at ?? new Date(),
-      ...sitemapWindow(page, pageSize),
+      ...window,
     });
-    const pages = Math.max(1, Math.ceil((list.total + 1) / pageSize));
+    // Konten menyusul sesudah katalog, di jendela yang sama.
+    const content = await listContentSitemapEntries(tx, {
+      storefrontId: call.site.storefrontId,
+      offset: Math.max(0, window.offset - list.total),
+      limit: window.limit - list.items.length,
+    });
+    const pages = Math.max(1, Math.ceil((list.total + content.total + 1) / pageSize));
     if (requested === null && pages > 1) return { kind: 'INDEX', pages };
     if (page > pages) return { kind: 'NOT_FOUND' };
     const home: SitemapEntry[] = page === 1 ? [{ path: '/', updatedAt: null }] : [];
-    return { kind: 'URLS', entries: [...home, ...list.items] };
+    return { kind: 'URLS', entries: [...home, ...list.items, ...content.items] };
+  });
+}
+
+/** Dipakai setiap halaman (footer) dan robots.txt. */
+export function getStorefrontShell(
+  call: StorefrontCall,
+): Promise<{ policies: PolicyLink[]; blockAiCrawlers: boolean }> {
+  return run(call, async (tx) => ({
+    policies: await listPolicyLinks(tx, call.site.storefrontId),
+    blockAiCrawlers: (await readPublicSeo(tx, call.site.storefrontId)).blockAiCrawlers,
+  }));
+}
+
+export function getArticleList(
+  call: StorefrontCall,
+  input: { page?: unknown },
+): Promise<{ articles: PublicContentCard[]; total: number; page: number; pageSize: number }> {
+  const page = pageOf(call, input.page);
+  return run(call, async (tx) => {
+    const list = await listPublicArticles(tx, {
+      storefrontId: call.site.storefrontId,
+      offset: (page - 1) * STOREFRONT_PAGE_SIZE,
+      limit: STOREFRONT_PAGE_SIZE,
+    });
+    return { articles: list.items, total: list.total, page, pageSize: STOREFRONT_PAGE_SIZE };
+  });
+}
+
+export async function getContentPage(
+  call: StorefrontCall,
+  kind: 'PAGE' | 'ARTICLE',
+  input: { slug: unknown },
+): Promise<PageResult<{ content: PublicContent }>> {
+  const slug = slugOf(call, input.slug);
+  return run(call, async (tx) => {
+    const content = await findPublicContent(tx, {
+      storefrontId: call.site.storefrontId,
+      kind,
+      slug,
+    });
+    if (content !== null) return { kind: 'FOUND', content };
+    return redirectOr404(tx, call, `${kind === 'PAGE' ? '/halaman' : '/blog'}/${slug}`);
   });
 }
 

@@ -12,11 +12,17 @@ import {
 } from 'react-router';
 import type { ReactNode } from 'react';
 import { Privacy } from './privacy';
+import type { PolicyLink } from './lib/types';
 import type { Route } from './+types/root';
 import './app.css';
 
-export function loader({ context }: Route.LoaderArgs) {
+export async function loader({ context }: Route.LoaderArgs) {
+  // Footer tidak boleh menggagalkan halaman.
+  const shell = await context.api
+    .call<{ policies: PolicyLink[] }>(context.host, 'content.shell')
+    .catch(() => null);
   return {
+    policies: shell?.ok === true ? shell.data.policies : [],
     name: context.site.name,
     origin: context.origin,
     cdnBaseUrl: context.cdnBaseUrl,
@@ -76,6 +82,17 @@ export function Layout({ children }: { children: ReactNode }) {
           <a href="/akun">Akun</a>
         </header>
         <main>{children}</main>
+        {!suspended && (root?.policies.length ?? 0) > 0 && (
+          <footer className="site-footer">
+            <nav aria-label="Kebijakan toko">
+              {root?.policies.map((p) => (
+                <a key={p.role} href={`/halaman/${p.slug}`}>
+                  {p.title}
+                </a>
+              ))}
+            </nav>
+          </footer>
+        )}
         {/* Halaman galat tanpa tag: alamatnya dapat memuat token pesanan (17 §4.1) [K]. */}
         {(error === undefined || error === null) && !untracked ? <Privacy /> : null}
         <ScrollRestoration />
@@ -95,18 +112,26 @@ const STATUS_TEXT: Record<number, { title: string; body: string }> = {
   503: { title: 'Toko sedang tidak tersedia', body: 'Silakan coba lagi nanti.' },
 };
 
-export function meta({ error }: Route.MetaArgs) {
+/** 410 konten (arsip) tidak menyebut produk. */
+function statusText(status: number, path: string): { title: string; body: string } | undefined {
+  if (status === 410 && /^\/(blog|halaman)\//i.test(path)) {
+    return { title: 'Halaman tidak tersedia lagi', body: 'Halaman ini sudah tidak diterbitkan.' };
+  }
+  return STATUS_TEXT[status];
+}
+
+export function meta({ error, location }: Route.MetaArgs) {
   if (error === undefined) return [];
   const status = isRouteErrorResponse(error) ? error.status : 500;
   return [
-    { title: (STATUS_TEXT[status] ?? { title: 'Terjadi gangguan' }).title },
+    { title: statusText(status, location.pathname)?.title ?? 'Terjadi gangguan' },
     { name: 'robots', content: 'noindex' },
   ];
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const status = isRouteErrorResponse(error) ? error.status : 500;
-  const text = STATUS_TEXT[status] ?? {
+  const text = statusText(status, useLocation().pathname) ?? {
     title: 'Terjadi gangguan',
     body: 'Halaman belum dapat ditampilkan. Silakan coba lagi.',
   };

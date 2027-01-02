@@ -11,7 +11,10 @@ import {
   checkConsent,
   enforceRateLimit,
   getCart,
+  getArticleList,
   getCategoryPage,
+  getContentPage,
+  getStorefrontShell,
   getCheckoutOptions,
   getConsentSettings,
   placeGuestOrder,
@@ -110,6 +113,19 @@ export const storefrontRouter = router({
     liveOffer: storefrontProcedure
       .input(liveOfferInput)
       .query(({ ctx, input: i }) => getLiveOffers(call(ctx), i)),
+  }),
+  /** Kontrak R1a `20` §4. */
+  content: router({
+    shell: storefrontProcedure.query(({ ctx }) => getStorefrontShell(call(ctx))),
+    articles: storefrontProcedure
+      .input(sitemapInput)
+      .query(({ ctx, input: i }) => getArticleList(call(ctx), i)),
+    article: storefrontProcedure
+      .input(slugInput)
+      .query(({ ctx, input: i }) => getContentPage(call(ctx), 'ARTICLE', i)),
+    page: storefrontProcedure
+      .input(slugInput)
+      .query(({ ctx, input: i }) => getContentPage(call(ctx), 'PAGE', i)),
   }),
   /** Kontrak R1a `09` §3.1, §4. Token dikirim `apps/storefront` dari cookie httpOnly. */
   checkout: router({

@@ -10,7 +10,13 @@ import { Pool } from 'pg';
 import {
   archiveContent,
   findRedirect,
+  getArticleList,
   getContent,
+  getAnalyticsSettings,
+  getContentPage,
+  getSitemap,
+  getStorefrontShell,
+  resolveStorefrontHost,
   getSeoSettings,
   listContent,
   listContentMedia,
@@ -379,5 +385,106 @@ describe('S2d konten', () => {
     const draft = await create(A1, { title: `${'a'.repeat(119)} bcd` });
     assert.equal(draft.draft.slug, 'a'.repeat(119));
     await rejects(create(A1, { body: '界'.repeat(20_000) }), 'VALIDATION_FAILED');
+  });
+
+  async function siteOf(company, storefrontId) {
+    const host = `cms-${storefrontId.slice(0, 12)}.sf.test`;
+    await admin.query(
+      `INSERT INTO storefront_domains (id, tenant_id, company_id, storefront_id, domain,
+          domain_type, status, is_primary, verified_at, activated_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUBDOMAIN', 'ACTIVE', true, now(), now(), $6)`,
+      [randomUUID(), company.tenantId, company.companyId, storefrontId, host, ACTOR],
+    );
+    const found = await resolveStorefrontHost(pool, host);
+    assert.equal(found.kind, 'FOUND');
+    return { pool, site: found.site, correlationId: randomUUID() };
+  }
+
+  async function publicCompany() {
+    const company = await makeCompany(A1.tenantId);
+    company.sf = await siteOf(company, company.storefrontId);
+    return company;
+  }
+
+  it('AT-CMS-01: publik hanya melihat revisi terbit milik tokonya', async () => {
+    const c = await publicCompany();
+    const other = await makeStorefront(c, 'Toko lain');
+    const otherSite = await siteOf(c, other);
+    let item = await publish(c, await create(c, { slug: 'retur', body: 'TERBIT' }));
+    await edit(c, item, { title: 'JUDUL-DRAF', body: 'DRAF', slug: 'retur-baru' });
+    await create(c, { slug: 'belum' });
+
+    const found = await getContentPage(c.sf, 'PAGE', { slug: 'retur' });
+    assert.equal(found.content.body, 'TERBIT');
+    assert.ok(!JSON.stringify(found).includes('DRAF'));
+    for (const slug of ['retur-baru', 'belum']) {
+      assert.equal((await getContentPage(c.sf, 'PAGE', { slug })).kind, 'NOT_FOUND', slug);
+    }
+    assert.equal((await getContentPage(otherSite, 'PAGE', { slug: 'retur' })).kind, 'NOT_FOUND');
+    assert.equal((await getContentPage(c.sf, 'ARTICLE', { slug: 'retur' })).kind, 'NOT_FOUND');
+
+    item = await getContent(call(c), { contentId: item.id });
+    await archive(c, item);
+    assert.equal((await getContentPage(c.sf, 'PAGE', { slug: 'retur' })).kind, 'GONE');
+  });
+
+  it('AT-SEO-02: daftar artikel, tautan kebijakan, dan sitemap hanya memuat yang terbit', async () => {
+    const c = await publicCompany();
+    const other = await siteOf(c, await makeStorefront(c, 'Toko lain'));
+    await publish(c, await create(c, { kind: 'ARTICLE', slug: 'a-satu' }));
+    await publish(c, await create(c, { kind: 'ARTICLE', slug: 'a-dua' }));
+    await create(c, { kind: 'ARTICLE', slug: 'a-draf' });
+    await publish(c, await create(c, { slug: 'privasi-toko', pageRole: 'PRIVACY' }));
+
+    const list = await getArticleList(c.sf, {});
+    assert.equal(list.total, 2);
+    assert.deepEqual(
+      list.articles.map((a) => a.slug),
+      ['a-dua', 'a-satu'],
+    );
+    assert.deepEqual(
+      (await getStorefrontShell(c.sf)).policies.map((p) => [p.role, p.slug]),
+      [['PRIVACY', 'privasi-toko']],
+    );
+    const paths = async (sf, input, size) =>
+      (await getSitemap(sf, input, size)).entries.map((e) => e.path);
+    const all = ['/', '/blog', '/blog/a-dua', '/blog/a-satu', '/halaman/privasi-toko'];
+    assert.deepEqual(await paths(c.sf, {}, 100), all);
+    // Dipotong per halaman: tidak ada yang hilang atau ganda.
+    const paged = [];
+    for (const page of [1, 2, 3]) paged.push(...(await paths(c.sf, { page }, 2)));
+    assert.deepEqual(paged, all);
+    assert.deepEqual(await getSitemap(c.sf, {}, 2), { kind: 'INDEX', pages: 3 });
+    assert.deepEqual(await paths(other, {}, 100), ['/']);
+    assert.deepEqual((await getStorefrontShell(other)).policies, []);
+  });
+
+  it('AT-SEO-02: pengaturan blokir crawler AI terbaca publik per toko', async () => {
+    const c = await publicCompany();
+    assert.equal((await getStorefrontShell(c.sf)).blockAiCrawlers, false);
+    await saveSeoSettings(call(c), {
+      storefrontId: c.storefrontId,
+      blockAiCrawlers: true,
+      idempotencyKey: key(),
+    });
+    assert.equal((await getStorefrontShell(c.sf)).blockAiCrawlers, true);
+  });
+
+  it('analytics menawarkan alamat halaman privasi terbit, hanya untuk tokonya', async () => {
+    const c = await publicCompany();
+    const settings = () =>
+      getAnalyticsSettings({
+        ...call(c, ['analytics.read@COMPANY']),
+        analytics: { environment: 'staging', secretKey: undefined },
+      });
+    const own = async () =>
+      (await settings()).storefronts.find((s) => s.storefrontId === c.storefrontId);
+    assert.equal((await own()).privacyPageUrl, null);
+    const item = await publish(c, await create(c, { slug: 'privasi', pageRole: 'PRIVACY' }));
+    const primaryDomain = `cms-${c.storefrontId.slice(0, 12)}.sf.test`;
+    assert.equal((await own()).privacyPageUrl, `https://${primaryDomain}/halaman/privasi`);
+    assert.equal((await own()).privacyPolicyUrl, null);
+    await archive(c, item);
+    assert.equal((await own()).privacyPageUrl, null);
   });
 });

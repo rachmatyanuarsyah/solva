@@ -12,6 +12,7 @@
 function allowedParams(pathname: string): readonly string[] {
   if (pathname === '/cari') return ['q', 'page', 'sort', 'kategori'];
   if (pathname.startsWith('/kategori/')) return ['page', 'sort'];
+  if (pathname === '/blog') return ['page'];
   return [];
 }
 

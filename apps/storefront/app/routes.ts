@@ -1,12 +1,15 @@
 import { type RouteConfig, index, route } from '@react-router/dev/routes';
 
 // Rute S2a (kontrak R1a 08 §0, §6) + S4b (09 §5.2: /keranjang, /checkout, /pesanan, tanpa
-// cache HTML). /blog, /halaman belum ada (S2d) → 404 lewat rute "*".
+// cache HTML). /blog dan /halaman: kontrak R1a 20 §4.
 export default [
   index('routes/home.tsx'),
   route('kategori/:slug', 'routes/category.tsx'),
   route('produk/:slug', 'routes/product.tsx'),
   route('cari', 'routes/search.tsx'),
+  route('blog', 'routes/blog.tsx'),
+  route('blog/:slug', 'routes/article.tsx'),
+  route('halaman/:slug', 'routes/static-page.tsx'),
   route('keranjang', 'routes/cart.tsx'),
   route('checkout', 'routes/checkout.tsx'),
   route('pesanan', 'routes/order.tsx'),

@@ -16,6 +16,11 @@ const BOXES = {
     ['', '34rem'],
   ],
   thumb: [['', '80px']],
+  /** Gambar konten: tidak dipotong, selebar kolom baca. */
+  article: [
+    ['(max-width: 48rem)', '100vw - 2rem'],
+    ['', '46rem'],
+  ],
 } as const;
 
 /**
@@ -24,7 +29,8 @@ const BOXES = {
  */
 export function imageSizes(box: keyof typeof BOXES, media: Media): string {
   const first = media.renditions?.[0];
-  const ratio = first === undefined ? 1 : Math.max(1, first.width / first.height);
+  const ratio =
+    first === undefined || box === 'article' ? 1 : Math.max(1, first.width / first.height);
   const factor = String(Math.round(ratio * 100) / 100);
   return BOXES[box]
     .map(([query, length]) => {
