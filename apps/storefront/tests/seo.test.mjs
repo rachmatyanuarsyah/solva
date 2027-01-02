@@ -436,6 +436,9 @@ describe('SEO-05 gambar', () => {
       assert.match(img, /alt="Kopi/);
       const preload = html.match(/<link rel="preload" as="image"[^>]*>/)?.[0] ?? '';
       assert.match(preload, /type="image\/avif"/);
+      // Gambar 2:1 di kotak persegi `cover`: sumber dua kali lebar kotak, sama di preload.
+      assert.match(preload, /imageSizes="[^"]*calc\(\(34rem\) \* 2\)"/);
+      assert.match(img, /sizes="[^"]*calc\(\(34rem\) \* 2\)"/);
       assert.match(preload, srcset('avif'));
       assert.doesNotMatch(preload, / href=/);
     } finally {

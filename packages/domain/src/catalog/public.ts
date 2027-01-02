@@ -572,7 +572,8 @@ export async function describeCartSkus(
     `SELECT s.id, s.sku_code, s.name, p.id AS product_id, p.name AS product_name,
             p.slug AS product_slug, s.track_inventory, s.tax_category,
             (SELECT json_build_object('objectKey', ${MEDIA_KEY}, 'altText', m.alt_text,
-                                      'skuId', m.sku_id)
+                                      'skuId', m.sku_id,
+                      'renditions', ${MEDIA_RENDITIONS})
                FROM product_media m
               WHERE m.tenant_id = p.tenant_id AND m.company_id = p.company_id
                 AND m.product_id = p.id AND (m.sku_id IS NULL OR m.sku_id = s.id)

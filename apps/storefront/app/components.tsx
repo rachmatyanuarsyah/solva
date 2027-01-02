@@ -1,6 +1,6 @@
 import { Link } from 'react-router';
 import { formatPrice } from './lib/format';
-import { ProductImage, SIZES } from './picture';
+import { ProductImage } from './picture';
 import type { CategoryRef, ProductCard } from './lib/types';
 
 export function ProductGrid({
@@ -27,7 +27,7 @@ export function ProductGrid({
                 className="media"
                 media={p.image}
                 cdnBaseUrl={cdnBaseUrl}
-                sizes={SIZES.card}
+                box="card"
                 fallbackSize={480}
                 eager={i === lcp}
                 priority={i === lcp}

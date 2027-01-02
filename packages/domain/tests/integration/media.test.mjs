@@ -461,7 +461,9 @@ describe('S2d media', () => {
         ['webp', 640],
       ],
     );
-    assert.equal((await thumbnails(A1, product.id, sku.id)).card.renditions.length, 4);
+    const thumbs = await thumbnails(A1, product.id, sku.id);
+    assert.equal(thumbs.card.renditions.length, 4);
+    assert.equal(thumbs.cart.renditions.length, 4);
     // Gambar pertama dalam urutan belum diolah: kartu dan keranjang memakai yang READY.
     const pending = await attachProductMedia(c(), {
       productId: product.id,

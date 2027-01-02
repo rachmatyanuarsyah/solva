@@ -26,7 +26,7 @@ import {
 } from '../lib/cookies';
 import { addToCart, item } from '../lib/events';
 import { formatPrice } from '../lib/format';
-import { ProductImage, SIZES } from '../picture';
+import { ProductImage } from '../picture';
 import { track } from '../lib/tracker';
 import type { Cart } from '../lib/types';
 import type { Route } from './+types/cart';
@@ -212,7 +212,7 @@ export default function CartPage({ loaderData, actionData }: Route.ComponentProp
                     className="thumb"
                     media={l.image}
                     cdnBaseUrl={cdnBaseUrl}
-                    sizes={SIZES.thumb}
+                    box="thumb"
                     fallbackSize={80}
                   />
                 )}

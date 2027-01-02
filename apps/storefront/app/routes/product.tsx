@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Breadcrumb } from '../components';
 import { item, viewItem } from '../lib/events';
 import { formatPrice, mediaSrcSet, mediaUrl, schemaPrice, truncate } from '../lib/format';
-import { ProductImage, SIZES } from '../picture';
+import { ProductImage, imageSizes } from '../picture';
 import { page, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
 import { track } from '../lib/tracker';
@@ -59,7 +59,7 @@ export function meta({ data }: Route.MetaArgs) {
         ? null
         : {
             srcSet: mediaSrcSet(data.cdnBaseUrl, p.media[0], 'avif') ?? null,
-            sizes: SIZES.product,
+            sizes: imageSizes('product', p.media[0]),
           },
     type: 'product',
     jsonLd: [
@@ -176,7 +176,7 @@ function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderDat
               className="media"
               media={hero}
               cdnBaseUrl={cdnBaseUrl}
-              sizes={SIZES.product}
+              box="product"
               fallbackSize={960}
               eager
               priority
