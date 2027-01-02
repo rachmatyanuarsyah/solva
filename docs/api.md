@@ -110,7 +110,8 @@ Seluruh mutation di atas wajib membawa `idempotencyKey` (UUID dari klien) kecual
 | `POST /webhooks/<provider>` [R3] | Webhook gateway, marketplace, kurir | Signature, replay protection, idempotent per ID event provider |
 | `GET /oauth/<provider>/callback` [R3] | OAuth Accurate/Mekari/marketplace | `state` + PKCE |
 | `GET /healthz`, `GET /readyz` | Health check | Tanpa data tenant |
-| `POST /uploads/sign` | Signed upload bukti/media | Session, tipe dan ukuran file |
+| `POST /uploads/payment-proof` | Bukti transfer pembayaran, byte mentah (kontrak R1a `10` §4.1) | Token order atau session staf, tipe dan ukuran file |
+| `POST /uploads/media` | Gambar produk dan konten, byte mentah (kontrak R1a `20` §2) | Session staf, permission sesuai tujuan, Origin, JPEG/PNG/WebP, ≤ 5 MiB, ≤ 24 megapiksel |
 
 Setiap route menerapkan rate limit, mencatat correlation ID, dan menyimpan payload mentah yang di-redact untuk audit.
 

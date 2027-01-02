@@ -2,7 +2,7 @@
 
 > Bagian dari kontrak slice R1a. Sumber perilaku: [3.1.18](../../requirements/18-cms-seo-customer-care.md), [seo 15](../../seo.md), [deployment 13.6](../../deployment.md), [security 12](../../security.md), [data-model 9](../../data-model.md), kontrak [`08`](08-erd-storefront.md) dan [`17`](17-kontrak-analytics.md). FR: FR-023 (sisa), FR-129, FR-130 (sisa), FR-133. Layar: SCR-016 (gambar produk), SCR-031 (CMS).
 >
-> Status: **draf, menunggu persetujuan pemilik produk** (usulan §10), termasuk [ADR-0051](../../adr/0051-pengolahan-gambar-dengan-sharp-di-worker.md).
+> Status: **disetujui pemilik produk 2027-01-02** (DEC-R1A-168–176), termasuk [ADR-0051](../../adr/0051-pengolahan-gambar-dengan-sharp-di-worker.md).
 
 ## 0. Lingkup
 
@@ -114,9 +114,9 @@ Layar: SCR-031 "CMS" (daftar, editor dengan pratinjau, terbitkan, arsipkan, peng
 | Env | Isi | Bila kosong |
 |---|---|---|
 | `OBJECT_STORAGE_BUCKET_PUBLIC` (baru, hanya worker) | Bucket media publik di depan `CDN_BASE_URL` | Worker tetap berjalan (aturan `16` §5.2), mencatat `worker.media_storage_missing`; asset tetap `PENDING` tanpa menghabiskan percobaan |
-| `CDN_BASE_URL` | Sudah ada | Tidak berubah |
+| `CDN_BASE_URL` | Sudah ada; sekarang juga dibaca api untuk pratinjau gambar di admin | Layar admin hanya menampilkan status, tanpa pratinjau |
 
-Worker dan api harus memakai object storage bersama. PR 1 menambah layanan MinIO ke compose untuk development. Kunci akses dibatasi ke bucket privat dan publik (mengubah `deployment.md` 13.1, di PR 1).
+Worker dan api harus memakai object storage bersama. Compose tidak memuat layanan object storage lokal (image MinIO tidak dapat ditarik saat PR 1); developer memakai bucket development sendiri, dan tanpa itu gambar tetap `PENDING`. Kunci akses dibatasi ke bucket privat dan publik (mengubah `deployment.md` 13.1, di PR 1).
 
 ## 7. Acceptance
 
@@ -144,7 +144,7 @@ Gambar didahulukan karena LCP adalah syarat go-live.
 
 Bucket publik dan CDN di Spaces, env `OBJECT_STORAGE_BUCKET_PUBLIC` di worker, kunci akses yang dibatasi ke dua bucket, serta memastikan memori droplet cukup saat pengolahan AVIF (diukur di staging).
 
-## 10. Usulan yang menunggu keputusan
+## 10. Usulan (disetujui 2027-01-02, DEC-R1A-168–176)
 
 | # | Pertanyaan | Usulan |
 |---|---|---|

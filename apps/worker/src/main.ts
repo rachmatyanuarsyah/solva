@@ -5,6 +5,7 @@
  *   RESEND_API_KEY, EMAIL_FROM                  email notifikasi (kontrak R1a 10 §7.1)
  *   CHECKOUT_IDENTITY_HASH_KEY, ORDER_ACCESS_TOKEN_KEY  hash penerima + tautan order (09 §2.0)
  *   OBJECT_STORAGE_*  bucket privat yang sama dengan api; kosong = ekspor data gagal, job lain jalan
+ *   OBJECT_STORAGE_BUCKET_PUBLIC  bucket media publik; kosong = gambar tetap menunggu diolah
  *   STOREFRONT_PUBLIC_SCHEME  skema tautan storefront (default https)
  *   DEPLOYMENT_ENV, INTEGRATION_SECRET_KEY  pengiriman analytics (17 §2.2, §8); sama dengan api
  *   CUSTOM_DOMAIN_IPV4, CUSTOM_DOMAIN_CNAME_TARGET, TURNSTILE_HOSTNAMES  domain custom (19 §8);
@@ -22,9 +23,10 @@ import {
   readPolicyGateConfig,
   removeStaleExportFiles,
 } from '@solva/domain';
-import { loadSharedObjectStore } from '@solva/domain/storage-s3';
+import { loadPublicMediaStore, loadSharedObjectStore } from '@solva/domain/storage-s3';
 import { loadEmailSender } from './email-config.js';
 import { redisHtmlInvalidator } from './redis-invalidator.js';
+import { renderRenditions } from './render.js';
 import { DEFAULT_SCHEDULED_JOBS, notificationJobs, runWorkerLoop } from './worker.js';
 
 function required(name: string): string {
@@ -84,6 +86,10 @@ if (analytics !== null && analyticsKey === undefined)
 const exportStore = loadSharedObjectStore(process.env, (missing) =>
   log({ level: 'error', msg: 'worker.export_storage_missing', missing }),
 );
+// Hanya worker yang menulis ke bucket publik (20 §2.2).
+const publicMedia = loadPublicMediaStore(process.env, (missing) =>
+  log({ level: 'error', msg: 'worker.media_storage_missing', missing }),
+);
 await removeStaleExportFiles().catch((error: unknown) =>
   log({
     level: 'error',
@@ -130,9 +136,17 @@ const domainPool = new pg.Pool({
   statement_timeout: 10_000,
   query_timeout: 15_000,
 });
+// Tidak pernah dipegang selama mengunduh atau meng-encode gambar (20 §2.3).
+const mediaPool = new pg.Pool({
+  connectionString: required('APP_DATABASE_URL'),
+  max: 1,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: 10_000,
+  query_timeout: 15_000,
+});
 // Client idle yang putus (restart/failover DB) memancarkan 'error'; tanpa listener
 // proses worker mati.
-for (const p of [pool, reconciliationPool, analyticsPool, domainPool])
+for (const p of [pool, reconciliationPool, analyticsPool, domainPool, mediaPool])
   p.on('error', (error) => log({ level: 'error', msg: 'pg.pool.error', error: error.message }));
 const redis = new Redis(required('REDIS_URL'), { lazyConnect: false, maxRetriesPerRequest: 3 });
 const controller = new AbortController();
@@ -165,6 +179,18 @@ try {
               probe: createTlsProbe(),
             },
           }),
+      ...(exportStore === null || publicMedia === null
+        ? {}
+        : {
+            media: {
+              pool: mediaPool,
+              deps: {
+                privateStore: exportStore,
+                publicStore: publicMedia,
+                render: renderRenditions,
+              },
+            },
+          }),
       cache: redisHtmlInvalidator(redis),
       notifications: { identityKey: secrets.identityKey },
       jobs: [
@@ -177,6 +203,8 @@ try {
     controller.signal,
   );
 } finally {
-  await Promise.all([pool.end(), reconciliationPool.end(), analyticsPool.end(), domainPool.end()]);
+  await Promise.all(
+    [pool, reconciliationPool, analyticsPool, domainPool, mediaPool].map((p) => p.end()),
+  );
   redis.disconnect();
 }

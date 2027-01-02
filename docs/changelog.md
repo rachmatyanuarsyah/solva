@@ -361,3 +361,13 @@ Keputusan pemilik produk:
 | Implementasi S2c PR 2: migration `0038` (fungsi izin sertifikat), `GET /internal/tls/ask`, job verifikasi, aktivasi, dan verifikasi ulang di worker, email domain, blok `/api/internal/*` di Caddy development | `19` §3–§4, §6–§7; ADR-0050; AT-DOM-03–05 |
 | Implementasi S2c PR 3: layar admin SCR-005 "Storefront dan domain" (status, panduan DNS, periksa, domain utama, hapus) | `19` §8; 3.1.3.1 |
 | Kontrak S2d (`20`) dan ADR-0051 (draf): gambar dan rendition, halaman dan blog, SEO per storefront; DEF-R1A-160–162; AT-MED-01–03, AT-CMS-01–03, AT-SEO-02. Usulan `20` §10 menunggu pemilik | `20`, `00`, `03` |
+| DEC-R1A-168 (pemilik produk, 2027-01-02): Format isi artikel: Markdown terbatas tanpa HTML; editor teks biasa dengan pratinjau | `20` §10 #1 |
+| DEC-R1A-169 (pemilik produk, 2027-01-02): Pengolah gambar `sharp` di worker, satu gambar pada satu waktu (ADR-0051) | `20` §10 #2 |
+| DEC-R1A-170 (pemilik produk, 2027-01-02): Unggahan JPEG/PNG/WebP, 5 MiB, 24 megapiksel, 200 per 10 menit; worker 384 MB | `20` §10 #3 |
+| DEC-R1A-171 (pemilik produk, 2027-01-02): Kategori blog satu label teks per artikel, tanpa arsip kategori di R1a | `20` §10 #4 |
+| DEC-R1A-172 (pemilik produk, 2027-01-02): Penulis artikel: nama tampilan yang diketik editor | `20` §10 #5 |
+| DEC-R1A-173 (pemilik produk, 2027-01-02): Berkas gambar tidak dihapus di R1a; hanya lepas kaitan | `20` §10 #6 |
+| DEC-R1A-174 (pemilik produk, 2027-01-02): Ekspor data mendapat dataset `content`, tanpa berkas gambar | `20` §10 #7 |
+| DEC-R1A-175 (pemilik produk, 2027-01-02): Halaman kebijakan tiga peran, tidak wajib untuk go-live tetapi diingatkan di layar | `20` §10 #8 |
+| DEC-R1A-176 (pemilik produk, 2027-01-02): Peringatan deskripsi produk ganda ditunda ke sesudah R1a (DEF-R1A-162) | `20` §10 #9 |
+| Implementasi S2d PR 1: migration `0039`, `POST /uploads/media`, `catalog.media.*`, rendition `sharp` di worker, runbook pencabutan, gambar produk di SCR-016 | `20` §1–§2, §5–§6; `16`; api.md; deployment.md; ADR-0051; AT-MED-01–03 |

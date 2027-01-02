@@ -2,7 +2,12 @@
 import assert from 'node:assert/strict';
 import { afterEach, it } from 'node:test';
 import { ApiError } from '../src/lib/errors.js';
-import { uploadOpeningLines, uploadPaymentProof, uploadRefundProof } from '../src/lib/uploads.js';
+import {
+  uploadOpeningLines,
+  uploadPaymentProof,
+  uploadProductImage,
+  uploadRefundProof,
+} from '../src/lib/uploads.js';
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -83,4 +88,13 @@ it('CSV saldo awal: header, hasil, dan batas 1 MB', async () => {
   await assert.rejects(uploadOpeningLines(target, file, 'k'), ApiError);
   reply(413, '');
   await assert.rejects(uploadOpeningLines(target, file, 'k'), /maksimal 1 MB/);
+});
+
+it('gambar produk: route media dengan tujuan PRODUCT; jawaban tanpa id ditolak', async () => {
+  const sent = reply(200, { mediaAssetId: 'm1', status: 'PENDING' });
+  assert.deepEqual(await uploadProductImage(file, 'k3'), { mediaAssetId: 'm1' });
+  assert.equal(sent.url, '/api/uploads/media');
+  assert.equal(sent.headers['x-media-purpose'], 'PRODUCT');
+  reply(200, { status: 'PENDING' });
+  await assert.rejects(uploadProductImage(file, 'k4'), ApiError);
 });

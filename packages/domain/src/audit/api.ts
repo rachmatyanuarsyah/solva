@@ -431,6 +431,7 @@ function render(key: AuditFieldKey, value: unknown, labels: Labels): string | nu
       return value === true ? 'Ya' : value === false ? 'Tidak' : null;
     case 'status':
     case 'purpose':
+    case 'mediaPurpose':
     case 'report':
     case 'lineType':
     case 'category':

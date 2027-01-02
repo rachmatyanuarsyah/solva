@@ -57,35 +57,6 @@ components:
         correlationId:
           type: string
           format: uuid
-    UploadSignRequest:
-      type: object
-      required: [purpose, contentType, sizeBytes]
-      properties:
-        purpose:
-          type: string
-          enum: [PAYMENT_PROOF, PRODUCT_MEDIA, CONTENT_MEDIA, OPENING_BALANCE_CSV, BANK_STATEMENT]
-        contentType:
-          type: string
-          examples: [image/jpeg]
-        sizeBytes:
-          type: integer
-          minimum: 1
-        paymentId:
-          type: string
-          format: uuid
-          description: Wajib untuk PAYMENT_PROOF.
-    UploadSignResponse:
-      type: object
-      required: [uploadUrl, objectKey, expiresAt]
-      properties:
-        uploadUrl:
-          type: string
-          format: uri
-        objectKey:
-          type: string
-        expiresAt:
-          type: string
-          format: date-time
   responses:
     Error:
       description: Error dengan kode terdaftar.
@@ -132,32 +103,63 @@ paths:
           description: Siap menerima traffic.
         "503":
           description: Dependensi belum siap.
-  /uploads/sign:
+  /uploads/media:
     post:
       tags: [uploads]
-      operationId: signUpload
-      summary: Membuat URL unggah bertanda tangan untuk bukti transfer atau media
-      description: Validasi session, tipe, dan ukuran file. Bukti transfer disimpan di bucket privat.
-      x-fr: [FR-030, FR-066, FR-122, FR-133]
+      operationId: uploadMedia
+      summary: Unggah gambar produk atau konten (byte mentah)
+      description: >-
+        Session staf; Origin wajib sama dengan host. JPG, PNG, atau WebP tanpa animasi, maksimal 5 MiB dan 24 megapiksel. Izin catalog.media.manage (PRODUCT) atau cms.manage (CONTENT). Berkas identik dengan tujuan sama mengembalikan asset yang sudah ada. Kontrak R1a 20 bagian 2.
+      x-fr: [FR-133]
       security:
         - staffSession: []
-        - customerSession: []
+      parameters:
+        - name: X-Company-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: X-Media-Purpose
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [PRODUCT, CONTENT]
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UploadSignRequest"
+          image/jpeg: {}
+          image/png: {}
+          image/webp: {}
       responses:
         "200":
-          description: URL unggah dibuat.
+          description: Gambar tersimpan dan menunggu diolah.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UploadSignResponse"
+                type: object
+                required: [mediaAssetId, status]
+                properties:
+                  mediaAssetId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [PENDING, READY, FAILED]
         "400":
           $ref: "#/components/responses/Error"
         "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "429":
           $ref: "#/components/responses/Error"
   /uploads/payment-proof:
     post:

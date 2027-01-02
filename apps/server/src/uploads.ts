@@ -13,6 +13,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   OPENING_CSV_MAX_BYTES,
+  MEDIA_MAX_BYTES,
   PROOF_MAX_BYTES,
   enforceRateLimit,
   importOpeningLines,
@@ -22,6 +23,7 @@ import {
   resolveCustomerSession,
   uploadAccountProof,
   uploadGuestProof,
+  uploadMedia,
   uploadRefundProof,
   uploadStaffProof,
 } from '@solva/domain';
@@ -33,6 +35,7 @@ import { resolveRequestContext, type ServerDeps } from './trpc/context.js';
 export const PROOF_UPLOAD_PATH = '/uploads/payment-proof';
 export const REFUND_PROOF_UPLOAD_PATH = '/uploads/refund-proof';
 export const OPENING_BALANCE_UPLOAD_PATH = '/uploads/opening-balance';
+export const MEDIA_UPLOAD_PATH = '/uploads/media';
 
 function sendJson(
   res: ServerResponse,
@@ -335,5 +338,45 @@ export async function handleOpeningBalanceUpload(
     sendJson(res, 200, result);
   } catch (error) {
     sendFailure(req, res, error, 'upload.opening_balance', correlationId);
+  }
+}
+
+/**
+ * `POST /uploads/media` — gambar produk atau konten (kontrak R1a `20` §2.1): session, Origin,
+ * `X-Company-Id`, `X-Media-Purpose`, `Idempotency-Key`. Izin diperiksa sebelum body dibaca.
+ */
+export async function handleMediaUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ServerDeps,
+  correlationId: string,
+): Promise<void> {
+  try {
+    if (req.method !== 'POST') {
+      res.setHeader('allow', 'POST');
+      throw new AppError('BAD_REQUEST', 'Gunakan POST', correlationId);
+    }
+    if (!sameOrigin(req)) {
+      throw new AppError('FORBIDDEN', 'Origin tidak diizinkan', correlationId);
+    }
+    const request = await resolveRequestContext({ req, res, correlationId, deps }, 'company');
+    const result = await uploadMedia(
+      { pool: deps.appPool, ctx: request, store: deps.objectStore },
+      {
+        purpose: header(req, 'x-media-purpose'),
+        idempotencyKey: req.headers['idempotency-key'],
+        beforeRead: (userId) =>
+          enforceRateLimit(
+            deps.authDeps.rateLimiter,
+            'admin.upload.media.user',
+            userId,
+            correlationId,
+          ),
+        readBody: () => readLimitedBody(req, MEDIA_MAX_BYTES, correlationId),
+      },
+    );
+    sendJson(res, 200, result);
+  } catch (error) {
+    sendFailure(req, res, error, 'upload.media', correlationId);
   }
 }

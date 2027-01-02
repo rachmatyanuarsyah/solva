@@ -10,6 +10,11 @@ import {
   activateProduct,
   archivePriceList,
   archiveProduct,
+  attachProductMedia,
+  listProductMedia,
+  removeProductMedia,
+  reorderProductMedia,
+  updateProductMedia,
   createBrand,
   createCategory,
   createPriceList,
@@ -80,6 +85,32 @@ export const catalogRouter = router({
     archive: companyProcedure
       .input(input)
       .mutation(({ ctx, input: i }) => archiveProduct(call(ctx), i)),
+  }),
+  media: router({
+    list: companyProcedure.input(input).query(async ({ ctx, input: i }) => {
+      const items = await listProductMedia(call(ctx), i);
+      // Admin tidak memegang basis CDN; tanpa env, layar hanya menampilkan status.
+      const base = (process.env['CDN_BASE_URL'] ?? '').replace(/\/$/, '');
+      return items.map((m) => ({
+        ...m,
+        previewUrl:
+          base === '' || m.previewKey === null
+            ? null
+            : `${base}/${m.previewKey.split('/').map(encodeURIComponent).join('/')}`,
+      }));
+    }),
+    attach: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => attachProductMedia(call(ctx), i)),
+    reorder: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => reorderProductMedia(call(ctx), i)),
+    update: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => updateProductMedia(call(ctx), i)),
+    remove: companyProcedure
+      .input(input)
+      .mutation(({ ctx, input: i }) => removeProductMedia(call(ctx), i)),
   }),
   sku: router({
     create: companyProcedure.input(input).mutation(({ ctx, input: i }) => createSku(call(ctx), i)),

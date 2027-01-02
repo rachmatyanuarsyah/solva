@@ -57,6 +57,8 @@ export const EVENT_CATALOG = [
   'product.updated',
   'product.slug_changed',
   'price_list.activated',
+  // R1a S2d — kontrak R1a 20 §4: rendition gambar selesai dibuat.
+  'media.ready',
   // R1a S2c — kontrak R1a 19 §5.
   'storefront_domain.status_changed',
   'storefront_domain.check_failed',

@@ -143,6 +143,8 @@ services:
       - .env
     environment:
       NODE_ENV: development
+      # Pratinjau gambar di admin (kontrak R1a 20 §5).
+      CDN_BASE_URL: ${CDN_BASE_URL:-https://solva-dev.sgp1.cdn.digitaloceanspaces.com}
       # Nama host mengikuti jaringan compose, bukan localhost: di dalam
       # container, localhost adalah container itu sendiri.
       SERVER_HOST: 0.0.0.0
@@ -196,7 +198,10 @@ services:
       REDIS_URL: redis://redis:6379
       # Ekspor data (kontrak R1a 16 §5.2): tanpa ini kenaikan memorinya ±80 MB, dengan ini ±15 MB.
       NODE_OPTIONS: --max-old-space-size=128 --max-semi-space-size=1
-    mem_limit: 256m
+      # libvips: lebih sedikit arena glibc = puncak memori lebih rendah saat mengolah gambar.
+      MALLOC_ARENA_MAX: '2'
+    # Pengolahan gambar (kontrak R1a 20 §2.3): heap Node tetap 128 MB; sisanya untuk libvips.
+    mem_limit: 384m
 
   storefront:
     # SSR storefront + cache HTML Redis (ADR-015, kontrak R1a 08). Memanggil API di

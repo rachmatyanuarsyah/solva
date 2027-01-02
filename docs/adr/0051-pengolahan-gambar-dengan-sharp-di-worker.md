@@ -4,7 +4,7 @@
 
 ## Status
 
-**Diusulkan** (menunggu pemilik produk, kontrak R1a `20` §10 #2).
+**Diterima** (pemilik produk, 2027-01-02, DEC-R1A-169).
 
 ## Konteks
 

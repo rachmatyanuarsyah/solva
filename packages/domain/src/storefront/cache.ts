@@ -23,6 +23,8 @@ export const HTML_CACHE_EVENTS: ReadonlySet<string> = new Set([
   'product.updated',
   'product.slug_changed',
   'price_list.activated',
+  // Gambar produk baru tampil sesudah rendition-nya ada (kontrak R1a `20` §2.4).
+  'media.ready',
   // Prioritas gudang storefront mengubah ketersediaan (kontrak R1a `11` §2.7, §3).
   'config.parameter_changed',
   // Domain utama menentukan canonical, sitemap, dan robots (kontrak R1a `19` §5).

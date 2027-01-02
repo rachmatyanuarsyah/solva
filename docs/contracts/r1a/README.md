@@ -29,7 +29,7 @@ R1a dibangun sebagai **vertical slice** berurutan ([roadmap.md](../../roadmap.md
 | 17 | [`17-kontrak-analytics.md`](17-kontrak-analytics.md) | Kontrak S11: consent, atribusi, data layer dan tag browser, `purchase` server-side, QA SEO, acceptance AT-ANL dan AT-SEO | DISETUJUI (2026-12-29) |
 | 18 | [`18-kontrak-akun-customer.md`](18-kontrak-akun-customer.md) | Kontrak S2b: daftar dan aktivasi lewat email, sesi customer, cart akun, checkout customer, pesanan dan klaim, `sign_up`, acceptance AT-ACC | DRAFT |
 | 19 | [`19-kontrak-domain-custom.md`](19-kontrak-domain-custom.md) | Kontrak S2c: verifikasi DNS, TLS on-demand, domain utama, verifikasi ulang, layar domain, acceptance AT-DOM | DISETUJUI (2026-12-31) |
-| 20 | [`20-kontrak-cms-media.md`](20-kontrak-cms-media.md) | Kontrak S2d: gambar dan rendition, halaman dan blog, SEO per storefront, acceptance AT-MED, AT-CMS | DRAFT |
+| 20 | [`20-kontrak-cms-media.md`](20-kontrak-cms-media.md) | Kontrak S2d: gambar dan rendition, halaman dan blog, SEO per storefront, acceptance AT-MED, AT-CMS | DISETUJUI (2027-01-02) |
 
 ## Yang dikunci slice 1
 
