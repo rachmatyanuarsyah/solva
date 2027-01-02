@@ -130,8 +130,12 @@ const render = async () => {
   return out;
 };
 
-const process_ = (overrides = {}) =>
+const runOnce = (overrides = {}) =>
   runMediaProcessingJob(pool, { privateStore: store, publicStore, render, ...overrides });
+// Satu putaran mengolah satu asset per company; diulang sampai tidak ada yang diklaim.
+const process_ = async (overrides = {}) => {
+  for (let i = 0; i < 20; i += 1) await runOnce(overrides);
+};
 
 const assetRow = async (id) =>
   (
@@ -267,6 +271,7 @@ describe('S2d media', () => {
     await rejects(upload(A1, Buffer.alloc(5 * 1024 * 1024 + 1)), 'VALIDATION_FAILED', 'FILE_SIZE');
     await rejects(upload(A1, Buffer.from('%PDF-1.7')), 'VALIDATION_FAILED', 'FILE_TYPE');
     await rejects(upload(A1, png(6000, 4001)), 'VALIDATION_FAILED', 'PIXELS');
+    await rejects(upload(A1, png(1000, 16_384)), 'VALIDATION_FAILED', 'PIXELS');
     await rejects(upload(A1, png(1, 1), { purpose: 'LAIN' }), 'VALIDATION_FAILED', 'PURPOSE');
     await rejects(
       upload(A1, png(1, 1), { permissions: ['catalog.read@COMPANY', 'cms.manage@COMPANY'] }),
@@ -475,15 +480,43 @@ describe('S2d media', () => {
       /tidak ditemukan/,
     );
     const original = (await assetRow(second.mediaAssetId)).object_key;
-    const { purgeKeys } = await takedownMedia(
-      pool,
-      { privateStore: store, publicStore },
-      A1,
-      second.mediaAssetId,
-    );
-    assert.equal(purgeKeys.length, 4);
-    for (const k of purgeKeys) assert.ok(!publicStore.objects.has(k));
-    assert.ok(!store.objects.has(original));
+    // Salinan berkas yang sama untuk konten ikut dicabut.
+    const copy = await upload(A1, png(800, 800, { salt: 7 }), { purpose: 'CONTENT' });
+    await process_();
+    const mine = (id) => [...publicStore.objects.keys()].filter((k) => k.includes(id));
+    assert.equal(mine(copy.mediaAssetId).length, 4);
+    const { purgeKeys } = await takedownMedia(pool, { publicStore }, A1, second.mediaAssetId);
+    assert.ok(purgeKeys.includes(`media/${second.mediaAssetId}/640.webp`));
+    assert.deepEqual(mine(second.mediaAssetId), []);
+    assert.deepEqual(mine(copy.mediaAssetId), []);
+    assert.ok(store.objects.has(original));
     assert.deepEqual(await publicMedia(A1, product.slug), []);
+    assert.equal((await listProductMedia(c(), { productId: product.id }))[0].takenDown, true);
+    const objects = store.objects.size;
+    for (const purpose of ['PRODUCT', 'CONTENT']) {
+      await rejects(
+        upload(A1, png(800, 800, { salt: 7 }), { purpose }),
+        'VALIDATION_FAILED',
+        'TAKEDOWN',
+      );
+    }
+    assert.equal(store.objects.size, objects);
+  });
+
+  it('AT-MED-03: pencabutan selagi diolah tidak meninggalkan berkas publik', async () => {
+    await process_();
+    await process_();
+    const asset = await upload(A1, png(800, 800, { salt: 9 }));
+    await process_({
+      render: async () => {
+        await takedownMedia(pool, { publicStore }, A1, asset.mediaAssetId);
+        return render();
+      },
+    });
+    assert.equal((await assetRow(asset.mediaAssetId)).status, 'FAILED');
+    assert.deepEqual(
+      [...publicStore.objects.keys()].filter((k) => k.includes(asset.mediaAssetId)),
+      [],
+    );
   });
 });

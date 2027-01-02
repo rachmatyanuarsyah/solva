@@ -57,6 +57,8 @@ const INTERNAL = F('', 'internal');
 
 export const AUDIT_FIELDS = {
   status: F('Status', 'status'),
+  /** Disimpan untuk penelusuran (runbook pencabutan), tidak ditampilkan. */
+  mediaAssetId: INTERNAL,
   mediaPurpose: F('Dipakai untuk', 'mediaPurpose'),
   domain: F('Domain'),
   orderStatus: F('Status pesanan', 'status'),
@@ -603,10 +605,22 @@ export const AUDIT_ACTIONS: Readonly<Record<AuditAction, AuditActionSpec>> = {
   ),
 
   'catalog.media.upload': A('CATALOG', 'mengunggah gambar', 'mediaPurpose', 'status'),
-  'catalog.media.attach': A('CATALOG', 'menambah gambar produk', 'changed'),
+  'catalog.media.attach': A(
+    'CATALOG',
+    'menambah gambar produk',
+    'changed',
+    'mediaAssetId',
+    'skuId',
+  ),
   'catalog.media.reorder': A('CATALOG', 'mengurutkan gambar produk', 'changed'),
-  'catalog.media.update': A('CATALOG', 'mengubah teks gambar produk', 'changed'),
-  'catalog.media.remove': A('CATALOG', 'melepas gambar produk', 'changed'),
+  'catalog.media.update': A(
+    'CATALOG',
+    'mengubah teks gambar produk',
+    'changed',
+    'mediaAssetId',
+    'skuId',
+  ),
+  'catalog.media.remove': A('CATALOG', 'melepas gambar produk', 'changed', 'mediaAssetId', 'skuId'),
   'catalog.media.takedown': A('CATALOG', 'mencabut gambar dari toko', 'status'),
 
   'pricing.price_list.activated': A('PRICING', 'mengaktifkan daftar harga', 'status'),

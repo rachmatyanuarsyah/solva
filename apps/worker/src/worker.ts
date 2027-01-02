@@ -456,13 +456,15 @@ export async function runMediaLoop(
   idleMs = MEDIA_IDLE_MS,
 ): Promise<void> {
   while (!signal.aborted) {
+    let busy = false;
     try {
       const report = await runMediaProcessingJob(media.pool, {
         ...media.deps,
         signal,
         onError: companyErrorLogger('media.process', log),
       });
-      if (report.processed > 0 || report.failures > 0) log({ msg: 'job.media.process', ...report });
+      busy = report.processed > 0;
+      if (busy || report.failures > 0) log({ msg: 'job.media.process', ...report });
     } catch (error) {
       log({
         level: 'error',
@@ -470,7 +472,8 @@ export async function runMediaLoop(
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    await pause(idleMs, signal);
+    // Selama masih ada antrean, langsung lanjut.
+    if (!busy) await pause(idleMs, signal);
   }
 }
 

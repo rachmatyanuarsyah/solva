@@ -24,7 +24,11 @@ export async function renderRenditions(original: Buffer): Promise<Rendition[]> {
   // Loader lain milik libvips (SVG, TIFF, dst.) tidak pernah dicapai.
   if (readImageHeader(original) === null)
     throw new UnreadableImageError('Bukan gambar yang didukung');
-  const open = () => sharp(original, { limitInputPixels: MEDIA_MAX_PIXELS, failOn: 'error' });
+  // Dekode yang macet tidak boleh menahan antrean.
+  const open = () =>
+    sharp(original, { limitInputPixels: MEDIA_MAX_PIXELS, failOn: 'error' }).timeout({
+      seconds: 60,
+    });
   let width: number;
   try {
     const meta = await open().metadata();

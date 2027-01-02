@@ -19,6 +19,7 @@ interface MediaItem {
   readonly skuId: string | null;
   readonly altText: string;
   readonly status: 'PENDING' | 'READY' | 'FAILED';
+  readonly takenDown: boolean;
   readonly previewUrl: string | null;
 }
 
@@ -28,6 +29,7 @@ const STATUS = {
   FAILED: { tone: 'danger', label: 'Gagal diolah' },
 } as const;
 
+const MAX_IMAGES = 20;
 const MAX_BYTES = 5 * 1024 * 1024;
 const POLL_MS = 5_000;
 
@@ -48,16 +50,20 @@ export function ProductMediaCard({
   const [failures, setFailures] = useState<readonly string[]>([]);
   const [skuId, setSkuId] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
-  const items = media.data ?? [];
+  // Galat saat memeriksa status tidak mengosongkan daftar yang sudah tampil.
+  const last = useRef<MediaItem[] | null>(null);
+  if (media.data !== null) last.current = media.data;
+  const items = media.data ?? last.current ?? [];
   const pending = items.some((m) => m.status === 'PENDING');
   const { reload } = media;
 
   // Status diperbarui sendiri selama masih ada yang diolah.
+  // Dijadwalkan sesudah jawaban sebelumnya, agar jaringan lambat tidak saling membatalkan.
   useEffect(() => {
-    if (!pending) return undefined;
-    const timer = window.setInterval(reload, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [pending, reload]);
+    if (!pending || media.loading) return undefined;
+    const timer = window.setTimeout(reload, POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [pending, media.loading, reload]);
 
   const onFiles = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const files = [...(event.target.files ?? [])];
@@ -65,6 +71,11 @@ export function ProductMediaCard({
     setFailures([]);
     for (const [i, file] of files.entries()) {
       setUploading(`Mengunggah ${String(i + 1)} dari ${String(files.length)}…`);
+      // Tidak diunggah bila tidak akan muat, agar tidak ada gambar yang tertinggal tanpa produk.
+      if (items.length + i - failed.length >= MAX_IMAGES) {
+        failed.push(`${file.name}: paling banyak ${String(MAX_IMAGES)} gambar per produk`);
+        continue;
+      }
       if (file.size > MAX_BYTES) {
         failed.push(`${file.name}: lebih besar dari 5 MB`);
         continue;
@@ -101,8 +112,8 @@ export function ProductMediaCard({
       </div>
       <div className="card-body stack">
         <AsyncBoundary
-          loading={media.loading && media.data === null}
-          error={media.error}
+          loading={media.loading && last.current === null}
+          error={last.current === null ? media.error : null}
           isEmpty={items.length === 0}
           emptyTitle="Belum ada gambar"
           emptyText="Produk tanpa gambar tampil dengan kotak kosong di toko."
@@ -202,7 +213,9 @@ function MediaRow({
   const remove = useMutationProcedure<{ mediaId: string }, unknown>('catalog.media.remove', {
     idempotent: true,
   });
-  const status = STATUS[item.status];
+  const status = item.takenDown
+    ? ({ tone: 'danger', label: 'Dicabut dari toko' } as const)
+    : STATUS[item.status];
   const inputId = `media-alt-${item.id}`;
 
   return (
@@ -215,7 +228,7 @@ function MediaRow({
           <Badge tone={status.tone}>{status.label}</Badge>
           <span className="small muted">{skuName ?? 'Semua SKU'}</span>
         </div>
-        {item.status === 'FAILED' && (
+        {item.status === 'FAILED' && !item.takenDown && (
           <span className="small">Lepas gambar ini lalu unggah ulang.</span>
         )}
         <label className="field" htmlFor={inputId}>

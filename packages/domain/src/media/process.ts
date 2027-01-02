@@ -59,14 +59,12 @@ export async function runMediaProcessingJob(
   return forEachCompany(
     pool,
     async (company) => {
-      let done = 0;
-      while (!(deps.signal?.aborted ?? false)) {
-        const claimed = await claim(pool, company);
-        if (claimed === null) break;
-        await processOne(pool, company, claimed, deps);
-        done += 1;
-      }
-      return done;
+      // Satu gambar per company per putaran: antrean panjang satu company tidak menahan yang lain.
+      if (deps.signal?.aborted ?? false) return 0;
+      const claimed = await claim(pool, company);
+      if (claimed === null) return 0;
+      await processOne(pool, company, claimed, deps);
+      return 1;
     },
     deps.onError,
   );
@@ -127,13 +125,21 @@ async function processOne(
     }
     return;
   }
-  await inCompany(pool, c, async (tx) => {
+  const takenDown = await inCompany(pool, c, async (tx) => {
     const { rowCount } = await tx.query(
       `UPDATE media_assets SET status = 'READY', claimed_until = NULL, updated_at = now()
         WHERE company_id = $1 AND id = $2 AND status = 'PENDING'`,
       [c.companyId, asset.id],
     );
-    if (rowCount !== 1) return;
+    if (rowCount !== 1) {
+      // Dicabut selagi diolah: yang baru diunggah harus dibuang. Bila worker lain yang
+      // menyelesaikannya (READY), berkasnya dipakai.
+      const { rows } = await tx.query<{ status: string }>(
+        `SELECT status FROM media_assets WHERE company_id = $1 AND id = $2`,
+        [c.companyId, asset.id],
+      );
+      return rows[0]?.status === 'FAILED';
+    }
     for (const r of renditions) {
       await tx.query(
         `INSERT INTO media_renditions (id, tenant_id, company_id, asset_id, format, width, height,
@@ -166,35 +172,50 @@ async function processOne(
         payload: { mediaAssetId: asset.id },
       },
     ]);
+    return false;
   });
+  if (takenDown) {
+    for (const r of renditions) await deps.publicStore.delete(keyOf(r));
+  }
 }
 
 /**
- * Pencabutan gambar oleh operator platform (kontrak R1a `20` §2.4): rendition publik dan asli
- * dihapus, asset menjadi `FAILED` alasan `TAKEDOWN`. Mengembalikan kunci publik untuk di-purge
+ * Semua kunci publik yang mungkin pernah ditulis untuk satu asset, juga yang tidak tercatat di
+ * `media_renditions` (pengolahan gagal di tengah atau masih berjalan). Gambar lebih kecil dari
+ * lebar terkecil memakai lebar aslinya, atau tingginya bila orientasi EXIF memutarnya.
+ */
+function publicKeys(assetId: string, width: number, height: number): string[] {
+  const widths = new Set<number>(RENDITION_WIDTHS);
+  for (const side of [width, height]) if (side < RENDITION_WIDTHS[0]) widths.add(side);
+  return [...widths].flatMap((w) => ['webp', 'avif'].map((f) => `media/${assetId}/${w}.${f}`));
+}
+
+/**
+ * Pencabutan gambar oleh operator platform (kontrak R1a `20` §2.4): seluruh rendition publik
+ * dihapus dan asset menjadi `FAILED` alasan `TAKEDOWN`, termasuk asset lain di company itu yang
+ * berkasnya identik. Asli di bucket privat disimpan. Mengembalikan kunci publik untuk di-purge
  * dari CDN. Dapat diulang bila penghapusan storage gagal di tengah.
  */
 export async function takedownMedia(
   pool: Pool,
-  stores: { readonly privateStore: ObjectStore; readonly publicStore: PublicMediaStore },
+  stores: { readonly publicStore: PublicMediaStore },
   company: CompanyRef,
   assetId: string,
 ): Promise<{ purgeKeys: string[] }> {
-  const found = await inCompany(pool, company, async (tx) => {
-    const { rows } = await tx.query<{ object_key: string }>(
+  const assets = await inCompany(pool, company, async (tx) => {
+    const { rows } = await tx.query<{ id: string; width: number; height: number }>(
       `UPDATE media_assets SET status = 'FAILED', failure_reason = 'TAKEDOWN',
               claimed_until = NULL, updated_at = now()
-        WHERE company_id = $1 AND id = $2 RETURNING object_key`,
+        WHERE company_id = $1
+          AND sha256 = (SELECT sha256 FROM media_assets WHERE company_id = $1 AND id = $2)
+        RETURNING id, width, height`,
       [company.companyId, assetId],
     );
-    if (rows[0] === undefined) return null;
-    const { rows: renditions } = await tx.query<{ object_key: string }>(
-      `SELECT object_key FROM media_renditions WHERE company_id = $1 AND asset_id = $2`,
-      [company.companyId, assetId],
-    );
+    if (rows.length === 0) return rows;
     const { rows: products } = await tx.query<{ product_id: string }>(
-      `SELECT DISTINCT product_id FROM product_media WHERE company_id = $1 AND media_asset_id = $2`,
-      [company.companyId, assetId],
+      `SELECT DISTINCT product_id FROM product_media
+        WHERE company_id = $1 AND media_asset_id = ANY($2::uuid[])`,
+      [company.companyId, rows.map((r) => r.id)],
     );
     await appendEvents(
       tx,
@@ -211,27 +232,29 @@ export async function takedownMedia(
         payload: { productId: p.product_id, changedFields: ['media'] },
       })),
     );
-    await writeAudit(tx, {
-      tenantId: company.tenantId,
-      companyId: company.companyId,
-      actorType: 'PLATFORM_OPERATOR',
-      actorId: null,
-      action: 'catalog.media.takedown',
-      resourceType: 'media_asset',
-      resourceId: assetId,
-      after: { status: 'FAILED' },
-      correlationId: uuidv7(),
-    });
-    return { original: rows[0].object_key, keys: renditions.map((r) => r.object_key) };
+    for (const r of rows) {
+      await writeAudit(tx, {
+        tenantId: company.tenantId,
+        companyId: company.companyId,
+        actorType: 'PLATFORM_OPERATOR',
+        actorId: null,
+        action: 'catalog.media.takedown',
+        resourceType: 'media_asset',
+        resourceId: r.id,
+        after: { status: 'FAILED' },
+        correlationId: uuidv7(),
+      });
+    }
+    return rows;
   });
-  if (found === null) throw new Error('Asset tidak ditemukan di company itu');
-  for (const key of found.keys) await stores.publicStore.delete(key);
-  await stores.privateStore.delete(found.original);
+  if (assets.length === 0) throw new Error('Asset tidak ditemukan di company itu');
+  const purgeKeys = assets.flatMap((a) => publicKeys(a.id, a.width, a.height));
+  for (const key of purgeKeys) await stores.publicStore.delete(key);
   await inCompany(pool, company, (tx) =>
-    tx.query(`DELETE FROM media_renditions WHERE company_id = $1 AND asset_id = $2`, [
+    tx.query(`DELETE FROM media_renditions WHERE company_id = $1 AND asset_id = ANY($2::uuid[])`, [
       company.companyId,
-      assetId,
+      assets.map((a) => a.id),
     ]),
   );
-  return { purgeKeys: found.keys };
+  return { purgeKeys };
 }

@@ -45,7 +45,7 @@ Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 | Error | `VALIDATION_FAILED` (tipe, ukuran, piksel, animasi), `FORBIDDEN`, `RATE_LIMITED` |
 
 - Hanya JPEG, PNG, dan WebP, dikenali dari magic bytes [K]. SVG, GIF, WebP beranimasi, dan APNG ditolak [K].
-- Maksimal 5 MiB dan 24 megapiksel. Api membaca dimensi dari header berkas dengan pemeriksa sendiri (api tidak memakai `sharp`) dan menolak sebelum ada proses dekode [K].
+- Maksimal 5 MiB dan 24 megapiksel, sisi paling panjang 16.383 piksel (batas WebP). Api membaca dimensi dari header berkas dengan pemeriksa sendiri (api tidak memakai `sharp`) dan menolak sebelum ada proses dekode [K].
 
 ### 2.2 Penyimpanan
 
@@ -65,7 +65,7 @@ Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 - `catalog.media.attach` hanya menerima `mediaAssetId`, dicari di tenant dan company pemanggil, bertujuan `PRODUCT`, status `PENDING` atau `READY` [K]. Kunci object dari klien tidak pernah diterima [K]. Baris baru mengisi `media_asset_id`, bukan `object_key`.
 - Gambar yang belum `READY` tidak tampil di storefront. Baris lama ber-`object_key` tetap tampil seperti sekarang.
 - Melepas gambar dari produk hanya menghapus kaitannya. Berkas tidak dihapus otomatis di R1a (§10 #6).
-- Gambar yang salah unggah (misalnya memuat data pribadi) dicabut operator platform lewat runbook: hapus object di bucket publik, purge CDN, tandai asset `FAILED` dengan alasan `TAKEDOWN`. Runbook dan skripnya dibuat di PR 1.
+- Gambar yang salah unggah (misalnya memuat data pribadi) dicabut operator platform lewat runbook: hapus object di bucket publik, purge CDN, tandai asset `FAILED` dengan alasan `TAKEDOWN`. Runbook dan skripnya dibuat di PR 1. Pencabutan berlaku juga untuk asset lain di company itu yang berkasnya identik, dan unggahan ulang berkas itu ditolak. Asli di bucket privat disimpan.
 
 ## 3. Konten
 

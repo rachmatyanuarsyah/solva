@@ -23,6 +23,7 @@ import type { ObjectStore } from '../storage/object-store.js';
 import { readImageHeader } from './image-header.js';
 
 export const MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+export const MEDIA_MAX_SIDE = 16_383;
 export const MEDIA_MAX_PIXELS = 24_000_000;
 export const PRODUCT_MEDIA_MAX = 20;
 
@@ -74,6 +75,10 @@ export async function uploadMedia(
   }
   if (header.width * header.height > MEDIA_MAX_PIXELS) {
     throw invalid('Gambar paling besar 24 megapiksel', 'PIXELS');
+  }
+  // Di atas batas encoder WebP, rendition tidak dapat dibuat.
+  if (Math.max(header.width, header.height) > MEDIA_MAX_SIDE) {
+    throw invalid(`Sisi gambar paling panjang ${MEDIA_MAX_SIDE} piksel`, 'PIXELS');
   }
   const sha256 = sha256Hex(bytes);
   const operation = 'catalog.media.upload';
@@ -142,6 +147,13 @@ export async function uploadMedia(
           });
         }
       }
+      // Diperiksa sesudah INSERT, agar pencabutan yang baru saja selesai ikut terlihat.
+      const { rows: takenDown } = await tx.query(
+        `SELECT 1 FROM media_assets
+          WHERE company_id = $1 AND sha256 = $2 AND failure_reason = 'TAKEDOWN'`,
+        [scope.companyId, sha256],
+      );
+      if (takenDown.length > 0) throw invalid('Gambar ini sudah dicabut dari toko', 'TAKEDOWN');
       // Berkas identik (sudah ada, atau menang di permintaan bersamaan).
       out ??= await existing(tx);
       if (out === null) {
@@ -154,7 +166,17 @@ export async function uploadMedia(
     return result;
   } finally {
     // Object yang tidak menjadi asset dibuang; gagal membuang tidak menggagalkan jawaban.
-    if (known === null && !stored) await call.store.delete(key).catch(() => undefined);
+    // COMMIT yang jawabannya hilang dapat saja berhasil: tanpa kepastian, object dibiarkan.
+    if (known === null && !stored) {
+      const used = await withResolvedContext(call.pool, call.ctx, async (tx) => {
+        const { rows } = await tx.query(
+          `SELECT 1 FROM media_assets WHERE company_id = $1 AND id = $2`,
+          [scope.companyId, id],
+        );
+        return rows.length > 0;
+      }).catch(() => true);
+      if (!used) await call.store.delete(key).catch(() => undefined);
+    }
   }
 }
 
@@ -166,6 +188,7 @@ export interface ProductMediaItem {
   /** `null` untuk baris lama ber-`object_key` (selalu tampil). */
   readonly mediaAssetId: string | null;
   readonly status: MediaStatus;
+  readonly takenDown: boolean;
   /** Rendition WebP terkecil; `null` sampai `READY`. */
   readonly previewKey: string | null;
 }
@@ -206,9 +229,11 @@ export async function listProductMedia(
         media_asset_id: string | null;
         status: MediaStatus;
         preview_key: string | null;
+        taken_down: boolean;
       }>(
         `SELECT m.id, m.sku_id, m.alt_text, m.sort_order, m.media_asset_id,
                 coalesce(a.status, 'READY') AS status,
+                coalesce(a.failure_reason = 'TAKEDOWN', false) AS taken_down,
                 coalesce(m.object_key,
                   (SELECT r.object_key FROM media_renditions r
                     WHERE r.company_id = m.company_id AND r.asset_id = m.media_asset_id
@@ -227,6 +252,7 @@ export async function listProductMedia(
         sortOrder: r.sort_order,
         mediaAssetId: r.media_asset_id,
         status: r.status,
+        takenDown: r.taken_down,
         previewKey: r.preview_key,
       }));
     },
@@ -332,11 +358,22 @@ export async function attachProductMedia(
           scope.userId,
         ],
       );
-      await auditProductMedia(tx, scope, 'catalog.media.attach', input.productId, ['media']);
+      await auditProductMedia(tx, scope, 'catalog.media.attach', input.productId, ['media'], input);
       return { result: { id }, events: [updated(input.productId)] };
     },
   );
 }
+
+interface MediaRef {
+  product_id: string;
+  media_asset_id: string | null;
+  sku_id: string | null;
+}
+
+const refOf = (r: MediaRef | undefined) => ({
+  mediaAssetId: r?.media_asset_id ?? null,
+  skuId: r?.sku_id ?? null,
+});
 
 async function auditProductMedia(
   tx: PoolClient,
@@ -348,6 +385,7 @@ async function auditProductMedia(
     | 'catalog.media.remove',
   productId: string,
   changed: readonly string[],
+  media: { readonly mediaAssetId?: string | null; readonly skuId?: string | null } = {},
 ): Promise<void> {
   await writeAudit(tx, {
     tenantId: scope.tenantId,
@@ -357,7 +395,11 @@ async function auditProductMedia(
     action,
     resourceType: 'product',
     resourceId: productId,
-    after: { changed },
+    after: {
+      changed,
+      ...(media.mediaAssetId ? { mediaAssetId: media.mediaAssetId } : {}),
+      ...(media.skuId ? { skuId: media.skuId } : {}),
+    },
     correlationId: scope.correlationId,
   });
 }
@@ -434,16 +476,23 @@ export async function updateProductMedia(
       },
     },
     async (tx, scope) => {
-      const { rows } = await tx.query<{ product_id: string }>(
+      const { rows } = await tx.query<MediaRef>(
         `UPDATE product_media SET alt_text = $3, updated_at = now()
-          WHERE company_id = $1 AND id = $2 RETURNING product_id`,
+          WHERE company_id = $1 AND id = $2 RETURNING product_id, media_asset_id, sku_id`,
         [scope.companyId, input.mediaId, input.altText.trim()],
       );
       const productId = rows[0]?.product_id;
       if (productId === undefined) {
         throw new AppError('NOT_FOUND', 'Gambar tidak ditemukan', scope.correlationId);
       }
-      await auditProductMedia(tx, scope, 'catalog.media.update', productId, ['altText']);
+      await auditProductMedia(
+        tx,
+        scope,
+        'catalog.media.update',
+        productId,
+        ['altText'],
+        refOf(rows[0]),
+      );
       return { result: { id: input.mediaId }, events: [updated(productId)] };
     },
   );
@@ -464,15 +513,23 @@ export async function removeProductMedia(
       validate: (errors) => checkUuid(errors, 'mediaId', input.mediaId),
     },
     async (tx, scope) => {
-      const { rows } = await tx.query<{ product_id: string }>(
-        `DELETE FROM product_media WHERE company_id = $1 AND id = $2 RETURNING product_id`,
+      const { rows } = await tx.query<MediaRef>(
+        `DELETE FROM product_media WHERE company_id = $1 AND id = $2
+          RETURNING product_id, media_asset_id, sku_id`,
         [scope.companyId, input.mediaId],
       );
       const productId = rows[0]?.product_id;
       if (productId === undefined) {
         throw new AppError('NOT_FOUND', 'Gambar tidak ditemukan', scope.correlationId);
       }
-      await auditProductMedia(tx, scope, 'catalog.media.remove', productId, ['media']);
+      await auditProductMedia(
+        tx,
+        scope,
+        'catalog.media.remove',
+        productId,
+        ['media'],
+        refOf(rows[0]),
+      );
       return { result: { id: input.mediaId }, events: [updated(productId)] };
     },
   );
