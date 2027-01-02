@@ -86,6 +86,36 @@ export type Sitemap =
   | { readonly kind: 'URLS'; readonly entries: readonly SitemapEntry[] }
   | { readonly kind: 'NOT_FOUND' };
 
+export interface PolicyLink {
+  readonly role: 'PRIVACY' | 'RETURN' | 'SHIPPING';
+  readonly slug: string;
+  readonly title: string;
+}
+
+export interface ShippingInfo {
+  readonly name: string;
+  readonly methodType: string;
+  readonly fee: string;
+}
+
+export interface ContentCard {
+  readonly slug: string;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly categoryLabel: string | null;
+  readonly authorName: string | null;
+  readonly publishedAt: string;
+  readonly cover: Media | null;
+}
+
+export interface Content extends ContentCard {
+  readonly body: string;
+  readonly seoTitle: string | null;
+  readonly seoDescription: string | null;
+  readonly modifiedAt: string;
+  readonly images: Readonly<Record<string, Media>>;
+}
+
 export interface LiveOffer {
   readonly skuId: string;
   readonly price: string;

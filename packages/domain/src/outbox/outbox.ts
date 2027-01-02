@@ -63,6 +63,7 @@ export const EVENT_CATALOG = [
   'content.published',
   'content.archived',
   'storefront.seo_updated',
+  'shipping_method.changed',
   // R1a S2c — kontrak R1a 19 §5.
   'storefront_domain.status_changed',
   'storefront_domain.check_failed',

@@ -21,6 +21,7 @@ export * from './catalog/catalog.js';
 export * from './catalog/public.js';
 export * from './seo/redirects.js';
 export * from './cms/content.js';
+export * from './cms/public.js';
 export * from './storefront/sites.js';
 export * from './storefront/storefront.js';
 export * from './storefront/cache.js';

@@ -28,6 +28,8 @@ export const HTML_CACHE_EVENTS: ReadonlySet<string> = new Set([
   'content.published',
   'content.archived',
   'storefront.seo_updated',
+  // Ongkir di halaman produk (seo.md 15.4).
+  'shipping_method.changed',
   // Prioritas gudang storefront mengubah ketersediaan (kontrak R1a `11` §2.7, §3).
   'config.parameter_changed',
   // Domain utama menentukan canonical, sitemap, dan robots (kontrak R1a `19` §5).

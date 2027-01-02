@@ -46,6 +46,16 @@ export function formatDeadline(iso: string | null): string {
   }).format(d)} WIB`;
 }
 
+/** Tanggal terbit (WIB): "2 Jan 2027". */
+export function formatDate(iso: string): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(iso));
+}
+
 /** Tanggal kalender tanpa zona waktu: "2026-12-24" → "24 Des 2026". */
 export function formatDay(day: string): string {
   const d = new Date(`${day}T00:00:00Z`);

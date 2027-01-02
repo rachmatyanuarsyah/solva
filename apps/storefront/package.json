@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@react-router/node": "7.18.8",
+    "@solva/shared": "workspace:*",
     "ioredis": "^6.2.0",
     "isbot": "^5.2.6",
     "react": "^18.3.1",

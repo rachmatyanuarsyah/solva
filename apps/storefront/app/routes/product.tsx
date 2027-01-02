@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { useRouteLoaderData } from 'react-router';
+import type { RootData } from '../root';
 import { Breadcrumb } from '../components';
 import { item, viewItem } from '../lib/events';
 import { formatPrice, mediaSrcSet, mediaUrl, schemaPrice, truncate } from '../lib/format';
@@ -6,7 +8,7 @@ import { ProductImage, imageSizes } from '../picture';
 import { page, unwrap } from '../lib/load';
 import { seoMeta } from '../lib/seo';
 import { track } from '../lib/tracker';
-import type { Availability, LiveOffer, PageResult, Product } from '../lib/types';
+import type { Availability, LiveOffer, PageResult, Product, ShippingInfo } from '../lib/types';
 import type { Route } from './+types/product';
 
 const SCHEMA_AVAILABILITY: Record<Availability, string> = {
@@ -17,13 +19,16 @@ const SCHEMA_AVAILABILITY: Record<Availability, string> = {
 export async function loader({ context, params }: Route.LoaderArgs) {
   const found = page(
     unwrap(
-      await context.api.call<PageResult<{ product: Product }>>(context.host, 'catalog.product', {
-        slug: params.slug,
-      }),
+      await context.api.call<PageResult<{ product: Product; shipping?: ShippingInfo[] }>>(
+        context.host,
+        'catalog.product',
+        { slug: params.slug },
+      ),
     ),
   );
   return {
     product: found.product,
+    shipping: found.shipping ?? [],
     name: context.site.name,
     origin: context.origin,
     cdnBaseUrl: context.cdnBaseUrl,
@@ -129,7 +134,11 @@ export default function ProductPage({ loaderData }: Route.ComponentProps) {
   return <ProductView key={loaderData.product.id} {...loaderData} />;
 }
 
-function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderData']) {
+function ProductView({ product: p, shipping, cdnBaseUrl }: Route.ComponentProps['loaderData']) {
+  const policies = useRouteLoaderData<RootData>('root')?.policies ?? [];
+  const policy = (role: 'RETURN' | 'SHIPPING') => policies.find((x) => x.role === role);
+  const returns = policy('RETURN');
+  const shippingPolicy = policy('SHIPPING');
   const live = useLiveOffers(p.offers.map((o) => o.skuId));
   const offers = p.offers
     .map((o) => {
@@ -244,6 +253,28 @@ function ProductView({ product: p, cdnBaseUrl }: Route.ComponentProps['loaderDat
                 </button>
               )}
             </>
+          )}
+          {(shipping.length > 0 || shippingPolicy !== undefined) && (
+            <section>
+              <h2>Pengiriman</h2>
+              <ul>
+                {shipping.map((m) => (
+                  <li key={m.name}>
+                    {m.name}: {m.methodType === 'PICKUP' ? 'gratis' : formatPrice(m.fee)}
+                  </li>
+                ))}
+              </ul>
+              {shippingPolicy !== undefined && (
+                <p>
+                  <a href={`/halaman/${shippingPolicy.slug}`}>{shippingPolicy.title}</a>
+                </p>
+              )}
+            </section>
+          )}
+          {returns !== undefined && (
+            <p>
+              <a href={`/halaman/${returns.slug}`}>{returns.title}</a>
+            </p>
           )}
           {p.description !== null && (
             <section>

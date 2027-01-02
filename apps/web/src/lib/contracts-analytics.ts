@@ -28,6 +28,7 @@ export interface AnalyticsStorefront {
   readonly name: string;
   readonly status: string;
   readonly privacyPolicyUrl: string | null;
+  readonly privacyPageUrl?: string | null;
   readonly updatedAt: string | null;
   readonly destinations: readonly DestinationView[];
   readonly otherEnvironment: readonly Destination[];

@@ -89,7 +89,7 @@ Semua tabel ber-`tenant_id` dan `company_id`, RLS `FORCE`, FK komposit.
 - Sitemap memuat konten terbit. `robots.txt` memblokir daftar user-agent crawler AI bila `block_ai_crawlers`; daftar dicek ke dokumentasi resmi saat dibuat (15.4).
 - Gambar memakai `<picture>` dengan `srcset` AVIF dan WebP, `width` dan `height` nyata, `sizes` sesuai tata letak, lazy-load kecuali kandidat LCP yang di-preload.
 - `catalog.media.attach`, `.reorder`, `.update`, dan `.remove` memancarkan `product.updated`.
-- Event `content.published`, `content.archived`, `storefront.seo_updated`, dan `media.ready` masuk `HTML_CACHE_EVENTS`.
+- Event `content.published`, `content.archived`, `storefront.seo_updated`, `media.ready`, dan `shipping_method.changed` masuk `HTML_CACHE_EVENTS`.
 
 ## 5. API dan layar
 

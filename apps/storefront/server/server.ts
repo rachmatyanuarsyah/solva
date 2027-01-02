@@ -275,7 +275,11 @@ export function createStorefrontHandler(
         signal: request.signal,
       } as RequestInit);
     }
+    let degraded = false;
     const res = await handle(request, {
+      markDegraded: () => {
+        degraded = true;
+      },
       api: opts.api,
       host,
       site: info,
@@ -292,6 +296,11 @@ export function createStorefrontHandler(
     if (res.status === 503) {
       await res.body?.cancel();
       return text(503, 'Toko sedang tidak tersedia', { 'retry-after': '3600' });
+    }
+    if (degraded) {
+      const out = new Response(res.body, res);
+      out.headers.set('cache-control', 'no-store');
+      return out;
     }
     return res;
   }

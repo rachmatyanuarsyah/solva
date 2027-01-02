@@ -24,7 +24,8 @@ export function page<T>(result: PageResult<T>): T {
 export function pageParam(url: URL): number {
   const raw = url.searchParams.get('page');
   if (raw === null) return 1;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > 1000) throw data(null, { status: 404 });
+  // Hanya bentuk kanonis: `01`, `1.0`, atau `1e0` akan membuat entri cache kembar.
+  const n = /^[1-9]\d{0,3}$/.test(raw) ? Number(raw) : 0;
+  if (n < 1 || n > 1000) throw data(null, { status: 404 });
   return n;
 }

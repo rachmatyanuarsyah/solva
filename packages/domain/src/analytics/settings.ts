@@ -17,7 +17,8 @@ import {
 } from '../catalog/mutation.js';
 import type { CompanyScope, DomainCall, FieldErrors } from '../catalog/mutation.js';
 import { listModules, setModuleState } from '../registry/modules.js';
-import { listCompanyStorefronts } from '../storefront/sites.js';
+import { listCompanyStorefronts, getStorefrontMailInfo } from '../storefront/sites.js';
+import { findPublishedRoleSlug } from '../cms/public.js';
 import { DESTINATIONS } from './notice.js';
 import type { Destination } from './notice.js';
 import {
@@ -122,6 +123,8 @@ export interface AnalyticsStorefrontView {
   readonly name: string;
   readonly status: string;
   readonly privacyPolicyUrl: string | null;
+  /** Alamat halaman kebijakan privasi terbit di toko itu, untuk ditawarkan (kontrak `20` §3). */
+  readonly privacyPageUrl: string | null;
   readonly updatedAt: string | null;
   readonly destinations: readonly AnalyticsDestinationView[];
   /** Tujuan yang tersimpan oleh lingkungan lain, jadi harus diisi ulang di sini. */
@@ -155,6 +158,12 @@ export function getAnalyticsSettings(call: AnalyticsCall): Promise<AnalyticsSett
         WHERE tenant_id = $1 AND company_id = $2 ORDER BY destination`,
       [scope.tenantId, scope.companyId],
     );
+    const privacyPages = new Map<string, string>();
+    for (const s of storefronts) {
+      const slug = await findPublishedRoleSlug(tx, s.id, 'PRIVACY');
+      const host = slug === null ? null : (await getStorefrontMailInfo(tx, s.id))?.host;
+      if (host) privacyPages.set(s.id, `https://${host}/halaman/${String(slug)}`);
+    }
     return {
       environment,
       secretsAvailable: secretKey !== undefined,
@@ -167,6 +176,7 @@ export function getAnalyticsSettings(call: AnalyticsCall): Promise<AnalyticsSett
           name: s.name,
           status: s.status,
           privacyPolicyUrl: saved?.privacy_policy_url ?? null,
+          privacyPageUrl: privacyPages.get(s.id) ?? null,
           updatedAt: saved?.updated_at.toISOString() ?? null,
           destinations: mine
             .filter((d) => d.environment === environment)

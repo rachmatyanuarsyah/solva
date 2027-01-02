@@ -45,7 +45,7 @@ Hanya untuk halaman publik storefront. Admin, akun customer, checkout, dan stagi
 ### 15.4 Visibilitas di AI search
 
 - Nama, harga, ketersediaan, informasi ongkir, dan kebijakan retur ada di HTML awal.
-- Kebijakan crawler AI: **default mengizinkan** crawler pencarian dan AI di robots.txt; tenant dapat memblokir per storefront lewat pengaturan robots. Nama user-agent crawler AI dicek ke dokumentasi resmi setiap kali template robots diperbarui.
+- Kebijakan crawler AI: **default mengizinkan** crawler pencarian dan AI di robots.txt; tenant dapat memblokir per storefront lewat pengaturan robots. Nama user-agent crawler AI dicek ke dokumentasi resmi setiap kali template robots diperbarui. Daftar yang diblokir bila tenant memilihnya ada di `apps/storefront/app/routes/robots.ts` (dicek 2027-01-02). Pengambilan atas permintaan pengguna (`ChatGPT-User`, `Perplexity-User`, `meta-externalfetcher`) dapat mengabaikan robots.txt menurut operatornya.
 - Proteksi bot di Caddy/CDN tidak boleh memblokir crawler yang diizinkan.
 - `llms.txt` opsional per storefront [R2].
 
@@ -107,7 +107,7 @@ Aturan: `price` = harga list yang ditampilkan (termasuk PPN bila company PKP dan
 
 ### 15.5 Checklist QA SEO
 
-Butir yang dapat diperiksa mesin dijalankan di CI dan dengan `pnpm seo:qa <origin>` (kontrak R1a `17` §7.1): isi HTML tanpa JavaScript, metadata, canonical, JSON-LD, stok 0, redirect, alt dan ukuran gambar, `sitemap.xml`, `robots.txt`, dan `noindex` storefront. Dikerjakan manusia: Rich Results Test, validator sitemap, Search Console, Lighthouse, dan `noindex` admin. Menunggu S2d: artikel dan format WebP/AVIF.
+Butir yang dapat diperiksa mesin dijalankan di CI dan dengan `pnpm seo:qa <origin>` (kontrak R1a `17` §7.1): isi HTML tanpa JavaScript, metadata, canonical, JSON-LD, stok 0, redirect, alt dan ukuran gambar, `sitemap.xml`, `robots.txt`, dan `noindex` storefront. Dikerjakan manusia: Rich Results Test, validator sitemap, Search Console, Lighthouse, dan `noindex` admin. Artikel, halaman toko, dan format WebP/AVIF diuji di `apps/storefront/tests/content.test.mjs`.
 
 **Produk**
 - [ ] `curl` URL produk tanpa JavaScript menampilkan nama, harga, dan ketersediaan.
