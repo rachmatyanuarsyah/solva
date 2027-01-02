@@ -252,10 +252,15 @@ describe('storefront SSR', () => {
     t += 61_000;
     const stale = await get(h, 'http://a.test/produk/kopi-gayo');
     assert.equal(stale.headers.get('x-cache'), 'STALE');
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(productCalls(), 2, 'render ulang di latar');
-    const again = await get(h, 'http://a.test/produk/kopi-gayo');
+    // Render ulang berjalan di latar dan lamanya tergantung mesin: tunggu hasilnya tersimpan,
+    // bukan jeda tetap.
+    let again = await get(h, 'http://a.test/produk/kopi-gayo');
+    for (let i = 0; i < 200 && again.headers.get('x-cache') !== 'HIT'; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      again = await get(h, 'http://a.test/produk/kopi-gayo');
+    }
     assert.equal(again.headers.get('x-cache'), 'HIT');
+    assert.equal(productCalls(), 2, 'render ulang di latar');
 
     t += 61_000 + 600_000;
     const expired = await get(h, 'http://a.test/produk/kopi-gayo');

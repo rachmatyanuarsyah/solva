@@ -199,8 +199,12 @@ export async function listContentSitemapEntries(
 ): Promise<{ items: SitemapEntry[]; total: number }> {
   const entries = `
     WITH published AS (
-      SELECT kind, slug, updated_at FROM content_items
-       WHERE storefront_id = $1 AND status = 'PUBLISHED'
+      -- lastmod dari revisi terbit: menyimpan draf tidak mengubah yang dilihat publik.
+      SELECT i.kind, i.slug, GREATEST(i.first_published_at, r.created_at) AS updated_at
+        FROM content_items i
+        JOIN content_revisions r ON r.tenant_id = i.tenant_id AND r.company_id = i.company_id
+         AND r.id = i.published_revision_id
+       WHERE i.storefront_id = $1 AND i.status = 'PUBLISHED'
     ), entries AS (
       SELECT 0 AS ord, '/blog' AS path, max(updated_at) AS updated_at
         FROM published WHERE kind = 'ARTICLE' HAVING count(*) > 0

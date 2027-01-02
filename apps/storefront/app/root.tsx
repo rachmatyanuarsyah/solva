@@ -21,6 +21,7 @@ export async function loader({ context }: Route.LoaderArgs) {
   const shell = await context.api
     .call<{ policies: PolicyLink[] }>(context.host, 'content.shell')
     .catch(() => null);
+  if (shell === null || (!shell.ok && shell.code !== 'NOT_FOUND')) context.markDegraded?.();
   return {
     policies: shell?.ok === true ? shell.data.policies : [],
     name: context.site.name,

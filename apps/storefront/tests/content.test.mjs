@@ -76,7 +76,13 @@ const product = {
 };
 const ok = (data) => ({ ok: true, data });
 
-function handler({ blockAiCrawlers = false, shellFails = false, production = true } = {}) {
+function handler({
+  blockAiCrawlers = false,
+  shellFails = false,
+  shellThrows = false,
+  production = true,
+  cache = null,
+} = {}) {
   const api = {
     async call(_host, procedure, input = {}) {
       switch (procedure) {
@@ -88,6 +94,7 @@ function handler({ blockAiCrawlers = false, shellFails = false, production = tru
             isPrimaryHost: true,
           });
         case 'content.shell':
+          if (shellThrows) throw new Error('timeout');
           return shellFails
             ? { ok: false, status: 500, code: 'INTERNAL' }
             : ok({ policies: POLICIES, blockAiCrawlers });
@@ -132,7 +139,7 @@ function handler({ blockAiCrawlers = false, shellFails = false, production = tru
   return createStorefrontHandler({
     build,
     api,
-    cache: null,
+    cache,
     assetsDir: join(root, 'build', 'client'),
     cdnBaseUrl: 'https://cdn.test',
     production,
@@ -235,5 +242,27 @@ describe('konten storefront', () => {
     assert.equal((await get('/robots.txt', { shellFails: true })).status, 503);
     // Footer gagal tidak menggagalkan halaman.
     assert.equal((await get('/halaman/retur', { shellFails: true })).status, 200);
+  });
+
+  it('render tanpa tautan kebijakan tidak masuk cache', async () => {
+    for (const options of [{}, { shellFails: true }, { shellThrows: true }]) {
+      const stored = [];
+      const cache = {
+        get: async () => null,
+        set: async (key) => stored.push(key),
+        lock: async () => true,
+      };
+      const res = await get('/halaman/retur', { ...options, cache });
+      assert.equal(res.status, 200);
+      assert.equal(
+        stored.length,
+        Object.keys(options).length === 0 ? 1 : 0,
+        JSON.stringify(options),
+      );
+    }
+    assert.equal((await get('/robots.txt', { shellThrows: true })).status, 503);
+    for (const page of ['01', '1.0', '1e0']) {
+      assert.equal((await get(`/blog?page=${page}`)).status, 404, page);
+    }
   });
 });

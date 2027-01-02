@@ -17,6 +17,8 @@ export interface StorefrontLoadContext {
    * socket. `undefined` bila alamat socket tidak diketahui (uji).
    */
   readonly forwardedFor?: string;
+  /** Sebagian data render gagal dibaca: halaman ini tidak boleh masuk cache bersama. */
+  readonly markDegraded?: () => void;
   /** Cookie `Secure` (produksi/HTTPS). */
   readonly secureCookies: boolean;
 }

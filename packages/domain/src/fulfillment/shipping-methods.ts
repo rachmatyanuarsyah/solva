@@ -21,6 +21,14 @@ import { listCompanyStorefrontIds, listCompanyStorefronts } from '../storefront/
 
 export type ShippingMethodType = 'PICKUP' | 'FLAT_RATE';
 
+/** Ongkir tampil di HTML halaman produk yang di-cache (seo.md 15.4). */
+const changedEvent = (id: string, storefrontId: string) => ({
+  eventName: 'shipping_method.changed',
+  aggregateType: 'shipping_method',
+  aggregateId: id,
+  payload: { storefrontId },
+});
+
 export interface ShippingMethod {
   readonly id: string;
   readonly storefrontId: string;
@@ -308,7 +316,7 @@ export function createShippingMethod(
         { type: 'shipping_method', id },
         { after: methodAudit(created) },
       );
-      return { result: created };
+      return { result: created, events: [changedEvent(id, storefrontId)] };
     },
   );
 }
@@ -412,7 +420,10 @@ export function updateShippingMethod(
           { before: methodAudit(before), after: { ...methodAudit(after), changed } },
         );
       }
-      return { result: after };
+      return {
+        result: after,
+        events: changed.length > 0 ? [changedEvent(id, after.storefrontId)] : [],
+      };
     },
   );
 }

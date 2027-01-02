@@ -9,6 +9,9 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   archiveContent,
+  createShippingMethod,
+  updateShippingMethod,
+  HTML_CACHE_EVENTS,
   findRedirect,
   getArticleList,
   getContent,
@@ -455,6 +458,13 @@ describe('S2d konten', () => {
     for (const page of [1, 2, 3]) paged.push(...(await paths(c.sf, { page }, 2)));
     assert.deepEqual(paged, all);
     assert.deepEqual(await getSitemap(c.sf, {}, 2), { kind: 'INDEX', pages: 3 });
+    // Menyimpan draf tidak mengubah lastmod.
+    const before = (await getSitemap(c.sf, {}, 100)).entries;
+    const live = (await listContent(call(c), { storefrontId: c.storefrontId })).items.find(
+      (x) => x.slug === 'a-satu',
+    );
+    await edit(c, await getContent(call(c), { contentId: live.id }), { body: 'draf' });
+    assert.deepEqual((await getSitemap(c.sf, {}, 100)).entries, before);
     assert.deepEqual(await paths(other, {}, 100), ['/']);
     assert.deepEqual((await getStorefrontShell(other)).policies, []);
   });
@@ -486,5 +496,32 @@ describe('S2d konten', () => {
     assert.equal((await own()).privacyPolicyUrl, null);
     await archive(c, item);
     assert.equal((await own()).privacyPageUrl, null);
+  });
+
+  it('perubahan ongkir memancarkan event yang membersihkan cache halaman', async () => {
+    const c = await makeCompany(A1.tenantId);
+    const method = await createShippingMethod(call(c), {
+      storefrontId: c.storefrontId,
+      code: 'REG',
+      name: 'Reguler',
+      methodType: 'FLAT_RATE',
+      flatFee: '10000',
+      idempotencyKey: key(),
+    });
+    await updateShippingMethod(call(c), {
+      shippingMethodId: method.id,
+      flatFee: '12000',
+      expectedUpdatedAt: method.updatedAt,
+      idempotencyKey: key(),
+    });
+    const { rows } = await admin.query(
+      `SELECT event_type FROM outbox_events WHERE company_id = $1 AND aggregate_id = $2`,
+      [c.companyId, method.id],
+    );
+    assert.deepEqual(
+      rows.map((r) => r.event_type),
+      ['shipping_method.changed', 'shipping_method.changed'],
+    );
+    assert.ok(HTML_CACHE_EVENTS.has('shipping_method.changed'));
   });
 });

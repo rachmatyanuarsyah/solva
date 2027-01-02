@@ -26,7 +26,9 @@ export async function loadContent(
 
 /** Teks polos untuk deskripsi bila editor tidak mengisinya. */
 function plainText(body: string): string {
+  // Dipotong dulu: pola di bawah kuadratik terhadap isi yang dibuat-buat.
   return body
+    .slice(0, 2000)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^[#>\-\s]+|[*#>]/gm, ' ');

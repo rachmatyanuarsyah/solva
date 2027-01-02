@@ -25,7 +25,9 @@ const AI_CRAWLERS = [
 export async function loader({ context }: Route.LoaderArgs) {
   const shell = context.noindex
     ? null
-    : await context.api.call<{ blockAiCrawlers: boolean }>(context.host, 'content.shell');
+    : await context.api
+        .call<{ blockAiCrawlers: boolean }>(context.host, 'content.shell')
+        .catch(() => ({ ok: false as const, code: 'UNREACHABLE' }));
   // Tanpa jawaban, pilihan tenant tidak diketahui: minta crawler mencoba lagi.
   if (shell !== null && !shell.ok && shell.code !== 'NOT_FOUND') {
     return new Response('', { status: 503 });
