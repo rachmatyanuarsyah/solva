@@ -370,6 +370,9 @@ Keputusan pemilik produk:
 | DEC-R1A-174 (pemilik produk, 2027-01-02): Ekspor data mendapat dataset `content`, tanpa berkas gambar | `20` §10 #7 |
 | DEC-R1A-175 (pemilik produk, 2027-01-02): Halaman kebijakan tiga peran, tidak wajib untuk go-live tetapi diingatkan di layar | `20` §10 #8 |
 | DEC-R1A-176 (pemilik produk, 2027-01-02): Peringatan deskripsi produk ganda ditunda ke sesudah R1a (DEF-R1A-162) | `20` §10 #9 |
+| DEC-R1A-177 (pemilik produk, 2027-01-02): Ongkir tier berat dikerjakan sebelum go-live R1a: daftar tier "sampai berat X" per metode kirim | `09` §2.3.1 |
+| DEC-R1A-178 (pemilik produk, 2027-01-02): Berat melebihi tier tertinggi → metode tidak ditawarkan | `09` §2.3.1 |
+| DEC-R1A-179 (pemilik produk, 2027-01-02): Ada SKU tanpa berat → metode bertier tidak ditawarkan; admin diberi peringatan | `09` §2.3.1 |
 | Implementasi S2d PR 1: migration `0039`, `POST /uploads/media`, `catalog.media.*`, rendition `sharp` di worker, runbook pencabutan, gambar produk di SCR-016 | `20` §1–§2, §5–§6; `16`; api.md; deployment.md; ADR-0051; AT-MED-01–03 |
 | Implementasi S2d PR 2: `<picture>` AVIF/WebP dengan `srcset`, `width`/`height` asli, dan preload produk; Lighthouse diulang di laboratorium | `20` §4; `03` DEF-R1A-148; `17` §7; AT-MED-03 |
 | Implementasi S2d PR 3: migration `0040`, `cms.content.*`, `cms.seo.*`, `cms.media.list`, Markdown terbatas di `@solva/shared`, SCR-031. Batas panjang: judul 200, ringkasan 500, isi 40.000 (dan 50.000 byte), kategori 60, penulis 100, judul SEO 200, deskripsi SEO 320 karakter. Slug terbit unik per toko untuk halaman dan artikel bersama. Kolom `redirects.content_item_id` mencatat konten pemilik redirect. Halaman toko menyusul di PR 4 | `20` §1, §3–§6; `16` §2–§4; architecture.md; data-model.md; AT-CMS-01–03 |
