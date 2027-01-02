@@ -37,6 +37,7 @@ import {
   updateSku,
   type DomainCall,
 } from '@solva/domain';
+import { mediaPreviewUrl } from '../media-url.js';
 import { companyProcedure, objectInput, router } from '../trpc.js';
 import type { ServerContext } from '../context.js';
 import type { RequestContext } from '@solva/domain';
@@ -89,15 +90,7 @@ export const catalogRouter = router({
   media: router({
     list: companyProcedure.input(input).query(async ({ ctx, input: i }) => {
       const items = await listProductMedia(call(ctx), i);
-      // Admin tidak memegang basis CDN; tanpa env, layar hanya menampilkan status.
-      const base = (process.env['CDN_BASE_URL'] ?? '').replace(/\/$/, '');
-      return items.map((m) => ({
-        ...m,
-        previewUrl:
-          base === '' || m.previewKey === null
-            ? null
-            : `${base}/${m.previewKey.split('/').map(encodeURIComponent).join('/')}`,
-      }));
+      return items.map((m) => ({ ...m, previewUrl: mediaPreviewUrl(m.previewKey) }));
     }),
     attach: companyProcedure
       .input(input)

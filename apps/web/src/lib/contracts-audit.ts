@@ -50,6 +50,7 @@ export const AUDIT_CATEGORY_OPTIONS = [
   ['CATALOG', 'Katalog'],
   ['PRICING', 'Harga'],
   ['STORE', 'Pengaturan toko'],
+  ['CONTENT', 'Konten toko'],
   ['DATA', 'Data & ekspor'],
 ] as const;
 

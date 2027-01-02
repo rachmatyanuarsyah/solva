@@ -51,6 +51,7 @@ Aksi berikut belum tercatat sampai S10b (DEF-R1A-46, DEF-R1A-64, DEF-R1A-129). B
 | `inventory.warehouse.created`, `.updated`, `.default_changed` | Kode, status, dan "dapat dijual" |
 | `shipping.method.created`, `.updated` | Kode, status, dan tarif |
 | `catalog.media.upload`, `.attach`, `.reorder`, `.update`, `.remove`, `.takedown` (S2d, kontrak `20` §6) | Tujuan, produk, SKU, asset; pencabutan oleh `PLATFORM_OPERATOR` |
+| `cms.content.save`, `.publish`, `.archive`, `cms.seo.save` (S2d, kontrak `20` §6) | Jenis, status, dan alamat halaman; untuk SEO hanya nama pengaturan yang berubah. Tanpa isi artikel |
 
 Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, kategori), lokasi di dalam gudang, dan pengisian hitungan opname.
 
@@ -83,9 +84,10 @@ Tidak diaudit di R1a: perubahan katalog (produk, SKU termasuk harga dasarnya, ka
 | Pembelian | `supplier*`, `purchase_order.*`, `goods_receipt.*` | `purchasing.read` |
 | Akuntansi | `accounting.*`, `journal.*`, `opening_balance.*` selain di atas | `accounting.read` |
 | Harga | `pricing.*` | `pricing.read` |
-| Pengaturan toko | `shipping.method.*` | `storefront.read` |
+| Pengaturan toko | `shipping.method.*`, `cms.seo.save` | `storefront.read` |
 | Akun customer | `customer.*` | `customer.read` |
 | Katalog | `catalog.media.*` | `catalog.read` |
+| Konten toko | `cms.content.*` | `cms.read` |
 | Data & ekspor | `report.exported`, `audit.exported`, `export.*`, `tenant.provisioned` | `audit.read` saja |
 
 - Aturan nilai mencakup audit hitung ulang (`15` §7): Tenant Administrator melihat siapa menghitung ulang barang apa dan perubahan stoknya, tanpa nilainya.
@@ -110,6 +112,7 @@ Satu ZIP: satu CSV per tabel, ditambah `manifest.json`. Pemohon memilih jenis da
 |---|---|---|
 | Katalog | `catalog.read` | Produk, varian, SKU, barcode, satuan, konversi, kategori, merek, daftar foto (tanpa berkasnya) |
 | Harga | `pricing.read` | Price list dan harganya |
+| Konten toko | `cms.read` | Halaman dan artikel, versi yang sedang terbit (tanpa draf dan berkas gambar), pengaturan SEO |
 | Customer | `customer.read` | Akun customer; kontak dan alamat penerima per order; nama pengirim transfer per receipt |
 | Order | `order.read` | Order, baris, riwayat status, metode kirim, dan nama channel dan storefront |
 | Pengiriman | `fulfillment.read` | Fulfillment, baris, shipment dan resinya, riwayat status |

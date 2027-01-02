@@ -14,6 +14,10 @@
     "./opening-balance": {
       "types": "./dist/opening-balance.d.ts",
       "import": "./dist/opening-balance.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "import": "./dist/markdown.js"
     }
   },
   "files": [

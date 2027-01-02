@@ -1841,7 +1841,7 @@ describe('Router tRPC', () => {
     await loginOk(c, owner.email);
     const options = await c.call('export.options');
     assert.equal(options.status, 200, JSON.stringify(options.error));
-    assert.equal(options.data.items.length, 11);
+    assert.equal(options.data.items.length, 12);
     assert.ok(
       options.data.items.every((o) => o.allowed),
       'Owner boleh semua jenis',

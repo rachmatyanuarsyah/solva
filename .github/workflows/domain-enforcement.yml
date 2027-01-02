@@ -196,6 +196,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0037_custom_domains.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0038_storefront_tls_allowed.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0039_media.sql
+          psql -v ON_ERROR_STOP=1 -q -d solva_it -f packages/db/migrations/0040_content.sql
           psql -v ON_ERROR_STOP=1 -q -d solva_it <<'SQL'
           ALTER ROLE app_rw WITH PASSWORD 'app_rw';
           ALTER ROLE app_auth WITH PASSWORD 'app_auth';
@@ -512,6 +513,13 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
           APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
         run: pnpm --filter @solva/domain test:media
+
+      # R1a S2d PR 3: konten CMS (kontrak r1a 20 §3, AT-CMS-01 dan AT-CMS-03).
+      - name: Integrasi konten (S2d) — WAJIB 13/13
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/solva_it
+          APP_DATABASE_URL: postgres://app_rw:app_rw@127.0.0.1:5432/solva_it
+        run: pnpm --filter @solva/domain test:content
 
       # R1a S10c: ekspor data company (kontrak r1a 16 §4–§6, AT-EXP-01…08). Sesudah suite lain:
       # AT-EXP-03 juga memeriksa kunci jsonb yang ditulis semua suite di atas.
