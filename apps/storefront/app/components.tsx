@@ -1,5 +1,6 @@
 import { Link } from 'react-router';
-import { formatPrice, mediaUrl } from './lib/format';
+import { formatPrice } from './lib/format';
+import { ProductImage, SIZES } from './picture';
 import type { CategoryRef, ProductCard } from './lib/types';
 
 export function ProductGrid({
@@ -21,16 +22,15 @@ export function ProductGrid({
             {p.image === null ? (
               <div className="media" aria-hidden="true" />
             ) : (
-              <img
+              // Gambar pertama kandidat LCP di ponsel; lebih dari satu saling berebut jaringan.
+              <ProductImage
                 className="media"
-                src={mediaUrl(cdnBaseUrl, p.image.objectKey)}
-                alt={p.image.altText}
-                width={480}
-                height={480}
-                // Gambar pertama kandidat LCP di ponsel; lebih dari satu saling berebut jaringan.
-                loading={i === lcp ? 'eager' : 'lazy'}
-                decoding="async"
-                {...(i === lcp ? { fetchpriority: 'high' } : {})}
+                media={p.image}
+                cdnBaseUrl={cdnBaseUrl}
+                sizes={SIZES.card}
+                fallbackSize={480}
+                eager={i === lcp}
+                priority={i === lcp}
               />
             )}
             <div className="body">

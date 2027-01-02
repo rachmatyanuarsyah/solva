@@ -5,6 +5,8 @@ const IDR = new Intl.NumberFormat('id-ID', {
 });
 
 /** Harga desimal string (mis. "50000.0000") → "Rp 50.000". */
+import type { Media } from './types';
+
 export function formatPrice(price: string | null): string {
   if (price === null) return '';
   return IDR.format(Number(price)).replace(/\u00a0/g, ' ');
@@ -66,4 +68,16 @@ export function sumDecimals(values: readonly string[]): string {
   }
   const s = acc.toString().padStart(5, '0');
   return `${s.slice(0, -4)}.${s.slice(-4)}`;
+}
+
+/** `srcset` satu format; `undefined` bila gambar tidak punya rendition (baris lama). */
+export function mediaSrcSet(
+  cdnBaseUrl: string,
+  media: Media,
+  format: 'webp' | 'avif',
+): string | undefined {
+  const set = (media.renditions ?? [])
+    .filter((r) => r.format === format)
+    .map((r) => `${mediaUrl(cdnBaseUrl, r.objectKey)} ${String(r.width)}w`);
+  return set.length === 0 ? undefined : set.join(', ');
 }

@@ -371,3 +371,4 @@ Keputusan pemilik produk:
 | DEC-R1A-175 (pemilik produk, 2027-01-02): Halaman kebijakan tiga peran, tidak wajib untuk go-live tetapi diingatkan di layar | `20` §10 #8 |
 | DEC-R1A-176 (pemilik produk, 2027-01-02): Peringatan deskripsi produk ganda ditunda ke sesudah R1a (DEF-R1A-162) | `20` §10 #9 |
 | Implementasi S2d PR 1: migration `0039`, `POST /uploads/media`, `catalog.media.*`, rendition `sharp` di worker, runbook pencabutan, gambar produk di SCR-016 | `20` §1–§2, §5–§6; `16`; api.md; deployment.md; ADR-0051; AT-MED-01–03 |
+| Implementasi S2d PR 2: `<picture>` AVIF/WebP dengan `srcset`, `width`/`height` asli, dan preload produk; Lighthouse diulang di laboratorium | `20` §4; `03` DEF-R1A-148; `17` §7; AT-MED-03 |

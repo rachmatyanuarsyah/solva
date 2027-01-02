@@ -9,6 +9,8 @@ export interface SeoInput {
   readonly image?: string | null;
   /** Gambar utama di-preload (08 §4.4). */
   readonly preloadImage?: string | null;
+  /** `srcset` AVIF gambar yang sama; bila ada, preload memilih lebar yang sama dengan `<picture>`. */
+  readonly preload?: { readonly srcSet: string | null; readonly sizes: string } | null;
   readonly type?: 'website' | 'product';
   /** `noindex, follow` (pencarian) atau `noindex` (non-produksi). */
   readonly robots?: string | null;
@@ -48,7 +50,10 @@ export function seoMeta(input: SeoInput): MetaDescriptor[] {
       tagName: 'link',
       rel: 'preload',
       as: 'image',
-      href: input.preloadImage,
+      // Tanpa `href` saat memakai `srcset`: browser tanpa AVIF tidak mengunduh dua kali.
+      ...(input.preload?.srcSet
+        ? { type: 'image/avif', imageSrcSet: input.preload.srcSet, imageSizes: input.preload.sizes }
+        : { href: input.preloadImage }),
       fetchpriority: 'high',
     });
   }
